@@ -35,12 +35,29 @@ annotation class WinRTProjectionCallSite(
     val returnAbiType: String = "",
     /** Legacy producer compatibility: only nested ABI stubs in an already-emitted body are lowered. */
     val sourceGenerated: Boolean = false,
+    /** A final generated method that calls this slot on IWinRTObject.nativeObject directly. */
+    val directReceiverSlot: Int = -1,
 )
 
 /** A fixed ABI signature: borrowed RawComPtr, vtable slot, carriers, and an Int HRESULT. */
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
 annotation class WinRTAbiCallSite
+
+/** A sealed default-interface getter returning an owned, closed IVector or IVectorView. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTVectorResultGetter(val slot: Int, val iid: String, val view: Boolean)
+
+/** A sealed default-interface getter returning one ABI-owned delegate pointer. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTDelegateResultGetter(val slot: Int)
+
+/** A checked Int32 getter dispatched through a fixed secondary WinRT interface. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTSecondaryInt32Getter(val iid: String, val slot: Int)
 
 /**
  * Explicit references to a local typed call site's arguments, in ABI parameter order.
@@ -130,6 +147,11 @@ enum class WinRTProjectionAbiCodecRole {
     COPY_TO_ABI,
     COPY_FROM_ABI,
     DISPOSE_ABI,
+    /** Decodes the ownership-free, at-most-eight-byte value of a closed IReference<T> from Long bits.
+     * The producer call, get_Value, and Release may be fused; this codec receives no COM ownership. */
+    FROM_REFERENCE_VALUE,
+    INVOKE_OWNED_GETTER,
+    INVOKE_BORROWED_SETTER,
 }
 
 /**
@@ -152,6 +174,8 @@ annotation class WinRTProjectionAbiCodec(
     val type: String = "",
     /** FROM_ABI consumes an owned ABI value on both normal and exceptional return. */
     val consumesOwnedAbi: Boolean = false,
+    /** CREATE_MARSHALER allows a synchronous caller to hold the native IInspectable QI directly. */
+    val scopedNativeInspectable: Boolean = false,
 )
 
 /** Exact WinMD enum-member bits retained on the compatibility getter for use-site folding. */

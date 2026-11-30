@@ -9,9 +9,42 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class WeakValueCacheReclamationNativeTest {
+    @Test
+    fun active_gc_notifications_allow_their_caches_to_be_collected() {
+        // CLR owns the weak identity tables in WindowsRuntimeComWrappers. Native
+        // must not keep a discarded table alive through its rearmed GC callback.
+        fun abandonCaches(): Pair<WeakReference<*>, WeakReference<*>> {
+            val values = WeakValueCache<Int, Any>().also { it.enableGcReclamation() }
+            val keys = WeakKeyStateMap<Any, Int> {}.also { it.enableGcReclamation() }
+            values[1] = Unit
+            keys.getOrPut(Unit) { 1 }
+            GC.collect()
+            return WeakReference(values) to WeakReference(keys)
+        }
+
+        val (values, keys) = abandonCaches()
+        repeat(3) { GC.collect() }
+        assertNull(values.get(), "Weak-value cache retained by its notification")
+        assertNull(keys.get(), "Weak-key cache retained by its notification")
+    }
+
     // CsWinRT 3 GetOrCreateObjectForComInstance delegates weak RCW identity to CLR
     // ComWrappers. Dead keys must be released without a cache lookup/size sweep,
     // while an independently live wrapper keeps its identity.
+    @Test
+    fun clearing_an_independent_weak_handle_preserves_permanent_cached_values() {
+        val cache = WeakValueCache<Int, Any>().also { it.enableGcReclamation() }
+        val otherHandle = WeakReference(Unit)
+        cache[1] = Unit
+        otherHandle.clear()
+        repeat(3) { GC.collect() }
+        assertNull(otherHandle.get())
+        assertSame(Unit, cache[1])
+        assertSame(Unit, cache.remove(1))
+        assertNull(cache[1])
+        winRTKeepAlive(cache)
+    }
+
     @Test
     fun collection_releases_dead_identity_keys_without_cache_traffic() {
         val cache = WeakValueCache<Key, Any>().also { it.enableGcReclamation() }

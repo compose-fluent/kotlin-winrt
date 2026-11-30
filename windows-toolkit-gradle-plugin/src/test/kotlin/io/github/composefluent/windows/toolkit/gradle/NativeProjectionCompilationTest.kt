@@ -2,22 +2,41 @@ package io.github.composefluent.windows.toolkit.gradle
 
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 class NativeProjectionCompilationTest {
+    private var fixtureDirectory: TemporaryFolder? = null
+
+    private fun createFixture(parent: Path? = null): Path {
+        val folder = TemporaryFolder.builder()
+            .parentFolder(parent?.let { Files.createDirectories(it).toFile() })
+            .assureDeletion()
+            .build()
+        folder.create()
+        fixtureDirectory = folder
+        return folder.root.toPath()
+    }
+
+    @After
+    fun deleteFixture() {
+        fixtureDirectory?.delete()
+    }
+
     @Test
     fun native_projection_is_reused_and_published_for_a_separate_consumer() {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"))
         val root = generateSequence(Path.of("").toAbsolutePath()) { it.parent }
             .first { Files.exists(it.resolve("settings.gradle.kts")) && Files.isDirectory(it.resolve("winrt-runtime")) }
-        val fixture = Files.createTempDirectory(Files.createDirectories(root.resolve(".agent_tmp")), "w9-native-")
+        val fixture = createFixture(root.resolve(".agent_tmp"))
         fun write(relative: String, content: String) {
             val path = fixture.resolve(relative)
             Files.createDirectories(path.parent)
@@ -120,10 +139,11 @@ class NativeProjectionCompilationTest {
             }
         """)
         val compileTask = ":w9Producer:compileWinRTProjectionReferenceKotlinMingwX64"
+        // The assertions distinguish local recompilation from up-to-date outputs after an edit.
         val arguments = listOf(
             ":w9Consumer:linkDebugExecutableMingwX64", ":w9Consumer:linkReleaseExecutableMingwX64",
             "--init-script", fixture.resolve("fixture.init.gradle").toString(),
-            "--console=plain", "--max-workers=1", "--configuration-cache", "--configure-on-demand",
+            "--console=plain", "--max-workers=1", "--configuration-cache", "--configure-on-demand", "--no-build-cache",
         )
         fun build(label: String, extra: List<String> = emptyList()) =
             Files.newBufferedWriter(fixture.resolve("$label.log")).use { output ->
@@ -135,7 +155,7 @@ class NativeProjectionCompilationTest {
             val output = fixture.resolve("$mode-runtime.log").toFile()
             val process = ProcessBuilder(binary.toString()).redirectErrorStream(true).redirectOutput(output).start()
             if (!process.waitFor(60, TimeUnit.SECONDS)) {
-                process.destroyForcibly()
+                process.destroyForcibly().waitFor()
                 error("Native fixture timed out: $binary")
             }
             assertEquals(output.readText(), 0, process.exitValue())
@@ -176,7 +196,7 @@ class NativeProjectionCompilationTest {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"))
         val root = generateSequence(Path.of("").toAbsolutePath()) { it.parent }
             .first { Files.exists(it.resolve("settings.gradle.kts")) && Files.isDirectory(it.resolve("winrt-runtime")) }
-        val fixture = Files.createTempDirectory(Files.createDirectories(root.resolve(".agent_tmp")), "external-library-")
+        val fixture = createFixture(root.resolve(".agent_tmp"))
         fun write(relative: String, content: String) {
             val path = fixture.resolve(relative)
             Files.createDirectories(path.parent)
@@ -250,15 +270,12 @@ class NativeProjectionCompilationTest {
                 }
             }
         """)
-        // A cached metadata manifest keeps absolute paths into the fixture directory that produced
-        // it, and every run of this test uses a new directory.
         fun build(label: String, vararg tasks: String) =
             Files.newBufferedWriter(fixture.resolve("$label.log")).use { output ->
                 GradleRunner.create().withProjectDir(root.toFile()).withArguments(
                     *tasks,
                     "--init-script", fixture.resolve("fixture.init.gradle").toString(),
                     "--console=plain", "--max-workers=1", "--configuration-cache", "--configure-on-demand",
-                    "--no-build-cache",
                 ).forwardStdOutput(output).forwardStdError(output).build()
             }
         build("publish", ":externalLibrary:publishAllPublicationsToExternalRepository")
@@ -288,7 +305,7 @@ class NativeProjectionCompilationTest {
             fixture.resolve("consumer/build/bin/mingwX64/debugExecutable/externalConsumer.exe").toString(),
         ).redirectErrorStream(true).redirectOutput(runtimeLog).start()
         if (!process.waitFor(60, TimeUnit.SECONDS)) {
-            process.destroyForcibly()
+            process.destroyForcibly().waitFor()
             error("Native fixture timed out")
         }
         assertEquals(runtimeLog.readText(), 0, process.exitValue())
@@ -297,7 +314,7 @@ class NativeProjectionCompilationTest {
 
     @Test
     fun native_projection_declares_klib_modules_outside_the_source_build() {
-        val root = Files.createTempDirectory("kotlin-winrt-native-projection-dependencies-")
+        val root = createFixture()
         Files.writeString(root.resolve("settings.gradle"), "rootProject.name = 'native-projection-dependencies'\n")
         Files.writeString(root.resolve("build.gradle"), """
             plugins {
@@ -329,7 +346,7 @@ class NativeProjectionCompilationTest {
     @Test
     fun cinterop_is_ordered_after_the_native_projection_compilation() {
         assumeTrue(System.getProperty("os.name").startsWith("Windows"))
-        val root = Files.createTempDirectory("kotlin-winrt-native-projection-cinterop-")
+        val root = createFixture()
         Files.writeString(root.resolve("settings.gradle"), "rootProject.name = 'native-projection-cinterop'\n")
         Files.writeString(root.resolve("sample.def"), "package = sample.cinterop\n")
         Files.writeString(root.resolve("build.gradle"), """

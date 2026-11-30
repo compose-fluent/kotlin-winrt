@@ -3,19 +3,29 @@ package io.github.composefluent.winrt.compiler
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.descriptors.ClassKind
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
+import org.jetbrains.kotlin.ir.builders.declarations.buildClass
 import org.jetbrains.kotlin.ir.builders.irBlock
+import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
+import org.jetbrains.kotlin.ir.builders.irDelegatingConstructorCall
 import org.jetbrains.kotlin.ir.builders.irGetObject
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrInstanceInitializerCallImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.defaultType
+import org.jetbrains.kotlin.ir.util.constructors
+import org.jetbrains.kotlin.ir.util.createThisReceiverParameter
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
@@ -23,6 +33,7 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
+import java.security.MessageDigest
 
 /** Native counterpart of Runtime2 TypeMapInfo's per-type metadata provider initialization. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
@@ -71,9 +82,12 @@ internal fun initializeNativeProjectionMetadata(
  * using body rather than a module-wide table of every SDK KClass. Unreachable bodies and their
  * registrations can then be eliminated together by the Native linker.
  *
- * Emit the registration expression directly into the using body. Internal helper functions
- * become Native DLL roots, while file-private helpers cannot safely be referenced from other
- * files or public inline bodies in serialized KLIBs. Direct expressions avoid both problems.
+ * Each use touches the type's metadata singleton. Runtime-owned/mapped declarations without
+ * Metadata get a generated singleton with a private constructor instead. Its initialization
+ * performs registration once; repeating it in a using body would parse IIDs and rebuild the
+ * runtime type maps on every call. Like Metadata, the singleton is lazy and only reachable
+ * through actual uses, without an exported helper function that becomes a Native DLL root.
+ * Internal class visibility also supports cross-file and serialized public inline uses.
  * Collect before editing bodies so the new expressions never become discovery roots.
  */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
@@ -87,12 +101,80 @@ internal fun lowerNativeProjectionRegistrations(
     val byClass = entries.groupBy { it.kotlinClassName }
     val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
     val resolved = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, Pair<IrClassSymbol, IrClassSymbol?>>()
+    val registrationObjects = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, IrClassSymbol>()
     val pending = mutableListOf<() -> Unit>()
+    val registrationsByBody = mutableMapOf<IrBody, List<KotlinWinRTProjectionRegistrarEntry>>()
+    val privateGetters = mutableMapOf<IrSimpleFunction, IrBody>()
+    val callerInitializedGetters = mutableSetOf<IrBody>()
     val uses = NativeProjectionUseCollector(entries)
+    // Runtime2 ABI.System.Type resolves metadata names through the assembly's type
+    // map, including types whose constructors have not run. Native needs the same
+    // identity surface for a dynamic TypeName result. Keep it bounded to semantic
+    // uses in this compilation, and keep full Metadata/ABI initialization lazy.
+    val typeNameEntries = uses.collect(module, includeDeclarations = true)
+    var typeNameIndex: IrClassSymbol? = null
     val register = requireNotNull(context.findFunctionSymbols(
         CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier("registerGeneratedProjectionTypeIndex")),
         lookupFile,
     ).singleOrNull { symbol -> symbol.owner.parameters.count { it.kind == IrParameterKind.Regular } == 5 })
+
+    fun needsTypeNameIndex(body: IrBody): Boolean {
+        var found = false
+        body.acceptChildrenVoid(object : IrVisitorVoid() {
+            override fun visitElement(element: IrElement) {
+                if (found) return
+                if (element is IrCall && element.type.classOrNull?.owner?.fqNameWhenAvailable?.asString() == "kotlin.reflect.KClass") {
+                    val owner = element.symbol.owner.parent as? IrClass
+                    found = owner?.fqNameWhenAvailable?.asString() in byClass
+                }
+                if (!found) element.acceptChildrenVoid(this)
+            }
+            // A declaration only creates a lookup edge when its own body executes.
+            override fun visitFunction(declaration: IrFunction) = Unit
+            override fun visitClass(declaration: IrClass) = Unit
+        })
+        return found
+    }
+
+    fun typeNameIndex(builder: DeclarationIrBuilder): IrExpression {
+        val holder = typeNameIndex ?: run {
+            val identity = "${module.name}|type-names|" + typeNameEntries.joinToString { it.projectedTypeName }
+            val suffix = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+                .take(16).joinToString("") { "%02x".format(it) }
+            val holder = context.irFactory.buildClass {
+                name = Name.identifier("WinRTProjectionTypeNames_$suffix")
+                kind = ClassKind.OBJECT
+                visibility = DescriptorVisibilities.INTERNAL
+                modality = Modality.FINAL
+            }.apply {
+                parent = lookupFile
+                superTypes = listOf(context.irBuiltIns.anyType)
+                createThisReceiverParameter()
+            }
+            val constructor = holder.addConstructor {
+                isPrimary = true
+                visibility = DescriptorVisibilities.PRIVATE
+            }
+            constructor.body = DeclarationIrBuilder(context, constructor.symbol).irBlockBody {
+                +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
+                +IrInstanceInitializerCallImpl(0, 0, holder.symbol, context.irBuiltIns.unitType)
+                typeNameEntries.forEach { entry ->
+                    val projectedClass = requireNotNull(context.findClassSymbol(ClassId.topLevel(FqName(entry.kotlinClassName)), lookupFile))
+                    +irCall(register).apply {
+                        arguments[0] = IrClassReferenceImpl(0, 0, context.irBuiltIns.kClassClass.owner.defaultType,
+                            projectedClass, projectedClass.owner.defaultType)
+                        arguments[1] = irString(entry.projectedTypeName)
+                        arguments[2] = irString(entry.kind)
+                        arguments[3] = irString(entry.baseTypeName)
+                        arguments[4] = irString(entry.interfaceIid)
+                    }
+                }
+            }
+            lookupFile.declarations += holder
+            holder.symbol.also { typeNameIndex = it }
+        }
+        return builder.irGetObject(holder)
+    }
 
     fun registration(entry: KotlinWinRTProjectionRegistrarEntry, builder: DeclarationIrBuilder): IrExpression {
         val (projectedClass, metadataClass) = resolved.getOrPut(entry) {
@@ -107,16 +189,73 @@ internal fun lowerNativeProjectionRegistrations(
             }
             projectedClass to metadataClass
         }
-        // Metadata initialization supplies the synchronized per-type registration. Types
-        // without Metadata use the runtime's locked, idempotent index without another flag.
         if (metadataClass != null) return builder.irGetObject(metadataClass)
-        return builder.irCall(register).apply {
-            arguments[0] = IrClassReferenceImpl(0, 0, context.irBuiltIns.kClassClass.owner.defaultType,
-                projectedClass, projectedClass.owner.defaultType)
-            arguments[1] = builder.irString(entry.projectedTypeName)
-            arguments[2] = builder.irString(entry.kind)
-            arguments[3] = builder.irString(entry.baseTypeName)
-            arguments[4] = builder.irString(entry.interfaceIid)
+        val holder = registrationObjects.getOrPut(entry) {
+            // Module identity avoids collisions when separate KLIBs use the same mapped type
+            // from the same package. Each module still goes through the runtime's ownership
+            // validation on first use, so conflicting projections cannot bypass that check.
+            val identity = "${module.name}|${entry.kotlinClassName}|${entry.projectedTypeName}"
+            val suffix = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
+                .take(16).joinToString("") { "%02x".format(it) }
+            val holder = context.irFactory.buildClass {
+                name = Name.identifier("WinRTProjectionTypeRegistration_$suffix")
+                kind = ClassKind.OBJECT
+                visibility = DescriptorVisibilities.INTERNAL
+                modality = Modality.FINAL
+            }.apply {
+                parent = lookupFile
+                superTypes = listOf(context.irBuiltIns.anyType)
+                createThisReceiverParameter()
+            }
+            val constructor = holder.addConstructor {
+                isPrimary = true
+                visibility = DescriptorVisibilities.PRIVATE
+            }
+            constructor.body = DeclarationIrBuilder(context, constructor.symbol).irBlockBody {
+                +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
+                +IrInstanceInitializerCallImpl(0, 0, holder.symbol, context.irBuiltIns.unitType)
+                +irCall(register).apply {
+                    arguments[0] = IrClassReferenceImpl(0, 0, context.irBuiltIns.kClassClass.owner.defaultType,
+                        projectedClass, projectedClass.owner.defaultType)
+                    arguments[1] = irString(entry.projectedTypeName)
+                    arguments[2] = irString(entry.kind)
+                    arguments[3] = irString(entry.baseTypeName)
+                    arguments[4] = irString(entry.interfaceIid)
+                }
+            }
+            lookupFile.declarations += holder
+            holder.symbol
+        }
+        return builder.irGetObject(holder)
+    }
+
+    // C++/WinRT's generated shim already knows the interfaces of its receiver.
+    // A local Native implementation can publish their identities once when its
+    // required Metadata object is initialized. Other modules still validate
+    // their own registrar entries, including any incompatible declarations.
+    val receiverInterfaces = mutableMapOf<IrClass, Set<KotlinWinRTProjectionRegistrarEntry>>()
+    val metadataInterfaces = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, Set<KotlinWinRTProjectionRegistrarEntry>>()
+    val initializeReceiverInterfaces = mutableListOf<() -> Unit>()
+    for (file in module.files) for (owner in file.declarations.filterIsInstance<IrClass>()) {
+        val entry = byClass[owner.fqNameWhenAvailable?.asString()]?.singleOrNull() ?: continue
+        if (entry.kind != "RuntimeClass" || entry.metadataClassName.isEmpty()) continue
+        val interfaces = owner.superTypes.flatMap { byClass[it.classOrNull?.owner?.fqNameWhenAvailable?.asString()].orEmpty() }
+            .filterTo(linkedSetOf()) { it.kind == "Interface" && it.metadataClassName.isEmpty() }
+        if (interfaces.isEmpty()) continue
+        val metadata = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
+            it.kind == ClassKind.OBJECT && it.fqNameWhenAvailable?.asString() == entry.metadataClassName
+        } ?: continue
+        val constructor = metadata.constructors.singleOrNull() ?: continue
+        val body = constructor.body as? IrBlockBody ?: continue
+        val delegation = body.statements.firstOrNull() as? IrDelegatingConstructorCall ?: continue
+        if (delegation.symbol.owner.parent != context.irBuiltIns.anyClass.owner ||
+            !constructorsReadMetadata(owner, metadata)) continue
+        receiverInterfaces[owner] = interfaces
+        metadataInterfaces[entry] = interfaces
+        initializeReceiverInterfaces += {
+            val builder = DeclarationIrBuilder(context, constructor.symbol)
+            // Before field initializers or authored code can reenter construction.
+            body.statements.addAll(1, interfaces.map { registration(it, builder) })
         }
     }
 
@@ -140,11 +279,37 @@ internal fun lowerNativeProjectionRegistrations(
                 }
                 enclosing = enclosing.parent
             }
-            val selected = uses.collect(result).filterNot { it in enclosingEntries }
-            if (selected.isEmpty()) return result
+            val function = scope.owner as? IrSimpleFunction
+            val receiver = function?.takeIf { it.dispatchReceiverParameter != null }?.parent as? IrClass
+            val dependencies = uses.collect(result).filterNot { it in enclosingEntries }
+            val covered = buildSet<KotlinWinRTProjectionRegistrarEntry> {
+                receiverInterfaces[receiver]?.let(::addAll)
+                dependencies.forEach { metadataInterfaces[it]?.let(::addAll) }
+            }
+            val selected = dependencies.filterNot { it in covered }
+            val initializeTypeNames = typeNameEntries.isNotEmpty() && needsTypeNameIndex(result)
+            registrationsByBody[result] = dependencies
+            val property = function?.correspondingPropertySymbol?.owner
+            val returned = (result as? IrBlockBody)?.statements?.singleOrNull() as? IrReturn
+            val fieldRead = returned?.value as? IrGetField
+            if (!initializeTypeNames && selected.isNotEmpty() && function != null &&
+                DescriptorVisibilities.isPrivate(function.visibility) &&
+                function.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR &&
+                !function.isInline && !function.isSuspend && function.overriddenSymbols.isEmpty() &&
+                property?.getter == function && fieldRead != null &&
+                fieldRead.symbol == property.backingField?.symbol &&
+                (fieldRead.receiver == null || (fieldRead.receiver as? IrGetValue)?.symbol == function.dispatchReceiverParameter?.symbol)
+            ) {
+                privateGetters[function] = result
+            }
+            if (selected.isEmpty() && !initializeTypeNames) return result
             val builder = DeclarationIrBuilder(context, scope, result.startOffset, result.endOffset)
-            pending += {
-                val calls = selected.map { entry -> registration(entry, builder) }
+            pending += initialize@{
+                if (result in callerInitializedGetters) return@initialize
+                val calls = buildList {
+                    if (initializeTypeNames) add(typeNameIndex(builder))
+                    selected.forEach { entry -> add(registration(entry, builder)) }
+                }
                 when (result) {
                     is IrBlockBody -> {
                         // Kotlin constructors must delegate before executing ordinary statements.
@@ -164,7 +329,91 @@ internal fun lowerNativeProjectionRegistrations(
             return result
         }
     })
+    // C++/WinRT field reads carry no metadata work. Native default getters should
+    // likewise remain plain reads when their direct callers already initialize
+    // every dependency. Prove that from the unmodified bodies; no readiness flag
+    // can safely summarize arbitrary reentrant singleton construction.
+    callerInitializedGetters += callerInitializedPrivateGetters(module, registrationsByBody, privateGetters)
     pending.forEach { it() }
+    initializeReceiverInterfaces.forEach { it() }
+}
+
+/** Every super-constructor must receive a value read directly from Metadata.
+ * Kotlin constructor delegation therefore establishes the registration before
+ * even a virtual callback from the base constructor can observe the receiver. */
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun constructorsReadMetadata(owner: IrClass, metadata: IrClass): Boolean {
+    var callsSuper = false
+    for (constructor in owner.constructors) {
+        val body = constructor.body as? IrBlockBody ?: return false
+        val call = body.statements.firstOrNull() as? IrDelegatingConstructorCall ?: return false
+        if (call.symbol.owner.parent == owner) continue
+        callsSuper = true
+        if (call.arguments.none { argument ->
+            val getter = argument as? IrCall ?: return@none false
+            val property = getter.symbol.owner.correspondingPropertySymbol?.owner ?: return@none false
+            !property.isConst && property.getter?.symbol == getter.symbol &&
+                (getter.dispatchReceiver as? IrGetObjectValue)?.symbol == metadata.symbol
+        }) return false
+    }
+    return callsSuper
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun callerInitializedPrivateGetters(
+    module: IrModuleFragment,
+    registrations: Map<IrBody, List<KotlinWinRTProjectionRegistrarEntry>>,
+    getters: Map<IrSimpleFunction, IrBody>,
+): Set<IrBody> {
+    if (getters.isEmpty()) return emptySet()
+    val called = mutableSetOf<IrSimpleFunction>()
+    val keep = mutableSetOf<IrSimpleFunction>()
+    val getterBodies = getters.values.toSet()
+    var caller: IrBody? = null
+    module.acceptChildrenVoid(object : IrVisitorVoid() {
+        override fun visitElement(element: IrElement) {
+            if (element is IrDeclarationReference) {
+                val declaration = element.symbol.owner
+                val getter = when (declaration) {
+                    is IrSimpleFunction -> declaration
+                    is IrProperty -> declaration.getter
+                    else -> null
+                }
+                val getterBody = getters[getter]
+                if (getter != null && getterBody != null) {
+                    if (element is IrCall && caller !in getterBodies &&
+                        registrations[caller]?.containsAll(registrations.getValue(getterBody)) == true
+                    ) {
+                        called += getter
+                    } else {
+                        // Callable/property references can execute after escaping their
+                        // creating body. Unknown or uncovered callers keep the original edge.
+                        keep += getter
+                    }
+                }
+            }
+            element.acceptChildrenVoid(this)
+        }
+        override fun visitBody(body: IrBody) {
+            val previous = caller
+            caller = body
+            body.acceptChildrenVoid(this)
+            caller = previous
+        }
+        override fun visitFunction(declaration: IrFunction) {
+            val previous = caller
+            caller = null
+            declaration.acceptChildrenVoid(this)
+            caller = previous
+        }
+        override fun visitClass(declaration: IrClass) {
+            val previous = caller
+            caller = null
+            declaration.acceptChildrenVoid(this)
+            caller = previous
+        }
+    })
+    return (called - keep).mapTo(mutableSetOf()) { getters.getValue(it) }
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)

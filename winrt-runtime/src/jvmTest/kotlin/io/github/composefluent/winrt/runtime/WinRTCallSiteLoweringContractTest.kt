@@ -410,6 +410,24 @@ private object DirectStructArrayCallSiteFixture {
 
 class WinRTCallSiteLoweringContractTest {
     @Test
+    fun delegate_input_uses_an_owned_abi_local_without_a_heap_marshaler() {
+        fun methodBody(className: String, method: String): String =
+            javap("io.github.composefluent.winrt.runtime.$className").methodBytecode(method)
+                .lineSequence().takeWhile(String::isNotBlank).joinToString("\n")
+
+        val bytecode = methodBody("DirectDelegateCallSiteTestKt", "passDirectDelegate(")
+        assertTrue(bytecode.contains("MarshalDelegate"), bytecode)
+        // Follow the shared owned-pointer cleanup if it survives JVM inlining.
+        val release = if ("ComCoreKt.\"disposeComAbi-" in bytecode) {
+            methodBody("ComCoreKt", "disposeComAbi-")
+        } else bytecode
+        assertTrue(Regex("""iconst_2\s+\d+:\s+invokevirtual[^\n]*invokeUnknownRefCountMethod""")
+            .containsMatchIn(release), release)
+        assertFalse(bytecode.contains("WinRTDelegateArgumentMarshaler"), bytecode)
+        assertFalse(bytecode.contains("createProjectedDelegateArgument"), bytecode)
+    }
+
+    @Test
     fun source_generated_call_sites_keep_their_source_body() {
         val bytecode = javap(SourceGeneratedCallSiteFixture::class.java.name)
             .methodBytecode("alreadyGenerated")
@@ -474,16 +492,19 @@ class WinRTCallSiteLoweringContractTest {
     }
 
     @Test
-    fun rcw_hot_identity_key_comparison_stays_primitive_and_map_fallback_boxes_once() {
+    fun rcw_hot_identity_lookup_keeps_pointer_keys_primitive() {
         val bytecode = javap("io.github.composefluent.winrt.runtime.RcwIdentityCache")
         val getHot = bytecode.methodBytecode(
-            "io.github.composefluent.winrt.runtime.WeakValueCacheReference<java.lang.Long, java.lang.Object> getHotEntry(long)",
+            "io.github.composefluent.winrt.runtime.RcwIdentityReference getHotEntry(long)",
         )
         val get = bytecode.methodBytecode("java.lang.Object get(long)")
 
         assertTrue(getHot.contains("lcmp"), getHot)
         assertFalse(getHot.contains("java/lang/Long.valueOf"), getHot)
-        assertEquals(1, get.countOccurrences("java/lang/Long.valueOf"), get)
+        // The pointer-specialized map now owns its platform lookup; the cache
+        // passes the primitive key through even when the hot entry misses.
+        assertFalse(get.contains("java/lang/Long.valueOf"), get)
+        assertTrue(get.contains("RcwIdentityMap.readValue:(J"), get)
     }
 
     @Test
@@ -609,7 +630,7 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(nonNull.contains("ManagedComHostState.endBorrowedCall"), nonNull)
         assertTrue(nonNull.contains("ComCallLifetime_jvmKt.beginComCallJvm"), nonNull)
         assertTrue(nonNull.contains("ComCallLifetime_jvmKt.endComCallJvm"), nonNull)
-        assertTrue(nonNull.contains("RawComObjectReferenceSupport.\"pointerForCurrentContext-"), nonNull)
+        assertTrue(nonNull.contains("ObjectReferenceContext.\"pointerForCurrentContext-"), nonNull)
         assertFalse(nonNull.contains("ComObjectReference.beginCall"), nonNull)
         assertFalse(nonNull.contains("ComObjectReference.endCall"), nonNull)
         assertFalse(nonNull.contains("ComPtr.\"getPointer-"), nonNull)
@@ -621,7 +642,7 @@ class WinRTCallSiteLoweringContractTest {
         assertTrue(nullable.contains("Metadata.getTYPE_HANDLE"), nullable)
         assertTrue(nullable.contains("ComCallLifetime_jvmKt.beginComCallJvm"), nullable)
         assertTrue(nullable.contains("ComCallLifetime_jvmKt.endComCallJvm"), nullable)
-        assertTrue(nullable.contains("RawComObjectReferenceSupport.\"pointerForCurrentContext-"), nullable)
+        assertTrue(nullable.contains("ObjectReferenceContext.\"pointerForCurrentContext-"), nullable)
         assertFalse(nullable.contains("ComObjectReference.beginCall"), nullable)
         assertFalse(nullable.contains("ComObjectReference.endCall"), nullable)
         assertFalse(nullable.contains("ComPtr.\"getPointer-"), nullable)

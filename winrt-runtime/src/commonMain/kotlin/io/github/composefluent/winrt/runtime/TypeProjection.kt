@@ -11,7 +11,7 @@ internal enum class WinRTTypeKind {
     Custom,
 }
 
-private data class ManagedTypeName(val name: String, val kind: WinRTTypeKind) {
+internal data class ManagedTypeName(val name: String, val kind: WinRTTypeKind) {
     val length = winRTStringLength(name)
     // CsWinRT TypeNameCache retains a string that is already UTF-16 and NUL-terminated.
     // Prepare Kotlin/Native's equivalent once per cache entry, not on every input call.
@@ -55,19 +55,13 @@ internal object TypeProjection {
     private val nameOffsetBytes = LAYOUT.field("name").offsetBytes
     private val kindOffsetBytes = LAYOUT.field("kind").offsetBytes
 
-    fun fromAbi(value: TypeAbi): KClass<*>? {
-        val name = NativeStringMarshaller.fromAbi(value.name)
-        if (name.isBlank()) {
-            return null
-        }
-        return TypeNameSupport.findKClassByNameCached(name)
-    }
+    fun fromAbi(value: TypeAbi): KClass<*>? = TypeNameSupport.findKClassByAbiName(value.name)
 
     fun fromManaged(value: KClass<*>?): TypeAbi {
         if (value == null) {
             return TypeAbi()
         }
-        return withManagedTypeName(value) { reference ->
+        return resolveManagedTypeName(value).let { reference ->
             TypeAbi(
                 name = NativeStringMarshaller.fromManaged(reference.name)?.handle ?: PlatformAbi.nullPointer,
                 kind = reference.kind.ordinal,
@@ -76,19 +70,16 @@ internal object TypeProjection {
     }
 
     // Non-null classification follows ABI.System.Type.ToAbi; nullable Kotlin input keeps a cleared TypeAbi.
-    private inline fun <R> withManagedTypeName(
-        value: KClass<*>?,
-        action: (ManagedTypeName) -> R,
-    ): R {
+    internal fun resolveManagedTypeName(value: KClass<*>?): ManagedTypeName {
         if (value == null) {
-            return action(emptyManagedTypeName)
+            return emptyManagedTypeName
         }
         // CsWinRT 3 ABI.System.TypeMarshaller caches ManagedTypeReference (name/kind).
         // Native scratch frames and the strong string root remain scoped to each ABI call.
         val cache = ManagedTypeNameCache.getOrCreate()
         val reference = cache[value] ?: cache.computeIfAbsent(value, ::computeManagedTypeName)
         if (FeatureSwitches.traceCcw) println("winrt-typename: $value -> ${reference.name} (${reference.kind})")
-        return action(reference)
+        return reference
     }
 
     private fun computeManagedTypeName(value: KClass<*>): ManagedTypeName {
@@ -111,7 +102,7 @@ internal object TypeProjection {
 
     /** CsWinRT Type.Pinnable/GetAbi(ref) borrow the name only for the synchronous input call. */
     fun createInputMarshaler(value: KClass<*>?): WinRTProjectionMarshaler =
-        withManagedTypeName(value) { reference ->
+        resolveManagedTypeName(value).let { reference ->
             val length = reference.length
             val pinnedName = reference.pinnedName
             val kind = reference.kind
@@ -130,10 +121,7 @@ internal object TypeProjection {
                     PlatformAbi.slice(pointer, kindOffsetBytes, Long.SIZE_BYTES.toLong()),
                     kind.ordinal.toLong(),
                 )
-                WinRTProjectionMarshaler(
-                    abi = pointer,
-                    ownedReference = TypeNameInputScope(nameFrame, pinnedName),
-                )
+                WinRTProjectionMarshaler.owned(pointer, TypeNameInputScope(nameFrame, pinnedName))
             } catch (error: Throwable) {
                 try {
                     releaseInputFrame(nameFrame, pinnedName)

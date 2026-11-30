@@ -76,6 +76,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
     moduleFragment: IrModuleFragment,
     pluginContext: org.jetbrains.kotlin.backend.common.extensions.IrPluginContext,
     context: WinRTCallSiteLoweringContext,
+    nativeCaptureFunctions: Set<IrSimpleFunction> = emptySet(),
 ) {
     val semanticFunctions = mutableListOf<IrSimpleFunction>()
     val markers = mutableListOf<IrCall>()
@@ -139,7 +140,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
     }.toSet()
     semanticFunctions.forEach { function ->
         if (function in loweredInboundSemanticFunctions) return@forEach
-        validateDirectInboundCallSite(function, context.projectedTypes)?.let { detail ->
+        (if (function in nativeCaptureFunctions) null else validateDirectInboundCallSite(function, context.projectedTypes))?.let { detail ->
             pluginContext.reportInboundError(function, detail)
             return@forEach
         }
@@ -151,11 +152,12 @@ internal fun lowerWinRTProjectionInboundCallSites(
             pluginContext.reportInboundError(function, "does not have a directly composable single-carrier ABI shape")
             return@forEach
         }
-        lowerSemanticTodoToUnit(function, pluginContext)
+        if (function !in nativeCaptureFunctions) lowerSemanticTodoToUnit(function, pluginContext)
         loweredInboundSemanticFunctions += function
         if (function.symbol !in requestedEntries) return@forEach
         val entry = synthesizeDirectInboundEntry(
             semantic = function,
+            nativeCapture = function in nativeCaptureFunctions,
             plan = plan,
             symbols = symbols,
             recipeLowering = recipeLowering,
@@ -246,6 +248,7 @@ private fun removeUnusedInboundAliases(module: IrModuleFragment, aliases: Set<Ir
 
 private fun synthesizeDirectInboundEntry(
     semantic: IrSimpleFunction,
+    nativeCapture: Boolean,
     plan: DirectInboundCallSitePlan,
     symbols: InboundRuntimeSymbols,
     recipeLowering: WinRTCallSiteRecipeLowering,
@@ -288,7 +291,8 @@ private fun synthesizeDirectInboundEntry(
                     value = requireNotNull(recipeLowering.zeroValue(builder, symbols.resultValueType(carrier))),
                 ))
             }
-            val managedValue = builder.irCall(symbols.managedValue).apply {
+            val targetReader = if (nativeCapture) requireNotNull(symbols.nativeCaptureValue) else symbols.managedValue
+            val managedValue = builder.irCall(targetReader).apply {
                 arguments[0] = builder.irGet(thisWord)
                 // The CCW was constructed for this projected interface. Preserve that invariant in
                 // IR so Native does not check the interface once for a cast and again for dispatch.
@@ -421,6 +425,7 @@ private fun planDirectInboundCallSite(
 
 private class InboundRuntimeSymbols private constructor(
     val managedValue: IrSimpleFunctionSymbol,
+    val nativeCaptureValue: IrSimpleFunctionSymbol?,
     val failure: IrSimpleFunctionSymbol,
     private val resultWriters: Map<WinRTProjectionCallSiteAbiCarrier, IrSimpleFunctionSymbol>,
     val resultAddressType: IrType,
@@ -570,6 +575,9 @@ private class InboundRuntimeSymbols private constructor(
             }
             return InboundRuntimeSymbols(
                 managedValue = managedValue,
+                nativeCaptureValue = pluginContext.findInboundFunctions(
+                    CallableId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("winRTProjectionInboundNativeCapture")), fromFile,
+                ).singleOrNull(),
                 failure = failure,
                 resultWriters = resultWriters,
                 resultAddressType = resultAddressType,

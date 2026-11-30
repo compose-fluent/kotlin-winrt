@@ -1,5 +1,6 @@
 package io.github.composefluent.windows.toolkit.gradle
 
+import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import java.nio.file.Files
 import java.nio.file.Path
@@ -16,6 +17,21 @@ import org.junit.rules.TemporaryFolder
 /** Gradle cache policy around the cswinrt/main.cpp input-cache and generator boundary. */
 class WinRTBuildCacheTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun prepared_metadata_resolves_owned_files_after_the_output_moves() {
+        val output = temporary.newFolder("prepared").toPath()
+        val owned = Files.createDirectories(output.resolve("dependency-authored-metadata")).resolve("Base.winmd")
+        Files.createFile(owned)
+        val external = temporary.newFile("sdk.winmd").toPath()
+        val manifest = "resolved-sources.tsv"
+        writePreparedMetadataCache(output.resolve(manifest), WinRTMetadataCache(listOf(owned, external)))
+
+        val restored = Files.move(output, output.resolveSibling("restored"))
+        val records = readPreparedMetadataCache(restored.resolve(manifest)).resolvedFiles
+        val expected = setOf(restored.resolve(output.relativize(owned)), external)
+        assertEquals(expected, records.map { it.file }.toSet())
+        assertTrue(records.all { it.sourceDescription == it.file.toString() })
+    }
 
     private fun entry(store: Path, id: Int): Path {
         val path = store.resolve(id.toString(16).padStart(64, '0'))

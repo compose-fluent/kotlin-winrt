@@ -85,7 +85,7 @@ class ManagedComHostStateJvmTest {
                 try {
                     assertTrue(start.await(5, TimeUnit.SECONDS))
                     repeat(10_000) {
-                        binding.publishHotEntry(pointer.value)
+                        binding.publishHotEntry()
                         Thread.yield()
                     }
                 } catch (error: Throwable) {
@@ -107,15 +107,15 @@ class ManagedComHostStateJvmTest {
         closer.join()
         failure.get()?.let { throw it }
 
-        assertFalse(binding.publishHotEntry(pointer.value))
-        assertTrue(managedComInboundHotEntry.load()?.binding !== binding)
+        assertFalse(binding.publishHotEntry())
+        assertTrue(managedComInboundHotEntry.load() !== binding)
         host.close()
     }
 
     @Test
     fun concurrent_add_waits_until_root_release_is_fully_published() {
         val root = BlockingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root)
         assertEquals(2, state.addReference())
 
         val releaseResult = AtomicInteger()
@@ -148,7 +148,7 @@ class ManagedComHostStateJvmTest {
     @Test
     fun concurrent_borrow_ready_calls_converge_to_the_unpinned_baseline() {
         val root = ConcurrentRecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root, borrowReady = true)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root, borrowReady = true)
         val managedValue = Any()
         val start = CountDownLatch(1)
         val failure = AtomicReference<Throwable?>()

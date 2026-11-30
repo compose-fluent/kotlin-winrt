@@ -4,9 +4,24 @@ import kotlin.reflect.KClass
 
 internal const val WINRT_PROPERTY_VALUE_RUNTIME_CLASS_NAME = "Windows.Foundation.PropertyValue"
 
+/** Return the incoming ABI ownership to the caller only when a projection misses. */
+internal inline fun <T : Any> consumeIfProjected(pointer: RawAddress, project: () -> T?): T? {
+    val value = try {
+        project()
+    } catch (failure: Throwable) {
+        WinRTPlatformApi.releaseRaw(pointer)
+        throw failure
+    } ?: return null
+    WinRTPlatformApi.releaseRaw(pointer)
+    return value
+}
+
 internal object WinRTValueBoxing {
-    private sealed interface RuntimeClassProjectionPlan {
+    internal sealed interface RuntimeClassProjectionPlan {
         fun project(inspectablePointer: RawAddress): Any?
+
+        fun projectOwnedOrReturnOnMiss(pointer: RawAddress): Any? =
+            consumeIfProjected(pointer) { project(pointer) }
     }
 
     private object PropertyValuePlan : RuntimeClassProjectionPlan {
@@ -14,27 +29,78 @@ internal object WinRTValueBoxing {
             WinRTPropertyValueProjection.tryFromBorrowedAbi(inspectablePointer)
     }
 
-    private data class ReferencePlan(
+    private class ScalarReferencePlan(
         val interfaceId: Guid,
-        val enumMetadata: WinRTEnumBoxingMetadata? = null,
-        val delegateProjection: WinRTDelegateBoxingProjection<Any>? = null,
+        val reader: WinRTScalarValueReader<*>,
     ) : RuntimeClassProjectionPlan {
         override fun project(inspectablePointer: RawAddress): Any? =
-            withQueriedInterface(inspectablePointer, interfaceId) { referencePointer ->
-                when {
-                    delegateProjection != null -> readDelegateReferenceValue(referencePointer, delegateProjection)
-                    enumMetadata != null -> readEnumReferenceValue(referencePointer, enumMetadata)
-                    else -> ValueBoxingInterop.readReferenceValue(interfaceId, referencePointer)
+            tryReadQueriedReferenceScalar(inspectablePointer, interfaceId, reader)
+
+        override fun projectOwnedOrReturnOnMiss(pointer: RawAddress): Any? =
+            tryConsumeQueriedReferenceScalar(pointer, interfaceId, reader)
+    }
+
+    private data class ReferencePlan(
+        val interfaceId: Guid,
+        val adapter: WinRTValueAdapter<*>?,
+    ) : RuntimeClassProjectionPlan {
+        override fun project(inspectablePointer: RawAddress): Any? {
+            val adapter = adapter
+                // Keep the optional QI probe ahead of the unsupported-adapter error.
+                ?: return withQueriedInterface(inspectablePointer, interfaceId) {
+                    ValueBoxingInterop.readReferenceValue(interfaceId, it)
                 }
+            return WinRTReferenceProjection.tryReadQueriedValue(
+                pointer = inspectablePointer,
+                interfaceId = interfaceId,
+                sizeBytes = adapter.abiLayout.byteSize,
+                alignmentBytes = adapter.abiLayout.byteAlignment,
+                readValue = { adapter.readValue(it) },
+                disposeValue = { adapter.disposeValue(it) },
+            )
+        }
+    }
+
+    // CsWinRT selects distinct closed value/enum/delegate marshalers. Resolve that
+    // distinction once here, so Native does not inline every ABI path and reserve
+    // their GC roots together on each ordinary value read.
+    private data class EnumReferencePlan(
+        val metadata: WinRTEnumBoxingMetadata,
+    ) : RuntimeClassProjectionPlan {
+        override fun project(inspectablePointer: RawAddress): Any? =
+            withQueriedInterface(inspectablePointer, metadata.nullableInterfaceId) {
+                readEnumReferenceValue(it, metadata)
             }
+    }
+
+    private data class DelegateReferencePlan(
+        val projection: WinRTDelegateBoxingProjection<Any>,
+    ) : RuntimeClassProjectionPlan {
+        override fun project(inspectablePointer: RawAddress): Any? =
+            withQueriedInterface(inspectablePointer, projection.descriptor.referenceInterfaceId) {
+                readDelegateReferenceValue(it, projection)
+            }
+    }
+
+    private class ScalarReferenceArrayPlan(
+        val interfaceId: Guid,
+        val adapter: WinRTValueAdapter<*>,
+    ) : RuntimeClassProjectionPlan {
+        override fun project(inspectablePointer: RawAddress): Any? =
+            tryReadQueriedScalarArray(inspectablePointer, interfaceId, adapter)
+
+        override fun projectOwnedOrReturnOnMiss(pointer: RawAddress): Any? =
+            tryConsumeQueriedScalarArray(pointer, interfaceId, adapter)
     }
 
     private data class ReferenceArrayPlan(
         val interfaceId: Guid,
+        val adapter: WinRTValueAdapter<*>?,
     ) : RuntimeClassProjectionPlan {
         override fun project(inspectablePointer: RawAddress): Any? =
             withQueriedInterface(inspectablePointer, interfaceId) { referencePointer ->
-                ValueBoxingInterop.readReferenceArrayValue(interfaceId, referencePointer)
+                if (adapter == null) ValueBoxingInterop.readReferenceArrayValue(interfaceId, referencePointer)
+                else ValueBoxingInterop.readReferenceArrayValue(adapter, referencePointer)
             }
     }
 
@@ -43,7 +109,7 @@ internal object WinRTValueBoxing {
      * resulting ABI plan once so steady-state unboxing does not repeat type-name resolution,
      * enum/delegate classification, or descriptor scans.
      */
-    private val runtimeClassProjectionPlans = ConcurrentCacheMap<String, RuntimeClassProjectionPlan>()
+    private val runtimeClassProjectionPlans = MetadataResolutionCache<String, RuntimeClassProjectionPlan>()
 
     fun boxedRuntimeClassNameForType(type: KClass<*>): String? =
         ValueBoxingMetadata.boxedRuntimeClassNameForType(type)
@@ -80,16 +146,14 @@ internal object WinRTValueBoxing {
     internal fun tryProjectInspectableForRuntimeClassName(
         inspectablePointer: RawAddress,
         runtimeClassName: String,
-    ): Any? {
-        val plan = runtimeClassProjectionPlans[runtimeClassName]
-            ?: buildRuntimeClassProjectionPlan(runtimeClassName)?.also { candidate ->
-                runtimeClassProjectionPlans.putIfAbsent(runtimeClassName, candidate)
-            }
-        return plan?.project(inspectablePointer)
-    }
+    ): Any? = resolveRuntimeClassProjectionPlan(runtimeClassName)?.project(inspectablePointer)
+
+    internal fun resolveRuntimeClassProjectionPlan(runtimeClassName: String): RuntimeClassProjectionPlan? =
+        runtimeClassProjectionPlans.getOrResolve(runtimeClassName) { buildRuntimeClassProjectionPlan(runtimeClassName) }
 
     internal fun clearRuntimeClassProjectionPlans() {
-        runtimeClassProjectionPlans.clear()
+        runtimeClassProjectionPlans.invalidate()
+        RcwProjectionFactoryRegistry.invalidateDynamicProjectionPlans()
     }
 
     fun isPropertyValueCompatible(
@@ -156,14 +220,14 @@ internal object WinRTValueBoxing {
 
     fun tryProjectInspectableAsType(inspectable: IInspectableReference, projectedType: KClass<*>): Any? {
         WinRTValueBoxingRegistration.findDelegateProjection(projectedType)?.let { projection ->
-            return queryInspectableReference(inspectable, projection.descriptor.referenceInterfaceId)?.use { reference ->
-                readDelegateReferenceValue(reference.pointer.asRawAddress(), projection)
+            return withInspectableReference(inspectable, projection.descriptor.referenceInterfaceId) { reference ->
+                readDelegateReferenceValue(reference, projection)
             }
         }
 
         ValueBoxingMetadata.enumMetadataForClass(projectedType)?.let { descriptor ->
-            return queryInspectableReference(inspectable, descriptor.nullableInterfaceId)?.use { reference ->
-                readEnumReferenceValue(reference.pointer.asRawAddress(), descriptor)
+            return withInspectableReference(inspectable, descriptor.nullableInterfaceId) { reference ->
+                readEnumReferenceValue(reference, descriptor)
             }
         }
 
@@ -173,31 +237,31 @@ internal object WinRTValueBoxing {
             val elementType = arrayElementType
             val descriptor = ValueBoxingMetadata.descriptorForClass(elementType) ?: return null
             val interfaceId = descriptor.referenceArrayInterfaceId ?: return null
-            return queryInspectableReference(inspectable, interfaceId)?.use { reference ->
-                ValueBoxingInterop.readReferenceArrayValue(interfaceId, reference.pointer.asRawAddress())
+            return withInspectableReference(inspectable, interfaceId) { reference ->
+                ValueBoxingInterop.readReferenceArrayValue(interfaceId, reference)
             }
         }
 
         val descriptor = ValueBoxingMetadata.descriptorForClass(projectedType) ?: return null
         val interfaceId = descriptor.nullableInterfaceId ?: return null
-        return queryInspectableReference(inspectable, interfaceId)?.use { reference ->
-            ValueBoxingInterop.readReferenceValue(interfaceId, reference.pointer.asRawAddress())
+        return withInspectableReference(inspectable, interfaceId) { reference ->
+            ValueBoxingInterop.readReferenceValue(interfaceId, reference)
         }
     }
 
     fun tryProjectInspectableReference(inspectable: IInspectableReference): Any? =
         ValueBoxingMetadata.referenceTypeDescriptors().firstNotNullOfOrNull { descriptor ->
             val interfaceId = descriptor.nullableInterfaceId ?: return@firstNotNullOfOrNull null
-            queryInspectableReference(inspectable, interfaceId)?.use { reference ->
-                ValueBoxingInterop.readReferenceValue(interfaceId, reference.pointer.asRawAddress())
+            withInspectableReference(inspectable, interfaceId) { reference ->
+                ValueBoxingInterop.readReferenceValue(interfaceId, reference)
             }
         }
 
     fun tryProjectInspectableReferenceArray(inspectable: IInspectableReference): Any? =
         ValueBoxingMetadata.referenceTypeDescriptors().firstNotNullOfOrNull { descriptor ->
             val interfaceId = descriptor.referenceArrayInterfaceId ?: return@firstNotNullOfOrNull null
-            queryInspectableReference(inspectable, interfaceId)?.use { reference ->
-                ValueBoxingInterop.readReferenceArrayValue(interfaceId, reference.pointer.asRawAddress())
+            withInspectableReference(inspectable, interfaceId) { reference ->
+                ValueBoxingInterop.readReferenceArrayValue(interfaceId, reference)
             }
         }
 
@@ -208,31 +272,29 @@ internal object WinRTValueBoxing {
 
         WinRTReferenceTypeNames.parseReferenceElement(runtimeClassName)?.let { elementTypeName ->
             WinRTValueBoxingRegistration.findDelegateProjectionByRuntimeClassName(elementTypeName)?.let { projection ->
-                return ReferencePlan(
-                    interfaceId = projection.descriptor.referenceInterfaceId,
-                    delegateProjection = projection,
-                )
+                return DelegateReferencePlan(projection)
             }
 
             val enumType = TypeNameSupport.findKClassByNameCached(elementTypeName)
             enumType?.let { type ->
                 ValueBoxingMetadata.enumMetadataForClass(type)?.let { descriptor ->
-                    return ReferencePlan(
-                        interfaceId = descriptor.nullableInterfaceId,
-                        enumMetadata = descriptor,
-                    )
+                    return EnumReferencePlan(descriptor)
                 }
             }
 
             ValueBoxingMetadata.descriptorForProjectedTypeName(elementTypeName)?.nullableInterfaceId?.let { interfaceId ->
-                return ReferencePlan(interfaceId = interfaceId)
+                val adapter = ValueBoxingInterop.adapterForReferenceInterface(interfaceId)
+                adapter?.queriedScalarReader?.let { return ScalarReferencePlan(interfaceId, it) }
+                return ReferencePlan(interfaceId, adapter)
             }
             return null
         }
 
         WinRTReferenceTypeNames.parseReferenceArrayElement(runtimeClassName)?.let { elementTypeName ->
             ValueBoxingMetadata.descriptorForProjectedTypeName(elementTypeName)?.referenceArrayInterfaceId?.let { interfaceId ->
-                return ReferenceArrayPlan(interfaceId = interfaceId)
+                val adapter = ValueBoxingInterop.adapterForReferenceArrayInterface(interfaceId)
+                return if (adapter?.queriedScalarReader != null) ScalarReferenceArrayPlan(interfaceId, adapter)
+                else ReferenceArrayPlan(interfaceId, adapter)
             }
             return null
         }
@@ -240,46 +302,50 @@ internal object WinRTValueBoxing {
         return null
     }
 
-    private inline fun <T> withQueriedInterface(
+    internal inline fun <T> withQueriedInterface(
         inspectablePointer: RawAddress,
         interfaceId: Guid,
         action: (RawAddress) -> T,
-    ): T? {
-        val result = WinRTPlatformApi.queryInterfaceRaw(inspectablePointer, interfaceId)
-        val referencePointer = result.pointer
-        if (result.hResultValue == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(referencePointer)) {
-            return null
+    ): T? = withQueryInterfaceResult(inspectablePointer, interfaceId) { status, referencePointer ->
+        if (status == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(referencePointer)) {
+            return@withQueryInterfaceResult null
         }
-        WinRTPlatformApi.checkSucceededRaw(result.hResultValue)
-        return try {
+        WinRTPlatformApi.checkSucceededRaw(status)
+        try {
             action(referencePointer)
         } finally {
             WinRTPlatformApi.releaseRaw(referencePointer)
         }
     }
 
-    private fun queryInspectableReference(
+    // C++/WinRT's as<IReference<T>> temporary owns the interface only through
+    // Value(). Apartment, tracker and aggregation policies still belong to ComPtr.
+    private inline fun <T> withInspectableReference(
         inspectable: IInspectableReference,
         interfaceId: Guid,
-    ): ComObjectReference? = runCatching { inspectable.queryInterface(interfaceId).getOrThrow() }.getOrNull()
+        read: (RawAddress) -> T,
+    ): T? {
+        val owner = inspectable.comPtr
+        owner.withCallPointer { active ->
+            if (owner.canUseScopedQueryInterfaceLease) {
+                return withQueriedInterface(active.asRawAddress(), interfaceId, read)
+            }
+        }
+        return inspectable.tryQueryInterface(interfaceId)?.use { read(it.pointer.asRawAddress()) }
+    }
 
     private fun readEnumReferenceValue(
         referencePointer: RawAddress,
         descriptor: WinRTEnumBoxingMetadata,
     ): Any =
-        acquireNativeScalarScratchFrame().use { resultOut ->
-            val hr = ComVtableInvoker.invokeArgs(referencePointer.asRawComPtr(), 6, resultOut)
-            WinRTPlatformApi.checkSucceededRaw(hr)
-            descriptor.fromAbiBits(resultOut.readInt32())
-        }
+        descriptor.fromAbiBits(readReferenceScalarBits(referencePointer).toInt())
 
     private fun readDelegateReferenceValue(
         referencePointer: RawAddress,
         projection: WinRTDelegateBoxingProjection<Any>,
     ): Any? =
-        acquireNativeScalarScratchFrame().use { resultOut ->
-            val hr = ComVtableInvoker.invokeArgs(referencePointer.asRawComPtr(), 6, resultOut)
-            WinRTPlatformApi.checkSucceededRaw(hr)
-            projection.fromAbi(resultOut.readPointer())
+        withVtablePointerResult(referencePointer.asRawComPtr(), 6) { hr, owned ->
+            if (hr < 0) throwOwnedInterfaceResultFailure(hr, owned, "IReference.Value")
+            projection.fromAbi(owned)
         }
 }

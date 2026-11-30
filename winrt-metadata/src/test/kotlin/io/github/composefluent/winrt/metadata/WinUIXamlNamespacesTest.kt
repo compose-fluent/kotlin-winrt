@@ -2,10 +2,15 @@ package io.github.composefluent.winrt.metadata
 
 import java.nio.file.Files
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import io.github.composefluent.winrt.runtime.XamlFramework
 
 class WinUIXamlNamespacesTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test fun shared_xaml_aliases_choose_the_declared_framework_without_redirecting_sdk_classes() {
         // CsWinRT Projections.cs chooses WUX or MUX for the same managed system type.
         assertEquals("Windows.UI.Xaml.Data.PropertyChangedEventArgs",
@@ -19,7 +24,7 @@ class WinUIXamlNamespacesTest {
     @Test fun header_discovers_attached_and_binding_types_in_conditional_namespaces() {
         // XAMLC DirectUISchemaContext.DirectUI2010Paths is the namespace owner; this is
         // only the same application-header discovery previously owned by the source scanner.
-        val source = Files.createTempFile("xaml-types-", ".xaml")
+        val source = Files.createTempFile(temporary.root.toPath(), "xaml-types-", ".xaml")
         Files.writeString(source, """<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="using:sample"
             xmlns:conditional="using:sample?IsApiContractPresent(Windows.Foundation.UniversalApiContract,8)">

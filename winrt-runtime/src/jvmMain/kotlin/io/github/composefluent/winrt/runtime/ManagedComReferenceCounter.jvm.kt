@@ -1,3 +1,5 @@
+@file:Suppress("EXTENSION_SHADOWED_BY_MEMBER", "NOTHING_TO_INLINE")
+
 package io.github.composefluent.winrt.runtime
 
 import java.lang.foreign.Arena
@@ -7,12 +9,64 @@ import java.lang.foreign.ValueLayout
 internal actual val useBulkManagedComInterfaceAttachment: Boolean
     get() = false
 
-@PublishedApi
-internal actual class PlatformManagedComReferenceCounter actual constructor(
+internal actual fun initializeManagedComInterfaceRecords(
+    storage: OwnedNativeAllocation,
+    vtables: RawAddress,
+    count: Int,
+    bindingPointer: RawAddress,
+    counterPointer: RawAddress,
+    tablePointer: RawAddress,
+) {
+    for (index in 0 until count) {
+        val offset = index * managedComInterfaceObjectSizeBytes
+        storage.writePointer(offset, PlatformAbi.readPointerAt(vtables, index))
+        storage.writePointer(offset + managedComInboundBindingSlot * Long.SIZE_BYTES, bindingPointer)
+        storage.writePointer(offset + managedComReferenceCounterSlot * Long.SIZE_BYTES, counterPointer)
+        storage.writePointer(offset + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES, tablePointer)
+    }
+}
+
+internal actual typealias ManagedComReferenceCounterStorage = PlatformManagedComReferenceCounter
+
+internal actual inline fun createManagedComReferenceCounterStorage(
     initialValue: Long,
     initialStorage: RawAddress,
-    initialStorageView: NativeMemoryView?,
+    initialStorageView: OwnedNativeAllocation?,
     initialStorageOffsetBytes: Long,
+    initializeStorage: Boolean,
+): ManagedComReferenceCounterStorage = PlatformManagedComReferenceCounter(
+    initialValue, initialStorage, initialStorageView, initialStorageOffsetBytes, initializeStorage,
+)
+
+@PublishedApi
+internal actual inline fun ManagedComReferenceCounterStorage.load(): Long = load()
+
+@PublishedApi
+internal actual inline fun ManagedComReferenceCounterStorage.compareAndSet(
+    expectedValue: Long,
+    newValue: Long,
+): Boolean = compareAndSet(expectedValue, newValue)
+
+@PublishedApi
+internal actual inline fun ManagedComReferenceCounterStorage.store(newValue: Long) = store(newValue)
+
+internal actual fun ManagedComReferenceCounterStorage.attach(
+    objectMemory: RawAddress,
+    objectMemoryView: OwnedNativeAllocation?,
+    objectMemoryOffsetBytes: Long,
+) = attach(objectMemory, objectMemoryView, objectMemoryOffsetBytes)
+
+internal actual fun ManagedComHostState.disposeReferenceCounterStorage(
+    @Suppress("UNUSED_PARAMETER") ownsStorage: Boolean,
+) = referenceCount.close()
+
+@PublishedApi
+internal class PlatformManagedComReferenceCounter(
+    initialValue: Long,
+    initialStorage: RawAddress,
+    initialStorageView: OwnedNativeAllocation?,
+    initialStorageOffsetBytes: Long,
+    initializeStorage: Boolean,
 ) : AutoCloseable {
     private var arena: Arena? = if (initialStorageView == null && PlatformAbi.isNull(initialStorage)) {
         Arena.ofShared()
@@ -26,30 +80,30 @@ internal actual class PlatformManagedComReferenceCounter actual constructor(
             initialStorage.asMemorySegment().reinterpret(ValueLayout.JAVA_LONG.byteSize())
         }
     ).also { pointer ->
-        pointer.set(ValueLayout.JAVA_LONG, initialStorageOffsetBytes, initialValue)
+        if (initializeStorage) pointer.set(ValueLayout.JAVA_LONG, initialStorageOffsetBytes, initialValue)
     }
     private val storageOffsetBytes = initialStorageOffsetBytes
     private val storagePointer =
         if (PlatformAbi.isNull(initialStorage)) requireNotNull(storage).asRawAddress() else initialStorage
 
-    actual fun load(): Long = storage?.let { pointer ->
+    fun load(): Long = storage?.let { pointer ->
         longHandle.getVolatile(pointer, storageOffsetBytes) as Long
     } ?: 0L
 
-    actual fun compareAndSet(expectedValue: Long, newValue: Long): Boolean =
+    fun compareAndSet(expectedValue: Long, newValue: Long): Boolean =
         storage?.let { pointer ->
             longHandle.compareAndSet(pointer, storageOffsetBytes, expectedValue, newValue)
         } ?: false
 
-    actual fun store(newValue: Long) {
+    fun store(newValue: Long) {
         storage?.let { pointer ->
             longHandle.setVolatile(pointer, storageOffsetBytes, newValue)
         }
     }
 
-    actual fun attach(
+    fun attach(
         objectMemory: RawAddress,
-        objectMemoryView: NativeMemoryView?,
+        objectMemoryView: OwnedNativeAllocation?,
         objectMemoryOffsetBytes: Long,
     ) {
         if (storage == null) return
@@ -67,23 +121,7 @@ internal actual class PlatformManagedComReferenceCounter actual constructor(
         }
     }
 
-    internal actual fun attachInterfaces(
-        objectMemoryView: NativeMemoryView,
-        interfaceObjectCount: Int,
-        interfaceObjectStrideBytes: Long,
-    ) {
-        if (storage == null) return
-        var index = 0
-        while (index < interfaceObjectCount) {
-            objectMemoryView.writePointer(
-                index * interfaceObjectStrideBytes + managedComReferenceCounterSlot * Long.SIZE_BYTES.toLong(),
-                storagePointer,
-            )
-            index += 1
-        }
-    }
-
-    actual override fun close() {
+    override fun close() {
         val owner = arena
         storage = null
         arena = null

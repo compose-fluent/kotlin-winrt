@@ -81,7 +81,7 @@ val verifyMingwX64ProjectionCallSiteLowering by tasks.registering(VerifyBinaryMa
 
 val verifyMingwX64ProjectionCallSiteDirectLowering by tasks.registering(VerifyBinaryMarkerAbsentTask::class) {
     group = "verification"
-    description = "Verifies that Native generated call sites use recipe thunk accessors without the old vtable reads."
+    description = "Verifies that Native generated call sites avoid the old vtable reads."
     dependsOn(compileNativeProjectionTask)
     binaryArtifacts.from(compiledNativeProjectionKlib)
     archiveEntryPrefixes.set(setOf("default/linkdata/"))
@@ -91,12 +91,12 @@ val verifyMingwX64ProjectionCallSiteDirectLowering by tasks.registering(VerifyBi
 
 val verifyMingwX64ProjectionThunkAccessors by tasks.registering(VerifyBinaryMarkerAbsentTask::class) {
     group = "verification"
-    description = "Verifies that Native generated files contain the recipe thunk accessors used by this projection."
+    description = "Verifies that Native generated files use the compiled no-input wide-result getter."
     dependsOn(compileNativeProjectionTask)
     binaryArtifacts.from(compiledNativeProjectionKlib)
-    markers.set(emptySet())
-    requiredMarkers.set(setOf("kotlinWinRTNativeWideScalarResultThunk"))
-    artifactDescription.set("Native projection thunk-accessor metadata")
+    markers.set(setOf("kotlinWinRTNativeWideScalarResultThunk_no_args", "kotlinWinRTNativePackedScalarResultThunk_no_args"))
+    requiredMarkers.set(setOf("winRTWideResultNoArgs"))
+    artifactDescription.set("Native projection getter metadata")
 }
 
 val verifyJvmProjectionCallSiteDirectLowering by tasks.registering(VerifyBinaryMarkerAbsentTask::class) {

@@ -14,9 +14,22 @@ data class WinRTDelegateDescriptor(
     @kotlin.concurrent.Volatile
     internal var cachedCcwDefinition: WinRTDelegateCcwTemplates.CachedDefinition? = null
 
+    @kotlin.concurrent.Volatile
+    private var compatibilityFactory: WinRTDelegateFactory? = null
+
+    // The compiler hoists a closed generic descriptor once per ABI shape.
+    // Factory races are harmless: definitions and vtables use the shared template cache.
+    internal fun compatibilityCcwFactory(): WinRTDelegateFactory =
+        compatibilityFactory ?: WinRTDelegateFactory(this).also { compatibilityFactory = it }
+
+    internal val mayOwnArguments = parameterKinds.any { it.mayOwnArgument }
+    internal val parameterlessScalarResult = if (parameterKinds.isEmpty()) returnKind.scalarReader else null
+
     /** Closed ABI signature reused by the delegate vtable and every invocation of this type. */
     val functionSignature: ComMethodSignature =
         WinRTDelegateAbiMarshaller.functionSignature(this)
+
+    internal val preparedCall = prepareComMethodCall(functionSignature)
 
     /**
      * Closed `IReference<TDelegate>` IID, matching CsWinRT's once-per-type
@@ -92,3 +105,55 @@ private fun WinRTDelegateValueKind.isSupportedDelegateReturnKind(): Boolean =
         -> true
         WinRTDelegateValueKind.UINT8_ARRAY -> false
     }
+
+/**
+ * Used by generated single-expression consumers. The factory constructs a fresh delegate
+ * wrapper and transfers it exclusively to the runtime. A reentrant or concurrent consumer
+ * can acquire the same projected object while its Invoke is running. A reusable factory
+ * and its generated invoke block must never retain their privately constructed wrapper.
+ */
+abstract class WinRTTemporaryDelegateInvocation protected constructor(
+    @PublishedApi internal val type: WinRTTypeHandle,
+    internal val factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+    private val reusable: Boolean = false,
+) {
+    internal val reusesUnobservedShells: Boolean get() = reusable
+
+    /** Returns the ABI-owned getter result. Zero takes the source expression's null branch. */
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun readOwnedPointer(receiver: IWinRTObject, slot: Int): Long = readOwnedReference(receiver.nativeObject, slot)
+
+    @PublishedApi
+    internal fun readOwnedReference(reference: ComObjectReference, slot: Int): Long =
+        winRTReadOwnedInterfaceGetter(reference, slot).value
+
+    fun cachedCandidate(pointer: Long): Any? =
+        ComWrappersSupport.findReusableTemporaryDelegate(pointer)
+
+    fun matchesOwnedPointer(pointer: Long, cached: WinRTGeneratedDelegateReference): Boolean = cached.ownsAgileDelegatePointer(pointer)
+
+    /** The generated caller has matched its final wrapper and the getter's owned agile interface. */
+    fun invokeOwnedScalar(pointer: Long, cached: WinRTGeneratedDelegateReference): Long = try {
+        consumeOwnedScalarBits(RawAddress(pointer), WinRTDelegateVftblSlots.Invoke)
+    } finally {
+        winRTKeepAlive(cached)
+    }
+
+    fun releaseCached(pointer: Long) = WinRTPlatformApi.releaseRaw(RawAddress(pointer))
+
+    /** The generated caller consumes a non-null result once, with its concrete scalar return type. */
+    inline fun <R> consumeAfterLookup(pointer: Long, candidateHint: Any?, invoke: (Any) -> R): R {
+        val raw = RawAddress(pointer)
+        var key = pointer
+        val cached = ComWrappersSupport.lookupTemporaryDelegateAfterHint(raw, type, candidateHint) { key = it }
+        if (cached != null) return invoke(cached)
+        val candidate = ComWrappersSupport.constructTemporaryDelegate(raw, key, this)
+        val published = ComWrappersSupport.publishTemporaryDelegate(key, pointer, type, candidate)
+        if (published != null) return invoke(published)
+        try {
+            return invoke(candidate)
+        } finally {
+            ComWrappersSupport.finishTemporaryDelegate(key, candidate, this)
+        }
+    }
+}

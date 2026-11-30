@@ -229,23 +229,53 @@ internal fun KotlinProjectionRenderer.nativeArrayElementReadCode(
     return nativeValueReadCode(elementBinding, slice)
 }
 
+/** Reads the generated Win64 return word according to its ABI carrier. */
+internal fun KotlinProjectionComArgumentKind.scalarWordReadCode(source: CodeBlock): CodeBlock? = when (this) {
+    KotlinProjectionComArgumentKind.Int8 -> CodeBlock.of("%L.toByte()", source)
+    KotlinProjectionComArgumentKind.Int16 -> CodeBlock.of("%L.toShort()", source)
+    KotlinProjectionComArgumentKind.Int32 -> CodeBlock.of("%L.toInt()", source)
+    KotlinProjectionComArgumentKind.Int64 -> source
+    KotlinProjectionComArgumentKind.Float -> CodeBlock.of("%T.fromBits(%L.toInt())", Float::class, source)
+    KotlinProjectionComArgumentKind.Double -> CodeBlock.of("%T.fromBits(%L)", Double::class, source)
+    KotlinProjectionComArgumentKind.Pointer -> null
+}
+
+/** The projected scalar conversion is the same for array storage and an IReference result word. */
+internal fun nativeScalarValueReadCode(
+    kind: KotlinProjectionAbiValueKind,
+    source: CodeBlock,
+    fromResultWord: Boolean,
+): CodeBlock? {
+    fun load(method: String, carrier: KotlinProjectionComArgumentKind): CodeBlock =
+        if (fromResultWord) requireNotNull(carrier.scalarWordReadCode(source))
+        else CodeBlock.of("%T.%L(%L)", PLATFORM_ABI_CLASS_NAME, method, source)
+    fun int8() = load("readInt8", KotlinProjectionComArgumentKind.Int8)
+    fun int16() = load("readInt16", KotlinProjectionComArgumentKind.Int16)
+    fun int32() = load("readInt32", KotlinProjectionComArgumentKind.Int32)
+    fun int64() = load("readInt64", KotlinProjectionComArgumentKind.Int64)
+    return when (kind) {
+        KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%L.toInt() != 0", int8())
+        KotlinProjectionAbiValueKind.Int8 -> int8()
+        KotlinProjectionAbiValueKind.UInt8 -> CodeBlock.of("%L.toUByte()", int8())
+        KotlinProjectionAbiValueKind.Int16 -> int16()
+        KotlinProjectionAbiValueKind.UInt16 -> CodeBlock.of("%L.toUShort()", int16())
+        KotlinProjectionAbiValueKind.Int32 -> int32()
+        KotlinProjectionAbiValueKind.UInt32 -> CodeBlock.of("%L.toUInt()", int32())
+        KotlinProjectionAbiValueKind.Int64 -> int64()
+        KotlinProjectionAbiValueKind.UInt64 -> CodeBlock.of("%L.toULong()", int64())
+        KotlinProjectionAbiValueKind.Float -> load("readFloat", KotlinProjectionComArgumentKind.Float)
+        KotlinProjectionAbiValueKind.Double -> load("readDouble", KotlinProjectionComArgumentKind.Double)
+        KotlinProjectionAbiValueKind.Char16 -> if (fromResultWord) CodeBlock.of("%L.toInt().toChar()", source)
+            else CodeBlock.of("%T.readChar16(%L)", PLATFORM_ABI_CLASS_NAME, source)
+        else -> null
+    }
+}
+
 internal fun KotlinProjectionRenderer.nativeValueReadCode(
     elementBinding: KotlinProjectionAbiTypeBinding,
     slice: CodeBlock,
 ): CodeBlock? =
-    when (elementBinding.kind) {
-        KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.readInt8(%L).toInt() != 0", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Int8 -> CodeBlock.of("%T.readInt8(%L)", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.UInt8 -> CodeBlock.of("%T.readInt8(%L).toUByte()", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Int16 -> CodeBlock.of("%T.readInt16(%L)", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.UInt16 -> CodeBlock.of("%T.readInt16(%L).toUShort()", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Int32 -> CodeBlock.of("%T.readInt32(%L)", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.UInt32 -> CodeBlock.of("%T.readInt32(%L).toUInt()", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Int64 -> CodeBlock.of("%T.readInt64(%L)", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.UInt64 -> CodeBlock.of("%T.readInt64(%L).toULong()", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Float -> CodeBlock.of("%T.readFloat(%L)", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Double -> CodeBlock.of("%T.readDouble(%L)", PLATFORM_ABI_CLASS_NAME, slice)
-        KotlinProjectionAbiValueKind.Char16 -> CodeBlock.of("%T.readChar16(%L)", PLATFORM_ABI_CLASS_NAME, slice)
+    nativeScalarValueReadCode(elementBinding.kind, slice, fromResultWord = false) ?: when (elementBinding.kind) {
         KotlinProjectionAbiValueKind.GuidValue -> CodeBlock.of("%T.readGuid(%L)", PLATFORM_ABI_CLASS_NAME, slice)
         KotlinProjectionAbiValueKind.Enum ->
             nativeArrayEnumElementReadCode(elementBinding, slice)

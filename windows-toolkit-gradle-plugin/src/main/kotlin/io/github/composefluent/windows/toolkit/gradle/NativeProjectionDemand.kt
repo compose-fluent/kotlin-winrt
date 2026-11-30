@@ -16,8 +16,9 @@ import org.gradle.process.ExecOperations
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import java.io.File
+import java.nio.file.FileSystems
+import java.nio.file.Files
 import java.util.zip.ZipEntry
-import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 
@@ -152,16 +153,14 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
     @get:Inject protected abstract val execOperations: ExecOperations
 
     @TaskAction fun build() {
-        val root = temporaryDir.resolve("recipes").apply { mkdirs() }
-        val recipes = demandArtifacts.files.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }.mapIndexed { i, artifact ->
-            val directory = root.resolve(i.toString()).apply { mkdirs() }
-            ZipFile(artifact).use { zip ->
+        val recipes = demandArtifacts.files.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }.map { artifact ->
+            FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
+                val directory = zip.getPath("/")
                 listOf("recipe.json", "model.json", "module-name.txt").forEach { name ->
-                    val entry = requireNotNull(zip.getEntry(name)) { "Incomplete Native recipe $artifact: $name" }
-                    directory.resolve(name).writeBytes(zip.getInputStream(entry).use { it.readBytes() })
+                    require(Files.isRegularFile(directory.resolve(name))) { "Incomplete Native recipe $artifact: $name" }
                 }
+                Files.readString(directory.resolve("module-name.txt")) to NativeProjectionRecipe.read(directory)
             }
-            directory.resolve("module-name.txt").readText() to NativeProjectionRecipe.read(directory.toPath())
         }.sortedBy { it.first }
         check(recipes.map { it.first }.distinct().size == recipes.size) { "Duplicate Native projection module owners" }
         val manifestsWithUses = (localUses.files + demandArtifacts.files.filter { it.name.endsWith(".winrt-uses") }).map { file ->

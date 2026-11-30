@@ -8,6 +8,55 @@ import kotlin.test.assertTrue
 
 class MarshalersTest {
     @Test
+    fun fixed_descriptors_reuse_operations_and_keep_array_lifetimes_independent() {
+        assertSame(MarshalBlittable.int32(), Marshaler.int32())
+        assertSame(MarshalString.marshaler(), Marshaler.string())
+        assertSame(MarshalInspectable.any(), Marshaler.inspectableAny())
+        assertSame<Marshaler<*>>(Marshaler.genericParameter<String>(), Marshaler.genericParameter<Any?>())
+
+        val ints = Marshaler.int32()
+        assertNotNull(ints.createMarshalerArray(arrayOf(7, 11))).use { first ->
+            assertNotNull(ints.createMarshalerArray(arrayOf(13, null, 17))).use { second ->
+                assertEquals(listOf(13, 0, 17), ints.fromAbiArray(second.length, second.data))
+            }
+            assertEquals(listOf(7, 11), ints.fromAbiArray(first.length, first.data))
+        }
+    }
+
+    @Test
+    fun uint8_arrays_keep_owned_copies_and_fill_the_existing_destination() {
+        val source = arrayOf<UByte?>(255u, null, 128u)
+        val expected = listOf<UByte>(255u, 0u, 128u)
+        assertNotNull(WinRTAbiArray.fromUInt8Array(source)).use { abi ->
+            source.fill(1u)
+            val copy = WinRTAbiArray.readUInt8Array(abi.length, abi.data)
+            assertEquals(expected, copy.toList())
+            PlatformAbi.writeInt8(abi.data, 12)
+            abi.copyUInt8To(source)
+            assertEquals(listOf<UByte>(12u, 0u, 128u), source.toList())
+            assertEquals(expected, copy.toList())
+        }
+    }
+
+    @Test
+    fun erased_uint8_delegate_inputs_compact_unsigned_elements_and_preserve_byte_bits() {
+        val descriptor = WinRTDelegateDescriptor(IID.IUnknown, listOf(WinRTDelegateValueKind.UINT8_ARRAY))
+        fun checkInput(input: Any?, expected: List<UByte>) {
+            WinRTDelegateAbiMarshaller.encodeArgumentsLease(descriptor, listOf(input)).use { encoded ->
+                assertEquals(expected.size, encoded.values[0])
+                assertEquals(expected.isEmpty(), PlatformAbi.isNull(encoded.values[1] as RawAddress))
+                if (input is ByteArray) input.fill(0)
+                val decoded = WinRTDelegateAbiMarshaller.decodeArguments(descriptor, encoded.values).single() as Array<*>
+                assertEquals(expected, decoded.toList())
+            }
+        }
+        checkInput(arrayOf<Any?>(0.toUByte(), 9, null, 255.toUByte()), listOf(0u, 255u))
+        checkInput(byteArrayOf(-128, -1, 0, 127), listOf(128u, 255u, 0u, 127u))
+        checkInput(arrayOf<Any?>(7, null), emptyList())
+        checkInput(null, emptyList())
+    }
+
+    @Test
     fun blittable_marshaler_round_trips_boolean_and_guid_values() {
         val booleanMarshaler = Marshaler.boolean()
         assertEquals(WinRTAbiCategory.BLITTABLE, booleanMarshaler.abiCategory)

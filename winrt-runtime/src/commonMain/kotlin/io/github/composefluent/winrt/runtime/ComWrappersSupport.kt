@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -25,6 +26,13 @@ data class WinRTCcwDefinition(
     // augmentation on this definition too, so no global cache can root the owner.
     @kotlin.concurrent.Volatile
     internal var preparedAugmentation: InteropRuntimeHooks.CachedAugmentedDefinition? = null
+
+    // Registration resolution sets this on a shared interface layout.
+    // Value-specific factory and boxing definitions keep their own host.
+    @kotlin.concurrent.Volatile
+    internal var hasSharedInterfaceLayout: Boolean = false
+    @kotlin.concurrent.Volatile
+    internal var preparedCompactOwner: Any? = null
 
     internal val supportsWeakManagedValue: Boolean =
         queryInterfaceFallback == null &&
@@ -110,6 +118,13 @@ object ComWrappersSupport {
         runtimeClassName: String,
         factory: (IInspectableReference) -> Any,
     ): Boolean = RcwProjectionFactoryRegistry.registerRuntimeClassFactory(runtimeClassName, factory)
+
+    /** Generated sealed classes can take their owned default interface and publish identity once. */
+    fun registerSealedRuntimeClassFactory(
+        type: WinRTTypeHandle,
+        marshalingType: WinRTObjectReferenceMarshalingType,
+        construct: (IInspectableReference, Boolean) -> IWinRTObject,
+    ): Boolean = registerRuntimeClassFactory(type.projectedTypeName, GeneratedSealedRuntimeClassFactory(type, marshalingType, construct))
 
     fun registerInterfaceProjectionFactory(
         typeHandle: WinRTTypeHandle,
@@ -257,14 +272,20 @@ object ComWrappersSupport {
     fun <T : Any> findObject(
         pointer: RawAddress,
         expectedType: KClass<T>,
+    ): T? = findObjectWithIdentity(pointer, expectedType) { _, _ -> null }
+
+    private inline fun <T : Any> findObjectWithIdentity(
+        pointer: RawAddress,
+        expectedType: KClass<T>,
+        onMiss: (Long, Long) -> T?,
     ): T? {
         val directPointerKey = PlatformAbi.pointerKey(pointer)
         findObjectAt(directPointerKey, pointer, expectedType)?.let { return it }
         val identityKey = rcwCacheKey(pointer)
-        if (identityKey == directPointerKey) {
-            return null
+        if (identityKey != directPointerKey) {
+            findObjectAt(identityKey, RawAddress(identityKey), expectedType)?.let { return it }
         }
-        return findObjectAt(identityKey, RawAddress(identityKey), expectedType)
+        return onMiss(identityKey, directPointerKey)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -288,12 +309,10 @@ object ComWrappersSupport {
         value: Any?,
         interfaceType: WinRTTypeHandle? = null,
     ): ComObjectReference? {
-        if (value is ComObjectReference) {
-            return if (interfaceType == null || interfaceType.interfaceId == value.interfaceId) {
-                cloneComReference(value)
-            } else {
-                value.tryQueryInterface(interfaceType.interfaceId)
-            }
+        if (value is ComObjectReference && interfaceType != null &&
+            interfaceType.interfaceId != value.interfaceId && value !is IWinRTObject
+        ) {
+            return value.tryQueryInterface(interfaceType.interfaceId)
         }
         return WinRTBorrowedReferenceSupport.tryGetReference(
             value = value,
@@ -328,9 +347,11 @@ object ComWrappersSupport {
             }
         }
 
-        if (!tryUseCache) return createRcwCore(pointer, staticallyDeterminedType)
-        val rcw = createRcwCore(pointer, staticallyDeterminedType) ?: return null
-        return publishRcw(rcw, pointerKey, directPointerKey, staticallyDeterminedType)
+        return createRcwCore(pointer, staticallyDeterminedType, createSealed = { factory, inspectable ->
+            createGeneratedSealedRcw(factory, inspectable, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType)
+        }) { rcw ->
+            if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey, staticallyDeterminedType) else rcw
+        }
     }
 
     /**
@@ -342,100 +363,76 @@ object ComWrappersSupport {
     fun createRcwForOwnedComObject(
         pointer: RawAddress,
         tryUseCache: Boolean = true,
+    ): Any? = projectOwnedInspectable(pointer, tryUseCache, unwrapManaged = false)
+
+    internal fun projectOwnedInspectable(pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean): Any? {
+        if (PlatformAbi.isNull(pointer)) return null
+        var transferred = false
+        try {
+            val directPointerKey = PlatformAbi.pointerKey(pointer)
+            if (tryUseCache) findCachedRcw(directPointerKey)?.let { return it }
+            transferred = true
+            return projectOwnedInspectableAfterDirectMiss(pointer, directPointerKey, tryUseCache, unwrapManaged)
+        } finally {
+            if (!transferred) WinRTPlatformApi.releaseRaw(pointer)
+        }
+    }
+
+    // Class discovery and wrapper construction need GC roots only after a direct miss.
+    // A canonical alias still takes precedence over any factory for the runtime class.
+    private fun projectOwnedInspectableAfterDirectMiss(
+        pointer: RawAddress,
+        directPointerKey: Long,
+        tryUseCache: Boolean,
+        unwrapManaged: Boolean,
     ): Any? {
-        platformEnsureInspectableProjectionInteropRegistered()
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
-
-        val directPointerKey = PlatformAbi.pointerKey(pointer)
-        if (tryUseCache) {
-            findCachedRcw(directPointerKey)?.let { cached ->
-                WinRTPlatformApi.releaseRaw(pointer)
-                return cached
+        var ownsRawPointer = true
+        try {
+            if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer)?.let { return it }
+            platformEnsureInspectableProjectionInteropRegistered()
+            var pointerKey = directPointerKey
+            val runtimeClassName = readInspectableClassNameAfterIdentity(pointer) { canonical ->
+                pointerKey = canonical
+                if (tryUseCache) findCachedRcw(canonical)?.let { cached ->
+                    rcwCache[directPointerKey] = cached
+                    return cached
+                }
             }
-        }
-
-        val pointerKey = rcwCacheKey(pointer)
-        if (tryUseCache && directPointerKey != pointerKey) {
-            findCachedRcw(pointerKey)?.let { cached ->
-                rcwCache[directPointerKey] = cached
-                WinRTPlatformApi.releaseRaw(pointer)
-                return cached
+            val projectionPlan = RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName)
+            val factory = projectionPlan?.factory
+            if (factory is GeneratedSealedRuntimeClassFactory) {
+                return createGeneratedSealedRcw(factory, pointer, pointerKey, directPointerKey, tryUseCache)
             }
-        }
+            if (factory == null) {
+                projectionPlan?.valuePlan?.let { plan ->
+                    ownsRawPointer = false
+                    plan.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
+                    ownsRawPointer = true
+                }
+            }
 
-        return run {
-            // Both aliases were checked above. CsWinRT 3 delegates identity
-            // publication to ComWrappers; our publishRcw performs the equivalent
-            // final winner check. There is no publication lock around this factory,
-            // so repeating the miss probes here adds work without closing a race.
-            // A boxed value is decoded synchronously in this apartment. Keep the owned ABI
-            // pointer until decoding completes; only a lasting RCW needs ComPtr context,
-            // reference-tracker state, and a finalizer. The existing class factory keeps
-            // precedence over the closed-value plans used by CsWinRT's nullable factory.
-            var rawPointerNeedsRelease = true
+            val inspectable = IInspectableReference(pointer.asRawComPtr(), IID.IInspectable)
+            ownsRawPointer = false
+            var ownershipTransferred = false
             try {
-                val runtimeClassName = InspectableReferenceSupport.getRuntimeClassName(
-                    noThrow = true,
-                    invokeGetRuntimeClassName = { hStringOut ->
-                        ComVtableInvoker.invokeArgs(
-                            instance = pointer.asRawComPtr(),
-                            slot = IInspectableVftblSlots.GetRuntimeClassName,
-                            arg0 = hStringOut,
-                        )
-                    },
-                )
-                val factory = RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(null, runtimeClassName)
-                if (factory == null) {
-                    tryProjectInspectableValueForRuntimeClassName(pointer, runtimeClassName)
-                        ?.let { projectedValue ->
-                            try {
-                                WinRTPlatformApi.releaseRaw(pointer)
-                            } finally {
-                                rawPointerNeedsRelease = false
-                            }
-                            return@run if (tryUseCache) publishRcw(projectedValue, pointerKey, directPointerKey)
-                                else projectedValue
-                        }
-                }
-
-                val inspectable = IInspectableReference(pointer.asRawComPtr(), IID.IInspectable)
-                rawPointerNeedsRelease = false
-                var ownershipTransferred = false
-                try {
-                    factory?.let {
-                        val rcw = it(inspectable)
-                        ownershipTransferred = true
-                        return@run if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey) else rcw
-                    }
-                    tryProjectInspectableValue(
-                        inspectable,
-                        runtimeClassName,
-                        runtimeClassProjectionAttempted = true,
-                    )?.let { projectedValue ->
-                        try {
-                            inspectable.close()
-                        } finally {
-                            ownershipTransferred = true
-                        }
-                        return@run if (tryUseCache) publishRcw(projectedValue, pointerKey, directPointerKey)
-                            else projectedValue
-                    }
-
+                factory?.let {
+                    val rcw = it(inspectable)
                     ownershipTransferred = true
-                    if (tryUseCache) publishRcw(inspectable, pointerKey, directPointerKey) else inspectable
-                } catch (error: Throwable) {
-                    if (!ownershipTransferred && !inspectable.isDisposed) {
-                        inspectable.close()
-                    }
-                    throw error
+                    return if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey) else rcw
                 }
+                tryProjectInspectableValue(
+                    inspectable,
+                    runtimeClassName,
+                    runtimeClassProjectionAttempted = true,
+                )?.let { return it }
+
+                ownershipTransferred = true
+                return if (tryUseCache) publishCacheableRcw(inspectable, pointerKey, directPointerKey) else inspectable
             } finally {
-                if (rawPointerNeedsRelease) {
-                    WinRTPlatformApi.releaseRaw(pointer)
-                }
+                if (!ownershipTransferred && !inspectable.isDisposed) inspectable.close()
             }
+        } finally {
+            if (ownsRawPointer) WinRTPlatformApi.releaseRaw(pointer)
         }
     }
 
@@ -443,118 +440,187 @@ object ComWrappersSupport {
      * Projects an ABI-owned COM pointer and transfers that ownership to the resulting RCW.
      * A cache hit consumes the duplicate ABI reference without constructing another [ComPtr].
      */
-    @Suppress("UNCHECKED_CAST")
     fun <T : Any> createRcwForOwnedComObject(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         factory: (IUnknownReference, WinRTTypeHandle) -> T,
-    ): T? {
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
-
-        // CsWinRT's ABI caller keeps its out reference until Attach/FromAbi has an
-        // owner. Keep this guard over cache validation and canonical identity QI too.
-        // Do not capture it in the cold lock lambda: a hot cache hit needs no Ref box.
-        var rawPointerNeedsRelease = true
-        try {
-            val directPointerKey = PlatformAbi.pointerKey(pointer)
-            findHotCachedRcw(directPointerKey, staticallyDeterminedType)?.let { cached ->
-                return cached as T
-            }
-
-            val pointerKey = rcwCacheKey(pointer)
-            if (directPointerKey != pointerKey) {
-                findHotCachedRcw(pointerKey, staticallyDeterminedType)?.let { cached ->
-                    rcwCache[directPointerKey] = cached
-                    return cached as T
-                }
-            }
-
-            // The cold helper consumes the input even if construction or publication fails.
-            rawPointerNeedsRelease = false
-            return createTypedRcwForOwnedComObjectSlow(
-                pointer,
-                staticallyDeterminedType,
-                directPointerKey,
-                pointerKey,
-                factory,
-            )
-        } catch (error: Throwable) {
-            if (rawPointerNeedsRelease) {
-                rawPointerNeedsRelease = false
-                try {
-                    WinRTPlatformApi.releaseRaw(pointer)
-                } catch (cleanupError: Throwable) {
-                    error.addSuppressed(cleanupError)
-                }
-            }
-            throw error
-        } finally {
-            if (rawPointerNeedsRelease) {
-                WinRTPlatformApi.releaseRaw(pointer)
-            }
-        }
+    ): T? = createRcwForOwnedReference(pointer, staticallyDeterminedType) { owner ->
+        factory(IUnknownReference(owner), staticallyDeterminedType)
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun <T : Any> createTypedRcwForOwnedComObjectSlow(
+    /**
+     * Owned-ABI entry for generated projections that are also their object reference.
+     * The owner is established before the factory runs, so a failed allocation or constructor
+     * uses the same dispose-once cleanup as [createRcwForOwnedComObject].
+     */
+    fun <T : Any> createRcwForOwnedObjectReference(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
-        directPointerKey: Long,
-        pointerKey: Long,
-        factory: (IUnknownReference, WinRTTypeHandle) -> T,
-    ): T {
-        var rawPointerNeedsRelease = true
-        try {
-            return run {
-                val cached = findCachedRcw(pointerKey, staticallyDeterminedType)
-                    ?: if (directPointerKey != pointerKey) {
-                        findCachedRcw(directPointerKey, staticallyDeterminedType)
-                    } else {
-                        null
-                    }
-                cached?.let {
-                    if (directPointerKey != pointerKey) {
-                        rcwCache[pointerKey] = cached
-                        rcwCache[directPointerKey] = cached
-                    }
-                    return@run cached as T
-                }
+        factory: (WinRTObjectReferenceOwner, WinRTTypeHandle) -> T,
+    ): T? = createRcwForOwnedReference(pointer, staticallyDeterminedType) { owner ->
+        factory(owner, staticallyDeterminedType)
+    }
 
-                // This constructor explicitly consumes the ABI reference even if it
-                // throws. Transfer first so its rollback and this guard cannot both release.
-                rawPointerNeedsRelease = false
-                val comPtr = ComPtr.createForOwnedAbi(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId)
-                try {
-                    val reference = IUnknownReference(comPtr)
-                    val rcw = factory(reference, staticallyDeterminedType)
-                    publishRcw(rcw, pointerKey, directPointerKey, staticallyDeterminedType) as T
-                } catch (error: Throwable) {
-                    try {
-                        comPtr.close()
-                    } catch (cleanupError: Throwable) {
-                        error.addSuppressed(cleanupError)
-                    }
-                    throw error
-                }
-            }
-        } catch (error: Throwable) {
-            if (rawPointerNeedsRelease) {
-                rawPointerNeedsRelease = false
-                try {
-                    WinRTPlatformApi.releaseRaw(pointer)
-                } catch (cleanupError: Throwable) {
-                    error.addSuppressed(cleanupError)
-                }
-            }
-            throw error
-        } finally {
-            if (rawPointerNeedsRelease) {
-                WinRTPlatformApi.releaseRaw(pointer)
+    /** Generated fixed-signature delegates keep their native registration from construction through final release. */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> createRcwForOwnedGeneratedDelegate(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey ->
+        val candidate = constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, factory)
+        withProjectionFailureCleanup(candidate) {
+            publishCacheableRcw(candidate, key, directKey, staticallyDeterminedType) as T
+        }
+    }
+
+    /**
+     * The generated factory hands its freshly constructed wrapper exclusively to this call.
+     * For an agile canonical result, the same weak entry that records its Kotlin identity
+     * can also own the incoming COM reference until explicit close, eviction, ComPtr export or collection.
+     */
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> createRcwForOwnedDelegateResult(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey ->
+        val canonical = key == directKey && useTableOwnedDelegateResults
+        val candidate = if (canonical) {
+            constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, factory = factory)
+        } else constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, factory)
+        withProjectionFailureCleanup(candidate) {
+            if (canonical && rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
+            else {
+                if (canonical) candidate.persistUnpublishedOwnership()
+                val winner = publishCacheableRcw(candidate, key, directKey, staticallyDeterminedType)
+                // This factory creates an exclusive wrapper. A competing live identity
+                // consumes the result without retaining the losing ABI reference until GC.
+                if (winner !== candidate) candidate.close()
+                winner as T
             }
         }
     }
+
+    internal fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
+        rcwCache.detachIdentityOwnership(key, target, persist)
+
+    @Suppress("UNCHECKED_CAST")
+    private inline fun <T : Any> createRcwForOwnedReference(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        factory: (ComPtr) -> T,
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey ->
+        // Attach consumes the incoming reference even on failure. The factory and publication
+        // now share the owner's dispose-once guard; neither path may release the raw input.
+        val owner = createProjectedResultOwner(
+            pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, WinRTObjectReferenceMarshalingType.Unknown,
+        )
+        withProjectionFailureCleanup(owner) {
+            val candidate = factory(owner)
+            publishRcw(candidate, key, directKey, staticallyDeterminedType) as T
+        }
+    }
+
+    @PublishedApi
+    internal fun constructTemporaryDelegate(
+        pointer: RawAddress, key: Long, invocation: WinRTTemporaryDelegateInvocation,
+    ): WinRTGeneratedDelegateReference = if (supportsConditionalRcwPublication && key == pointer.value) {
+        constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation, invocation.factory)
+    } else {
+        constructGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation.factory)
+    }
+
+    // Null gives the caller exclusive responsibility for retiring the scoped identity.
+    // A returned winner already has regular ownership, including the collision fallback.
+    @PublishedApi
+    internal fun publishTemporaryDelegate(
+        key: Long, directKey: Long, type: WinRTTypeHandle, candidate: WinRTGeneratedDelegateReference,
+    ): Any? = withProjectionFailureCleanup(candidate) {
+        if (supportsConditionalRcwPublication && key == directKey) {
+            if (rcwCache.tryPublishScoped(key, candidate)) return@withProjectionFailureCleanup null
+            candidate.persistUnpublishedOwnership()
+        }
+        publishCacheableRcw(candidate, key, directKey, type)
+    }
+
+    @PublishedApi
+    internal fun finishTemporaryDelegate(key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation) =
+        candidate.finishScopedOwnership(rcwCache.retireUnobserved(key, candidate), invocation)
+
+    @Suppress("UNCHECKED_CAST")
+    private inline fun <T : Any> findOrCreateOwnedReference(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        create: (Long, Long) -> T,
+    ): T? {
+        if (PlatformAbi.isNull(pointer)) return null
+
+        val directKey = PlatformAbi.pointerKey(pointer)
+        var key = directKey
+        val cached = withProjectionFailureCleanup(pointer) {
+            findHotCachedRcw(directKey, staticallyDeterminedType) ?: run {
+                key = rcwCacheKey(pointer)
+                findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType)
+            }
+        }
+        if (cached != null) {
+            WinRTPlatformApi.releaseRaw(pointer)
+            return cached as T
+        }
+        return create(key, directKey)
+    }
+
+    // Ask only the already published weak reader on the common repeated-identity path.
+    // Cache admission and canonical alias discovery stay in the generated cold call.
+    internal fun findReusableTemporaryDelegate(pointer: Long): Any? = withProjectionFailureCleanup(RawAddress(pointer)) {
+        rcwCache.getHotEntry(pointer)?.getHotValue()
+    }
+
+    @PublishedApi
+    internal fun pendingTemporaryDelegate(pointer: Long): Any? = rcwCache.readPendingHotValue(pointer)
+
+    @PublishedApi
+    internal inline fun lookupTemporaryDelegateAfterHint(
+        pointer: RawAddress, type: WinRTTypeHandle, candidate: Any?, onIdentity: (Long) -> Unit,
+    ): Any? {
+        val directKey = pointer.value
+        val cached = withProjectionFailureCleanup(pointer) {
+            val direct = candidate ?: pendingTemporaryDelegate(directKey)
+            (if (direct != null) validateTemporaryDelegateHint(directKey, direct, type) else null) ?: run {
+                val key = rcwCacheKey(pointer)
+                onIdentity(key)
+                findTypedRcwAfterDirectMiss(key, directKey, type)
+            }
+        }
+        if (cached != null) WinRTPlatformApi.releaseRaw(pointer)
+        return cached
+    }
+
+    @PublishedApi
+    internal fun validateTemporaryDelegateHint(key: Long, value: Any, type: WinRTTypeHandle): Any? =
+        validateCachedRcw(key, value, type)
+
+    @PublishedApi
+    internal fun findTypedRcwAfterDirectMiss(key: Long, directKey: Long, type: WinRTTypeHandle): Any? {
+        val isAlias = key != directKey
+        val hot = if (isAlias) hotRcwCandidate(key)?.let { validatePresentTypedRcw(key, it, type) } else null
+        val canonical = hot ?: rcwCache.readEntry(key)?.let { validatePresentTypedRcw(key, it, type) }
+        if (!isAlias) return canonical
+
+        // A reentrant or concurrent publisher may already have installed the other address.
+        val alias = rcwCache.readEntry(directKey)
+        if (canonical != null) {
+            if (alias !== canonical) rcwCache[directKey] = canonical
+            return canonical
+        }
+        return alias?.let { validatePresentTypedRcw(directKey, it, type) }?.also { rcwCache[key] = it }
+    }
+
+    // A new native object has no cached wrapper to inspect. Share the full liveness and
+    // interface checks between the canonical and tear-off hits that actually need them.
+    private fun validatePresentTypedRcw(key: Long, value: Any, type: WinRTTypeHandle): Any? =
+        validateCachedRcw(key, value, type)
 
     /**
      * Consumes an ABI-owned pointer only when its statically typed RCW is already cached.
@@ -566,51 +632,28 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
     ): T? {
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
-        var rawPointerNeedsRelease = true
-        try {
-            val cached = findHotCachedRcw(
-                PlatformAbi.pointerKey(pointer),
-                staticallyDeterminedType,
-            )
-            if (cached == null) {
-                rawPointerNeedsRelease = false
-                return null
-            }
-            return cached as T
-        } catch (error: Throwable) {
-            rawPointerNeedsRelease = false
-            try {
-                WinRTPlatformApi.releaseRaw(pointer)
-            } catch (cleanupError: Throwable) {
-                error.addSuppressed(cleanupError)
-            }
-            throw error
-        } finally {
-            if (rawPointerNeedsRelease) {
-                WinRTPlatformApi.releaseRaw(pointer)
-            }
-        }
+        if (PlatformAbi.isNull(pointer)) return null
+        val cached = withProjectionFailureCleanup(pointer) {
+            findHotCachedRcw(PlatformAbi.pointerKey(pointer), staticallyDeterminedType)
+        } ?: return null
+        WinRTPlatformApi.releaseRaw(pointer)
+        return cached as T
     }
 
-    /**
-     * Consumes an ABI-owned object pointer when its direct identity is already cached.
-     *
-     * The untyped `System.Object` path cannot validate a projected interface type, but it can
-     * still use the same identity cache contract as the full owned-RCW path.  Keep this probe to
-     * the direct pointer key: resolving the canonical `IUnknown` key on a miss would reintroduce
-     * the QI cost that the caller is trying to defer until after the managed-CCW identity probe.
-     */
-    internal fun tryConsumeCachedRcwForOwnedComObject(pointer: RawAddress): Any? {
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
-        val cached = findCachedRcw(PlatformAbi.pointerKey(pointer)) ?: return null
+    /** Uses the existing typed hot-cache contract, with a class check instead of QI on a type miss. */
+    internal fun tryConsumeCachedRcwForOwnedRuntimeClass(
+        pointer: RawAddress,
+        typeHandle: WinRTTypeHandle,
+        expectedType: KClass<*>,
+    ): Any? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val cached = withProjectionFailureCleanup(pointer) {
+            findHotCachedRcw(PlatformAbi.pointerKey(pointer), typeHandle, expectedType)
+        } ?: return null
         WinRTPlatformApi.releaseRaw(pointer)
         return cached
     }
+
 
     /**
      * Consumes an ABI-owned plain runtime-class pointer only for a direct, already-hot RCW entry.
@@ -621,14 +664,43 @@ object ComWrappersSupport {
     internal fun tryConsumeCachedRcwForOwnedRuntimeClass(
         pointer: RawAddress,
         expectedType: KClass<*>,
+    ): Any? = consumeCachedRuntimeClassReference(pointer, expectedType) { findHotCachedRcw(it) }
+
+    /**
+     * Returns an unvalidated hot candidate for a generated, statically typed native-result path.
+     * Normal return never consumes the owned ABI pointer. The caller must prove type and
+     * liveness before releasing it, or transfer it to the existing owned-wrapper fallback.
+     */
+    @PublishedApi
+    internal fun findRcwCandidateForOwnedRuntimeClass(pointer: RawAddress): Any? {
+        if (pointer.value == 0L) return null
+        return withProjectionFailureCleanup(pointer) {
+            hotRcwCandidate(pointer.value)
+        }
+    }
+
+    /**
+     * Checks the full direct-identity cache before a collection result constructs its reference.
+     * As in CsWinRT ComWrappers, returning a live wrapper must not allocate a temporary owner.
+     * A miss leaves the input owned by the caller and does not query canonical IUnknown identity.
+     */
+    // Inline before Native GC lowering so the cached return shares its caller's root frame.
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun tryConsumeExistingRcwForOwnedRuntimeClass(
+        pointer: RawAddress,
+        expectedType: KClass<*>,
+    ): Any? = consumeCachedRuntimeClassReference(pointer, expectedType) { findCachedRcw(it) }
+
+    private inline fun consumeCachedRuntimeClassReference(
+        pointer: RawAddress,
+        expectedType: KClass<*>,
+        lookup: (Long) -> Any?,
     ): Any? {
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
-        val cached = findHotCachedRcw(PlatformAbi.pointerKey(pointer)) ?: return null
-        if (!expectedType.isInstance(cached)) {
-            return null
-        }
+        if (PlatformAbi.isNull(pointer)) return null
+        val cached = withProjectionFailureCleanup(pointer) {
+            val value = lookup(PlatformAbi.pointerKey(pointer))
+            if (value != null && expectedType.isInstance(value)) value else null
+        } ?: return null
         WinRTPlatformApi.releaseRaw(pointer)
         return cached
     }
@@ -644,56 +716,101 @@ object ComWrappersSupport {
         pointer: RawAddress,
         interfaceId: Guid,
         crossinline typeHandleFactory: () -> WinRTTypeHandle,
-        crossinline factory: (RawAddress, WinRTTypeHandle) -> T,
+        crossinline factory: (ComPtr, WinRTTypeHandle) -> T,
     ): T? {
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
+        if (PlatformAbi.isNull(pointer)) return null
 
-        val directPointerKey = PlatformAbi.pointerKey(pointer)
-        findHotClosedInterfaceRcw(directPointerKey, interfaceId)?.let { cached ->
+        val directKey = PlatformAbi.pointerKey(pointer)
+        var key = directKey
+        val cached = withProjectionFailureCleanup(pointer) {
+            lookupClosedInterfaceRcw(pointer, directKey, interfaceId) { key = it }
+        }
+        if (cached != null) {
             WinRTPlatformApi.releaseRaw(pointer)
             @Suppress("UNCHECKED_CAST")
             return cached as T
         }
 
-        val pointerKey = rcwCacheKey(pointer)
-        if (directPointerKey != pointerKey) {
-            findHotClosedInterfaceRcw(pointerKey, interfaceId)?.let { cached ->
-                cacheClosedInterfaceRcw(directPointerKey, interfaceId, cached)
-                WinRTPlatformApi.releaseRaw(pointer)
-                @Suppress("UNCHECKED_CAST")
-                return cached as T
-            }
+        // CsWinRT Attach transfers the ABI reference before a type-specific factory runs.
+        // A failing descriptor, constructor or publication must close the same owner as its cleaner.
+        val owner = ComPtr.createForOwnedAbi(pointer.asRawComPtr(), interfaceId)
+        return withProjectionFailureCleanup(owner) {
+            val candidate = factory(owner, typeHandleFactory())
+            @Suppress("UNCHECKED_CAST")
+            (publishClosedInterfaceRcw(candidate, key, directKey, interfaceId) as T)
+        }
+    }
+
+    @PublishedApi
+    internal inline fun lookupClosedInterfaceRcw(
+        pointer: RawAddress,
+        directKey: Long,
+        interfaceId: Guid,
+        canonicalKey: (Long) -> Unit,
+    ): IWinRTObject? = findHotClosedInterfaceRcw(directKey, interfaceId) ?: run {
+        val key = rcwCacheKey(pointer)
+        canonicalKey(key)
+        findClosedInterfaceAfterDirectMiss(key, directKey, interfaceId)
+    }
+
+    @PublishedApi
+    internal fun findClosedInterfaceAfterDirectMiss(key: Long, directKey: Long, iid: Guid): IWinRTObject? {
+        if (key == directKey) {
+            return validateClosedInterfaceRcw(key, iid, closedInterfaceRcwCache.readEntry(key, iid))
+        }
+        // A canonical IUnknown entry wins over a tear-off. A live, matching alias
+        // already holds its weak reference and has no publication work to do.
+        val canonical = findClosedInterfaceRcw(key, iid)
+        val alias = closedInterfaceRcwCache.readEntry(directKey, iid)
+        if (canonical != null) {
+            if (alias !== canonical) cacheClosedInterfaceRcw(directKey, iid, canonical)
+            return canonical
+        }
+        return validateClosedInterfaceRcw(directKey, iid, alias)?.also { cacheClosedInterfaceRcw(key, iid, it) }
+    }
+
+    // A returned ABI pointer and an adopted owner have different rollback operations.
+    // Keep only the call to the selected handler in a generated call site's landing pad.
+    @PublishedApi
+    internal inline fun <T> withProjectionFailureCleanup(pointer: RawAddress, block: () -> T): T =
+        try {
+            block()
+        } catch (failure: Throwable) {
+            failOwnedProjection(pointer, failure)
         }
 
-        return run {
-            val cached = findClosedInterfaceRcw(pointerKey, interfaceId)
-                ?: if (directPointerKey != pointerKey) {
-                    findClosedInterfaceRcw(directPointerKey, interfaceId)
-                } else {
-                    null
-                }
-            cached?.let {
-                cacheClosedInterfaceRcw(pointerKey, interfaceId, cached)
-                if (directPointerKey != pointerKey) {
-                    cacheClosedInterfaceRcw(directPointerKey, interfaceId, cached)
-                }
-                WinRTPlatformApi.releaseRaw(pointer)
-                @Suppress("UNCHECKED_CAST")
-                return@run cached as T
-            }
-
-            val typeHandle = typeHandleFactory()
-            try {
-                val rcw = factory(pointer, typeHandle)
-                @Suppress("UNCHECKED_CAST")
-                (publishClosedInterfaceRcw(rcw, pointerKey, directPointerKey, interfaceId) as T)
-            } catch (error: Throwable) {
-                WinRTPlatformApi.releaseRaw(pointer)
-                throw error
-            }
+    @PublishedApi
+    internal inline fun <T> withProjectionFailureCleanup(owner: AutoCloseable, block: () -> T): T =
+        try {
+            block()
+        } catch (failure: Throwable) {
+            failOwnedProjection(owner, failure)
         }
+
+    @PublishedApi
+    internal fun failOwnedProjection(pointer: RawAddress, failure: Throwable): Nothing =
+        rethrowAfterProjectionCleanup(failure) { WinRTPlatformApi.releaseRaw(pointer) }
+
+    @PublishedApi
+    internal fun failOwnedProjection(owner: AutoCloseable, failure: Throwable): Nothing =
+        rethrowAfterProjectionCleanup(failure) { owner.close() }
+
+    @PublishedApi
+    internal inline fun <T> withProjectionFailureCleanup(cleanup: () -> Unit, block: () -> T): T =
+        try {
+            block()
+        } catch (failure: Throwable) {
+            rethrowAfterProjectionCleanup(failure, cleanup)
+        }
+
+    @PublishedApi
+    internal inline fun rethrowAfterProjectionCleanup(failure: Throwable, cleanup: () -> Unit): Nothing {
+        try {
+            cleanup()
+        } catch (cleanupFailure: Throwable) {
+            failure.addSuppressed(cleanupFailure)
+        }
+        throw failure
     }
 
     // CsWinRT RuntimeWrapperCache.AddOrUpdate runs factories outside its publication lock.
@@ -705,14 +822,29 @@ object ComWrappersSupport {
         pointerKey: Long,
         directPointerKey: Long,
         staticallyDeterminedType: WinRTTypeHandle? = null,
+        expectedRuntimeClass: KClass<*>? = null,
+    ): Any = if (canCacheRcwIdentity(candidate)) {
+        publishCacheableRcw(candidate, pointerKey, directPointerKey, staticallyDeterminedType, expectedRuntimeClass)
+    } else candidate
+
+    // Generated delegates, sealed-class results and an owned inspectable all
+    // carry their COM identity. Only an arbitrary projection factory needs classification.
+    private fun publishCacheableRcw(
+        candidate: Any,
+        pointerKey: Long,
+        directPointerKey: Long,
+        staticallyDeterminedType: WinRTTypeHandle? = null,
+        expectedRuntimeClass: KClass<*>? = null,
     ): Any {
-        if (!canCacheRcwIdentity(candidate)) return candidate
+        if (supportsConditionalRcwPublication) {
+            return publishRcwConditionally(candidate, pointerKey, directPointerKey, staticallyDeterminedType, expectedRuntimeClass)
+        }
         return rcwPublicationLock.withLock {
             // Generated constructors may already have registered this wrapper. Like
             // CsWinRT's AddOrUpdate, retain a live cache entry instead of allocating
             // another weak reference (and another hot entry) during publication.
             val cached = findCachedRcw(pointerKey, staticallyDeterminedType)
-            if (cached != null) {
+            if (cached != null && (expectedRuntimeClass == null || expectedRuntimeClass.isInstance(cached))) {
                 if (directPointerKey != pointerKey && rcwCache[directPointerKey] !== cached) {
                     rcwCache[directPointerKey] = cached
                 }
@@ -723,6 +855,37 @@ object ComWrappersSupport {
             rcwCache[pointerKey] = candidate
             if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
             candidate
+        }
+    }
+
+    // C++/WinRT selects shared ownership with compare-exchange. Native needs a
+    // managed identity winner too, but validation can invoke user code and must
+    // run outside the storage lock. Retry only when that observed target changes.
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun publishRcwConditionally(
+        candidate: Any,
+        pointerKey: Long,
+        directPointerKey: Long,
+        staticallyDeterminedType: WinRTTypeHandle?,
+        expectedRuntimeClass: KClass<*>?,
+    ): Any {
+        var expected: Any? = null
+        while (true) {
+            val current = rcwCache.compareAndPublish(pointerKey, expected, candidate)
+            if (current == null) {
+                if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
+                return candidate
+            }
+            // Invalid entries are removed only if they still name current. A new
+            // publisher between validation and retry is returned for revalidation.
+            val cached = validateCachedRcw(pointerKey, current, staticallyDeterminedType)
+            if (cached != null && (expectedRuntimeClass == null || expectedRuntimeClass.isInstance(cached))) {
+                if (directPointerKey != pointerKey && rcwCache[directPointerKey] !== cached) {
+                    rcwCache[directPointerKey] = cached
+                }
+                return cached
+            }
+            expected = current
         }
     }
 
@@ -784,7 +947,7 @@ object ComWrappersSupport {
             cached.nativeObject.isDisposed ||
             cached.primaryTypeHandle?.interfaceId != interfaceId
         ) {
-            closedInterfaceRcwCache.remove(pointerKey, interfaceId)
+            closedInterfaceRcwCache.removeIfSame(pointerKey, interfaceId, cached)
             return null
         }
         return cached
@@ -793,14 +956,21 @@ object ComWrappersSupport {
     private inline fun findHotCachedRcw(
         pointerKey: Long,
         staticallyDeterminedType: WinRTTypeHandle? = null,
+        expectedRuntimeClass: KClass<*>? = null,
     ): Any? {
-        val hotEntry = rcwCache.getHotEntry(pointerKey) ?: return null
         return validateCachedRcw(
             pointerKey = pointerKey,
-            cached = hotEntry.getHotValue(),
+            cached = hotRcwCandidate(pointerKey),
             staticallyDeterminedType = staticallyDeterminedType,
+            expectedRuntimeClass = expectedRuntimeClass,
         )
     }
+
+    private inline fun hotRcwCandidate(pointerKey: Long): Any? =
+        rcwCache.getHotEntry(pointerKey)?.getHotValue() ?: rcwCache.readPendingHotValue(pointerKey)
+
+    internal fun findHotCachedRcwForComObject(pointer: RawAddress): Any? =
+        findHotCachedRcw(PlatformAbi.pointerKey(pointer))
 
     private inline fun findCachedRcw(
         pointerKey: Long,
@@ -815,12 +985,14 @@ object ComWrappersSupport {
         (value is WinRTComposableObject && value.winRTComposableObjectReference != null) ||
         registeredRcwReferences[value] != null || liveRegisteredComposition(value) != null
 
+    private fun ComObjectReference?.isLiveReference(): Boolean = this != null && !isDisposed
+
     internal fun hasLiveRcwIdentity(value: Any): Boolean = when (value) {
-        is WinRTObjectBase<*> -> value.tryGetInitializedNativeObject()?.isDisposed == false
+        is WinRTObjectBase<*> -> value.tryGetInitializedNativeObject().isLiveReference()
         is IWinRTObject -> !value.nativeObject.isDisposed
         is ComObjectReference -> !value.isDisposed
-        is WinRTComposableObject -> value.winRTComposableObjectReference?.instance?.isDisposed == false
-        else -> registeredRcwReferences[value]?.isDisposed == false || liveRegisteredComposition(value) != null
+        is WinRTComposableObject -> value.winRTComposableObjectReference?.instance.isLiveReference()
+        else -> registeredRcwReferences[value].isLiveReference() || liveRegisteredComposition(value) != null
     }
 
     @OptIn(ExperimentalAtomicApi::class)
@@ -831,39 +1003,46 @@ object ComWrappersSupport {
         pointerKey: Long,
         cached: Any?,
         staticallyDeterminedType: WinRTTypeHandle?,
+        expectedRuntimeClass: KClass<*>? = null,
     ): Any? {
         cached ?: return null
-        // Generated wrappers have a concrete base with final metadata accessors.
-        // Check it before the general interface, avoiding an extra interface lookup
-        // on Native while keeping hand-written IWinRTObject implementations supported.
+        // Generated wrappers have concrete bases with a known native owner.
+        // C++/WinRT uses the typed wrapper directly; recognize the existing generated
+        // delegate reference too, before falling back to hand-written IWinRTObject accessors.
         val winRTObjectBase = cached as? WinRTObjectBase<*>
-        val winRTObject = winRTObjectBase ?: cached as? IWinRTObject
+        val directReference = if (winRTObjectBase == null) cached as? WinRTProjectedReference else null
+        val winRTObject = winRTObjectBase ?: directReference ?: cached as? IWinRTObject
         if (winRTObject == null) {
             if (!hasLiveRcwIdentity(cached)) {
-                rcwCache.remove(pointerKey)
+                if (supportsConditionalRcwPublication) rcwCache.removeIfSame(pointerKey, cached)
+                else rcwCache.remove(pointerKey)
                 return null
             }
             return if (staticallyDeterminedType == null) cached else null
         }
-        val nativeObject = if (winRTObjectBase != null) {
+        val nativeObject = directReference ?: if (winRTObjectBase != null) {
             winRTObjectBase.tryGetInitializedNativeObject() ?: return null
         } else {
             winRTObject.nativeObject
         }
         if (nativeObject.isDisposed) {
-            rcwCache.remove(pointerKey)
+            if (supportsConditionalRcwPublication) rcwCache.removeIfSame(pointerKey, cached)
+            else rcwCache.remove(pointerKey)
             return null
         }
         if (staticallyDeterminedType == null) return cached
         val primaryTypeHandle = if (winRTObjectBase != null) {
             winRTObjectBase.primaryTypeHandle
+        } else if (directReference != null) {
+            directReference.primaryTypeHandle
         } else {
             winRTObject.primaryTypeHandle
         }
         if (
             primaryTypeHandle === staticallyDeterminedType ||
             primaryTypeHandle == staticallyDeterminedType ||
-            winRTObject.isInterfaceImplemented(staticallyDeterminedType, false)
+            if (expectedRuntimeClass != null) expectedRuntimeClass.isInstance(cached)
+            else winRTObject.isInterfaceImplemented(staticallyDeterminedType, false)
         ) {
             return cached
         }
@@ -899,6 +1078,16 @@ object ComWrappersSupport {
         }
     }
 
+    /** A generated wrapper already owns its native reference and can enter the identity cache. */
+    fun registerRuntimeClassWrapper(value: IWinRTObject, instance: ComObjectReference) {
+        instance.comPtr.withCallPointer { pointer ->
+            val address = pointer.asRawAddress()
+            if (!PlatformAbi.isNull(address)) {
+                publishCacheableRcw(value, rcwCacheKey(address), PlatformAbi.pointerKey(address))
+            }
+        }
+    }
+
     /**
      * Consumes a generated Metadata.wrap reference while preserving the actual runtime class.
      * Mirrors CsWinRT GetRuntimeClassForTypeCreation and its static tear-off fallback.
@@ -909,26 +1098,109 @@ object ComWrappersSupport {
         instance: IInspectableReference,
         staticallyDeterminedType: KClass<T>,
         factory: (IInspectableReference) -> T,
+    ): T = wrapRuntimeClassReference(instance, staticallyDeterminedType) { reference ->
+        val runtimeFactory = RcwProjectionFactoryRegistry.resolveRuntimeClassFactoryForType(
+            staticallyDeterminedType,
+            reference.tryGetRuntimeClassName(),
+        )
+        val projected = runtimeFactory?.invoke(reference) ?: factory(reference)
+        check(staticallyDeterminedType.isInstance(projected)) {
+            "The registered runtime-class factory cannot project '${staticallyDeterminedType.typeDisplayName()}'."
+        }
+        projected as T
+    }
+
+    /**
+     * Uses the generated factory for a WinMD-sealed class. CsWinRT 3's
+     * IWindowsRuntimeObjectComWrappersCallback bypasses GetRuntimeClassName and
+     * derived-type discovery when the ABI's static type is already exact.
+     */
+    fun <T : Any> wrapSealedRuntimeClass(
+        instance: IInspectableReference,
+        staticallyDeterminedType: KClass<T>,
+        factory: (IInspectableReference) -> T,
+    ): T = wrapRuntimeClassReference(instance, staticallyDeterminedType, factory = factory)
+
+    /**
+     * Generated sealed factories create an unregistered wrapper. Like CsWinRT 3's
+     * ComWrappers callback, creation stays outside the publication lock; this
+     * owner publishes with the identity already obtained by the initial lookup.
+     */
+    fun <T : Any> wrapGeneratedSealedRuntimeClass(
+        instance: IInspectableReference,
+        staticallyDeterminedType: KClass<T>,
+        factory: (IInspectableReference) -> T,
+    ): T = wrapRuntimeClassReference(instance, staticallyDeterminedType, publishIdentity = true, factory = factory)
+
+    /** The ABI has already supplied an owned default interface of this sealed class. */
+    fun <T : IWinRTObject> wrapOwnedSealedRuntimeClass(
+        pointer: RawAddress,
+        type: WinRTTypeHandle,
+        marshalingType: WinRTObjectReferenceMarshalingType,
+        projectedClass: KClass<T>,
+        construct: (IInspectableReference) -> T,
+    ): T {
+        require(!PlatformAbi.isNull(pointer)) { "Cannot wrap a null default interface." }
+        val directKey = PlatformAbi.pointerKey(pointer)
+        var canonicalKey = directKey
+        val existing = withProjectionFailureCleanup(pointer) {
+            findObjectWithIdentity(pointer, projectedClass) { identity, _ ->
+                canonicalKey = identity
+                null
+            }
+        }
+        if (existing != null) {
+            disposeComAbi(pointer)
+            return existing
+        }
+        return withOwnedDefaultInterface(pointer, type.interfaceId, marshalingType) { reference ->
+            val candidate = construct(reference)
+            @Suppress("UNCHECKED_CAST")
+            publishCacheableRcw(candidate, canonicalKey, directKey, expectedRuntimeClass = projectedClass) as T
+        }
+    }
+
+    private inline fun <T : Any> withOwnedDefaultInterface(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        marshalingType: WinRTObjectReferenceMarshalingType,
+        construct: (IInspectableReference) -> T,
+    ): T {
+        val owner = createProjectedResultOwner(pointer.asRawComPtr(), interfaceId, marshalingType)
+        val reference = withProjectionFailureCleanup(owner) { InspectableReference(owner) }
+        // A constructor may attach secondary views before failing.
+        return withProjectionFailureCleanup(reference) { construct(reference) }
+    }
+
+    private inline fun <T : Any> wrapRuntimeClassReference(
+        instance: IInspectableReference,
+        staticallyDeterminedType: KClass<T>,
+        publishIdentity: Boolean = false,
+        factory: (IInspectableReference) -> T,
     ): T {
         var ownershipTransferred = false
+        var identityKey = 0L
+        var directPointerKey = 0L
         try {
             instance.comPtr.withCallPointer { pointer ->
-                findObject(pointer.asRawAddress(), staticallyDeterminedType)
+                findObjectWithIdentity(pointer.asRawAddress(), staticallyDeterminedType) { identity, direct ->
+                    if (publishIdentity) {
+                        identityKey = identity
+                        directPointerKey = direct
+                    }
+                    null
+                }
             }?.let { cached ->
                 instance.close()
                 ownershipTransferred = true
                 return cached
             }
-            val runtimeFactory = RcwProjectionFactoryRegistry.resolveRuntimeClassFactoryForType(
-                staticallyDeterminedType,
-                instance.tryGetRuntimeClassName(),
-            )
-            val projected = runtimeFactory?.invoke(instance) ?: factory(instance)
-            check(staticallyDeterminedType.isInstance(projected)) {
-                "The registered runtime-class factory cannot project '${staticallyDeterminedType.typeDisplayName()}'."
-            }
+            val projected = factory(instance)
             ownershipTransferred = true
-            return projected as T
+            @Suppress("UNCHECKED_CAST")
+            return if (publishIdentity) {
+                publishRcw(projected, identityKey, directPointerKey, expectedRuntimeClass = staticallyDeterminedType) as T
+            } else projected
         } finally {
             if (!ownershipTransferred && !instance.isDisposed) instance.close()
         }
@@ -987,22 +1259,40 @@ object ComWrappersSupport {
         declaredReferenceArrayElementType: KClass<*>? = null,
     ): ComObjectReference {
         platformEnsureInspectableProjectionInteropRegistered()
-        tryUnwrapObject(value)?.use { unwrapped ->
-            return if (interfaceId == null || interfaceId == unwrapped.interfaceId) {
-                cloneComReference(unwrapped)
-            } else {
-                unwrapped.queryInterface(interfaceId).getOrThrow().use(::cloneComReference)
-            }
+        WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let { reference ->
+            return copyComReference(reference, interfaceId ?: reference.interfaceId)
         }
 
-        platformTryCreateProjectedReference(value, interfaceId)?.let { return it }
+        return withProjectedOrCachedCcw(value, interfaceId, declaredReferenceArrayElementType, { it }) { cache, key ->
+            cache.createReference(key, interfaceId, value)
+        }
+    }
 
-        tryCreateComposableCCWForObject(value, interfaceId)?.let { return it }
+    internal fun acquireOwnedCcwForObject(
+        value: Any,
+        interfaceId: Guid?,
+        declaredReferenceArrayElementType: KClass<*>? = null,
+    ): RawAddress {
+        WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let { reference ->
+            return reference.acquireOwnedInterfaceAbi(interfaceId ?: reference.interfaceId)
+        }
+        platformEnsureInspectableProjectionInteropRegistered()
+        return withProjectedOrCachedCcw(value, interfaceId, declaredReferenceArrayElementType, { it.useAndGetRef() }) { cache, key ->
+            cache.acquireOwnedAbi(key, interfaceId, value)
+        }
+    }
 
-        val effectiveElementType = declaredReferenceArrayElementType.takeIf { value is Array<*> }
-        val cachedHost = cachedCcwHost(value, effectiveElementType)
-        val requestedInterface = interfaceId ?: cachedHost.primaryInterfaceId
-        return cachedHost.createCachedReference(requestedInterface, value)
+    private inline fun <T> withProjectedOrCachedCcw(
+        value: Any,
+        interfaceId: Guid?,
+        declaredReferenceArrayElementType: KClass<*>?,
+        projected: (ComObjectReference) -> T,
+        cached: (CachedCcwHosts, CcwMetadataKey) -> T,
+    ): T {
+        platformTryCreateProjectedReference(value, interfaceId)?.let { return projected(it) }
+        tryCreateComposableCCWForObject(value, interfaceId)?.let { return projected(it) }
+        val key = ccwMetadataKey(declaredReferenceArrayElementType.takeIf { value is Array<*> })
+        return cached(cachedCcwHosts(value, key, allowCompact = true), key)
     }
 
     internal fun createReferenceTrackerTargetForObject(value: Any): ComObjectReference =
@@ -1014,35 +1304,98 @@ object ComWrappersSupport {
         value: Any,
         interfaceId: Guid,
         declaredReferenceArrayElementType: KClass<*>? = null,
-    ): WinRTProjectionMarshaler {
+    ): WinRTProjectionMarshaler =
+        createCCWForObjectForMarshaling(value, interfaceId, declaredReferenceArrayElementType, callScoped = false)
+
+    internal fun createCCWForObjectForMarshaling(
+        value: Any,
+        interfaceId: Guid,
+        declaredReferenceArrayElementType: KClass<*>?,
+        callScoped: Boolean,
+    ): WinRTProjectionMarshaler =
+        withMarshalingTarget(value, { interfaceId }, declaredReferenceArrayElementType,
+            fromMarshaler = { it },
+            allowCompact = callScoped,
+            fromCache = { cache, key -> cache.createMarshaler(key, interfaceId, value, callScoped) },
+        )
+
+    // ManagedWeakReference.Resolve returns one independently owned reference. A local CCW
+    // can establish that ownership directly, without an intermediate guarded call lease.
+    internal fun acquireOwnedCcwForMarshaling(value: Any, iidLow: Long, iidHigh: Long): RawAddress =
+        withMarshalingTarget(value, { Guid.fromAbiWords(iidLow, iidHigh) }, declaredReferenceArrayElementType = null,
+            fromMarshaler = { it.acquireOwnedAbiAndClose() },
+            fromCache = { cache, key ->
+                // Resolve has already recovered a live managed target. Its default
+                // compact CCW can transfer a prepared interface before host adoption.
+                if (useCompactManagedCcwOwner) {
+                    val pointer = cache.tryAcquireCompactAbi(iidLow, iidHigh, value)
+                    if (pointer != RawAddress.Null) return@withMarshalingTarget pointer
+                }
+                val host = cache.getOrCreate(key, value)
+                if (host.state.borrowReady) {
+                    // Match the guarded lease: only an interface in this host's prepared shape is local.
+                    val abi = RawAddress(host.interfacePointerValueByAbiWords(iidLow, iidHigh))
+                    if (PlatformAbi.isNull(abi)) throw WinRTUnsupportedOperationException(
+                        "Managed COM object does not implement interface '${Guid.fromAbiWords(iidLow, iidHigh)}'.",
+                        KnownHResults.E_NOINTERFACE,
+                    )
+                    host.retainReferenceForKnownManagedValue(value)
+                    abi
+                } else {
+                    val abi = host.acquireReference(Guid.fromAbiWords(iidLow, iidHigh), value)
+                    host.releaseInitialReference()
+                    abi
+                }
+            },
+        )
+
+    internal fun tryAcquireReusableWeakReference(
+        target: Any,
+        createSlot: (Any) -> ManagedWeakReferenceSlot,
+    ): RawAddress {
+        if (target !is WinRTManagedProjectionLifetimeOwner) return RawAddress.Null
+        return cachedCcwHostsOrNull(target)?.acquireWeakReferenceSlot(target, createSlot) ?: RawAddress.Null
+    }
+
+    private inline fun <R> withMarshalingTarget(
+        value: Any,
+        requestedId: () -> Guid,
+        declaredReferenceArrayElementType: KClass<*>?,
+        fromMarshaler: (WinRTProjectionMarshaler) -> R,
+        allowCompact: Boolean = false,
+        fromCache: (CachedCcwHosts, CcwMetadataKey) -> R,
+    ): R {
+        tryMarshalExistingIdentity(value, requestedId)?.let { return fromMarshaler(it) }
         val effectiveElementType = declaredReferenceArrayElementType.takeIf { value is Array<*> }
-        if (value is ComObjectReference) {
-            val reference = if (interfaceId == value.interfaceId) {
-                cloneComReference(value)
+        val metadataKey = ccwMetadataKey(effectiveElementType)
+        cachedCcwHostsOrNull(value)?.let { cache ->
+            if (cache.contains(metadataKey)) return fromCache(cache, metadataKey)
+        }
+        val interfaceId = requestedId()
+        platformEnsureInspectableProjectionInteropRegistered()
+        val projected = platformTryCreateProjectedReference(value, interfaceId)
+            ?: tryCreateComposableCCWForObject(value, interfaceId)
+        if (projected != null) return fromMarshaler(WinRTProjectionMarshaler.owned(projected))
+        return fromCache(cachedCcwHosts(value, metadataKey, allowCompact, interfaceId), metadataKey)
+    }
+
+    private inline fun tryMarshalExistingIdentity(value: Any, requestedId: () -> Guid): WinRTProjectionMarshaler? {
+        // CsWinRT unwraps an existing native identity before considering a CCW. A different
+        // IID needs one owned QI result; the borrowed reference already protects that call.
+        WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let { borrowed ->
+            val interfaceId = requestedId()
+            val reference = if (interfaceId == borrowed.interfaceId) {
+                cloneComReference(borrowed)
             } else {
-                value.queryInterface(interfaceId).getOrThrow()
+                borrowed.queryInterface(interfaceId).getOrThrow()
             }
             return WinRTProjectionMarshaler.owned(reference)
         }
 
-        // Projected wrappers with a native identity must cross the ABI as that identity.  This is
-        // the same unwrap-first rule used by createCCWForObject; skipping it here creates a new
-        // managed CCW for native controls such as ItemContainer, so WinUI receives an object with
-        // the wrong runtime identity when a projected callback returns it.
-        tryUnwrapObject(value)?.let { unwrapped ->
-            if (interfaceId == unwrapped.interfaceId) {
-                return WinRTProjectionMarshaler.owned(unwrapped)
-            }
-            return try {
-                WinRTProjectionMarshaler.owned(unwrapped.queryInterface(interfaceId).getOrThrow())
-            } finally {
-                unwrapped.close()
-            }
-        }
-
-        (value as? WinRTComposableObject)
+        return (value as? WinRTComposableObject)
             ?.winRTComposableObjectReference
             ?.let { composable ->
+                val interfaceId = requestedId()
                 // CsWinRT MarshalInspectable.CreateMarshaler2 must expose the
                 // managed controlling identity for a derived class. NativeObject
                 // is its nondelegating inner, reserved for inherited ABI calls.
@@ -1055,23 +1408,23 @@ object ComWrappersSupport {
                 composable.tryCreateNativeCallMarshaler(interfaceId)
                     ?: composable.tryCreateStaticCallLease(interfaceId, value)
             }
-            ?.let { return it }
+    }
 
-        cachedCcwHostOrNull(value, effectiveElementType)?.let { cachedHost ->
-            return cachedHost.createCachedMarshaler(interfaceId, value)
+    // Foreign and composable identities retain their original marshaler until the AddRef succeeds.
+    private fun WinRTProjectionMarshaler.acquireOwnedAbiAndClose(): RawAddress {
+        var owned = RawAddress.Null
+        return try {
+            use { marshaler ->
+                WinRTPlatformApi.addRefRaw(marshaler.abi)
+                owned = marshaler.abi
+            }
+            owned
+        } catch (error: Throwable) {
+            if (!PlatformAbi.isNull(owned)) {
+                runCatching { disposeComAbi(owned) }.exceptionOrNull()?.let(error::addSuppressed)
+            }
+            throw error
         }
-
-        platformEnsureInspectableProjectionInteropRegistered()
-
-        platformTryCreateProjectedReference(value, interfaceId)?.let {
-            return WinRTProjectionMarshaler.owned(it)
-        }
-        tryCreateComposableCCWForObject(value, interfaceId)?.let {
-            return WinRTProjectionMarshaler.owned(it)
-        }
-
-        return cachedCcwHost(value, effectiveElementType)
-            .createCachedMarshaler(interfaceId, value)
     }
 
     @PublishedApi
@@ -1079,8 +1432,7 @@ object ComWrappersSupport {
         value: Any,
         interfaceId: Guid,
     ): RawAddress =
-        cachedCcwHostOrNull(value, declaredReferenceArrayElementType = null)
-            ?.tryBorrowCachedAbi(interfaceId)
+        cachedCcwHostsOrNull(value)?.tryBorrowAbi(interfaceId)
             ?: RawAddress.Null
 
     @PublishedApi
@@ -1113,9 +1465,52 @@ object ComWrappersSupport {
     private fun cachedCcwHosts(
         value: Any,
         initialMetadataKey: CcwMetadataKey,
+        allowCompact: Boolean = false,
+        firstInterfaceId: Guid? = null,
     ): CachedCcwHosts {
         val state = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState()
             ?: return ccwHostCache.getOrPut(value) { CachedCcwHosts(initialMetadataKey, value) }
+        if (value !is WinRTManagedProjectionLifetimeOwner) {
+            return cachedCcwHostsWithWeakIdentity(value, state, initialMetadataKey)
+        }
+        val generation = ccwHostCacheGeneration.load()
+        state.binding.load()?.let { current ->
+            if (current.generation == generation) return current.cache as CachedCcwHosts
+        }
+        return withObjectReferenceLock(value) {
+            val currentGeneration = ccwHostCacheGeneration.load()
+            state.ownedBinding?.let { current ->
+                if (current.generation == currentGeneration) {
+                    state.binding.store(current)
+                    return@withObjectReferenceLock current.cache as CachedCcwHosts
+                }
+            }
+            val cachedHosts = CachedCcwHosts(initialMetadataKey, value, allowCompact, firstInterfaceId)
+            var registered = false
+            try {
+                cachedHosts.attachProjectionState(state)
+                val binding = WinRTManagedProjectionStateBinding(currentGeneration, cachedHosts)
+                val registration = createManagedProjectionCcwFinalizationRegistration(value, cachedHosts)
+                ManagedProjectionCcwRegistry.register(cachedHosts, registration)
+                registered = true
+                value.winRTAttachManagedProjectionFinalization(registration)
+                state.ownedBinding = binding
+                state.binding.store(binding)
+                cachedHosts
+            } catch (failure: Throwable) {
+                if (registered) ManagedProjectionCcwRegistry.release(cachedHosts)
+                else cachedHosts.releaseCacheRoots()
+                throw failure
+            }
+        }
+    }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private fun cachedCcwHostsWithWeakIdentity(
+        value: Any,
+        state: WinRTManagedProjectionState,
+        initialMetadataKey: CcwMetadataKey,
+    ): CachedCcwHosts {
         while (true) {
             val generation = ccwHostCacheGeneration.load()
             val current = state.binding.load()
@@ -1140,8 +1535,8 @@ object ComWrappersSupport {
         if (state != null) {
             // This is an optional fast lookup. An unpublished binding may miss even if another
             // caller has already created the host; cachedCcwHosts still resolves that miss through
-            // the identity cache, matching CsWinRT ComWrapperCache.GetValue. Avoid a redundant weak
-            // lookup (and sweep) before the authoritative getOrPut on a new managed object.
+            // its canonical identity storage, matching CsWinRT ComWrapperCache.GetValue.
+            // A new managed object needs no weak lookup before authoritative creation.
             val generation = ccwHostCacheGeneration.load()
             return state.binding.load()
                 ?.takeIf { binding -> binding.generation == generation }
@@ -1174,9 +1569,9 @@ object ComWrappersSupport {
     private fun createCachedCcwHost(
         value: Any,
         declaredReferenceArrayElementType: KClass<*>?,
-        removeFromCache: () -> Unit,
+        removeFromCache: ((Any?) -> Unit)? = null,
+        definition: WinRTCcwDefinition = createCcwDefinition(value, declaredReferenceArrayElementType),
     ): WinRTInspectableComObject {
-        val definition = createCcwDefinition(value, declaredReferenceArrayElementType)
         val composableInnerReference = (value as? WinRTComposableObject)
             ?.winRTComposableObjectReference
             ?.inner
@@ -1196,9 +1591,7 @@ object ComWrappersSupport {
                 }
             },
             initialQueryInterfaceForwardTarget = composableInnerReference,
-            cleanupAction = {
-                removeFromCache()
-            },
+            cleanupAction = removeFromCache,
             shapeCacheKey = definition,
         )
         return host
@@ -1228,12 +1621,21 @@ object ComWrappersSupport {
     private fun WinRTInspectableComObject.createCachedMarshaler(
         interfaceId: Guid,
         identityVerifiedManagedValue: Any,
+        callScoped: Boolean,
     ): WinRTProjectionMarshaler {
         if (state.borrowReady) {
-            return createStaticCallLease(interfaceId, identityVerifiedManagedValue)
+            return if (callScoped) {
+                tryAcquireStaticCallLease(interfaceId, identityVerifiedManagedValue)
+                    ?: throw WinRTUnsupportedOperationException(
+                        "Managed COM object does not implement interface '$interfaceId'.",
+                        KnownHResults.E_NOINTERFACE,
+                    )
+            } else {
+                createStaticCallLease(interfaceId, identityVerifiedManagedValue)
+            }
         }
 
-        val abi = acquireReferenceForKnownManagedValue(interfaceId, identityVerifiedManagedValue)
+        val abi = acquireReference(interfaceId, identityVerifiedManagedValue)
         releaseInitialReference()
         return WinRTProjectionMarshaler.managed(abi, this)
     }
@@ -1290,22 +1692,11 @@ object ComWrappersSupport {
         val winRTObject = value as? IWinRTObject
         if (winRTObject != null && winRTObject.hasUnwrappableNativeObject) {
             val nativeObject = winRTObject.nativeObject
-            if (interfaceId == null || interfaceId == nativeObject.interfaceId) {
-                return nativeObject.acquireOwnedPointer().asRawAddress()
-            }
-            return nativeObject.queryInterface(interfaceId).getOrThrow().useAndGetRef()
+            return nativeObject.acquireOwnedInterfaceAbi(interfaceId ?: nativeObject.interfaceId)
         }
         detachComposableCCWForObject(value, interfaceId)?.let { return it }
-        val reference = createCCWForObject(value, interfaceId)
-        traceCcw {
-            "detach CCW value=${value::class.qualifiedName} requested=$interfaceId " +
-                "reference=${reference.interfaceId} aggregated=${reference.isAggregated}"
-        }
-        return try {
-            reference.acquireOwnedPointer().asRawAddress()
-        } finally {
-            reference.close()
-        }
+        traceCcw { "detach CCW value=${value::class.qualifiedName} requested=$interfaceId" }
+        return acquireOwnedCcwForObject(value, interfaceId)
     }
 
     private fun detachComposableCCWForObject(
@@ -1578,6 +1969,7 @@ object ComWrappersSupport {
     fun clearRegistriesForTests() {
         ReferenceTrackerManager.clearForTests()
         ccwHostCache.clear()
+        ManagedProjectionCcwRegistry.clear()
         advanceCcwHostCacheGeneration()
         registeredRcwReferences.clear()
         registeredComposableReferences.clear()
@@ -1600,24 +1992,71 @@ object ComWrappersSupport {
         type: KClass<*>,
     ): String? = RuntimeTypeLookupRegistry.getRuntimeClassNameForNonWinRTType(type)
 
-    private fun createRcwCore(
+    // The caller owns a live IInspectable in this apartment. Query the default
+    // vtable even when its address looks canonical: a class can expose tear-offs.
+    private fun createGeneratedSealedRcw(
+        factory: GeneratedSealedRuntimeClassFactory,
+        inspectable: RawAddress,
+        identityKey: Long,
+        directKey: Long,
+        tryUseCache: Boolean,
+        staticType: WinRTTypeHandle? = null,
+    ): Any {
+        val iid = factory.type.interfaceId
+        val defaultPointer = queryOwnedInterface(inspectable, iid)
+        val defaultKey = PlatformAbi.pointerKey(defaultPointer)
+        val candidate = withOwnedDefaultInterface(defaultPointer, iid, factory.marshalingType) { reference ->
+            factory.construct(reference, false)
+        }
+        // Even uncached creation used to register its fresh wrapper in the
+        // constructor, then return that wrapper regardless of a live cache winner.
+        val winner = publishCacheableRcw(candidate, identityKey, defaultKey, if (tryUseCache) staticType else null)
+        if (!tryUseCache) return candidate
+        if (directKey != identityKey && directKey != defaultKey) rcwCache[directKey] = winner
+        return winner
+    }
+
+    private inline fun createRcwCore(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle?,
+        createSealed: (GeneratedSealedRuntimeClassFactory, RawAddress) -> Any,
+        publishIdentity: (Any) -> Any,
     ): Any? {
-        val inspectable = wrapInspectable(pointer)
-        if (inspectable != null) {
-            val runtimeClassName = inspectable.tryGetRuntimeClassName()
-            RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticallyDeterminedType, runtimeClassName)?.let { factory ->
-                return factory(inspectable)
+        val inspected = tryQueryComInterface(pointer, IID.IInspectable)
+        if (!PlatformAbi.isNull(inspected)) {
+            var transferred = false
+            val runtimeClassName: String?
+            val factory: ((IInspectableReference) -> Any)?
+            try {
+                runtimeClassName = tryReadRuntimeClassName(inspected)
+                val dynamicPlan = if (staticallyDeterminedType == null) {
+                    RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName)
+                } else null
+                factory = if (staticallyDeterminedType == null) dynamicPlan?.factory else {
+                    RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticallyDeterminedType, runtimeClassName)
+                }
+                // A static fallback may select a type whose marshaling metadata
+                // does not describe the object that actually supplied this pointer.
+                if (factory is GeneratedSealedRuntimeClassFactory && factory.type.projectedTypeName == runtimeClassName) {
+                    return createSealed(factory, inspected)
+                }
+                // QI lent us a separate owned IInspectable. A closed value plan consumes it
+                // on success or failure; a miss hands it to the ordinary wrapper below.
+                transferred = true
+                dynamicPlan?.valuePlan?.projectOwnedOrReturnOnMiss(inspected)?.let { return it }
+            } finally {
+                if (!transferred) disposeComAbi(inspected)
             }
+            val inspectable = createReferenceForOwnedInterfaceResult(inspected, IID.IInspectable, createReference = ::InspectableReference)
+            if (factory != null) return publishIdentity(factory(inspectable))
             if (staticallyDeterminedType == null) {
-                platformTryProjectInspectable(inspectable, runtimeClassName)?.let { projectedValue ->
+                tryProjectInspectableValue(inspectable, runtimeClassName, runtimeClassProjectionAttempted = true)?.let { projectedValue ->
                     inspectable.close()
                     return projectedValue
                 }
             }
             if (staticallyDeterminedType == null) {
-                return inspectable
+                return publishIdentity(inspectable)
             }
 
             val typedReference = try {
@@ -1629,30 +2068,30 @@ object ComWrappersSupport {
                 staticallyDeterminedType,
                 staticallyDeterminedType.projectedTypeName,
             )?.let { factory ->
-                return factory(typedReference.asUnknownReference(staticallyDeterminedType.interfaceId))
+                return publishIdentity(factory(typedReference.asUnknownReference(staticallyDeterminedType.interfaceId)))
             }
-            return SingleInterfaceOptimizedObject(
+            return publishIdentity(SingleInterfaceOptimizedObject(
                 primaryTypeHandle = staticallyDeterminedType,
                 nativeObject = typedReference,
-            )
+            ))
         }
 
         if (staticallyDeterminedType != null) {
-            val typedReference =
-                IUnknownReference(ComPtr.create(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId))
+            val typedReference = tryQueryBorrowedInterface(pointer, staticallyDeterminedType.interfaceId)
+                ?.let(::IUnknownReference) ?: return null
             RcwProjectionFactoryRegistry.resolveInterfaceProjectionFactory(
                 staticallyDeterminedType,
                 staticallyDeterminedType.projectedTypeName,
             )?.let { factory ->
-                return factory(typedReference)
+                return publishIdentity(factory(typedReference))
             }
-            return SingleInterfaceOptimizedObject(
+            return publishIdentity(SingleInterfaceOptimizedObject(
                 primaryTypeHandle = staticallyDeterminedType,
                 nativeObject = typedReference,
-            )
+            ))
         }
 
-        return inspectable
+        return null
     }
 
     private fun ComObjectReference.asUnknownReference(interfaceId: Guid): IUnknownReference =
@@ -1699,59 +2138,26 @@ object ComWrappersSupport {
     }
 
     @PublishedApi
-    internal fun rcwCacheKey(pointer: RawAddress): Long {
-        val result = WinRTPlatformApi.queryInterfaceRaw(pointer, IID.IUnknown)
-        val unknownPointer = result.pointer
-        if (result.hResultValue == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(unknownPointer)) {
-            return PlatformAbi.pointerKey(pointer)
-        }
-        WinRTPlatformApi.checkSucceededRaw(result.hResultValue)
-        return try {
-            PlatformAbi.pointerKey(unknownPointer)
-        } finally {
-            WinRTPlatformApi.releaseRaw(unknownPointer)
-        }
-    }
+    internal fun rcwCacheKey(pointer: RawAddress): Long = queryComIdentityKey(pointer)
 
-    private fun wrapInspectable(pointer: RawAddress): IInspectableReference? {
-        val existingInspectable = runCatching {
-            val borrowed = IUnknownReference(
-                ComPtr.create(
-                    raw = pointer.asRawComPtr(),
-                    interfaceId = IID.IInspectable,
-                    ownershipMode = ComOwnershipMode.Borrowed,
-                ),
-            )
-            try {
-                borrowed.asInspectable()
-            } finally {
-                borrowed.close()
-            }
-        }.getOrNull()
-        if (existingInspectable != null) {
-            return existingInspectable
+    private fun wrapInspectable(pointer: RawAddress): IInspectableReference? =
+        tryQueryBorrowedInterface(pointer, IID.IInspectable)?.let(::InspectableReference)
+
+    // WindowsRuntimeComWrappers.CreateObject queries the ABI pointer directly.
+    // The input remains borrowed; only a successful QI supplies an owned reference.
+    private fun tryQueryBorrowedInterface(pointer: RawAddress, iid: Guid): ComPtr? =
+        withQueryInterfaceResult(pointer, iid) { hr, result ->
+            if (hr < 0 || PlatformAbi.isNull(result)) null else ComPtr.createForOwnedAbi(result.asRawComPtr(), iid)
         }
-        return getInspectableInfo(pointer)?.let {
-            if (it.interfaceIds.contains(IID.IInspectable)) {
-                IInspectableReference(ComPtr.create(pointer.asRawComPtr(), IID.IInspectable))
-            } else {
-                null
-            }
-        }
-    }
 
     private fun createCcwDefinition(
         value: Any,
         declaredReferenceArrayElementType: KClass<*>? = null,
     ): WinRTCcwDefinition {
-        fun withSyntheticInterfaces(definition: WinRTCcwDefinition): WinRTCcwDefinition =
-            createSyntheticInterfaceCcwDefinition(value)?.let { synthetic ->
-                augmentCcwDefinition(mergeCcwDefinitions(listOf(definition, synthetic)))
-            } ?: definition
         val registration = CcwFactoryRegistry.findRegistration(value)
         registration.augmentedStaticDefinition?.let { definition ->
             traceCcw { "create CCW definition value=${value::class.qualifiedName} source=static-definition" }
-            return withSyntheticInterfaces(definition)
+            return definition
         }
         registration.sources.takeIf(List<*>::isNotEmpty)?.let { sources ->
             val sourceName = if (registration.staticDefinitions.isNotEmpty()) {
@@ -1770,30 +2176,15 @@ object ComWrappersSupport {
                     },
                 )
             }
-            return withSyntheticInterfaces(augmentCcwDefinition(definition))
+            return registration.withSyntheticInterfaces(augmentCcwDefinition(definition), value)
         }
-        val syntheticDefinition = if (declaredReferenceArrayElementType == null) {
-            platformCreateSyntheticCcwDefinition(value)
-        } else {
-            createSyntheticInspectableCcwDefinition(value, declaredReferenceArrayElementType)
-        }
+        val syntheticDefinition = createSyntheticInspectableCcwDefinition(value, declaredReferenceArrayElementType, registration)
         syntheticDefinition?.let {
             traceCcw { "create CCW definition value=${value::class.qualifiedName} source=synthetic" }
-            return augmentCcwDefinition(it)
+            return registration.augmentUnregisteredDefinition(it)
         }
         traceCcw { "create CCW definition value=${value::class.qualifiedName} source=default-inspectable" }
-        return augmentCcwDefinition(
-            WinRTCcwDefinition(
-                interfaceDefinitions = listOf(
-                    WinRTInspectableInterfaceDefinition(
-                        interfaceId = IID.IInspectable,
-                        methods = emptyList(),
-                    ),
-                ),
-                defaultInterfaceId = IID.IInspectable,
-                runtimeClassName = platformRuntimeClassNameFor(value),
-            ),
-        )
+        return registration.defaultInspectableDefinition(value)
     }
 
     private fun ownedReference(
@@ -1831,21 +2222,32 @@ object ComWrappersSupport {
     private class CachedCcwHosts(
         initialMetadataKey: CcwMetadataKey,
         value: Any,
-    ) : WinRTManagedProjectionAbiSource {
-        private val defaultHost = AtomicReference<WinRTInspectableComObject?>(null)
+        allowCompact: Boolean = false,
+        firstInterfaceId: Guid? = null,
+    ) : ManagedProjectionCcwCleanup(), WinRTManagedProjectionAbiSource {
+        private val defaultHost = atomic<WinRTInspectableComObject?>(null)
+        private val compactOwner: CompactManagedCcwOwner?
+        override val compactLifetime: CompactManagedCcwOwner? get() = compactOwner
         @kotlin.concurrent.Volatile
         private var projectionState: WinRTManagedProjectionState? = null
         @kotlin.concurrent.Volatile
         private var slowState: CachedCcwSlowState? = null
 
         init {
-            val initialHost = createHost(initialMetadataKey, value)
-            if (initialMetadataKey.isDefault) {
-                defaultHost.store(initialHost)
-            } else {
-                slowState = CachedCcwSlowState(
-                    specializedHosts = mutableMapOf(initialMetadataKey to initialHost),
-                )
+            val compactDefinition = if (useCompactManagedCcwOwner && allowCompact &&
+                initialMetadataKey.isDefault && value is WinRTManagedProjectionLifetimeOwner &&
+                value !is WinRTComposableObject
+            ) createCcwDefinition(value) else null
+            compactOwner = compactDefinition?.let { createCompactManagedCcwOwner(value, it, firstInterfaceId) }
+            if (compactOwner == null) {
+                val initialHost = createHost(initialMetadataKey, value, compactDefinition)
+                if (initialMetadataKey.isDefault) {
+                    defaultHost.value = initialHost
+                } else {
+                    slowState = CachedCcwSlowState(
+                        specializedHosts = mutableMapOf(initialMetadataKey to initialHost),
+                    )
+                }
             }
         }
 
@@ -1853,9 +2255,50 @@ object ComWrappersSupport {
             projectionState = state
         }
 
+        fun contains(metadataKey: CcwMetadataKey): Boolean =
+            if (metadataKey.isDefault) defaultHost.value != null || compactOwner != null
+            else get(metadataKey) != null
+
+        private fun defaultHostOrNull(): WinRTInspectableComObject? =
+            defaultHost.value ?: compactOwner?.hostOrNull()?.also { host ->
+                defaultHost.compareAndSet(null, host)
+            }
+
+        fun tryAcquireCompactAbi(iidLow: Long, iidHigh: Long, value: Any): RawAddress =
+            compactOwner?.tryAcquireOwnedAbi(iidLow, iidHigh, value) ?: RawAddress.Null
+
+        fun createReference(key: CcwMetadataKey, interfaceId: Guid?, value: Any): ComObjectReference {
+            if (key.isDefault) compactOwner?.tryCreateOwnedReference(interfaceId, value)?.let { return it }
+            val host = getOrCreate(key, value)
+            return host.createCachedReference(interfaceId ?: host.primaryInterfaceId, value)
+        }
+
+        fun acquireOwnedAbi(key: CcwMetadataKey, interfaceId: Guid?, value: Any): RawAddress {
+            if (key.isDefault && compactOwner != null) {
+                val pointer = compactOwner.tryAcquireOwnedAbi(interfaceId, value)
+                if (pointer != RawAddress.Null) return pointer
+            }
+            val host = getOrCreate(key, value)
+            val pointer = host.acquireReference(interfaceId ?: host.primaryInterfaceId, value)
+            if (!host.state.borrowReady) withProjectionFailureCleanup(pointer) { host.releaseInitialReference() }
+            return pointer
+        }
+
+        fun createMarshaler(
+            metadataKey: CcwMetadataKey,
+            interfaceId: Guid,
+            value: Any,
+            callScoped: Boolean,
+        ): WinRTProjectionMarshaler {
+            if (callScoped && metadataKey.isDefault) {
+                compactOwner?.tryCreateFirstMarshaler(interfaceId, value)?.let { return it }
+            }
+            return getOrCreate(metadataKey, value).createCachedMarshaler(interfaceId, value, callScoped)
+        }
+
         operator fun get(metadataKey: CcwMetadataKey): WinRTInspectableComObject? =
             if (metadataKey.isDefault) {
-                defaultHost.load()
+                defaultHostOrNull()
             } else {
                 slowState?.let { state ->
                     state.lock.withLock { state.specializedHosts?.get(metadataKey) }
@@ -1867,12 +2310,13 @@ object ComWrappersSupport {
             value: Any,
         ): WinRTInspectableComObject {
             if (metadataKey.isDefault) {
-                defaultHost.load()?.let { return it }
+                defaultHostOrNull()?.let { return it }
+                if (compactOwner != null) throw WinRTObjectDisposedException("Managed COM cache has retired.")
             }
             val state = slowStateOrCreate()
             return state.lock.withLock {
                 if (metadataKey.isDefault) {
-                    defaultHost.load() ?: createHost(metadataKey, value).also(defaultHost::store)
+                    defaultHost.value ?: createHost(metadataKey, value).also { defaultHost.value = it }
                 } else {
                     val hosts = state.specializedHosts
                         ?: mutableMapOf<CcwMetadataKey, WinRTInspectableComObject>().also {
@@ -1883,12 +2327,23 @@ object ComWrappersSupport {
             }
         }
 
-        private fun createHost(metadataKey: CcwMetadataKey, value: Any): WinRTInspectableComObject =
+        private fun createHost(
+            metadataKey: CcwMetadataKey,
+            value: Any,
+            definition: WinRTCcwDefinition? = null,
+        ): WinRTInspectableComObject =
             // CsWinRT 3 constructs the CCW at the identity-cache miss. Pass the target
             // directly instead of capturing it in factories on every lookup. Only the
             // host's inbound binding owns its lifetime; this cleanup captures no target.
-            createCachedCcwHost(value, metadataKey.declaredReferenceArrayElementType) {
-                remove(metadataKey)
+            if (metadataKey.isDefault) {
+                // The ordinary cache key is fixed. Reuse the host's existing cleanup
+                // state slot instead of allocating one capturing callback per CCW.
+                createCachedCcwHost(value, null, definition = definition ?: createCcwDefinition(value)).also { host ->
+                    host.setCleanupState(this, removeDefaultHost)
+                }
+            } else {
+                createCachedCcwHost(value, metadataKey.declaredReferenceArrayElementType,
+                    removeFromCache = { remove(metadataKey) })
             }
 
         fun remove(metadataKey: CcwMetadataKey) {
@@ -1898,7 +2353,7 @@ object ComWrappersSupport {
             // that slot; the slow state is only needed when an array/declaration-specific host
             // has actually been requested.
             if (metadataKey.isDefault) {
-                defaultHost.store(null)
+                defaultHost.value = null
                 return
             }
             val state = slowStateOrCreate()
@@ -1910,28 +2365,49 @@ object ComWrappersSupport {
             }
         }
 
-        fun releaseCacheRoots() {
-            projectionState?.invalidateBorrowedAbi(this)
-            detachDefaultHost()?.releaseInitialReference()
-            slowState?.let { state ->
-                val specializedHosts = state.lock.withLock {
+        override fun releaseCacheRoots() {
+            val attached = projectionState
+            projectionState = null
+            attached?.detachBinding(this)
+            val specializedHosts = slowState?.let { state ->
+                state.lock.withLock {
+                    state.weakReferenceSlot?.close()
+                    state.weakReferenceSlot = null
                     state.specializedHosts?.values?.toList().orEmpty().also {
                         state.specializedHosts = null
                     }
                 }
-                specializedHosts.forEach(WinRTInspectableComObject::releaseInitialReference)
             }
-            projectionState = null
+            if (compactOwner != null) {
+                // The compact owner releases the baseline even after host adoption.
+                defaultHost.value = null
+                compactOwner.releaseBaseline()
+            } else {
+                defaultHost.getAndSet(null)?.releaseInitialReference()
+            }
+            specializedHosts?.forEach(WinRTInspectableComObject::releaseInitialReference)
+        }
+
+        fun acquireWeakReferenceSlot(target: Any, createSlot: (Any) -> ManagedWeakReferenceSlot): RawAddress {
+            val state = slowStateOrCreate()
+            return state.lock.withLock {
+                // Reset detaches the owner before taking this lock. A caller with
+                // an old cache snapshot must never install a slot after retirement.
+                if (projectionState == null) return@withLock RawAddress.Null
+                val slot = state.weakReferenceSlot ?: createSlot(target).also { state.weakReferenceSlot = it }
+                slot.tryAcquire()
+            }
         }
 
         override fun tryBorrowAbi(interfaceId: Guid): RawAddress =
-            defaultHost.load()?.tryBorrowCachedAbi(interfaceId) ?: RawAddress.Null
+            if (compactOwner != null) compactOwner.tryBorrowAbi(interfaceId)
+            else defaultHost.value?.tryBorrowCachedAbi(interfaceId) ?: RawAddress.Null
 
         override fun tryAcquireCallLease(
             knownManagedValue: Any,
             interfaceId: Guid,
         ): WinRTProjectionMarshaler? =
-            defaultHost.load()?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
+            defaultHostOrNull()?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
 
         private fun slowStateOrCreate(): CachedCcwSlowState {
             slowState?.let { return it }
@@ -1942,12 +2418,9 @@ object ComWrappersSupport {
             }
         }
 
-        private fun detachDefaultHost(): WinRTInspectableComObject? {
-            while (true) {
-                val host = defaultHost.load() ?: return null
-                if (defaultHost.compareAndSet(host, null)) {
-                    return host
-                }
+        private companion object {
+            val removeDefaultHost: (Any, Any?) -> Unit = { state, _ ->
+                (state as CachedCcwHosts).remove(defaultCcwMetadataKey)
             }
         }
     }
@@ -1956,6 +2429,7 @@ object ComWrappersSupport {
         var specializedHosts: MutableMap<CcwMetadataKey, WinRTInspectableComObject>? = null,
     ) {
         val lock = PlatformLock()
+        var weakReferenceSlot: ManagedWeakReferenceSlot? = null
     }
 
     private data class CcwMetadataKey(
@@ -1970,39 +2444,77 @@ object ComWrappersSupport {
 }
 
 @OptIn(ExperimentalAtomicApi::class)
-private class RcwIdentityCache {
-    private val entries = WeakValueCache<Long, Any>().also { it.enableGcReclamation() }
+// Module visibility lets the owned-cache probe inline before Native GC-frame lowering.
+internal class RcwIdentityCache {
+    private val entries = RcwIdentityMap()
     // CsWinRT delegates identity reuse to ComWrappers. Reuse the cache-owned weak
     // entry itself rather than allocating another record when the hot key changes.
-    private val hotEntry = AtomicReference<WeakValueCacheReference<Long, Any>?>(null)
+    private val readers = RcwIdentityReaders()
 
-    fun getHotEntry(pointerKey: Long): WeakValueCacheReference<Long, Any>? {
-        val hot = hotEntry.load()
-        return if (hot != null && hot.key == pointerKey) hot else null
+    // A newly published native wrapper must already be visible to hot-only probes.
+    // Remember its COM address until the first probe needs a leased weak reader.
+    @kotlin.concurrent.Volatile
+    private var pendingHotKey = 0L
+
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun getHotEntry(pointerKey: Long): RcwIdentityReference? = readers.get(pointerKey)
+
+    fun readPendingHotValue(pointerKey: Long): Any? {
+        if (!supportsConditionalRcwPublication || pointerKey != pendingHotKey || pointerKey == 0L) return null
+        return readEntry(pointerKey)
     }
 
-    operator fun get(pointerKey: Long): Any? {
-        getHotEntry(pointerKey)?.getHotValue()?.let { return it }
-        val reference = entries.reference(pointerKey) ?: return null
-        return reference.get()?.also { hotEntry.store(reference) }
-    }
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun readEntry(pointerKey: Long): Any? = entries.readValue(pointerKey, readers)
+
+    operator fun get(pointerKey: Long): Any? = getHotEntry(pointerKey)?.getHotValue() ?: readEntry(pointerKey)
 
     operator fun set(pointerKey: Long, value: Any) {
         if (!ComWrappersSupport.canCacheRcwIdentity(value)) return
-        hotEntry.store(entries.put(pointerKey, value))
+        readers.publish(rcwIdentityHash(pointerKey), entries.put(pointerKey, value))
+    }
+
+    fun tryPublishScoped(key: Long, value: WinRTGeneratedDelegateReference): Boolean {
+        if (!entries.tryPublishScoped(key, value)) return false
+        pendingHotKey = key
+        return true
+    }
+
+    fun retireUnobserved(key: Long, value: Any): Boolean = entries.retireUnobserved(key, value)
+
+    fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean {
+        if (!entries.tryPublishOwnedDelegate(key, target)) return false
+        pendingHotKey = key
+        return true
+    }
+
+    fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
+        entries.detachIdentityOwnership(key, target, persist)
+
+    fun compareAndPublish(pointerKey: Long, expected: Any?, value: Any): Any? {
+        if (expected != null || pointerKey == 0L) return entries.compareAndPublish(pointerKey, expected, value, readers)
+        val winner = entries.compareAndPublish(pointerKey, null, value, null)
+        pendingHotKey = pointerKey
+        return winner
+    }
+
+    fun removeIfSame(pointerKey: Long, expected: Any) {
+        entries.removeIfSame(pointerKey, expected)
+        // A concurrent newer publication remains in the map even if this cold
+        // invalidation drops its hot hint; a subsequent lookup recovers it.
+        readers.remove(pointerKey)
     }
 
     fun remove(pointerKey: Long): Any? {
         val removed = entries.remove(pointerKey)
-        while (true) {
-            val hot = hotEntry.load() ?: break
-            if (hot.key != pointerKey || hotEntry.compareAndSet(hot, null)) break
-        }
+        readers.remove(pointerKey)
         return removed
     }
 
+
     fun clear() {
-        hotEntry.store(null)
+        readers.clear()
+        pendingHotKey = 0L
         entries.clear()
     }
 }
@@ -2022,27 +2534,23 @@ private class ClosedInterfaceRcwIdentityCache {
         }
     }
 
-    operator fun get(pointerKey: Long, interfaceId: Guid): IWinRTObject? {
-        getHot(pointerKey, interfaceId)?.let { return it }
-        val key = ClosedInterfaceRcwIdentityKey(pointerKey, interfaceId)
-        val reference = entries.reference(key) ?: return null
-        return reference.get()?.also { hotEntry.store(reference) }
-    }
+    operator fun get(pointerKey: Long, interfaceId: Guid): IWinRTObject? =
+        getHot(pointerKey, interfaceId) ?: readEntry(pointerKey, interfaceId)
+
+    fun readEntry(pointerKey: Long, interfaceId: Guid): IWinRTObject? =
+        entries.readValue(closedInterfaceRcwLookupKey(pointerKey, interfaceId), hotEntry)
 
     operator fun set(pointerKey: Long, interfaceId: Guid, value: IWinRTObject) {
         val key = ClosedInterfaceRcwIdentityKey(pointerKey, interfaceId)
         hotEntry.store(entries.put(key, value))
     }
 
-    fun remove(pointerKey: Long, interfaceId: Guid): IWinRTObject? {
-        val removed = entries.remove(ClosedInterfaceRcwIdentityKey(pointerKey, interfaceId))
-        while (true) {
-            val hot = hotEntry.load() ?: break
-            if (hot.key.pointerKey != pointerKey || hot.key.interfaceId != interfaceId ||
-                hotEntry.compareAndSet(hot, null)
-            ) break
+    fun removeIfSame(pointerKey: Long, interfaceId: Guid, expected: IWinRTObject) {
+        entries.removeIfSame(closedInterfaceRcwLookupKey(pointerKey, interfaceId), expected)
+        val hot = hotEntry.load() ?: return
+        if (hot.key.pointerKey == pointerKey && hot.key.interfaceId == interfaceId && hot.get() === expected) {
+            hotEntry.compareAndSet(hot, null)
         }
-        return removed
     }
 
     fun clear() {
@@ -2051,10 +2559,29 @@ private class ClosedInterfaceRcwIdentityCache {
     }
 }
 
-private data class ClosedInterfaceRcwIdentityKey(
-    val pointerKey: Long,
-    val interfaceId: Guid,
-)
+internal class ClosedInterfaceRcwIdentityKey(pointerKey: Long, interfaceId: Guid) {
+    var pointerKey = pointerKey
+        private set
+    var interfaceId = interfaceId
+        private set
+
+    override fun equals(other: Any?): Boolean = other is ClosedInterfaceRcwIdentityKey &&
+        pointerKey == other.pointerKey && interfaceId == other.interfaceId
+
+    override fun hashCode(): Int = 31 * pointerKey.hashCode() + interfaceId.hashCode()
+
+    // Only a lookup key can be reset. Both equality operands contain immutable
+    // COM addresses and IIDs; hashing and weak resolution execute no user code.
+    class Probe {
+        private val key = ClosedInterfaceRcwIdentityKey(0L, IID.IUnknown)
+
+        fun forLookup(pointerKey: Long, interfaceId: Guid): ClosedInterfaceRcwIdentityKey {
+            key.pointerKey = pointerKey
+            key.interfaceId = interfaceId
+            return key
+        }
+    }
+}
 
 internal inline fun traceCcw(message: () -> String) {
     if (FeatureSwitches.traceCcw) {

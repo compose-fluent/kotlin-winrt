@@ -6,6 +6,8 @@
 package io.github.composefluent.winrt.runtime
 
 import kotlin.concurrent.atomics.AtomicInt
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlinx.cinterop.COpaquePointer
@@ -20,6 +22,33 @@ import kotlinx.cinterop.value
 import platform.windows.GetCurrentThreadId
 
 class NativeFinalizerDrainTest {
+    // Like destroying C++/WinRT com_ptrs on their STA, this must deliver actual
+    // IUnknown.Release calls before teardown, even when another GC waiter exists.
+    @Suppress("DEPRECATION")
+    @Test
+    fun last_owned_sta_releases_abandoned_abi_owners_before_uninitializing() {
+        val worker = Worker.start()
+        try {
+            worker.execute(TransferMode.SAFE, { Unit }) {
+                RuntimeScope.initializeSingleThreaded().use { scope ->
+                    val inspectable = WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())
+                    WinRTInspectableComObject(interfaceDefinitions = listOf(inspectable)).use { host ->
+                        val baseline = host.currentReferenceCount()
+                        host.createReference(IID.IInspectable).use { reference ->
+                            repeat(64) { abandonStandardReference(reference.pointer) }
+                        }
+                        WaitedFinalizerReleases.runAfter {
+                            scope.close()
+                            assertEquals(baseline, host.currentReferenceCount())
+                        }
+                    }
+                }
+            }.result
+        } finally {
+            worker.requestTermination().result
+        }
+    }
+
     // CsWinRT's finalizer thread releases an agile object directly and relies on the CLR, which
     // serves the COM calls of an apartment that waits for finalizers. GC.collect() of
     // Kotlin/Native blocks without serving them, so the cleaner must leave the release to the
@@ -64,6 +93,11 @@ class NativeFinalizerDrainTest {
 }
 
 private val releaseThread = AtomicInt(0)
+
+private fun abandonStandardReference(pointer: RawComPtr) {
+    WinRTPlatformApi.addRefRaw(pointer.asRawAddress())
+    ComPtr.createForOwnedAbi(pointer, IID.IInspectable, WinRTObjectReferenceMarshalingType.Standard)
+}
 
 private fun recordReleaseThread(@Suppress("UNUSED_PARAMETER") instance: COpaquePointer?): UInt {
     releaseThread.store(GetCurrentThreadId().toInt())

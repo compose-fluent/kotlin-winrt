@@ -2,58 +2,66 @@ package io.github.composefluent.winrt.runtime
 
 internal const val TYPE_E_TYPEMISMATCH: Int = 0x80028CA0.toInt()
 
-internal enum class PropertyType(val code: Int) {
+// CsWinRT IPropertyValueVftbl: the ABI method order differs from the PropertyType
+// codes for GUIDs, dates and geometry. Types without a getter have no ABI slot.
+internal enum class PropertyType(val code: Int, val getterSlot: Int = -1) {
     Empty(0x0),
-    UInt8(0x1),
-    Int16(0x2),
-    UInt16(0x3),
-    Int32(0x4),
-    UInt32(0x5),
-    Int64(0x6),
-    UInt64(0x7),
-    Single(0x8),
-    Double(0x9),
-    Char16(0xA),
-    Boolean(0xB),
-    String(0xC),
+    UInt8(0x1, 8),
+    Int16(0x2, 9),
+    UInt16(0x3, 10),
+    Int32(0x4, 11),
+    UInt32(0x5, 12),
+    Int64(0x6, 13),
+    UInt64(0x7, 14),
+    Single(0x8, 15),
+    Double(0x9, 16),
+    Char16(0xA, 17),
+    Boolean(0xB, 18),
+    String(0xC, 19),
     Inspectable(0xD),
-    DateTime(0xE),
-    TimeSpan(0xF),
-    Guid(0x10),
-    Point(0x11),
-    Size(0x12),
-    Rect(0x13),
+    DateTime(0xE, 21),
+    TimeSpan(0xF, 22),
+    Guid(0x10, 20),
+    Point(0x11, 23),
+    Size(0x12, 24),
+    Rect(0x13, 25),
     OtherType(0x14),
-    UInt8Array(0x401),
-    Int16Array(0x402),
-    UInt16Array(0x403),
-    Int32Array(0x404),
-    UInt32Array(0x405),
-    Int64Array(0x406),
-    UInt64Array(0x407),
-    SingleArray(0x408),
-    DoubleArray(0x409),
-    Char16Array(0x40A),
-    BooleanArray(0x40B),
-    StringArray(0x40C),
-    InspectableArray(0x40D),
-    DateTimeArray(0x40E),
-    TimeSpanArray(0x40F),
-    GuidArray(0x410),
-    PointArray(0x411),
-    SizeArray(0x412),
-    RectArray(0x413),
+    UInt8Array(0x401, 26),
+    Int16Array(0x402, 27),
+    UInt16Array(0x403, 28),
+    Int32Array(0x404, 29),
+    UInt32Array(0x405, 30),
+    Int64Array(0x406, 31),
+    UInt64Array(0x407, 32),
+    SingleArray(0x408, 33),
+    DoubleArray(0x409, 34),
+    Char16Array(0x40A, 35),
+    BooleanArray(0x40B, 36),
+    StringArray(0x40C, 37),
+    InspectableArray(0x40D, 38),
+    DateTimeArray(0x40E, 40),
+    TimeSpanArray(0x40F, 41),
+    GuidArray(0x410, 39),
+    PointArray(0x411, 42),
+    SizeArray(0x412, 43),
+    RectArray(0x413, 44),
     OtherTypeArray(0x414),
     ;
 
     companion object {
-        private val byCode = entries.associateBy(PropertyType::code)
+        val scalarGetters = entries.filter { it.getterSlot >= 0 && it.code < UInt8Array.code }.sortedBy(PropertyType::getterSlot)
+        val arrayGetters = entries.filter { it.getterSlot >= 0 && it.code >= UInt8Array.code }.sortedBy(PropertyType::getterSlot)
 
-        fun fromCode(code: Int): PropertyType =
-            byCode[code] ?: throw WinRTInvalidCastException(
+        fun fromCode(code: Int): PropertyType {
+            // PropertyType defines two consecutive ranges, with the array codes starting at 0x401.
+            val index = if (code >= UInt8Array.code) code - UInt8Array.code + UInt8Array.ordinal else code
+            val type = entries.getOrNull(index)
+            if (type != null && type.code == code) return type
+            throw WinRTInvalidCastException(
                 "Unsupported Windows.Foundation.PropertyType value: $code",
                 HResult(TYPE_E_TYPEMISMATCH),
             )
+        }
     }
 }
 
@@ -106,13 +114,7 @@ internal class WinRTPropertyValueReference(
     pointer: RawAddress,
     preventReleaseOnDispose: Boolean = false,
 ) : IUnknownReference(pointer.asRawComPtr(), IID.IPropertyValue, preventReleaseOnDispose = preventReleaseOnDispose) {
-    fun type(): PropertyType =
-        PlatformAbi.confinedScope().use { scope ->
-            val resultOut = PlatformAbi.allocateInt32Slot(scope)
-            val hr = comPtr.withCallPointer { activePointer -> ComVtableInvoker.invokeArgs(activePointer, 6, resultOut) }
-            WinRTPlatformApi.checkSucceededRaw(hr)
-            PropertyType.fromCode(PlatformAbi.readInt32(resultOut))
-        }
+    fun type(): PropertyType = comPtr.withCallPointer { ValueBoxingInterop.readPropertyType(it) }
 
     fun isNumericScalar(): Boolean =
         PlatformAbi.confinedScope().use { scope ->
@@ -122,5 +124,5 @@ internal class WinRTPropertyValueReference(
             PlatformAbi.readInt8(resultOut).toInt() != 0
         }
 
-    fun getValue(): Any? = ValueBoxingInterop.readPropertyValue(pointer.asRawAddress(), type())
+    fun getValue(): Any? = comPtr.withCallPointer { ValueBoxingInterop.readPropertyValue(it.asRawAddress()) }
 }

@@ -45,6 +45,7 @@ private class JvmNonAgileObjectPerf : NonAgileObjectPerf {
             JvmWindowsWait.setEvent(exitThread)
             JvmWindowsWait.setEvent(createObject)
             staThread.join()
+            threadFailure?.let { throw IllegalStateException("The non-agile object STA worker failed.", it) }
         } finally {
             JvmWindowsWait.closeHandle(objectCreated)
             JvmWindowsWait.closeHandle(exitThread)
@@ -89,7 +90,6 @@ private object JvmWindowsWait {
     private const val waitObject0: Int = 0
     private const val waitTimeout: Int = 0x102
     private const val infinite: Int = -1
-    private const val comAwareWaitFlags: Int = 0x0000000A
 
     private val linker = java.lang.foreign.Linker.nativeLinker()
     private val kernel32 = SymbolLookup.libraryLookup("kernel32", Arena.global())
@@ -172,7 +172,7 @@ private object JvmWindowsWait {
 
     fun waitWithComDispatch(handles: MemorySegment, signaledIndex: MemorySegment) {
         val result = coWaitForMultipleHandles.invokeWithArguments(
-            comAwareWaitFlags,
+            nonAgileWorkerWaitFlags,
             infinite,
             1,
             handles,

@@ -2,57 +2,37 @@ package io.github.composefluent.winrt.runtime
 
 internal object ActivationFactoryReferenceSupport {
     fun activateInstance(comPtr: ComPtr): IInspectableReference =
-        activateInstance(comPtr, IID.IInspectable, requireQueryInterface = false)
+        wrapActivatedInstance(activateOwnedInspectable(comPtr), IID.IInspectable, WinRTObjectReferenceMarshalingType.Unknown)
 
     fun activateInstance(
         comPtr: ComPtr,
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
-    ): IInspectableReference =
-        activateInstance(comPtr, interfaceId, requireQueryInterface = true, marshalingType = marshalingType)
+    ): IInspectableReference {
+        val activated = activateOwnedInspectable(comPtr)
+        try {
+            return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->
+                if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IUnknown.QueryInterface")
+                wrapActivatedInstance(pointer, interfaceId, marshalingType)
+            }
+        } finally {
+            WinRTPlatformApi.releaseRaw(activated)
+        }
+    }
 
     fun activateDefaultInstance(
         comPtr: ComPtr,
         defaultInterfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
     ): IInspectableReference =
-        // CsWinRT 3's fast attachment path assumes the returned activation pointer can
-        // serve its generated default-interface ABI. Our ordinary interface-slot calls
-        // need the queried interface: WinUI TextBlock returns a different IInspectable
-        // pointer from IActivationFactory than QI(ITextBlock). Merely tagging the former
-        // with the default IID skips the constructor cast and dispatches the wrong vtable.
-        // Keep this adaptation at activation, shared by JVM and Native, as in CsWinRT's
-        // code_writers.h constructor objRef.As(defaultInterface.IID) ownership boundary.
-        activateInstance(comPtr, defaultInterfaceId, requireQueryInterface = true, marshalingType = marshalingType)
+        // IInspectable and the default interface can have different vtables (e.g. WinUI TextBlock).
+        activateInstance(comPtr, defaultInterfaceId, marshalingType)
 
-    private fun activateInstance(
-        comPtr: ComPtr,
-        interfaceId: Guid,
-        requireQueryInterface: Boolean,
-        marshalingType: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
-    ): IInspectableReference =
-        acquireNativeScalarScratchFrame().use { resultOut ->
-            val hResult = comPtr.withCallPointer { activePointer -> ComVtableInvoker.invokeArgs(
-                instance = activePointer,
-                slot = IActivationFactoryVftblSlots.ActivateInstance,
-                arg0 = resultOut,
-            ) }
-            winRTKeepAlive(comPtr)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            val activatedPointer = resultOut.readPointer()
-            if (!requireQueryInterface) {
-                return@use wrapActivatedInstance(activatedPointer, interfaceId, marshalingType)
-            }
-
-            // Both generic and generated typed activation acquire the requested vtable,
-            // as in C++/WinRT IActivationFactory.ActivateInstance<T>. Untyped activation
-            // retains the IInspectable result through the branch above.
-            try {
-                val queryResult = WinRTPlatformApi.queryInterfaceRaw(activatedPointer, interfaceId)
-                WinRTPlatformApi.checkSucceededRaw(queryResult.hResultValue)
-                wrapActivatedInstance(queryResult.pointer, interfaceId, marshalingType)
-            } finally {
-                WinRTPlatformApi.releaseRaw(activatedPointer)
+    private fun activateOwnedInspectable(comPtr: ComPtr): RawAddress =
+        comPtr.withCallPointer { factory ->
+            withVtablePointerResult(factory, IActivationFactoryVftblSlots.ActivateInstance) { hr, pointer ->
+                if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IActivationFactory.ActivateInstance")
+                pointer
             }
         }
 

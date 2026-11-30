@@ -616,6 +616,35 @@ class KotlinProjectionCallSiteDescriptorsTest {
             abiAlignment = Int.SIZE_BYTES,
         )
 
+        val scalar = structBinding(Int.SIZE_BYTES, listOf(int32))
+        fun boxFactory(element: KotlinProjectionAbiTypeBinding) = KotlinProjectionRenderer().buildCallSiteRecipe(
+            KotlinProjectionAbiTypeBinding(
+                kind = KotlinProjectionAbiValueKind.Reference,
+                typeName = "Windows.Foundation.IReference<${element.typeName}>",
+                resolvedTypeName = "Windows.Foundation.IReference<${element.typeName}>",
+                interfaceId = Guid("61C17706-2D65-11E0-9AE8-D48564015472"),
+                typeArguments = listOf(element),
+            ),
+        ).inputFactory
+        // CsWinRT write_reference_impl / BoxToUnmanaged<T> knows the closed value carrier.
+        val primitive = requireNotNull(boxFactory(int32))
+        assertFalse(primitive.returnType.isNullable)
+        assertTrue(primitive.body.toString().contains("createStructArgument<kotlin.Int>"))
+        val string = KotlinProjectionAbiTypeBinding(kind = KotlinProjectionAbiValueKind.String, typeName = "String")
+        assertTrue(requireNotNull(boxFactory(string)).body.toString().contains("createMarshaler(__value"))
+        // The WinMD scalar mapping fixes the projected carrier, even without local struct fields.
+        fun mappedBox(abiName: String) = requireNotNull(boxFactory(KotlinProjectionAbiTypeBinding(
+            kind = KotlinProjectionAbiValueKind.Struct, typeName = abiName, resolvedTypeName = abiName,
+        ))).body.toString()
+        assertTrue(mappedBox("Windows.Foundation.TimeSpan").contains("createStructArgument<kotlin.time.Duration>"))
+        assertTrue(mappedBox("Windows.Foundation.DateTime").contains("createStructArgument<kotlin.time.Instant>"))
+        assertTrue(mappedBox("Windows.Foundation.HResult").contains("createMarshaler(__value"))
+        val concrete = requireNotNull(boxFactory(scalar))
+        assertFalse(concrete.returnType.isNullable)
+        assertTrue(concrete.body.toString().contains("createStructArgument<"))
+        assertTrue(requireNotNull(boxFactory(scalar.copy(abiSize = null, abiAlignment = null)))
+            .body.toString().contains("createMarshaler(__value"))
+
         val fourByteRecipe = KotlinProjectionRenderer().buildCallSiteRecipe(
             structBinding(Int.SIZE_BYTES, listOf(int32)),
         ).recipe
@@ -633,6 +662,39 @@ class KotlinProjectionCallSiteDescriptorsTest {
             assertEquals("copyTo", recipe.callables?.copyToAbi)
             assertEquals("fromAbi", recipe.callables?.fromAbi)
         }
+    }
+
+    @Test
+    fun closed_reference_input_factory_is_owned_by_module_metadata() {
+        // C++/WinRT reference<T> specializes its layout once; never construct a prepared
+        // factory inside a standalone generated call that cannot own module metadata.
+        val element = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int32")
+        val reference = KotlinProjectionAbiTypeBinding(
+            kind = KotlinProjectionAbiValueKind.Reference,
+            typeName = "Windows.Foundation.IReference<Int32>",
+            resolvedTypeName = "Windows.Foundation.IReference<Int32>",
+            interfaceId = Guid("61C17706-2D65-11E0-9AE8-D48564015472"),
+            typeArguments = listOf(element),
+        )
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ReferenceAbi"), abiSupportShardCount = 4)
+        val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
+        val plan = renderer.requireAbiCallPlan(
+            "sample.SetReference", KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
+            listOf(KotlinProjectionAbiParameterBinding("value", reference)),
+        )
+        val call = renderer.composeTypedProjectionCallSite(plan)
+        support.typedInvocation("reference", CodeBlock.of("6"), call)
+        val source = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).joinToString("\n") { it.contents }
+        assertEquals(1, Regex("prepareStructArgument<").findAll(source).count())
+        assertTrue(source.contains("WinRTReferenceArgumentFactory<Int>"))
+        assertTrue(source.contains(".create(__value)"))
+        assertFalse(source.contains("createStructArgument<"))
+
+        val inlineSupport = KotlinModulePlatformAbiCallSupport(ClassName("sample", "InlineReferenceAbi"), emitSupportFile = false)
+        val inlineFactory = KotlinProjectionRenderer(modulePlatformAbiCalls = inlineSupport)
+            .buildCallSiteRecipe(reference).inputFactory!!
+        assertTrue(inlineFactory.body.toString().contains("createStructArgument<kotlin.Int>"))
+        assertFalse(inlineFactory.body.toString().contains("prepareStructArgument"))
     }
 
     @Test

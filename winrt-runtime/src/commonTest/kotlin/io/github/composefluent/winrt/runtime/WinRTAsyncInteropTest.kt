@@ -11,10 +11,236 @@ import kotlinx.coroutines.withContext
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class WinRTAsyncInteropTest {
+    // Generated C++/WinRT consume methods adopt the async pointer written by the producer.
+    @Test
+    fun generated_async_output_factories_consume_one_reference_and_preserve_the_result() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        val writer = WinRTAsyncResultWriter<Int> { value, out -> PlatformAbi.writeInt32(out, value) }
+
+        fun readResult(value: WinRTAsyncInfoReference, slot: Int) = value.comPtr.withCallPointer { pointer ->
+            RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }
+        }
+
+        fun <T : WinRTAsyncInfoReference> verify(source: T, adopt: (RawAddress) -> T, read: (T) -> Unit) {
+            val pointer = source.pointer.asRawAddress()
+            WinRTPlatformApi.addRefRaw(pointer)
+            try {
+                WinRTPlatformApi.addRefRaw(pointer)
+                source.comPtr.close()
+                adopt(pointer).use { projected ->
+                    assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    assertEquals(WinRTAsyncStatus.Completed, projected.status())
+                    read(projected)
+                }
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+        }
+
+        verify(AsyncInfo.completedAction(), WinRTAsyncProjectionInterop::fromOwnedAction) { it.getResults() }
+        verify(AsyncInfo.completedActionWithProgress<Int>(signature, WinRTDelegateValueKind.INT32), { pointer ->
+            WinRTAsyncProjectionInterop.fromOwnedActionWithProgress<Int>(
+                pointer,
+                WinRTAsyncActionWithProgressReference.interfaceId(signature),
+                WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature),
+                WinRTAsyncActionWithProgressReference.completedHandlerInterfaceId(signature),
+            )
+        }) { it.getResults() }
+        verify(AsyncInfo.fromResult(7, signature, writer), { pointer ->
+            WinRTAsyncProjectionInterop.fromOwnedOperation<Int>(
+                pointer,
+                WinRTAsyncOperationReference.interfaceId(signature),
+                WinRTAsyncOperationReference.completedHandlerInterfaceId(signature),
+            ) { readResult(it, WinRTAsyncOperationVftblSlots.GetResults) }
+        }) { assertEquals(7, it.getResults()) }
+        verify(AsyncInfo.fromResultWithProgress<Int, Int>(-3, signature, signature, WinRTDelegateValueKind.INT32, writer), { pointer ->
+            WinRTAsyncProjectionInterop.fromOwnedOperationWithProgress<Int, Int>(
+                pointer,
+                WinRTAsyncOperationWithProgressReference.interfaceId(signature, signature),
+                WinRTAsyncOperationWithProgressReference.progressHandlerInterfaceId(signature, signature),
+                WinRTAsyncOperationWithProgressReference.completedHandlerInterfaceId(signature, signature),
+            ) { readResult(it, WinRTAsyncOperationWithProgressVftblSlots.GetResults) }
+        }) { assertEquals(-3, it.getResults()) }
+    }
+
+    // IAsyncOperation<T> has one vtable per closed T. ABI output always uses the
+    // current adapter's writer, including when a second object reuses the same layout.
+    @Test
+    fun shared_async_operation_layout_uses_the_writer_of_each_instance() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        fun operation(offset: Int) = AsyncInfo.fromResult(17, signature) { value, out ->
+            PlatformAbi.writeInt32(out, value + offset)
+        }
+        operation(3).use { first ->
+            operation(8).use { second ->
+                PlatformAbi.confinedScope().use { scope ->
+                    val out = PlatformAbi.allocateInt32Slot(scope)
+                    fun read(value: WinRTAsyncOperationReference<Int>): Int {
+                        val hr = value.comPtr.withCallPointer { ComVtableInvoker.invokeArgs(it, WinRTAsyncOperationVftblSlots.GetResults, out) }
+                        assertEquals(KnownHResults.S_OK.value, hr)
+                        return PlatformAbi.readInt32(out)
+                    }
+                    assertEquals(20, read(first))
+                    assertEquals(25, read(second))
+                    assertEquals(17, first.getResults())
+                    assertEquals(17, second.getResults())
+                    assertEquals(20, read(first))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun a_failed_primary_projection_releases_only_the_transferred_ccw_reference() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = WinRTAsyncInterfaceIds.IAsyncAction
+        val host = WinRTInspectableComObject(
+            listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())),
+            defaultInterfaceId = iid,
+            managedValue = Any(),
+            initialNativeReference = true,
+        )
+        val witness = host.acquireReference(iid)
+        try {
+            val failure = IllegalStateException("projection failed")
+            val thrown = assertFailsWith<IllegalStateException> {
+                host.projectOwnedPrimary<Unit> { owner ->
+                    owner.withCallPointer { assertEquals(witness, it.asRawAddress()) }
+                    assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(witness))
+                    throw failure
+                }
+            }
+            assertTrue(thrown === failure)
+            assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(witness))
+        } finally {
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(witness))
+        }
+    }
+
+    // C++/WinRT transfers the completed coroutine's remaining reference to the caller.
+    // CsWinRT TaskToAsync adapters likewise keep the pending producer alive through notification.
+    @Test
+    fun completed_async_factories_transfer_the_only_native_reference() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        val writer = WinRTAsyncResultWriter<Int> { value, out -> PlatformAbi.writeInt32(out, value) }
+        val operations = listOf(
+            AsyncInfo.completedAction(),
+            AsyncInfo.completedActionWithProgress<Int>(signature, WinRTDelegateValueKind.INT32),
+            AsyncInfo.fromResult(7, signature, writer),
+            AsyncInfo.fromResultWithProgress<Int, Int>(7, signature, signature, WinRTDelegateValueKind.INT32, writer),
+        )
+        for (operation in operations) {
+            val pointer = operation.pointer.asRawAddress()
+            WinRTPlatformApi.addRefRaw(pointer)
+            try {
+                // The Win64 AddRef fast path can report the stored count, which
+                // includes the host's internal baseline. Probe visible COM owners.
+                assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                operation.close()
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+        }
+    }
+
+    @Test
+    fun running_action_keeps_one_producer_reference_until_the_job_completes() {
+        if (!PlatformRuntime.isWindows) return
+        runBlocking {
+            val pointer = kotlinx.coroutines.coroutineScope {
+                val action = AsyncInfo.runAction(this) { kotlinx.coroutines.yield() }
+                val abi = action.pointer.asRawAddress()
+                WinRTPlatformApi.addRefRaw(abi)
+                assertEquals(3u, WinRTInspectableComObject.tryProbeReferenceCount(abi))
+                // Drop the interface without requesting cancellation or IAsyncInfo.Close.
+                action.comPtr.close()
+                abi
+            }
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
+    }
+
+    // The native consume<IAsyncInfo>::Close shim releases its queried interface even on error.
+    @Test
+    fun final_async_close_releases_the_queried_interface_and_preserves_its_hresult() {
+        if (!PlatformRuntime.isWindows) return
+        val primary = WinRTAsyncInterfaceIds.IAsyncAction
+        var closeCalls = 0
+        var closeResult = KnownHResults.S_OK
+        val read = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, 13)
+            KnownHResults.S_OK.value
+        }
+        val cancel = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult) { KnownHResults.S_OK.value }
+        val close = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult) {
+            closeCalls++
+            closeResult.value
+        }
+        val info = WinRTInspectableInterfaceDefinition(WinRTAsyncInterfaceIds.IAsyncInfo, listOf(read, read, read, cancel, close))
+        for (cached in listOf(false, true)) {
+            for (result in listOf(KnownHResults.S_OK, KnownHResults.E_ACCESSDENIED)) {
+                closeResult = result
+                val host = WinRTInspectableComObject(
+                    listOf(WinRTInspectableInterfaceDefinition(primary, emptyList()), info),
+                    defaultInterfaceId = primary,
+                    initialNativeReference = true,
+                )
+                val witness = host.acquireReference(primary)
+                val owner = createProjectedResultOwner(witness.asRawComPtr(), primary, WinRTObjectReferenceMarshalingType.Agile)
+                val action = WinRTAsyncActionReference(owner)
+                try {
+                    if (cached) assertEquals(13u, action.id())
+                    val before = closeCalls
+                    if (result == KnownHResults.S_OK) action.close()
+                    else assertEquals(result, assertFailsWith<WinRTRuntimeException> { action.close() }.hResult)
+                    assertTrue(action.isDisposed)
+                    assertEquals(cached, action.hasAsyncInfoReference())
+                    action.close()
+                    assertEquals(before + 1, closeCalls)
+                } finally {
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(witness))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun optional_status_query_distinguishes_an_absent_interface_from_a_failed_getter() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = guidOf("07b605b3-9bb7-405d-94bb-2052b267ae24")
+        var hr = KnownHResults.S_OK
+        var calls = 0
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            calls++
+            PlatformAbi.writeInt32(args.single() as RawAddress, -7)
+            hr.value
+        }
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter))),
+        ).use { host ->
+            host.createReference(iid).use { reference ->
+                WinRTPlatformApi.addRefRaw(reference.pointer.asRawAddress())
+                ComPtr.createForOwnedAbi(reference.pointer, iid, WinRTObjectReferenceMarshalingType.Agile).use { owner ->
+                    assertTrue(owner.support.canUseScopedQueryInterfaceLease)
+                    assertNull(owner.readOptionalQueriedInt32(WinRTAsyncInterfaceIds.IAsyncInfo, 6))
+                    assertEquals(-7, owner.readOptionalQueriedInt32(iid, 6))
+                    hr = KnownHResults.E_NOINTERFACE
+                    val error = assertFailsWith<WinRTRuntimeException> { owner.readOptionalQueriedInt32(iid, 6) }
+                    assertEquals(hr, error.hResult)
+                    assertEquals(2, calls)
+                }
+            }
+        }
+    }
+
     @Test
     fun async_status_maps_abi_values() {
         assertEquals(WinRTAsyncStatus.Started, WinRTAsyncStatus.fromAbi(0))
@@ -38,6 +264,38 @@ class WinRTAsyncInteropTest {
         }
 
         assertEquals(WinRTAsyncStatus.Completed, capturedStatus)
+    }
+
+    @Test
+    fun native_completed_entry_keeps_the_registered_receiver_and_translates_invalid_status() {
+        if (!PlatformRuntime.isWindows) return
+        PlatformAbi.confinedScope().use { scope ->
+            val registered = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+            val observed = mutableListOf<WinRTAsyncStatus>()
+            registered.whenCompleted { receiver, status ->
+                assertTrue(receiver === registered)
+                observed.add(status)
+            }.use { handle ->
+                handle.invokeForTesting(listOf(null, WinRTAsyncStatus.Started.abiValue))
+                handle.invokeAbiForTesting(listOf(PlatformAbi.nullPointer, WinRTAsyncStatus.Completed.abiValue))
+                AsyncInfo.completedAction().use { differentSender ->
+                    handle.createReference().use { reference ->
+                        val signature = handle.descriptor.functionSignature
+                        fun invoke(status: Int): HResult {
+                            val words = ComAbiWord.fromDynamicArgs(
+                                signature.explicitParameterKinds, listOf(differentSender.pointer.asRawAddress(), status),
+                            )
+                            return HResult(reference.comPtr.invokeGeneric(WinRTDelegateVftblSlots.Invoke, signature, words))
+                        }
+                        assertEquals(KnownHResults.S_OK, invoke(WinRTAsyncStatus.Canceled.abiValue))
+                        assertEquals(KnownHResults.S_OK, invoke(WinRTAsyncStatus.Error.abiValue))
+                        assertEquals(KnownHResults.E_INVALIDARG, invoke(-1))
+                        assertEquals(KnownHResults.E_INVALIDARG, invoke(Int.MAX_VALUE))
+                    }
+                }
+            }
+            assertEquals(listOf(WinRTAsyncStatus.Started, WinRTAsyncStatus.Completed, WinRTAsyncStatus.Canceled, WinRTAsyncStatus.Error), observed)
+        }
     }
 
     @Test
@@ -73,6 +331,30 @@ class WinRTAsyncInteropTest {
                 cancelledJob.join()
                 assertTrue(cancelledAction.cancelCalled)
                 assertTrue(cancelledAction.completedHandlerClosed())
+            }
+        }
+    }
+
+    @Test
+    fun a_handler_returned_after_reentrant_completion_or_cancellation_is_closed() {
+        // C++/WinRT's await_adapter installs Completed in await_suspend. WinRT
+        // can run the callback immediately, while the setter is still on the stack.
+        PlatformAbi.confinedScope().use { scope ->
+            runBlocking {
+                val action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+                action.afterRegistration = { it.complete(WinRTAsyncStatus.Completed) }
+                action.await()
+                assertTrue(action.resultsCalled)
+                assertTrue(action.completedHandlerClosed())
+
+                val parent = Job()
+                val cancelled = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+                cancelled.afterRegistration = { parent.cancel() }
+                val job = launch(parent, start = CoroutineStart.UNDISPATCHED) { cancelled.await() }
+                job.join()
+                assertTrue(job.isCancelled)
+                assertTrue(cancelled.cancelCalled)
+                assertTrue(cancelled.completedHandlerClosed())
             }
         }
     }
@@ -251,15 +533,28 @@ class WinRTAsyncInteropTest {
             AsyncInfo.completedAction().use { action ->
                 assertEquals(WinRTAsyncStatus.Completed, action.status())
                 assertFalse(action.hasAsyncInfoReference())
-                val firstView = action.asAsyncInfoView()
-                assertTrue(action.hasAsyncInfoReference())
-                assertTrue(firstView === action.asAsyncInfoView())
-                assertEquals(WinRTAsyncStatus.Completed, firstView.status())
+                val count = WinRTInspectableComObject.tryProbeReferenceCount(action.pointer.asRawAddress())
+                val id = action.id()
+                assertTrue(id != 0u)
+                assertEquals(id, action.id())
+                assertFalse(action.hasAsyncInfoReference())
+                assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(action.pointer.asRawAddress()))
                 action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
                     assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
                 }
                 handle.createReference().use(action::setCompletedHandler)
                 action.getResults()
+
+                // An independently adopted ABI result knows only its primary pointer.
+                // Its first Id resolves IAsyncInfo and repeated reads share that owner.
+                WinRTAsyncActionReference(action.acquireOwnedPointer().asRawAddress()).use { external ->
+                    assertFalse(external.hasAsyncInfoReference())
+                    assertEquals(id, external.id())
+                    assertTrue(external.hasAsyncInfoReference())
+                    val afterQuery = WinRTInspectableComObject.tryProbeReferenceCount(action.pointer.asRawAddress())
+                    assertEquals(id, external.id())
+                    assertEquals(afterQuery, WinRTInspectableComObject.tryProbeReferenceCount(action.pointer.asRawAddress()))
+                }
             }
         }
         assertEquals(WinRTAsyncStatus.Completed, capturedStatus)
@@ -821,6 +1116,7 @@ class WinRTAsyncInteropTest {
     ) {
         var resultsCalled = false
         var cancelCalled = false
+        var afterRegistration: (FakeAsyncActionReference) -> Unit = {}
         private var completedHandle: WinRTDelegateHandle? = null
 
         override fun status(): WinRTAsyncStatus = statusState
@@ -841,6 +1137,7 @@ class WinRTAsyncInteropTest {
         override fun registerCompletedHandler(handle: WinRTDelegateHandle) {
             completedHandle = handle
             registrationFailure?.let { throw it }
+            afterRegistration(this)
         }
 
         fun completedHandlerClosed(): Boolean =

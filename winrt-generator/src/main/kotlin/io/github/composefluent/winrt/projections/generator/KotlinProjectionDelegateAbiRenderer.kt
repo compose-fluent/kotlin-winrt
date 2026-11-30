@@ -329,11 +329,9 @@ internal fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: K
     else -> error("Unsupported projected delegate ABI kind: ${typeBinding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateInvokeBodyCode(
+internal fun KotlinProjectionRenderer.dynamicDelegateInvokeBodyCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): CodeBlock {
-    directDelegateInvokeBodyCode(invokeShape)?.let { return it }
-
     val collectionMarshalerBindings = invokeShape.parameterBindings.mapIndexedNotNull { index, parameterBinding ->
         delegateInvokeCollectionMarshalerCode(index, parameterBinding)
     }
@@ -349,7 +347,7 @@ internal fun KotlinProjectionRenderer.delegateInvokeBodyCode(
         }
         .add(")")
         .build()
-    val nativeInvokeExpression = CodeBlock.of("__native.invoke(%L)", argumentList)
+    val nativeInvokeExpression = CodeBlock.of("this.nativeObject.invoke(%L)", argumentList)
     val invokeCode = delegateInvokeReturnCode(invokeShape.returnBinding, nativeInvokeExpression)
     if (collectionMarshalerBindings.isEmpty()) {
         return invokeCode
@@ -382,15 +380,16 @@ private fun KotlinProjectionAbiTypeBinding.hasClosedGuidSignature(): Boolean =
         typeArguments.all(KotlinProjectionAbiTypeBinding::hasClosedGuidSignature) &&
         structFieldBindings.all(KotlinProjectionAbiTypeBinding::hasClosedGuidSignature)
 
-private fun KotlinProjectionRenderer.directDelegateInvokeBodyCode(
+internal fun KotlinProjectionRenderer.directDelegateInvokeBodyCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
+    receiver: String = "__native",
 ): CodeBlock? =
     buildAbiCallPlan(
         returnBinding = invokeShape.returnBinding,
         parameterBindings = invokeShape.parameterBindings,
     )?.let { callPlan ->
         renderInlineAbiInvocation(
-            invokeTargetExpression = "__native",
+            invokeTargetExpression = receiver,
             slotExpression = CodeBlock.of("%T.Invoke", WINRT_DELEGATE_VFTBL_SLOTS_CLASS_NAME),
             callPlan = callPlan,
         )
@@ -401,8 +400,13 @@ internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
     pointerExpression: CodeBlock,
 ): CodeBlock? {
     val invokeShape = outboundDelegateInvokeShape(binding) ?: return null
-    val invokeBody = directDelegateInvokeBodyCode(invokeShape) ?: return null
-    val interfaceId = delegateInterfaceIdCode(binding, invokeShape) ?: return null
+    val invokeBody = directDelegateInvokeBodyCode(invokeShape, receiver = "this") ?: return null
+    val declaredId = invokeShape.interfaceId ?: return null
+    val interfaceId = when {
+        binding.typeArguments.isEmpty() -> hoistProjectionIid(declaredId)
+        binding.hasClosedGuidSignature() -> hoistClosedProjectionIid(checkNotNull(binding.guidSignature))
+        else -> delegateInterfaceIdCode(binding, invokeShape) ?: return null
+    }
     val projectedType = runCatching { resolveValueTypeName(binding).copy(nullable = false) }.getOrNull()
         ?: return null
     val parameters = invokeShape.parameterBindings.joinToString(", ") { parameter ->
@@ -416,11 +420,7 @@ internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
             if (%T.isNull(__delegatePointer)) {
                 null
             } else {
-                val __native = requireNotNull(%M(
-                    pointer = __delegatePointer,
-                    interfaceId = %L,
-                ))
-                object : %T<%T>(__native, null), %T {
+                object : %T(__delegatePointer, %L), %T {
                     override fun invoke(%L): %T {
                         %L
                     }
@@ -430,10 +430,8 @@ internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
         """.trimIndent(),
         pointerExpression,
         PLATFORM_ABI_CLASS_NAME,
-        ACQUIRE_BORROWED_INTERFACE_REFERENCE_FUNCTION_NAME,
+        WINRT_BORROWED_DELEGATE_REFERENCE_CLASS_NAME,
         interfaceId,
-        WINRT_OBJECT_BASE_CLASS_NAME,
-        IUNKNOWN_REFERENCE_CLASS_NAME,
         projectedType,
         parameters,
         returnType,

@@ -203,6 +203,32 @@ class CallSiteCompilationBoundaryTest {
     }
 
     @Test
+    fun bootstrap_and_full_plugin_adapt_each_delegate_only_once() = inDirectory { root ->
+        // CsWinRT supplies one ComWrappers identity per managed delegate. Running
+        // both compiler entry points must not nest owners or duplicate singleton IR.
+        val consumer = compile(root, "delegates", """
+            package boundary.delegates
+            import io.github.composefluent.winrt.runtime.WinRTDelegateType
+            @WinRTDelegateType(adapterFunction = "boundary.delegates.adapt")
+            fun interface Callback { fun invoke(value: Int): Int }
+            fun adapt(callback: Callback): Callback = object : Callback {
+                override fun invoke(value: Int): Int = callback.invoke(value)
+            }
+            fun stateless(): Callback = Callback { it + 1 }
+            fun captured(seed: Int): Callback = Callback { seed + it }
+            fun localCall(): Int {
+                fun call(callback: Callback): Int = callback.invoke(1)
+                return call(Callback { it + 2 })
+            }
+        """.trimIndent(), fullPlugin = true)
+        val calls = consumer.walkTopDown().filter { it.extension == "class" }.flatMap { file ->
+            val node = ClassNode().apply { ClassReader(file.readBytes()).accept(this, 0) }
+            node.methods.flatMap { it.instructions.toArray().filterIsInstance<MethodInsnNode>() }
+        }.toList()
+        assertEquals(3, calls.count { it.owner == "boundary/delegates/DelegatesKt" && it.name == "adapt" })
+    }
+
+    @Test
     fun bootstrap_and_full_plugin_can_lower_the_same_fixed_stub() = inDirectory { root ->
         compile(root, "dual", """
             package boundary.fixed

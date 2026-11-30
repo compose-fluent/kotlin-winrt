@@ -16,6 +16,20 @@ import org.junit.Test
 
 class InboundEntryResolutionTest {
     @Test
+    fun inbound_raw_address_is_input_only() {
+        compile("""
+            package test.inbound.rawresult
+            import io.github.composefluent.winrt.runtime.*
+            class Target
+            @WinRTProjectionInboundCallSite
+            private fun produce(target: Target): RawAddress = RawAddress.Null.also { TODO() }
+            fun entry() = winRTProjectionInboundEntryPoint(::produce)
+        """.trimIndent(), ExitCode.COMPILATION_ERROR) { _, output ->
+            assertTrue(output, !output.contains("IrGenerationExtensionException"))
+        }
+    }
+
+    @Test
     fun inbound_rejects_mismatched_types_and_unsupported_directions() {
         for (annotation in listOf("abiType = \"System.Double\"", "direction = WinRTCallSiteParameterDirection.OUT")) {
             compile("""

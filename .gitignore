@@ -22,6 +22,7 @@ hs_err_pid*.log
 replay_pid*.log
 
 .cswinrt/
+/.cppwinrt/
 docs/superpowers/
 
 # Local-only planning and benchmark notes

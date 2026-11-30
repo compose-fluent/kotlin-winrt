@@ -10,10 +10,137 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 @OptIn(ExperimentalAtomicApi::class)
 class WinRTDelegateHandleLifecycleTest {
+    @Test
+    fun closed_scalar_callback_preserves_signed_and_floating_words_and_the_return_slot() {
+        // C++/WinRT delegate Invoke receives five inputs followed by a typed out pointer.
+        // The public Kotlin bridge gives its callback just the projected inputs.
+        val descriptor = WinRTDelegateDescriptor(
+            Guid("ba568ed5-ad26-4a7a-9c53-366763e1f67c"),
+            listOf(WinRTDelegateValueKind.INT8, WinRTDelegateValueKind.FLOAT, WinRTDelegateValueKind.UINT32,
+                WinRTDelegateValueKind.DOUBLE, WinRTDelegateValueKind.INT64),
+            WinRTDelegateValueKind.INT32,
+        )
+        val expected = listOf((-103).toByte(), -4.25f, UInt.MAX_VALUE, -75.125, Long.MIN_VALUE)
+        var calls = 0
+        WinRTDelegateBridge.createDelegate(descriptor) { args ->
+            assertEquals(expected, args)
+            ++calls
+            -31415
+        }.use { handle ->
+            handle.createReference().use { reference ->
+                handle.releaseManagedReferenceForNativeOwnership()
+                assertEquals(-31415, reference.invoke(expected))
+                assertEquals(1, calls)
+            }
+        }
+    }
+
+    @Test
+    fun shared_raw_delegate_layout_selects_each_exported_callback_and_preserves_boxed_dispatch() {
+        // A C++/WinRT delegate has a type-level Invoke entry and per-instance captures.
+        // CsWinRT also exposes the closed delegate's IReference interface on the CCW.
+        val descriptor = WinRTDelegateDescriptor(
+            Guid("c30d5586-0613-42ae-9fcf-09b44c4dd7e1"), listOf(WinRTDelegateValueKind.INT32),
+        )
+        val deliveries = mutableListOf<Int>()
+        fun raw(offset: Int) = WinRTDelegateBridge.createUnitDelegateRaw(
+            descriptor, { deliveries += offset - (it.single() as Int) },
+            ComRawWordCallback { word, _, _, _, _, _, _ ->
+                deliveries += offset + word.toInt()
+                KnownHResults.S_OK.value
+            },
+        )
+        raw(10).use { first ->
+            val a = first.createReference()
+            first.releaseManagedReferenceForNativeOwnership()
+            a.use {
+                WinRTDelegateBridge.createDelegate(descriptor) { args -> deliveries += (args.single() as Int) * 2 }.use { boxed ->
+                    raw(30).use { second ->
+                        second.invokeForTesting(listOf(3))
+                        second.createReference().use { b ->
+                            a.invokeAbi(listOf(-4)).requireSuccess()
+                            boxed.createReference().use { it.invokeAbi(listOf(5)).requireSuccess() }
+                            b.invokeAbi(listOf(-6)).requireSuccess()
+                            a.invokeAbi(listOf(8)).requireSuccess()
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(listOf(27, 6, 10, 24, 18), deliveries)
+    }
+
+    @Test
+    fun distinct_compatibility_callback_releases_without_dropping_an_escaped_static_target() {
+        // CsWinRT's delegate marshaller independently owns the ABI target. Kotlin's
+        // optional testing callback must remain strong only while the handle owns it.
+        val descriptor = WinRTDelegateDescriptor(
+            interfaceId = Guid("b2602874-f9cb-4074-a3c9-14279f64c77b"),
+            parameterKinds = emptyList(),
+            returnKind = WinRTDelegateValueKind.UNIT,
+        )
+        ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) { _, _, _, _, _, _, _ ->
+            KnownHResults.S_OK.value
+        }.use { entry ->
+            val fixture = separateCallbackFixture(descriptor, entry.pointer)
+            val handle = fixture.handle
+            try {
+                repeat(3) { PlatformFinalization.drain() }
+                assertCompatibilityCallbackAlive(fixture)
+                handle.createReference().use { escaped ->
+                    handle.close()
+                    repeat(12) { PlatformFinalization.drain() }
+                    assertNull(fixture.callback.get())
+                    assertEscapedStaticTargetAlive(fixture, escaped)
+                }
+                repeat(12) { PlatformFinalization.drain() }
+                assertNull(fixture.target.get())
+            } finally {
+                handle.close()
+            }
+        }
+    }
+
+    // Keep observed weak targets out of the collecting caller's Native debug root frame.
+    private fun assertCompatibilityCallbackAlive(fixture: SeparateCallbackFixture) {
+        assertNotNull(fixture.callback.get())
+        assertEquals(Unit, fixture.handle.invokeForTesting(emptyList()))
+        assertEquals(1, fixture.calls.load())
+    }
+
+    private fun assertEscapedStaticTargetAlive(
+        fixture: SeparateCallbackFixture,
+        escaped: WinRTDelegateReference,
+    ) {
+        assertNotNull(fixture.target.get())
+        assertEquals(Unit, escaped.invoke(emptyList()))
+    }
+
+    private fun separateCallbackFixture(
+        descriptor: WinRTDelegateDescriptor,
+        entry: RawAddress,
+    ): SeparateCallbackFixture {
+        val target = Any()
+        val calls = AtomicInt(0)
+        val callback: (List<Any?>) -> Unit = { calls.fetchAndAdd(1); Unit }
+        val handle = WinRTDelegateBridge.createUnitDelegateStatic(descriptor, target, entry, callback)
+        return SeparateCallbackFixture(
+            handle, PlatformManagedWeakReference(callback), PlatformManagedWeakReference(target), calls,
+        )
+    }
+
+    private data class SeparateCallbackFixture(
+        val handle: WinRTDelegateHandle,
+        val callback: PlatformManagedWeakReference<(List<Any?>) -> Unit>,
+        val target: PlatformManagedWeakReference<Any>,
+        val calls: AtomicInt,
+    )
+
     @Test
     fun delegate_output_references_keep_independent_ownership_after_handle_close() {
         // CsWinRT 3 ObjectReferenceValue.DetachThisPtrUnsafe transfers one native reference.
@@ -210,7 +337,7 @@ class WinRTDelegateHandleLifecycleTest {
                 start.complete(Unit)
                 workers.awaitAll()
                 assertFailsWith<WinRTObjectDisposedException> { handle.createReference() }
-                assertNull(handle.tryAcquireMarshalingReference())
+                assertEquals(RawAddress.Null, handle.tryAcquireMarshalingReference())
                 assertEquals(37, reference.invoke(emptyList()))
                 assertEquals(0, cleanupCalls.load())
                 assertEquals(0, secondCleanupCalls.load())

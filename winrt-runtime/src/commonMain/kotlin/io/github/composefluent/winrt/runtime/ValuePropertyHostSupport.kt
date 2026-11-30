@@ -1,18 +1,38 @@
 package io.github.composefluent.winrt.runtime
 
-internal fun createPropertyValueHost(value: Any): WinRTInspectableComObject {
-    val propertyType = WinRTValueBoxing.propertyTypeOf(value)
+internal fun createPropertyValueHost(value: Any): WinRTInspectableComObject =
+    createPropertyValueHost(value, WinRTValueBoxing.propertyTypeOf(value), initialNativeReference = false)
+
+internal fun createOwnedPropertyValueHost(value: Any?): WinRTInspectableComObject? {
+    if (value == null) return null
+    val propertyType = ValueBoxingMetadata.compatiblePropertyType(value) ?: return null
+    return createPropertyValueHost(value, propertyType, initialNativeReference = true)
+}
+
+private fun createPropertyValueHost(
+    value: Any,
+    propertyType: PropertyType,
+    initialNativeReference: Boolean,
+): WinRTInspectableComObject {
+    val writer = ValueBoxingInterop.exactNumericPropertyWriter(propertyType, value)
+    val entry = writer?.let { platformNumericReferenceEntry(it.abiLayout.byteSize.toInt()) } ?: RawAddress.Null
+    val hasPayload = !PlatformAbi.isNull(entry)
     val definition = cachedValueHostDefinition(
         key = ValueHostShapeKey(
             kind = ValueHostShapeKind.PROPERTY_VALUE,
+            hasPropertyPayload = hasPayload,
             defaultInterfaceId = IID.IPropertyValue,
             propertyType = propertyType,
             runtimeClassName = WinRTValueBoxing.boxedRuntimeClassNameForValue(value),
         ),
     ) {
-        listOf(createHostPropertyValueInterfaceDefinition(propertyType))
+        listOf(createHostPropertyValueInterfaceDefinition(propertyType, entry))
     }
-    return createValueHost(value, definition, augmentRuntimeInterfaces = true)
+    return createValueHost(
+        value, definition, augmentRuntimeInterfaces = true,
+        payloadWriter = if (hasPayload) writer else null,
+        initialNativeReference = initialNativeReference,
+    )
 }
 
 internal fun createPropertyValueInterfaceDefinition(
@@ -24,7 +44,6 @@ internal fun createPropertyValueInterfaceDefinition(
         methods = buildPropertyValueMethods(
             value = value,
             propertyType = propertyType,
-            readHostManagedValue = false,
         ),
     )
 
@@ -34,139 +53,43 @@ internal fun createPropertyValueInterfaceDefinition(
  */
 internal fun createHostPropertyValueInterfaceDefinition(
     propertyType: PropertyType = PropertyType.OtherType,
+    exactEntry: RawAddress = RawAddress.Null,
 ): WinRTInspectableInterfaceDefinition =
     WinRTInspectableInterfaceDefinition(
         interfaceId = IID.IPropertyValue,
         methods = buildPropertyValueMethods(
             value = null,
             propertyType = propertyType,
-            readHostManagedValue = true,
+            exactEntry = exactEntry,
         ),
     )
 
 private fun buildPropertyValueMethods(
     value: Any?,
     propertyType: PropertyType,
-    readHostManagedValue: Boolean,
+    exactEntry: RawAddress = RawAddress.Null,
 ): List<WinRTInspectableMethodDefinition> {
-    val scalarGetters =
-        listOf(
-            PropertyType.UInt8,
-            PropertyType.Int16,
-            PropertyType.UInt16,
-            PropertyType.Int32,
-            PropertyType.UInt32,
-            PropertyType.Int64,
-            PropertyType.UInt64,
-            PropertyType.Single,
-            PropertyType.Double,
-            PropertyType.Char16,
-            PropertyType.Boolean,
-            PropertyType.String,
-            PropertyType.Guid,
-            PropertyType.DateTime,
-            PropertyType.TimeSpan,
-            PropertyType.Point,
-            PropertyType.Size,
-            PropertyType.Rect,
-        )
-    val arrayGetters =
-        listOf(
-            PropertyType.UInt8Array,
-            PropertyType.Int16Array,
-            PropertyType.UInt16Array,
-            PropertyType.Int32Array,
-            PropertyType.UInt32Array,
-            PropertyType.Int64Array,
-            PropertyType.UInt64Array,
-            PropertyType.SingleArray,
-            PropertyType.DoubleArray,
-            PropertyType.Char16Array,
-            PropertyType.BooleanArray,
-            PropertyType.StringArray,
-            PropertyType.InspectableArray,
-            PropertyType.GuidArray,
-            PropertyType.DateTimeArray,
-            PropertyType.TimeSpanArray,
-            PropertyType.PointArray,
-            PropertyType.SizeArray,
-            PropertyType.RectArray,
-        )
-    fun scalarMethod(action: (Any, RawAddress) -> Unit): WinRTInspectableMethodDefinition =
-        if (readHostManagedValue) {
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { managedValue, rawArgs ->
-                action(requireNotNull(managedValue), rawArgs[0] as RawAddress)
-                KnownHResults.S_OK.value
-            }
-        } else {
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                action(requireNotNull(value), rawArgs[0] as RawAddress)
-                KnownHResults.S_OK.value
-            }
-        }
-
-    fun arrayMethod(action: (Any, RawAddress, RawAddress) -> Unit): WinRTInspectableMethodDefinition =
-        if (readHostManagedValue) {
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-            ) { managedValue, rawArgs ->
-                action(
-                    requireNotNull(managedValue),
-                    rawArgs[0] as RawAddress,
-                    rawArgs[1] as RawAddress,
-                )
-                KnownHResults.S_OK.value
-            }
-        } else {
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-            ) { rawArgs ->
-                action(
-                    requireNotNull(value),
-                    rawArgs[0] as RawAddress,
-                    rawArgs[1] as RawAddress,
-                )
-                KnownHResults.S_OK.value
-            }
-        }
-
     return buildList {
-        add(
-            if (readHostManagedValue) {
-                WinRTInspectableMethodDefinition(
-                    signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                ) { _, rawArgs ->
-                    PlatformAbi.writeInt32(rawArgs[0] as RawAddress, propertyType.code)
-                    KnownHResults.S_OK.value
-                }
-            } else {
-                WinRTInspectableMethodDefinition(
-                    signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                ) { rawArgs ->
-                    PlatformAbi.writeInt32(rawArgs[0] as RawAddress, propertyType.code)
-                    KnownHResults.S_OK.value
-                }
-            },
-        )
-        add(
-            scalarMethod { managedValue, resultOut ->
-                PlatformAbi.writeInt8(resultOut, if (WinRTValueBoxing.isNumericScalar(managedValue)) 1 else 0)
-            },
-        )
-        scalarGetters.forEach { getterType ->
+        add(propertyValueScalarMethod(value) { _, resultOut ->
+            PlatformAbi.writeInt32(resultOut, propertyType.code)
+        })
+        add(propertyValueScalarMethod(value) { target, resultOut ->
+            PlatformAbi.writeInt8(resultOut, if (WinRTValueBoxing.isNumericScalar(requireNotNull(target))) 1 else 0)
+        })
+        PropertyType.scalarGetters.forEach { getterType ->
             add(
-                scalarMethod { managedValue, resultOut ->
-                    ValueBoxingInterop.writePropertyValue(getterType, managedValue, resultOut)
+                if (getterType == propertyType && !PlatformAbi.isNull(exactEntry)) {
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr, abiEntryPoint = exactEntry)
+                } else {
+                    propertyValueScalarMethod(value) { managedValue, resultOut ->
+                        ValueBoxingInterop.writePropertyValue(getterType, requireNotNull(managedValue), resultOut)
+                    }
                 },
             )
         }
-        arrayGetters.forEach { getterType ->
+        PropertyType.arrayGetters.forEach { getterType ->
             add(
-                arrayMethod { managedValue, countOut, dataOut ->
+                propertyValueArrayMethod(value) { managedValue, countOut, dataOut ->
                     ValueBoxingInterop.writePropertyValueArray(
                         getterType,
                         managedValue,
@@ -178,3 +101,43 @@ private fun buildPropertyValueMethods(
         }
     }
 }
+
+// IPropertyValueImpl's ABI is fixed: scalar getters take one out pointer,
+// array getters take two. Keep those words unboxed all the way to the writer.
+private inline fun propertyValueScalarMethod(
+    captured: Any?,
+    crossinline write: (Any?, RawAddress) -> Unit,
+): WinRTInspectableMethodDefinition = propertyValueMethod(
+    captured, ComMethodSignature.of(ComAbiValueKind.Pointer),
+    ManagedComRawWordCallback { target, out, _, _, _, _, _ ->
+        if (out == 0L) KnownHResults.E_POINTER.value else {
+            write(target, RawAddress(out))
+            KnownHResults.S_OK.value
+        }
+    },
+)
+
+private inline fun propertyValueArrayMethod(
+    captured: Any?,
+    crossinline write: (Any, RawAddress, RawAddress) -> Unit,
+): WinRTInspectableMethodDefinition = propertyValueMethod(
+    captured, ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
+    ManagedComRawWordCallback { target, count, data, _, _, _, _ ->
+        if (count == 0L || data == 0L) KnownHResults.E_POINTER.value else {
+            write(requireNotNull(target), RawAddress(count), RawAddress(data))
+            KnownHResults.S_OK.value
+        }
+    },
+)
+
+// Shared definitions take their target from the CCW. Per-instance compatibility
+// definitions retain their captured value and must not advertise a weak target.
+private fun propertyValueMethod(
+    captured: Any?,
+    signature: ComMethodSignature,
+    handler: ManagedComRawWordCallback,
+): WinRTInspectableMethodDefinition =
+    if (captured == null) WinRTInspectableMethodDefinition(signature, handler)
+    else WinRTInspectableMethodDefinition(signature, rawWordHandler = ComRawWordCallback { a, b, c, d, e, f, _ ->
+        handler.invoke(captured, a, b, c, d, e, f)
+    })

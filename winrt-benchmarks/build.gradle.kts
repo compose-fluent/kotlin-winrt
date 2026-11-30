@@ -4,6 +4,10 @@ import org.gradle.api.tasks.bundling.Jar
 import org.gradle.api.tasks.testing.Test
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 import groovy.json.JsonOutput
+import java.io.OutputStream
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.HexFormat
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -19,7 +23,7 @@ kotlin {
     mingwX64 {
         binaries {
             executable {
-                entryPoint = "io.github.composefluent.winrt.benchmarks.main"
+                entryPoint = "io.github.composefluent.winrt.benchmarks.abi.main"
                 linkerOpts("-lole32")
             }
         }
@@ -48,6 +52,8 @@ val benchmarkMeasurementRounds = providers.gradleProperty("kotlinWinRT.benchmark
 val benchmarkIterations = providers.gradleProperty("kotlinWinRT.benchmarks.iterations")
     .orElse("1")
 val benchmarkFilter = providers.gradleProperty("kotlinWinRT.benchmarks.filter")
+val benchmarkFixedWork = providers.gradleProperty("kotlinWinRT.benchmarks.fixedWork")
+    .map(String::toBooleanStrict).orElse(false)
 val benchmarkWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.benchmarks.windowsSdkVersion")
     .orElse("10.0.26100.0")
 val benchmarkTestWinRTSource = providers.gradleProperty("kotlinWinRT.benchmarks.testWinRTSource")
@@ -62,7 +68,11 @@ val buildReferenceBenchmarkComponent by tasks.registering(Exec::class) {
     group = "benchmark"
     description = "Builds the exact TestWinRT BenchmarkComponent pinned by .cswinrt/src/get_testwinrt.cmd."
     val script = layout.projectDirectory.file("scripts/Build-ReferenceBenchmarkComponent.ps1")
-    inputs.file(script)
+    inputs.files(
+        script,
+        layout.projectDirectory.file("scripts/BenchmarkRuntimeAssets.ps1"),
+        layout.projectDirectory.file("scripts/RetireReferenceComponentPch.targets"),
+    )
     inputs.property("windowsSdkVersion", benchmarkWindowsSdkVersion)
     inputs.property("testWinRTCommit", "aa4edcd52542cfe036473d008d3f66c8a220d59d")
     inputs.property("testWinRTSource", benchmarkTestWinRTSource.orElse(""))
@@ -115,6 +125,7 @@ fun benchmarkArguments(outputFileName: String): List<String> =
             add("--filter")
             add(filter)
         }
+        if (benchmarkFixedWork.get()) add("--fixed-work")
     }
 
 // The published JVM artifact includes both business and separately compiled projection classes.
@@ -231,6 +242,7 @@ val benchmarkCppWinRT by tasks.registering(Exec::class) {
     benchmarkFilter.orNull?.takeIf(String::isNotBlank)?.let { filter ->
         args("-Filter", filter)
     }
+    if (benchmarkFixedWork.get()) args("-FixedWork")
     outputs.upToDateWhen { false }
 }
 
@@ -406,64 +418,105 @@ tasks.register("benchmarkAll") {
     dependsOn(benchmarkReport)
 }
 
-// Build once, then measure saved binaries without Gradle/compiler activity in the timed run.
-tasks.register("benchmarkSnapshot") {
+fun registerBenchmarkManifest(taskName: String, inPlace: Boolean, allRunners: Boolean = !inPlace) = tasks.register(taskName) {
     group = "benchmark"
-    description = "Saves all four runners and their catalogs for isolated, repeatable performance comparisons."
-    dependsOn(benchmarkCatalogParity)
-    notCompatibleWithConfigurationCache("Copies resolved runner launch configuration into a standalone snapshot")
-    doLast {
-        val destination = file(providers.gradleProperty("kotlinWinRT.benchmarks.snapshot")
+    description = if (inPlace) "Prepares a measurement manifest using the existing runner binaries."
+        else "Saves all four runners and their catalogs for isolated, repeatable performance comparisons."
+    if (allRunners) dependsOn(benchmarkCatalogParity) else dependsOn(benchmarkKotlinNativeCatalog, benchmarkCppWinRTCatalog)
+    val destination = if (inPlace) layout.buildDirectory.dir(if (allRunners) "benchmark-live-all" else "benchmark-live").get().asFile
+        else file(providers.gradleProperty("kotlinWinRT.benchmarks.snapshot")
             .getOrElse(layout.buildDirectory.dir("benchmark-snapshot").get().asFile.absolutePath))
-        check(!destination.exists()) { "Use a new snapshot directory: $destination" }
+    val componentDirectory = referenceBenchmarkComponentDirectory.get().asFile
+    val nativeExecutable = layout.buildDirectory.file("bin/mingwX64/releaseExecutable/winrt-benchmarks.exe").get().asFile
+    val cppDirectory = file("cppwinrt/bin/x64/Release")
+    val catalogDirectory = benchmarkCatalogDirectory.get().asFile
+    val csDirectory = file("cswinrt/bin/Release/net8.0-windows10.0.19041.0/win-x64")
+    val jvmRunner = if (allRunners) benchmarkKotlinJvm.get() else null
+    if (allRunners) notCompatibleWithConfigurationCache("Reads the resolved JVM launch configuration")
+    val revisionText = providers.exec { commandLine("git", "rev-parse", "HEAD") }.standardOutput.asText
+    val statusText = providers.exec { commandLine("git", "status", "--porcelain", "--untracked-files=no") }.standardOutput.asText
+    doLast {
+        if (!inPlace) check(!destination.exists()) { "Use a new snapshot directory: $destination" }
         destination.mkdirs()
-        fun copyTree(source: File, name: String): File = destination.resolve(name).also { target ->
+        fun runnerInput(source: File, name: String): File {
             check(source.exists()) { "Missing snapshot input: $source" }
-            source.copyRecursively(target, overwrite = false)
+            if (inPlace) return source
+            return destination.resolve(name).also { source.copyRecursively(it, overwrite = false) }
         }
         // Snapshots execute the already-built component. Header trees, downloaded tools,
         // and the reference source checkout are build inputs, not runtime assets.
-        val assets = destination.resolve("assets").also { it.mkdirs() }
-        for (name in listOf("BenchmarkComponent.dll", "BenchmarkComponent.winmd", "CppWinRT.version", "TestWinRT.commit")) {
-            copyTree(referenceBenchmarkComponentDirectory.get().asFile.resolve(name), "assets/$name")
+        val assetFiles = listOf("BenchmarkComponent.dll", "BenchmarkComponent.winmd", "CppWinRT.version", "TestWinRT.commit").map { name ->
+            runnerInput(componentDirectory.resolve(name), "assets/$name")
         }
-        val jvm = benchmarkKotlinJvm.get()
-        val jars = jvm.classpath.files.mapIndexed { index, source ->
-            copyTree(source, "jvm/${index.toString().padStart(3, '0')}-${source.name}").absolutePath
-        }
-        val native = copyTree(layout.buildDirectory.file("bin/mingwX64/releaseExecutable/winrt-benchmarks.exe").get().asFile,
-            "native/winrt-benchmarks.exe")
-        val cpp = copyTree(file("cppwinrt/bin/x64/Release"), "cppwinrt")
-        val cs = copyTree(file("cswinrt/bin/Release/net8.0-windows10.0.19041.0/win-x64"), "cswinrt")
-        copyTree(benchmarkCatalogDirectory.get().asFile, "catalogs")
-        val properties = jvm.systemProperties + ("kotlin.winrt.runtimeAssetsRoot" to assets.absolutePath)
-        val runners = listOf(
+        val assets = assetFiles.first().parentFile
+        val native = runnerInput(nativeExecutable, "native/winrt-benchmarks.exe")
+        val cpp = runnerInput(cppDirectory.resolve("cppwinrt-benchmark.exe"), "cppwinrt/cppwinrt-benchmark.exe")
+        val cppComponent = runnerInput(cppDirectory.resolve("BenchmarkComponent.dll"), "cppwinrt/BenchmarkComponent.dll")
+        val catalogs = runnerInput(catalogDirectory, "catalogs")
+        val runners = mutableListOf(
             mapOf("name" to "kotlin-native", "executable" to native.absolutePath, "arguments" to emptyList<String>(),
                 "environment" to mapOf("KOTLIN_WINRT_RUNTIME_ASSETS_ROOT" to assets.absolutePath), "managedMemory" to true),
-            mapOf("name" to "cppwinrt", "executable" to cpp.resolve("cppwinrt-benchmark.exe").absolutePath,
+            mapOf("name" to "cppwinrt", "executable" to cpp.absolutePath,
                 "arguments" to emptyList<String>(), "environment" to emptyMap<String, String>(), "managedMemory" to false),
-            mapOf("name" to "cswinrt", "executable" to cs.resolve("CsWinRTBenchmark.exe").absolutePath,
-                "arguments" to emptyList<String>(), "environment" to emptyMap<String, String>(), "managedMemory" to true),
-            mapOf("name" to "kotlin-jvm", "executable" to jvm.javaLauncher.get().executablePath.asFile.absolutePath,
-                "arguments" to (jvm.jvmArgs + properties.map { (key, value) -> "-D$key=$value" } +
-                    listOf("-cp", jars.joinToString(File.pathSeparator), jvm.mainClass.get())),
-                "environment" to emptyMap<String, String>(), "managedMemory" to true),
         )
-        val revision = providers.exec { commandLine("git", "rev-parse", "HEAD") }.standardOutput.asText.get().trim()
-        val status = providers.exec { commandLine("git", "status", "--porcelain", "--untracked-files=no") }
-            .standardOutput.asText.get().trim()
+        val managedInputs = mutableListOf<File>()
+        if (jvmRunner != null) {
+            val cs = runnerInput(csDirectory, "cswinrt")
+            val jvm = jvmRunner
+            val jars = jvm.classpath.files.mapIndexed { index, source ->
+                runnerInput(source, "jvm/${index.toString().padStart(3, '0')}-${source.name}")
+            }
+            if (inPlace) {
+                managedInputs += cs
+                managedInputs += jars
+                managedInputs += jvm.javaLauncher.get().executablePath.asFile
+                managedInputs += listOf("cswinrt.txt", "kotlin-jvm.txt", "cppwinrt.txt").map(catalogs::resolve)
+            }
+            val properties = jvm.systemProperties + ("kotlin.winrt.runtimeAssetsRoot" to assets.absolutePath)
+            runners += mapOf("name" to "cswinrt", "executable" to cs.resolve("CsWinRTBenchmark.exe").absolutePath,
+                "arguments" to emptyList<String>(), "environment" to emptyMap<String, String>(), "managedMemory" to true)
+            runners += mapOf("name" to "kotlin-jvm", "executable" to jvm.javaLauncher.get().executablePath.asFile.absolutePath,
+                "arguments" to (jvm.jvmArgs + properties.map { (key, value) -> "-D$key=$value" } +
+                    listOf("-cp", jars.joinToString(File.pathSeparator) { it.absolutePath }, jvm.mainClass.get())),
+                "environment" to emptyMap<String, String>(), "managedMemory" to true)
+        }
+        val liveInputs = if (inPlace) {
+            val catalog = catalogs.resolve("kotlin-native.txt")
+            check(catalog.readLines().toSet() == catalogs.resolve("cppwinrt.txt").readLines().toSet()) {
+                "The Kotlin/Native and C++/WinRT benchmark catalogs differ."
+            }
+            val files = assetFiles + listOf(native, cpp, cppComponent, catalog) + managedInputs
+            val hashes = files.asSequence().flatMap { it.walkTopDown().filter(File::isFile) }.distinct().associate { input ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                input.inputStream().use { stream ->
+                    DigestInputStream(stream, digest).transferTo(OutputStream.nullOutputStream())
+                }
+                input.absolutePath to HexFormat.of().formatHex(digest.digest())
+            }
+            check(hashes[assets.resolve("BenchmarkComponent.dll").absolutePath] == hashes[cppComponent.absolutePath]) {
+                "The two runners must use the same benchmark component."
+            }
+            if (allRunners) check(hashes[csDirectory.resolve("BenchmarkComponent.dll").absolutePath] == hashes[cppComponent.absolutePath]) {
+                "The .NET runner must use the same benchmark component."
+            }
+            mapOf("catalog" to catalog.absolutePath, "inputHashes" to hashes)
+        } else emptyMap()
         destination.resolve("snapshot.json").writeText(JsonOutput.prettyPrint(JsonOutput.toJson(
             mapOf(
-                "schemaVersion" to 1, "revision" to revision, "trackedChanges" to status, "runners" to runners,
+                "schemaVersion" to 1, "revision" to revisionText.get().trim(), "trackedChanges" to statusText.get().trim(), "runners" to runners,
                 "projectionVersions" to mapOf("cppwinrt" to assets.resolve("CppWinRT.version").readText().trim()),
                 "scenarioVersions" to mapOf(
                     "NonAgileObjectPerf.ConstructNonAgileObject" to 2,
-                    "NonAgileObjectPerf.ConstructAndQueryNonAgileObject" to 2,
+                    "NonAgileObjectPerf.ConstructAndQueryNonAgileObject" to 3,
                 ),
-            ))))
-        logger.lifecycle("Benchmark snapshot: ${destination.absolutePath}")
+            ) + liveInputs)))
+        logger.lifecycle("Benchmark manifest: ${destination.absolutePath}")
     }
 }
+
+registerBenchmarkManifest("benchmarkNativeInPlace", inPlace = true)
+registerBenchmarkManifest("benchmarkAllInPlace", inPlace = true, allRunners = true)
+registerBenchmarkManifest("benchmarkSnapshot", inPlace = false)
 
 windows {
     packageReferences {

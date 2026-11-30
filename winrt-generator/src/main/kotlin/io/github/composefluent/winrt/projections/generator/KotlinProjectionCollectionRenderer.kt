@@ -128,52 +128,10 @@ internal fun KotlinProjectionRenderer.addMutableCollectionDelegateSupport(
     builder: TypeSpec.Builder,
     binding: KotlinProjectionMutableCollectionBinding,
 ) {
-    val type = mutableCollectionProjectedType(binding)
-    val cacheName = "${binding.delegatePropertyName}Cache"
-    val makeName = "${binding.delegatePropertyName}Make"
-    builder.addProperty(
-        PropertySpec.builder(cacheName, type.copy(nullable = true))
-            .addModifiers(KModifier.PRIVATE)
-            .mutable(true)
-            .addAnnotation(KOTLIN_VOLATILE_CLASS_NAME)
-            .initializer("null")
-            .build(),
-    )
-    builder.addFunction(
-        FunSpec.builder(makeName)
-            .addModifiers(KModifier.PRIVATE)
-            .returns(type)
-            .addCode(
-                CodeBlock.builder()
-                    .add("val candidate: %T = kotlin.run {\n", type)
-                    .indent()
-                    .add(renderMutableCollectionDelegateInitializer(binding))
-                    .unindent()
-                    .add("}\n")
-                    .add("return %M(\n", PUBLISH_GENERATED_WINRT_VALUE_FUNCTION_NAME)
-                    .indent()
-                    .add("candidate,\n")
-                    .add("{ %L },\n", cacheName)
-                    .add("{ value ->\n")
-                    .indent()
-                    .add("%L = value\n", cacheName)
-                    .unindent()
-                    .add("},\n")
-                    .unindent()
-                    .add(")\n")
-                    .build(),
-            )
-            .build(),
-    )
-    builder.addProperty(
-        PropertySpec.builder(binding.delegatePropertyName, type)
-            .addModifiers(KModifier.PRIVATE)
-            .getter(
-                FunSpec.getterBuilder()
-                    .addCode("return %L ?: %L()\n", cacheName, makeName)
-                    .build(),
-            )
-            .build(),
+    builder.addManagedValueCacheProperty(
+        name = binding.delegatePropertyName,
+        type = mutableCollectionProjectedType(binding),
+        createValue = renderMutableCollectionDelegateInitializer(binding),
     )
 }
 
@@ -206,14 +164,14 @@ private fun KotlinProjectionRenderer.runtimeMutableCollectionDelegateInitializer
             )
         }
         KotlinProjectionMutableCollectionKind.Map -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
+            val arguments = closedMapProjectionArguments(
+                WinRTCollectionInterfaceIds.iMap, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding),
+            ) ?: return null
             CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L, %L) ?: error(%S)\n",
+                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
                 WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
                 binding.ownerCachePropertyName,
-                keyAdapter,
-                valueAdapter,
+                arguments,
                 "WINRT_E_NULL_ABI_RETURN",
             )
         }
@@ -223,52 +181,10 @@ internal fun KotlinProjectionRenderer.addReadOnlyCollectionDelegateSupport(
     builder: TypeSpec.Builder,
     binding: KotlinProjectionReadOnlyCollectionBinding,
 ) {
-    val type = readOnlyCollectionProjectedType(binding)
-    val cacheName = "${binding.delegatePropertyName}Cache"
-    val makeName = "${binding.delegatePropertyName}Make"
-    builder.addProperty(
-        PropertySpec.builder(cacheName, type.copy(nullable = true))
-            .addModifiers(KModifier.PRIVATE)
-            .mutable(true)
-            .addAnnotation(KOTLIN_VOLATILE_CLASS_NAME)
-            .initializer("null")
-            .build(),
-    )
-    builder.addFunction(
-        FunSpec.builder(makeName)
-            .addModifiers(KModifier.PRIVATE)
-            .returns(type)
-            .addCode(
-                CodeBlock.builder()
-                    .add("val candidate: %T = kotlin.run {\n", type)
-                    .indent()
-                    .add(renderReadOnlyCollectionDelegateInitializer(binding))
-                    .unindent()
-                    .add("}\n")
-                    .add("return %M(\n", PUBLISH_GENERATED_WINRT_VALUE_FUNCTION_NAME)
-                    .indent()
-                    .add("candidate,\n")
-                    .add("{ %L },\n", cacheName)
-                    .add("{ value ->\n")
-                    .indent()
-                    .add("%L = value\n", cacheName)
-                    .unindent()
-                    .add("},\n")
-                    .unindent()
-                    .add(")\n")
-                    .build(),
-            )
-            .build(),
-    )
-    builder.addProperty(
-        PropertySpec.builder(binding.delegatePropertyName, type)
-            .addModifiers(KModifier.PRIVATE)
-            .getter(
-                FunSpec.getterBuilder()
-                    .addCode("return %L ?: %L()\n", cacheName, makeName)
-                    .build(),
-            )
-            .build(),
+    builder.addManagedValueCacheProperty(
+        name = binding.delegatePropertyName,
+        type = readOnlyCollectionProjectedType(binding),
+        createValue = renderReadOnlyCollectionDelegateInitializer(binding),
     )
 }
 
@@ -313,14 +229,14 @@ private fun KotlinProjectionRenderer.runtimeReadOnlyCollectionDelegateInitialize
             )
         }
         KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
+            val arguments = closedMapProjectionArguments(
+                WinRTCollectionInterfaceIds.iMapView, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding),
+            ) ?: return null
             CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L, %L) ?: error(%S)\n",
+                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
                 WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
                 binding.ownerCachePropertyName,
-                keyAdapter,
-                valueAdapter,
+                arguments,
                 "WINRT_E_NULL_ABI_RETURN",
             )
         }
@@ -358,4 +274,16 @@ internal fun KotlinProjectionRenderer.renderCollectionInvocation(
         slotExpression = slotExpression,
         callPlan = callPlan,
     ) ?: error("Generator read-only collection parity failed to emit $slotInterfaceQualifiedName.$slotConstantName")
+}
+
+internal fun KotlinProjectionRenderer.closedMapProjectionArguments(
+    genericIid: Guid,
+    key: KotlinProjectionAbiTypeBinding,
+    value: KotlinProjectionAbiTypeBinding,
+    hoistMetadata: Boolean = false,
+): CodeBlock? {
+    val keyAdapter = collectionReferenceAdapterCode(key, hoistMetadata) ?: return null
+    val valueAdapter = collectionReferenceAdapterCode(value, hoistMetadata) ?: return null
+    val iid = closedMapInterfaceId(genericIid, key, value) ?: return CodeBlock.of("%L, %L", keyAdapter, valueAdapter)
+    return CodeBlock.of("%L, %L, %L", keyAdapter, valueAdapter, iid)
 }

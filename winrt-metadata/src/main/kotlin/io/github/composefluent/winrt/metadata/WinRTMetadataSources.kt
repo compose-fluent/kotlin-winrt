@@ -810,7 +810,7 @@ data class WinRTMetadataCache(
         }
 
         val model = loadParsedModel()
-        WinRTMetadataModelCodec.writeAtomic(cacheFile, model)
+        WinRTMetadataModelCodec.writeAtomic(cacheFile, model.copy(windowsSdkSelections = emptyList()))
         return model
     }
 

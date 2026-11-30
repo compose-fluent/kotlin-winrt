@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 internal const val managedComAddRefFastPathMinimumCount = 2
 internal const val managedComReleaseFastPathMinimumCount = 3
 internal const val managedComRootTransitionCount = -1L
+@PublishedApi
 internal const val managedComBorrowReadyReferenceFlag = 1L shl 62
 internal const val managedComReferenceCountMask = Int.MAX_VALUE.toLong()
 
@@ -10,38 +11,56 @@ internal const val managedComReferenceCountMask = Int.MAX_VALUE.toLong()
 // JVM keeps its existing single-pass initialization.
 internal expect val useBulkManagedComInterfaceAttachment: Boolean
 
+/** Initializes unpublished, shape-sized dispatch records from immutable native type data. */
+internal expect fun initializeManagedComInterfaceRecords(
+    storage: OwnedNativeAllocation,
+    vtables: RawAddress,
+    count: Int,
+    bindingPointer: RawAddress,
+    counterPointer: RawAddress,
+    tablePointer: RawAddress,
+)
+
+// ComWrappers keeps the count in its native wrapper. Native can store that
+// cell's address directly in ManagedComHostState; JVM needs its FFM owner/view.
+// A storage value is borrowed under the host's existing publication gate and
+// must not be retained independently of that host.
 @PublishedApi
-internal expect class PlatformManagedComReferenceCounter(
+internal expect class ManagedComReferenceCounterStorage
+
+internal expect inline fun createManagedComReferenceCounterStorage(
     initialValue: Long,
     initialStorage: RawAddress = RawAddress.Null,
-    initialStorageView: NativeMemoryView? = null,
+    initialStorageView: OwnedNativeAllocation? = null,
     initialStorageOffsetBytes: Long = 0L,
-) : AutoCloseable {
-    fun load(): Long
+    initializeStorage: Boolean = true,
+): ManagedComReferenceCounterStorage
 
-    fun compareAndSet(expectedValue: Long, newValue: Long): Boolean
+@PublishedApi
+internal expect inline fun ManagedComReferenceCounterStorage.load(): Long
 
-    fun store(newValue: Long)
+@PublishedApi
+internal expect inline fun ManagedComReferenceCounterStorage.compareAndSet(
+    expectedValue: Long,
+    newValue: Long,
+): Boolean
 
-    fun attach(
-        objectMemory: RawAddress,
-        objectMemoryView: NativeMemoryView? = null,
-        objectMemoryOffsetBytes: Long = 0L,
-    )
+@PublishedApi
+internal expect inline fun ManagedComReferenceCounterStorage.store(newValue: Long)
 
-    /** Initializes private interface records during host construction, before pointer publication. */
-    internal fun attachInterfaces(
-        objectMemoryView: NativeMemoryView,
-        interfaceObjectCount: Int,
-        interfaceObjectStrideBytes: Long,
-    )
-
-    override fun close()
-}
-
-internal fun PlatformManagedComReferenceCounter.detach(
+internal expect fun ManagedComReferenceCounterStorage.attach(
     objectMemory: RawAddress,
-    objectMemoryView: NativeMemoryView? = null,
+    objectMemoryView: OwnedNativeAllocation? = null,
+    objectMemoryOffsetBytes: Long = 0L,
+)
+
+// Clear the owner's access before freeing standalone storage or calling any
+// host cleanup hook. Embedded storage is still released by the host itself.
+internal expect fun ManagedComHostState.disposeReferenceCounterStorage(ownsStorage: Boolean)
+
+internal fun ManagedComReferenceCounterStorage.detach(
+    objectMemory: RawAddress,
+    objectMemoryView: OwnedNativeAllocation? = null,
     objectMemoryOffsetBytes: Long = 0L,
 ) {
     if (objectMemoryView != null) {

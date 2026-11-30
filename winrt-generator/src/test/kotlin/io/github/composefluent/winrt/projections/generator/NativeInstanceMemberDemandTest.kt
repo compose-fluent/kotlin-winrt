@@ -161,8 +161,8 @@ class NativeInstanceMemberDemandTest {
     private val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(reader, runtimeClass))))
 
     @Test fun unused_forwarding_surfaces_do_not_initialize_interface_proxy_caches() {
-        // CsWinRT code_writers.h materializes interface caches on demand. Preserve
-        // the full contract and exposed hierarchy, but omit unused private initializers.
+        // CsWinRT code_writers.h calls the existing default object reference.
+        // Slicing must not reintroduce a projection wrapper for that reference.
         fun source(demand: NativeInstanceMemberDemand?) = KotlinProjectionGenerator(
             nativeInstanceMemberDemand = demand,
         ).generate(model).first { it.relativePath == "app/Reader.kt" }.contents
@@ -172,7 +172,11 @@ class NativeInstanceMemberDemandTest {
         for (demand in listOf(null,
             NativeInstanceMemberDemand.create(model, setOf("App.Reader\tread"), emptySet()),
             NativeInstanceMemberDemand.create(model, emptySet(), setOf("App.Reader")),
-        )) assertTrue(source(demand).contains("_iReaderProjection"))
+        )) {
+            val generated = source(demand)
+            assertFalse(generated, generated.contains("_iReaderProjection"))
+            assertTrue(generated, generated.contains("WinRTProjectionIntrinsic.getInt32("))
+        }
     }
 
     @Test fun instance_and_interface_dispatch_are_sliced_together_without_renumbering_slots() {

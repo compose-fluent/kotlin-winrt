@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'BenchmarkStatistics.ps1')
 function Read-Run([string]$Directory) {
     $run = Get-Content (Join-Path $Directory 'run.json') -Raw | ConvertFrom-Json
     $records = @(Get-Content (Join-Path $Directory 'measurements.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
@@ -22,11 +23,21 @@ function Read-Run([string]$Directory) {
     }
     return @{ run = $run; groups = $groups }
 }
-function Median([double[]]$Values) {
-    $sorted = @($Values | Sort-Object)
+function Median([object[]]$Values) {
+    # A process can exit between samples. A complete fork median requires every value.
+    if ($Values.Count -eq 0 -or $null -in $Values) { return $null }
+    $sorted = @([double[]]$Values | Sort-Object)
     $middle = [int][Math]::Floor($sorted.Count / 2)
     if ($sorted.Count % 2) { return $sorted[$middle] }
     return ($sorted[$middle - 1] + $sorted[$middle]) / 2
+}
+function Median-OptionalMetric($Records, [string]$Name) {
+    $values = foreach ($record in $Records) {
+        $property = $record.PSObject.Properties[$Name]
+        if ($null -eq $property -or $null -eq $property.Value) { return $null }
+        $property.Value
+    }
+    Median @($values)
 }
 function Memory-Summary($Records) {
     $memory = @($Records | ForEach-Object {
@@ -35,12 +46,18 @@ function Memory-Summary($Records) {
     if ($memory.Count -eq 0) { return $null }
     $allocations = @($memory | Where-Object { $null -ne $_.allocatedBytes } |
         ForEach-Object { $_.allocatedBytes / $_.operations })
+    $closedHeaps = @($memory | ForEach-Object {
+        if ($_.PSObject.Properties['heapAfterScenarioCloseBytes'] -and $null -ne $_.heapAfterScenarioCloseBytes) {
+            $_.heapAfterScenarioCloseBytes
+        }
+    })
     return [pscustomobject]@{
         allocationScopes = @($memory.allocationScope | Select-Object -Unique)
         allocatedBytesPerOp = if ($allocations.Count -eq $memory.Count) { Median $allocations } else { $null }
         allocatedBytesPerOpByFork = $allocations
         heapBeforeBytes = Median @($memory.heapBeforeBytes)
         heapAfterBytes = Median @($memory.heapAfterBytes)
+        heapAfterScenarioCloseBytes = if ($closedHeaps.Count -eq $memory.Count) { Median $closedHeaps } else { $null }
         retainedHeapDeltaBytes = Median @($memory.retainedHeapDeltaBytes)
     }
 }
@@ -63,13 +80,25 @@ $rows = foreach ($key in ($left.groups.Keys | Sort-Object)) {
     foreach ($row in @($a) + @($b)) {
         if ($row.result.measurementRounds -ne $a[0].result.measurementRounds -or
             $row.result.warmupRounds -ne $a[0].result.warmupRounds -or
+            $row.result.minimumIterations -ne $a[0].result.minimumIterations -or
+            (Get-BenchmarkFixedWork $row.result) -ne (Get-BenchmarkFixedWork $a[0].result) -or
             $row.result.checksum -ne $a[0].result.checksum) { throw "Protocol/checksum mismatch: $key" }
     }
-    $beforeNs = Median @($a.result.medianNsPerOp)
-    $afterNs = Median @($b.result.medianNsPerOp)
+    $beforeMeans = @($a | ForEach-Object { Get-BenchmarkMeanNsPerOp $_.result })
+    $afterMeans = @($b | ForEach-Object { Get-BenchmarkMeanNsPerOp $_.result })
+    $beforeNs = Median $beforeMeans
+    $afterNs = Median $afterMeans
     [pscustomobject]@{ runner = $a[0].runner; scenario = $a[0].scenario
-        beforeMedianNsPerOp = $beforeNs; afterMedianNsPerOp = $afterNs; afterOverBefore = $afterNs / $beforeNs
-        beforeForkNsPerOp = @($a.result.medianNsPerOp); afterForkNsPerOp = @($b.result.medianNsPerOp)
+        beforeMeanNsPerOp = $beforeNs; afterMeanNsPerOp = $afterNs; afterOverBefore = $afterNs / $beforeNs
+        beforeForkNsPerOp = $beforeMeans; afterForkNsPerOp = $afterMeans
+        beforeMedianNsPerOp = Median @($a.result.medianNsPerOp)
+        afterMedianNsPerOp = Median @($b.result.medianNsPerOp)
+        beforeBatchP95NsPerOp = Median @($a.result.p95NsPerOp)
+        afterBatchP95NsPerOp = Median @($b.result.p95NsPerOp)
+        beforeProcessPeakWorkingSetBytes = Median-OptionalMetric $a 'processPeakWorkingSetBytes'
+        afterProcessPeakWorkingSetBytes = Median-OptionalMetric $b 'processPeakWorkingSetBytes'
+        beforeProcessPeakCommitBytes = Median-OptionalMetric $a 'processPeakCommitBytes'
+        afterProcessPeakCommitBytes = Median-OptionalMetric $b 'processPeakCommitBytes'
         beforePeakWorkingSetBytes = Median @($a.sampledPeakWorkingSetBytes)
         afterPeakWorkingSetBytes = Median @($b.sampledPeakWorkingSetBytes)
         beforePeakPrivateBytes = Median @($a.sampledPeakPrivateBytes)
@@ -77,5 +106,8 @@ $rows = foreach ($key in ($left.groups.Keys | Sort-Object)) {
         beforeManagedMemory = Memory-Summary $a
         afterManagedMemory = Memory-Summary $b }
 }
-[pscustomobject]@{ schemaVersion = 1; before = $left.run; after = $right.run; results = @($rows) } |
+[pscustomobject]@{ schemaVersion = 2; metric = 'meanNsPerOp'
+    aggregation = 'Median across independent forks of total measured batch time / measured operations'
+    sampleScope = 'Batch averages; median and p95 describe batches, not individual-call latency. Deferred cleanup is outside measured batches.'
+    before = $left.run; after = $right.run; results = @($rows) } |
     ConvertTo-Json -Depth 15 | Set-Content -LiteralPath $OutputPath

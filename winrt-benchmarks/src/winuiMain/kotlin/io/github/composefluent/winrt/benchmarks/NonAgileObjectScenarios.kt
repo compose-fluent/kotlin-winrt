@@ -1,5 +1,8 @@
 package io.github.composefluent.winrt.benchmarks
 
+// Match the C++/WinRT STA worker's COWAIT_DISPATCH_CALLS | COWAIT_DISPATCH_WINDOW_MESSAGES.
+internal const val nonAgileWorkerWaitFlags: Int = 0x08 or 0x10
+
 internal interface NonAgileObjectPerf : AutoCloseable {
     fun constructAndQueryNonAgileObject()
 
@@ -8,22 +11,23 @@ internal interface NonAgileObjectPerf : AutoCloseable {
 
 internal expect fun createNonAgileObjectPerf(): NonAgileObjectPerf
 
-internal fun nonAgileObjectScenarios(): List<BenchmarkScenario> =
+internal fun nonAgileObjectScenarios(create: () -> NonAgileObjectPerf = ::createNonAgileObjectPerf): List<BenchmarkScenario> =
     listOf(
-        nonAgileObjectScenario("ConstructAndQueryNonAgileObject") {
+        nonAgileObjectScenario("ConstructAndQueryNonAgileObject", create) {
             it.constructAndQueryNonAgileObject()
         },
-        nonAgileObjectScenario("ConstructNonAgileObject") {
+        nonAgileObjectScenario("ConstructNonAgileObject", create) {
             it.constructNonAgileObject()
         },
     )
 
 private inline fun nonAgileObjectScenario(
     method: String,
+    crossinline create: () -> NonAgileObjectPerf,
     crossinline invoke: (NonAgileObjectPerf) -> Unit,
 ): BenchmarkScenario =
     BenchmarkScenario("NonAgileObjectPerf.$method", 1) {
-        val benchmark = createNonAgileObjectPerf()
+        val benchmark = create()
         PreparedBenchmarkScenario(
             runBatch = { iterations ->
                 repeat(iterations) { invoke(benchmark) }

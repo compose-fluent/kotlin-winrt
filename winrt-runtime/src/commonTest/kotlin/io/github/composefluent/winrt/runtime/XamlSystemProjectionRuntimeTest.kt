@@ -119,6 +119,42 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun native_property_changed_tokens_release_the_same_callable_that_was_subscribed() {
+        // CsWinRT's INotifyPropertyChangedImpl puts the same managed handler in the table and
+        // the subscription. C++/WinRT's remove slot relinquishes that subscription's COM ref.
+        for ((publisherIid, handlerIid) in listOf(
+            IID.WUX_INotifyPropertyChanged to IID.WUX_PropertyChangedEventHandler,
+            IID.MUX_INotifyPropertyChanged to IID.MUX_PropertyChangedEventHandler,
+        )) {
+            var current: PropertyChangedEventHandler? = null
+            var removed: PropertyChangedEventHandler? = null
+            val notifier = object : INotifyPropertyChanged {
+                override fun addPropertyChanged(handler: PropertyChangedEventHandler) { current = handler }
+                override fun removePropertyChanged(handler: PropertyChangedEventHandler) { removed = handler }
+            }
+            var calls = 0
+            ComWrappersSupport.createCCWForObject(notifier, publisherIid).use { publisher ->
+                WinRTDelegateBridge.createUnitDelegate(handlerIid,
+                    listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { calls++ }.use { handle ->
+                    handle.createReference().use { caller ->
+                        val pointer = caller.pointer.asRawAddress()
+                        val initial = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                        val token = StandardDelegates.addEventHandler(publisher, 6, pointer)
+                        val listener = assertNotNull(current)
+                        assertEquals(initial + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                        WinRTDelegateBridge.createProjectedDelegateArgument(listener).use { assertEquals(pointer, it.abi) }
+                        listener(null, null)
+                        assertEquals(1, calls)
+                        StandardDelegates.removeEventHandler(publisher, 7, token)
+                        kotlin.test.assertSame(listener, removed)
+                        assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun property_changed_notifier_round_trips_projected_event_args() {
         val notifier = TestPropertyChangedNotifier()
 
@@ -142,6 +178,39 @@ class XamlSystemProjectionRuntimeTest {
             projected.removePropertyChanged(handler)
             notifier.raise("vm2", PropertyChangedEventArgs("Ignored"))
             assertEquals(listOf<Pair<Any?, String?>>("vm" to "Title"), received)
+        }
+    }
+
+    @Test
+    fun projected_property_changed_callback_preserves_borrowed_values_and_handler_hresult() {
+        // The two ABI arguments in C++/WinRT's PropertyChangedEventHandler::Invoke are borrowed.
+        // CsWinRT's PropertyChangedEventHandlerImpl.Invoke translates exceptions at this boundary.
+        val notifier = TestPropertyChangedNotifier()
+        val sender = PlainBindableTarget("sender")
+        val args = PropertyChangedEventArgs(null)
+        ComWrappersSupport.createCCWForObject(notifier, IID.MUX_INotifyPropertyChanged).use { owner ->
+            val projected = assertNotNull(INotifyPropertyChangedProjection.fromAbi(owner.acquireOwnedPointer().asRawAddress()))
+            try {
+                var calls = 0
+                val listener = PropertyChangedEventHandler { receivedSender, receivedArgs ->
+                    kotlin.test.assertSame(sender, receivedSender)
+                    kotlin.test.assertSame(args, receivedArgs)
+                    if (++calls == 1) throw WinRTAccessDeniedException("callback", KnownHResults.E_ACCESSDENIED)
+                }
+                projected.addPropertyChanged(listener)
+                try {
+                    val failure = kotlin.test.assertFailsWith<WinRTRuntimeException> { notifier.raise(sender, args) }
+                    assertEquals(KnownHResults.E_ACCESSDENIED, failure.hResult)
+                    notifier.raise(sender, args)
+                    assertEquals(2, calls)
+                } finally {
+                    projected.removePropertyChanged(listener)
+                }
+                notifier.raise(sender, args)
+                assertEquals(2, calls)
+            } finally {
+                (projected as IWinRTObject).nativeObject.close()
+            }
         }
     }
 

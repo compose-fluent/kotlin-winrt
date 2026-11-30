@@ -19,7 +19,7 @@ class ComReferenceReclamationJvmTest {
             repeat(count) {
                 createComPtrFinalizationRegistration(
                     Any(),
-                    RawComObjectReferenceSupport(
+                    RawComObjectReferenceSupport.create(
                         pointer = RawComPtr(1),
                         interfaceIdLowBits = IID.IUnknown.abiLowBits,
                         interfaceIdHighBits = IID.IUnknown.abiHighBits,

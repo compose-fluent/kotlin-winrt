@@ -14,6 +14,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'BenchmarkRuntimeAssets.ps1')
 
 function Invoke-Checked {
     param(
@@ -136,7 +137,7 @@ try {
     ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
     $env:CL = [string]::Join(" ", $clOptions)
 
-    Invoke-Checked -FilePath $msbuild -ArgumentList @(
+    $buildArguments = @(
         $componentProject,
         "/nologo",
         "/m",
@@ -150,6 +151,10 @@ try {
         "/p:AppContainerApplication=false",
         "/p:GeneratedFilesDir=GeneratedFiles\"
     )
+    if ([string]::IsNullOrWhiteSpace($SourceDirectory)) {
+        $buildArguments += "/p:ForceImportAfterCppTargets=$(Join-Path $PSScriptRoot 'RetireReferenceComponentPch.targets')"
+    }
+    Invoke-Checked -FilePath $msbuild -ArgumentList $buildArguments
 } finally {
     $env:CL = $oldCl
 }
@@ -164,8 +169,8 @@ foreach ($required in @($componentDll, $componentWinmd, $generatedFiles)) {
     }
 }
 
-Copy-Item -LiteralPath $componentDll -Destination (Join-Path $outputRoot "BenchmarkComponent.dll") -Force
-Copy-Item -LiteralPath $componentWinmd -Destination (Join-Path $outputRoot "BenchmarkComponent.winmd") -Force
+Copy-BenchmarkAssetIfChanged $componentDll $outputRoot
+Copy-BenchmarkAssetIfChanged $componentWinmd $outputRoot
 $cppWinRT = Join-Path $packagesDirectory "Microsoft.Windows.CppWinRT.$CppWinRTVersion\bin\cppwinrt.exe"
 if (-not (Test-Path -LiteralPath $cppWinRT -PathType Leaf)) {
     Invoke-Checked -FilePath $nuget -ArgumentList @(

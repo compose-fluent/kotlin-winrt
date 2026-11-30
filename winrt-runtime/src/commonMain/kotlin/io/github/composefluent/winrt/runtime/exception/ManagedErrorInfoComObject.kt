@@ -35,7 +35,7 @@ internal class ManagedErrorInfoComObject(
     private val error: Throwable,
 ) : AutoCloseable {
     private val scope = PlatformAbi.sharedScope()
-    private val state = ManagedComHostState(::cleanup)
+    private val state = ManagedComHostState.Standalone(::cleanup)
     private val interfaceEntries = mapOf(
         IID.IErrorInfo to createInterfaceEntry(
             slotCount = 8,

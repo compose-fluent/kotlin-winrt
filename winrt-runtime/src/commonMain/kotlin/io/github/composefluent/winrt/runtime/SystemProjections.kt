@@ -129,6 +129,14 @@ object WinRTSystemProjectionMarshalers {
         PlatformAbi.writeInt32(destination, ExceptionProjection.toAbi(value))
     }
 
+    /** Calls a single-input TypeName slot on an already leased receiver. */
+    fun putBorrowedTypeName(instance: RawComPtr, slot: Int, value: KClass<*>?) =
+        putBorrowedTypeNameForActiveCall(instance, slot, value)
+
+    /** Invokes a TypeName getter on an already leased COM receiver and consumes its owned result. */
+    fun getOwnedTypeName(instance: RawComPtr, slot: Int): KClass<*>? =
+        readOwnedTypeNameForActiveCall(instance, slot)
+
     fun typeNameFromAbi(source: RawAddress): KClass<*>? =
         TypeProjection.fromAbi(source)
 

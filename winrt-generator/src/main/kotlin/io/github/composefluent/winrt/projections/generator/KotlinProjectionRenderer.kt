@@ -56,6 +56,7 @@ import io.github.composefluent.winrt.runtime.PlatformAbi
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.RawAddress
 import io.github.composefluent.winrt.runtime.NativeNestedStructFieldSpec
+import io.github.composefluent.winrt.runtime.WinRTNativeProjectionInput
 import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
 import io.github.composefluent.winrt.runtime.NativeStructLayout
 import io.github.composefluent.winrt.runtime.NativeStructScalarKind
@@ -90,6 +91,8 @@ import io.github.composefluent.winrt.runtime.WinRTInt32EnumValue
 import io.github.composefluent.winrt.runtime.WinRTUInt32EnumValue
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ANY
+import com.squareup.kotlinpoet.INT
+import com.squareup.kotlinpoet.LONG
 import com.squareup.kotlinpoet.BOOLEAN
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
@@ -135,6 +138,7 @@ class KotlinProjectionRenderer(
     internal fun retainsInstanceMember(plan: KotlinTypeProjectionPlan, name: String): Boolean =
         nativeInstanceMemberDemand?.retain(plan.type.qualifiedName, name) != false
 
+    internal var fileIids: KotlinProjectionFileIids? = null
     internal var projectionTypesByQualifiedName: Map<String, WinRTTypeDefinition> = emptyMap()
     private var cachedRuntimeClassForwardTargetsPlan: KotlinTypeProjectionPlan? = null
     private var cachedRuntimeClassForwardTargets: Map<String, RuntimeClassInterfaceProjectionForwardTarget> = emptyMap()
@@ -444,10 +448,10 @@ class KotlinProjectionRenderer(
         collectCallSite(callPlan)
     }
 
-    fun render(plan: KotlinTypeProjectionPlan): KotlinProjectionFile = renderInternal(plan, renderContents = true)
+    fun render(plan: KotlinTypeProjectionPlan): KotlinProjectionFile = withFileIids(plan.type.name) { renderInternal(plan, renderContents = true) }
 
     internal fun renderStructured(plan: KotlinTypeProjectionPlan): KotlinProjectionFile =
-        renderInternal(plan, renderContents = false)
+        withFileIids(plan.type.name) { renderInternal(plan, renderContents = false) }
 
     private fun renderInternal(
         plan: KotlinTypeProjectionPlan,
@@ -466,6 +470,8 @@ class KotlinProjectionRenderer(
                 if (plan.declarationKind == KotlinProjectionDeclarationKind.Delegate) {
                     val invokeShape = plan.delegateInvokeShape
                     if (invokeShape != null && supportsProjectedDelegateStaticInbound(plan, invokeShape)) {
+                        addFunction(renderDelegateSamAdapter(plan))
+                        addFunction(renderDelegateInlineSamAdapter(plan))
                         addFunction(
                             renderDelegateInboundCallSite(
                                 plan = plan,
@@ -476,7 +482,10 @@ class KotlinProjectionRenderer(
                     }
                 }
             }
-            .apply { addType(renderType(plan)) }
+            .apply {
+                addType(renderType(plan))
+                fileIids?.properties?.values?.forEach(::addProperty)
+            }
             .build()
         return KotlinProjectionFile(
             relativePath = plan.relativePath,
@@ -523,7 +532,7 @@ class KotlinProjectionRenderer(
         }
         plan.type.events.filterNot { it.isStatic }
             .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { event ->
-            builder.addProperty(renderEventProperty(event, eventInvokeDescriptor = null, abstract = true))
+            addEventProperty(builder, event, eventInvokeDescriptor = null, abstract = true)
             renderEventFunctions(event, abstract = true).forEach(builder::addFunction)
         }
         if (canRenderInterfaceProxy(plan)) {
@@ -673,37 +682,46 @@ class KotlinProjectionRenderer(
             }
             interfaceType.properties.filterNot(WinRTPropertyDefinition::isStatic).filter { it.hasNativeProjectionPropertyAccessor() }
                 .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { property ->
-                builder.addProperty(
-                    renderInterfaceProxyProperty(
-                        slotInterfaceType = interfaceType,
-                        property = property,
-                        typesByQualifiedName = plan.typesByQualifiedName,
-                        genericTypeArguments = proxyBinding.genericTypeArguments,
-                        invokeTargetExpression = invokeTarget,
-                    ),
+                val projectedProperty = renderInterfaceProxyProperty(
+                    slotInterfaceType = interfaceType,
+                    property = property,
+                    typesByQualifiedName = plan.typesByQualifiedName,
+                    genericTypeArguments = proxyBinding.genericTypeArguments,
+                    invokeTargetExpression = invokeTarget,
                 )
+                if (!property.hasNativeProjectionGetterAccessor() &&
+                    findNativeProjectionGetterInterface(interfaceType, property, plan.typesByQualifiedName)
+                        ?.fromBaseInterface == true
+                ) {
+                    // CsWinRT write_property resolves each accessor's interface. Kotlin needs
+                    // one overriding var for the inherited getter and this setter, rather than
+                    // a second declaration alongside the inherited val (or an intermediate var).
+                    builder.propertySpecs.removeAll {
+                        it.name == projectedProperty.name && it.type == projectedProperty.type
+                    }
+                }
+                builder.addProperty(projectedProperty)
             }
             interfaceType.events.filterNot(WinRTEventDefinition::isStatic)
                 .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { event ->
                 val eventSourceBinding = proxyBinding.eventSourceBinding(event)
                 val instantiatedEvent = eventSourceBinding.event
-                builder.addProperty(
-                    renderEventProperty(
-                        event = instantiatedEvent,
-                        eventInvokeDescriptor = null,
-                        abstract = false,
-                        override = true,
-                        eventSourceOwnerTypeName = eventSourceBinding.ownerTypeName,
-                        eventSourceEventTypeName = instantiatedEvent.delegateTypeName,
-                        eventSourceObjectReference = interfaceNativeProjectionObjectReference(
-                            plan = plan,
-                            interfaceType = interfaceType,
-                            genericArguments = genericArguments,
-                            interfaceInstanceName = proxyBinding.interfaceInstanceName,
-                        ),
-                        eventSourceAddSlot = metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
-                        fallbackToAddRemove = false,
+                addEventProperty(
+                    owner = builder,
+                    event = instantiatedEvent,
+                    eventInvokeDescriptor = null,
+                    abstract = false,
+                    override = true,
+                    eventSourceOwnerTypeName = eventSourceBinding.ownerTypeName,
+                    eventSourceEventTypeName = instantiatedEvent.delegateTypeName,
+                    eventSourceObjectReference = interfaceNativeProjectionObjectReference(
+                        plan = plan,
+                        interfaceType = interfaceType,
+                        genericArguments = genericArguments,
+                        interfaceInstanceName = proxyBinding.interfaceInstanceName,
                     ),
+                    eventSourceAddSlot = metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
+                    fallbackToAddRemove = false,
                 )
                 renderInterfaceProxyEventFunctions(interfaceType, instantiatedEvent).forEach(builder::addFunction)
             }
@@ -1474,15 +1492,8 @@ class KotlinProjectionRenderer(
             CodeBlock.of("null")
         }
         val runtimeClassBaseTypeName = plan.runtimeClassBaseTypeName
-        val usesInnerForDefaultInterface = plan.objectReferenceSurfaceDescriptor?.objectReferencePlans
-            ?.any { it.interfaceName.substringBefore('<') == plan.defaultInterfaceName?.substringBefore('<') && it.usesInner } == true
-        val wrapperInner = if (usesInnerForDefaultInterface) {
-            CodeBlock.of("%M(_inner, Metadata.DEFAULT_INTERFACE_IID)", MemberName(
-                "io.github.composefluent.winrt.runtime", "castOwnedInspectableReference",
-            ))
-        } else {
-            CodeBlock.of("_inner")
-        }
+        val usesUnpublishedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
+        val wrapperInner = if (usesUnpublishedFactory) CodeBlock.of("_inner") else plan.wrapperInput("_inner")
         applyCommonTypeShape(builder, plan, emitKotlinSealed = false)
         if (plan.requiresOpenRuntimeClassShell()) {
             builder.addModifiers(KModifier.OPEN)
@@ -1557,6 +1568,15 @@ class KotlinProjectionRenderer(
                     }
                     .build(),
             )
+        } else if (usesUnpublishedFactory) {
+            builder.primaryConstructor(
+                FunSpec.constructorBuilder()
+                    .addModifiers(KModifier.PRIVATE)
+                    .addParameter("_inner", IINSPECTABLE_REFERENCE_CLASS_NAME)
+                    .addParameter("__winrtRegisterIdentity", BOOLEAN)
+                    .build(),
+            )
+            builder.addFunction(constructorBuilder.callThisConstructor(plan.wrapperInput("_inner"), CodeBlock.of("true")).build())
         } else {
             builder.primaryConstructor(constructorBuilder.build())
         }
@@ -1583,7 +1603,12 @@ class KotlinProjectionRenderer(
             )
         } else if (!supportsDerivedComposableConstruction) {
             builder.addInitializerBlock(
-                if (plan.requiresOpenRuntimeClassShell()) {
+                if (usesUnpublishedFactory) {
+                    CodeBlock.of(
+                        "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
+                        COM_WRAPPERS_SUPPORT_CLASS_NAME,
+                    )
+                } else if (plan.requiresOpenRuntimeClassShell()) {
                     CodeBlock.of(
                         "if (this::class == %T::class) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
                         projectionClassName(plan.type.qualifiedName),
@@ -1653,37 +1678,38 @@ class KotlinProjectionRenderer(
                 )
             }
         }
-        plan.implementedInterfaceBindings
+        val cachedImplementedInterfaces = plan.implementedInterfaceBindings
             .filter { it.iid != null }
             .filterNot { isRuntimeOwnedMappedTypeName(it.qualifiedName) }
             .filter { binding ->
                 objectReferencePlansByInterface[binding.qualifiedName.substringBefore('<')]?.skippedReason == null
             }
-            .forEach { binding ->
-                val objectReferencePlan = objectReferencePlansByInterface[binding.qualifiedName.substringBefore('<')]
-                val acquireExpression =
-                    if (plan.composableFactoryBindings.isNotEmpty() && plan.isOverridableRuntimeClassInterface(binding.qualifiedName)) {
-                        "Metadata.acquireInterface(winRTComposableObjectReference?.inner ?: nativeObject, %L)"
-                    } else {
-                        "Metadata.acquireInterface(nativeObject, %L)"
-                    }
-                builder.addObjectReferenceCacheProperty(
-                    name = "_${binding.qualifiedName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}",
-                    type = IUNKNOWN_REFERENCE_CLASS_NAME,
-                    createReference = runtimeClassObjectReferenceCacheInitializer(
-                        objectReferencePlan,
-                        plan.typesByQualifiedName,
-                    ) {
-                        CodeBlock.of(acquireExpression, runtimeClassInterfaceIdCode(binding.qualifiedName, plan))
-                    },
-                )
+        cachedImplementedInterfaces.forEach { binding ->
+            val objectReferencePlan = objectReferencePlansByInterface[binding.qualifiedName.substringBefore('<')]
+            val acquireExpression =
+                if (plan.composableFactoryBindings.isNotEmpty() && plan.isOverridableRuntimeClassInterface(binding.qualifiedName)) {
+                    "Metadata.acquireInterface(winRTComposableObjectReference?.inner ?: nativeObject, %L)"
+                } else {
+                    "Metadata.acquireInterface(nativeObject, %L)"
+                }
+            builder.addObjectReferenceCacheProperty(
+                name = binding.referencePropertyName(),
+                type = IUNKNOWN_REFERENCE_CLASS_NAME,
+                createReference = runtimeClassObjectReferenceCacheInitializer(
+                    objectReferencePlan,
+                    plan.typesByQualifiedName,
+                ) {
+                    CodeBlock.of(acquireExpression, runtimeClassInterfaceIdCode(binding.qualifiedName, plan))
+                },
+            )
         }
+        addMarshalingInterfaceResolver(builder, plan, cachedImplementedInterfaces)
         requiredInterfaceCacheBindings(plan)
             .filter { it.iid != null }
             .filterNot { isRuntimeOwnedMappedTypeName(it.qualifiedName) }
             .forEach { binding ->
                 builder.addObjectReferenceCacheProperty(
-                    name = "_${binding.qualifiedName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}",
+                    name = binding.referencePropertyName(),
                     type = IUNKNOWN_REFERENCE_CLASS_NAME,
                     createReference = CodeBlock.builder()
                         .addStatement(
@@ -1774,7 +1800,7 @@ class KotlinProjectionRenderer(
         if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds && retainsFactories(plan)) {
             builder.addFunction(
                 FunSpec.constructorBuilder()
-                    .callThisConstructor(CodeBlock.of("ActivationFactory.activate(), kotlin.Unit"))
+                    .callThisConstructor(CodeBlock.of("ActivationFactory.activate(), %L", if (usesUnpublishedFactory) "true" else "kotlin.Unit"))
                     .build(),
             )
             renderFactoryConstructors(plan).forEach(builder::addFunction)
@@ -1850,19 +1876,18 @@ class KotlinProjectionRenderer(
             }
             val eventSourceBinding = plan.boundInstanceEventSource(event)
             val eventModifiers = addBinding?.let { runtimeClassMemberModifiers(plan, it) } ?: listOf(KModifier.OVERRIDE)
-            builder.addProperty(
-                renderEventProperty(
-                    event = event,
-                    eventInvokeDescriptor = plan.eventInvokeDescriptors.firstOrNull { it.eventName == event.name && !it.isStatic },
-                    abstract = false,
-                    override = true,
-                    modifiers = eventModifiers,
-                    eventSourceOwnerTypeName = eventSourceBinding?.ownerTypeName,
-                    eventSourceEventTypeName = eventSourceBinding?.eventTypeBinding?.typeName,
-                    eventSourceObjectReference = eventSourceBinding?.let { CodeBlock.of(it.memberBinding.ownerCachePropertyName) },
-                    eventSourceAddSlot = eventSourceBinding?.memberBinding?.slotCodeBlock(),
-                    fallbackToAddRemove = addBinding == null,
-                ),
+            addEventProperty(
+                owner = builder,
+                event = event,
+                eventInvokeDescriptor = plan.eventInvokeDescriptors.firstOrNull { it.eventName == event.name && !it.isStatic },
+                abstract = false,
+                override = true,
+                modifiers = eventModifiers,
+                eventSourceOwnerTypeName = eventSourceBinding?.ownerTypeName,
+                eventSourceEventTypeName = eventSourceBinding?.eventTypeBinding?.typeName,
+                eventSourceObjectReference = eventSourceBinding?.let { CodeBlock.of(it.memberBinding.ownerCachePropertyName) },
+                eventSourceAddSlot = eventSourceBinding?.memberBinding?.slotCodeBlock(),
+                fallbackToAddRemove = addBinding == null,
             )
             (renderBoundEventFunctions(plan, event, override = true) ?: renderEventFunctions(event, abstract = false, override = true))
                 .forEach(builder::addFunction)
@@ -1969,25 +1994,22 @@ class KotlinProjectionRenderer(
                 ) {
                     val rawInterfaceType = projectionClassName(target.rawInterfaceName)
                     CodeBlock.of(
-                        "lazy(%T.PUBLICATION) { %T.Metadata.wrap(Metadata.acquireInterface(nativeObject, %T.Metadata.IID)) }",
-                        LAZY_THREAD_SAFETY_MODE_CLASS_NAME,
+                        "%T.Metadata.wrap(Metadata.acquireInterface(nativeObject, %T.Metadata.IID))\n",
                         rawInterfaceType,
                         rawInterfaceType,
                     )
                 } else {
                     val rawInterfaceType = projectionClassName(target.rawInterfaceName)
                     CodeBlock.of(
-                        "lazy(%T.PUBLICATION) { %T.Metadata.wrap(%L) }",
-                        LAZY_THREAD_SAFETY_MODE_CLASS_NAME,
+                        "%T.Metadata.wrap(%L)\n",
                         rawInterfaceType,
                         target.ownerCachePropertyName,
                     )
                 }
-                builder.addProperty(
-                    PropertySpec.builder(target.projectionPropertyName, resolveTypeName(target.interfaceName))
-                        .addModifiers(KModifier.PRIVATE)
-                        .delegate(initializer)
-                        .build(),
+                builder.addManagedValueCacheProperty(
+                    name = target.projectionPropertyName,
+                    type = resolveTypeName(target.interfaceName),
+                    createValue = initializer,
                 )
             }
     }
@@ -2048,9 +2070,9 @@ class KotlinProjectionRenderer(
                     addCode("if (other !is %T) return false\n", IWINRT_OBJECT_CLASS_NAME)
                 }
                 if (returns == UNIT) {
-                    addCode("%L.%L(%L)\n", target.projectionPropertyName, targetFunctionName, arguments)
+                    addCode("%L.%N(%L)\n", target.projectionPropertyName, targetFunctionName, arguments)
                 } else {
-                    addCode("return %L.%L(%L)\n", target.projectionPropertyName, targetFunctionName, arguments)
+                    addCode("return %L.%N(%L)\n", target.projectionPropertyName, targetFunctionName, arguments)
                 }
             }
             .build()
@@ -2204,6 +2226,16 @@ class KotlinProjectionRenderer(
     ): Map<String, RuntimeClassInterfaceProjectionForwardTarget> {
         val ownerInterfaceBindings = plan.instanceMemberBindings
             .filterNot { binding -> plan.usesDirectFastAbiVtableSlot(binding) }
+            // CsWinRT code_writers.h write_class_method/write_property call ABI helpers with
+            // the class's existing object reference. The default-interface reference is
+            // already owned by this wrapper; another projection would allocate a lazy,
+            // clone the reference and create a second wrapper before its first member call.
+            // Keep the planned owner/slot bindings (including inherited members) and let
+            // the normal bound-member renderer emit those calls directly.
+            .filterNot { binding ->
+                binding.ownerInterfaceQualifiedName.substringBefore('<').removeSuffix("?") ==
+                    plan.defaultInterfaceName?.substringBefore('<')?.removeSuffix("?")
+            }
             .filter { binding ->
                 plan.classMemberMergeDescriptor?.interfaceDescriptors
                     ?.firstOrNull { it.interfaceTypeName == binding.ownerInterfaceQualifiedName.substringBefore('<') }
@@ -2240,6 +2272,19 @@ class KotlinProjectionRenderer(
                 bindings.first().ownerInterfaceQualifiedName,
                 plan.defaultInterfaceName,
             )
+            // C++/WinRT consumes a property through the declaring interface's ABI slot.
+            // For a property-only interface the class already owns that exact queried
+            // reference. The bound-property emitter can use it for both accessors.
+            if (expectedOwnerCache != "_defaultInterface" &&
+                interfaceType.properties.isNotEmpty() && interfaceType.events.isEmpty() &&
+                interfaceType.methods.none(WinRTMethodDefinition::isOrdinaryProjectedMethod) &&
+                bindings.all { member ->
+                    member.slot != null && member.ownerCachePropertyName == expectedOwnerCache &&
+                        member.ownerInterfaceQualifiedName == rawInterfaceName && member.slotInterfaceQualifiedName == rawInterfaceName
+                }
+            ) {
+                return@mapNotNull null
+            }
             val binding = bindings.firstOrNull { candidate ->
                 candidate.ownerCachePropertyName == expectedOwnerCache
             } ?: bindings.firstOrNull { candidate ->
@@ -2395,14 +2440,14 @@ class KotlinProjectionRenderer(
                 val keyType = resolveValueTypeName(requireNotNull(binding.keyBinding))
                 val valueType = resolveValueTypeName(requireNotNull(binding.valueBinding))
                 val entryType = Map.Entry::class.asClassName().parameterizedBy(keyType, valueType)
-                builder.addProperty(PropertySpec.builder("size", Int::class).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.size\n", binding.delegatePropertyName).build()).build())
+                builder.addProperty(PropertySpec.builder("size", Int::class).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %T.count(%L)\n", WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, binding.ownerCachePropertyName).build()).build())
                 builder.addProperty(PropertySpec.builder("entries", Set::class.asClassName().parameterizedBy(entryType)).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.entries\n", binding.delegatePropertyName).build()).build())
                 builder.addProperty(PropertySpec.builder("keys", Set::class.asClassName().parameterizedBy(keyType)).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.keys\n", binding.delegatePropertyName).build()).build())
                 builder.addProperty(PropertySpec.builder("values", Collection::class.asClassName().parameterizedBy(valueType)).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.values\n", binding.delegatePropertyName).build()).build())
                 builder.addFunction(FunSpec.builder("containsKey").addModifiers(KModifier.OVERRIDE).addParameter("key", keyType).returns(Boolean::class).addCode("return %L.containsKey(key)\n", binding.delegatePropertyName).build())
                 builder.addFunction(FunSpec.builder("containsValue").addModifiers(KModifier.OVERRIDE).addParameter("value", valueType).returns(Boolean::class).addCode("return %L.containsValue(value)\n", binding.delegatePropertyName).build())
                 builder.addFunction(FunSpec.builder("get").addModifiers(KModifier.OVERRIDE).addParameter("key", keyType).returns(valueType.copy(nullable = true)).addCode("return %L[key]\n", binding.delegatePropertyName).build())
-                builder.addFunction(FunSpec.builder("isEmpty").addModifiers(KModifier.OVERRIDE).returns(Boolean::class).addCode("return %L.isEmpty()\n", binding.delegatePropertyName).build())
+                builder.addFunction(FunSpec.builder("isEmpty").addModifiers(KModifier.OVERRIDE).returns(Boolean::class).addCode("return size == 0\n").build())
             }
         }
     }
@@ -2467,14 +2512,14 @@ class KotlinProjectionRenderer(
         val keyType = resolveValueTypeName(requireNotNull(binding.keyBinding))
         val valueType = resolveValueTypeName(requireNotNull(binding.valueBinding))
         val entryType = MUTABLE_MAP_CLASS_NAME.nestedClass("MutableEntry").parameterizedBy(keyType, valueType)
-        builder.addProperty(PropertySpec.builder("size", Int::class).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.size\n", binding.delegatePropertyName).build()).build())
+        builder.addProperty(PropertySpec.builder("size", Int::class).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %T.count(%L)\n", WINRT_DICTIONARY_PROJECTION_CLASS_NAME, binding.ownerCachePropertyName).build()).build())
         builder.addProperty(PropertySpec.builder("entries", MUTABLE_SET_CLASS_NAME.parameterizedBy(entryType)).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.entries\n", binding.delegatePropertyName).build()).build())
         builder.addProperty(PropertySpec.builder("keys", MUTABLE_SET_CLASS_NAME.parameterizedBy(keyType)).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.keys\n", binding.delegatePropertyName).build()).build())
         builder.addProperty(PropertySpec.builder("values", MUTABLE_COLLECTION_CLASS_NAME.parameterizedBy(valueType)).addModifiers(KModifier.OVERRIDE).getter(FunSpec.getterBuilder().addCode("return %L.values\n", binding.delegatePropertyName).build()).build())
         builder.addFunction(FunSpec.builder("containsKey").addModifiers(KModifier.OVERRIDE).addParameter("key", keyType).returns(Boolean::class).addCode("return %L.containsKey(key)\n", binding.delegatePropertyName).build())
         builder.addFunction(FunSpec.builder("containsValue").addModifiers(KModifier.OVERRIDE).addParameter("value", valueType).returns(Boolean::class).addCode("return %L.containsValue(value)\n", binding.delegatePropertyName).build())
         builder.addFunction(FunSpec.builder("get").addModifiers(KModifier.OVERRIDE).addParameter("key", keyType).returns(valueType.copy(nullable = true)).addCode("return %L[key]\n", binding.delegatePropertyName).build())
-        builder.addFunction(FunSpec.builder("isEmpty").addModifiers(KModifier.OVERRIDE).returns(Boolean::class).addCode("return %L.isEmpty()\n", binding.delegatePropertyName).build())
+        builder.addFunction(FunSpec.builder("isEmpty").addModifiers(KModifier.OVERRIDE).returns(Boolean::class).addCode("return size == 0\n").build())
         builder.addFunction(FunSpec.builder("clear").addModifiers(KModifier.OVERRIDE).addCode("%L.clear()\n", binding.delegatePropertyName).build())
         builder.addFunction(FunSpec.builder("put").addModifiers(KModifier.OVERRIDE).addParameter("key", keyType).addParameter("value", valueType).returns(valueType.copy(nullable = true)).addCode("return %L.put(key, value)\n", binding.delegatePropertyName).build())
         builder.addFunction(
@@ -3353,6 +3398,30 @@ class KotlinProjectionRenderer(
         val structTypeName = resolveTypeName(plan.type.qualifiedName)
         val size = plan.type.abiSize?.takeIf { it > 0 }
         val alignment = plan.type.abiAlignment?.takeIf { it > 0 }
+        val fieldLayout = plan.type.structFieldLayout(fields)
+        val resolved = fieldLayout != StructFieldLayout.Adapter
+        val cleanup = fields.mapIndexedNotNull { index, field ->
+            nativeStructFieldDisposeAbiCode(field, nativeStructFieldSlice(index, field, "source", resolved), plan.type.namespace, plan.typesByQualifiedName)
+        }
+        // A concrete caller can eliminate the projected value across a fixed, ownership-free codec.
+        val codecModifiers = if (resolved && plan.type.isBlittable && cleanup.isEmpty()) listOf(KModifier.INLINE) else emptyList()
+        val layout = if (resolved) {
+            CodeBlock.builder().add("%T.fromMetadata(%L, %L", NATIVE_STRUCT_LAYOUT_CLASS_NAME, size, alignment)
+                .apply {
+                    fields.forEach { field ->
+                        add(", %T(%S, %L, %L)", ClassName(NATIVE_STRUCT_LAYOUT_CLASS_NAME.packageName, "NativeStructField"),
+                            field.name.replaceFirstChar(Char::lowercase), field.offset, field.abiSize)
+                    }
+                }
+                .add(")").build()
+        } else {
+            CodeBlock.builder().add("%T.sequential(", NATIVE_STRUCT_LAYOUT_CLASS_NAME).apply {
+                fieldSpecs.forEachIndexed { index, spec ->
+                    if (index > 0) add(", ")
+                    add("%L", spec)
+                }
+            }.add(")").build()
+        }
         return TypeSpec.companionObjectBuilder("Metadata")
             .apply {
                 if (size != null && alignment != null) {
@@ -3371,27 +3440,15 @@ class KotlinProjectionRenderer(
             .addProperty(
                 PropertySpec.builder("layout", NATIVE_STRUCT_LAYOUT_CLASS_NAME)
                     .addModifiers(KModifier.OVERRIDE)
-                    .initializer(
-                        CodeBlock.builder()
-                            .add("%T.sequential(", NATIVE_STRUCT_LAYOUT_CLASS_NAME)
-                            .apply {
-                                fieldSpecs.forEachIndexed { index, spec ->
-                                    if (index > 0) {
-                                        add(", ")
-                                    }
-                                    add("%L", spec)
-                                }
-                            }
-                            .add(")")
-                            .build(),
-                    )
+                    .initializer(layout)
                     .build(),
             )
             .addInitializerBlock(
                 CodeBlock.builder()
                     .addStatement(
-                        "%T.registerStruct(%T::class, %S, %S, this, emptyArray<%T>()::class)",
+                        "%T.%L(%T::class, %S, %S, this, emptyArray<%T>()::class)",
                         WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME,
+                        if (fieldLayout == StructFieldLayout.PackedWord) "registerPackedStruct" else "registerStruct",
                         resolveTypeName(plan.type.qualifiedName),
                         plan.type.qualifiedName,
                         nativeStructGuidSignature(plan) ?: error("Struct ${plan.type.qualifiedName} is missing a WinRT GUID signature."),
@@ -3402,21 +3459,24 @@ class KotlinProjectionRenderer(
             .addFunction(
                 FunSpec.builder("read")
                     .addModifiers(KModifier.OVERRIDE)
+                    .addModifiers(codecModifiers)
                     .addParameter("source", RAW_ADDRESS_CLASS_NAME)
                     .returns(structTypeName)
-                    .addCode(nativeStructReadCode(plan, fields))
+                    .addCode(nativeStructReadCode(plan, fields, resolved))
                     .build(),
             )
             .addFunction(
                 FunSpec.builder("write")
                     .addModifiers(KModifier.OVERRIDE)
+                    .addModifiers(codecModifiers)
                     .addParameter("value", structTypeName)
                     .addParameter("destination", RAW_ADDRESS_CLASS_NAME)
-                    .addCode(nativeStructWriteCode(plan, fields))
+                    .addCode(nativeStructWriteCode(plan, fields, resolved, cleanup.isNotEmpty()))
                     .build(),
             )
             .addFunction(
                 FunSpec.builder("fromAbi")
+                    .addModifiers(codecModifiers)
                     .addParameter("source", RAW_ADDRESS_CLASS_NAME)
                     .returns(structTypeName)
                     .addCode("return read(source)\n")
@@ -3424,6 +3484,7 @@ class KotlinProjectionRenderer(
             )
             .addFunction(
                 FunSpec.builder("copyTo")
+                    .addModifiers(codecModifiers)
                     .addParameter("value", structTypeName)
                     .addParameter("destination", RAW_ADDRESS_CLASS_NAME)
                     .addCode("write(value, destination)\n")
@@ -3433,38 +3494,35 @@ class KotlinProjectionRenderer(
                 FunSpec.builder("disposeAbi")
                     .addModifiers(KModifier.OVERRIDE)
                     .addParameter("source", RAW_ADDRESS_CLASS_NAME)
-                    .addCode(nativeStructDisposeAbiCode(plan, fields))
+                    .apply { cleanup.forEach { addStatement("%L", it) } }
                     .build(),
             )
             .build()
     }
 
-    private fun nativeStructReadCode(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>): CodeBlock =
+    private fun nativeStructReadCode(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>, resolved: Boolean): CodeBlock =
         CodeBlock.builder()
             .add("return %T(\n", resolveTypeName(plan.type.qualifiedName))
             .indent()
             .apply {
-                fields.forEach { field ->
-                    add("%L = %L,\n", field.name.replaceFirstChar(Char::lowercase), nativeStructFieldReadCode(field, "source", plan.type.namespace, plan.typesByQualifiedName))
+                fields.forEachIndexed { index, field ->
+                    add("%L = %L,\n", field.name.replaceFirstChar(Char::lowercase), nativeStructFieldReadCode(field, nativeStructFieldSlice(index, field, "source", resolved), plan.type.namespace, plan.typesByQualifiedName))
                 }
             }
             .unindent()
             .add(")\n")
             .build()
 
-    private fun nativeStructWriteCode(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>): CodeBlock =
+    private fun nativeStructWriteCode(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>, resolved: Boolean, ownsFields: Boolean): CodeBlock =
         CodeBlock.builder()
             .apply {
-                val ownsFields = fields.any {
-                    nativeStructFieldDisposeAbiCode(it, "destination", plan.type.namespace, plan.typesByQualifiedName) != null
-                }
                 // CsWinRT struct CreateMarshaler rolls back fields acquired before a later failure.
                 if (ownsFields) {
                     addStatement("%T.zeroBytes(destination, layout.sizeBytes)", PLATFORM_ABI_CLASS_NAME)
                     beginControlFlow("try")
                 }
-                fields.forEach { field ->
-                    add("%L\n", nativeStructFieldWriteCode(field, "value", "destination", plan.type.namespace, plan.typesByQualifiedName))
+                fields.forEachIndexed { index, field ->
+                    add("%L\n", nativeStructFieldWriteCode(field, "value", nativeStructFieldSlice(index, field, "destination", resolved), plan.type.namespace, plan.typesByQualifiedName))
                 }
                 if (ownsFields) {
                     nextControlFlow("catch (failure: Throwable)")
@@ -3481,14 +3539,12 @@ class KotlinProjectionRenderer(
             }
             .build()
 
-    private fun nativeStructDisposeAbiCode(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>): CodeBlock =
-        CodeBlock.builder()
-            .apply {
-                fields.forEach { field ->
-                    nativeStructFieldDisposeAbiCode(field, "source", plan.type.namespace, plan.typesByQualifiedName)?.let { add("%L\n", it) }
-                }
-            }
-            .build()
+    private fun nativeStructFieldSlice(index: Int, field: WinRTFieldDefinition, base: String, resolved: Boolean): CodeBlock =
+        if (resolved) {
+            CodeBlock.of("%T.slice(%L, %L, %L)", PLATFORM_ABI_CLASS_NAME, base, field.offset, field.abiSize)
+        } else {
+            CodeBlock.of("layout.slice(%L, %L)", base, index)
+        }
 
     private fun enumConstantName(name: String): String =
         if (name == "Metadata") "MetadataValue" else name
@@ -3628,12 +3684,10 @@ class KotlinProjectionRenderer(
 
     internal fun nativeStructFieldReadCode(
         field: WinRTFieldDefinition,
-        sourceName: String,
+        slice: CodeBlock,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): CodeBlock {
-        val fieldName = field.name.replaceFirstChar(Char::lowercase)
-        val slice = CodeBlock.of("layout.slice(%L, %S)", sourceName, fieldName)
         if (isWinRTGuidTypeName(field.typeName)) {
             return CodeBlock.of("%T.readGuid(%L)", PLATFORM_ABI_CLASS_NAME, slice)
         }
@@ -3648,7 +3702,7 @@ class KotlinProjectionRenderer(
             ?.let { binding ->
                 referenceReadbackExpression(binding, WINRT_REFERENCE_PROJECTION_CLASS_NAME, CodeBlock.of("%L", slice).toString())?.let { return it }
             }
-        return nativeStructReferenceFieldReadCode(field, sourceName, currentNamespace, typesByQualifiedName)
+        return nativeStructReferenceFieldReadCode(field, slice, currentNamespace, typesByQualifiedName)
             ?: nativeStructEnumFieldReadCode(field, slice, currentNamespace, typesByQualifiedName)
             ?: CodeBlock.of("%T.Metadata.fromAbi(%L)", resolveTypeName(field.typeName), slice)
     }
@@ -3656,13 +3710,12 @@ class KotlinProjectionRenderer(
     internal fun nativeStructFieldWriteCode(
         field: WinRTFieldDefinition,
         valueName: String,
-        destinationName: String,
+        slice: CodeBlock,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): CodeBlock {
         val fieldName = field.name.replaceFirstChar(Char::lowercase)
         val value = CodeBlock.of("%L.%L", valueName, fieldName)
-        val slice = CodeBlock.of("layout.slice(%L, %S)", destinationName, fieldName)
         if (isWinRTGuidTypeName(field.typeName)) {
             return CodeBlock.of("%T.writeGuid(%L, %L)", PLATFORM_ABI_CLASS_NAME, slice, value)
         }
@@ -3686,7 +3739,7 @@ class KotlinProjectionRenderer(
                     )
                 }
             }
-        return nativeStructReferenceFieldWriteCode(field, valueName, destinationName, currentNamespace, typesByQualifiedName)
+        return nativeStructReferenceFieldWriteCode(field, valueName, slice, currentNamespace, typesByQualifiedName)
             ?: nativeStructEnumFieldWriteCode(field, value, slice, currentNamespace, typesByQualifiedName)
             ?: CodeBlock.of("%T.Metadata.copyTo(%L, %L)", resolveTypeName(field.typeName), value, slice)
     }
@@ -3750,15 +3803,13 @@ class KotlinProjectionRenderer(
 
     private fun nativeStructReferenceFieldReadCode(
         field: WinRTFieldDefinition,
-        sourceName: String,
+        slice: CodeBlock,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): CodeBlock? {
-        val fieldName = field.name.replaceFirstChar(Char::lowercase)
-        val slice = CodeBlock.of("layout.slice(%L, %S)", sourceName, fieldName)
         return when (nativeStructReferenceFieldKind(field.typeName, currentNamespace, typesByQualifiedName) ?: return null) {
             NativeStructReferenceFieldKind.String ->
-                CodeBlock.of("%T.fromHandle(%T.readPointer(%L), owner = false).use { it.toKString() }", HSTRING_CLASS_NAME, PLATFORM_ABI_CLASS_NAME, slice)
+                CodeBlock.of("%T.fromAbi(%T.readPointer(%L))", NATIVE_STRING_MARSHALER_CLASS_NAME, PLATFORM_ABI_CLASS_NAME, slice)
             NativeStructReferenceFieldKind.UnknownReference ->
                 CodeBlock.of("%T((%T.readPointer(%L)).asRawComPtr(), preventReleaseOnDispose = true).use { %T(it.acquireOwnedPointer()) }", IUNKNOWN_REFERENCE_CLASS_NAME, PLATFORM_ABI_CLASS_NAME, slice, IUNKNOWN_REFERENCE_CLASS_NAME)
             NativeStructReferenceFieldKind.InspectableReference ->
@@ -3778,16 +3829,15 @@ class KotlinProjectionRenderer(
     private fun nativeStructReferenceFieldWriteCode(
         field: WinRTFieldDefinition,
         valueName: String,
-        destinationName: String,
+        slice: CodeBlock,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): CodeBlock? {
         val fieldName = field.name.replaceFirstChar(Char::lowercase)
         val value = CodeBlock.of("%L.%L", valueName, fieldName)
-        val slice = CodeBlock.of("layout.slice(%L, %S)", destinationName, fieldName)
         return when (nativeStructReferenceFieldKind(field.typeName, currentNamespace, typesByQualifiedName) ?: return null) {
             NativeStructReferenceFieldKind.String ->
-                CodeBlock.of("%T.writePointer(%L, %T.create(%L).handle)", PLATFORM_ABI_CLASS_NAME, slice, HSTRING_CLASS_NAME, value)
+                CodeBlock.of("%T.writePointer(%L, %T.toOwnedAbi(%L))", PLATFORM_ABI_CLASS_NAME, slice, NATIVE_STRING_MARSHALER_CLASS_NAME, value)
             NativeStructReferenceFieldKind.UnknownReference,
             NativeStructReferenceFieldKind.InspectableReference ->
                 CodeBlock.of("%T.writePointer(%L, (%L.acquireOwnedPointer()).asRawAddress())", PLATFORM_ABI_CLASS_NAME, slice, value)
@@ -3805,12 +3855,11 @@ class KotlinProjectionRenderer(
 
     private fun nativeStructFieldDisposeAbiCode(
         field: WinRTFieldDefinition,
-        sourceName: String,
+        slice: CodeBlock,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
+        enclosingTypes: Set<String> = emptySet(),
     ): CodeBlock? {
-        val fieldName = field.name.replaceFirstChar(Char::lowercase)
-        val slice = CodeBlock.of("layout.slice(%L, %S)", sourceName, fieldName)
         val pointer = CodeBlock.of("%T.readPointer(%L)", PLATFORM_ABI_CLASS_NAME, slice)
         customStructAbiForNativeField(field.typeName)?.let { custom ->
             return custom.disposeAbiFunctionName?.let { dispose ->
@@ -3819,15 +3868,26 @@ class KotlinProjectionRenderer(
         }
         return when (nativeStructReferenceFieldKind(field.typeName, currentNamespace, typesByQualifiedName)) {
             NativeStructReferenceFieldKind.String ->
-                CodeBlock.of("%T.fromHandle(%L, owner = true).close()", HSTRING_CLASS_NAME, pointer)
+                CodeBlock.of("%T.disposeAbi(%L)", NATIVE_STRING_MARSHALER_CLASS_NAME, pointer)
             NativeStructReferenceFieldKind.UnknownReference,
             NativeStructReferenceFieldKind.InspectableReference,
             NativeStructReferenceFieldKind.ProjectedInterface,
             NativeStructReferenceFieldKind.ProjectedRuntimeClass ->
-                CodeBlock.of("if (%L != %T.nullPointer) %T((%L).asRawComPtr()).close()", pointer, PLATFORM_ABI_CLASS_NAME, IUNKNOWN_REFERENCE_CLASS_NAME, pointer)
-            null -> if (renderAbiTypeBinding(field.typeName, typesByQualifiedName, currentNamespace).kind == KotlinProjectionAbiValueKind.Struct &&
-                !isWinRTGuidTypeName(field.typeName)
-            ) CodeBlock.of("%T.Metadata.disposeAbi(%L)", resolveTypeName(field.typeName), slice) else null
+                CodeBlock.of("%M(%L)", MemberName(PLATFORM_ABI_CLASS_NAME.packageName, "disposeComAbi"), pointer)
+            null -> {
+                if (isWinRTGuidTypeName(field.typeName) || nativeStructScalarKind(field.typeName) != null) return null
+                val name = nativeNestedStructFieldTypeName(field.typeName, currentNamespace, typesByQualifiedName) ?: return null
+                val nested = typesByQualifiedName[name]
+                if (nested != null && name !in enclosingTypes) {
+                    val path = enclosingTypes + name
+                    if (nested.fields.none { member ->
+                            !member.isStatic && !member.isLiteral &&
+                                nativeStructFieldDisposeAbiCode(member, slice, nested.namespace, typesByQualifiedName, path) != null
+                        }
+                    ) return null
+                }
+                CodeBlock.of("%T.Metadata.disposeAbi(%L)", resolveTypeName(field.typeName), slice)
+            }
         }
     }
 
@@ -3848,20 +3908,68 @@ class KotlinProjectionRenderer(
         if (objectReferencePlan?.usesDefaultInterfaceObjRef == true && objectReferencePlan.defaultInterfaceHierarchyIndex != null) {
             body.addStatement("getDefaultInterfaceObjectReference(%L)", objectReferencePlan.defaultInterfaceHierarchyIndex)
         } else if (objectReferencePlan?.requiresGenericInstantiation == true) {
-            val signature = abiTypeSignature(renderAbiTypeBinding(objectReferencePlan.interfaceName, typesByQualifiedName, objectReferencePlan.interfaceName.substringBeforeLast('.', "")))
+            val binding = renderAbiTypeBinding(objectReferencePlan.interfaceName, typesByQualifiedName, objectReferencePlan.interfaceName.substringBeforeLast('.', ""))
+            val signature = abiTypeSignature(binding)
                 ?: throw IllegalArgumentException(
                     "Generator requires runtime class object-reference cache for ${objectReferencePlan.interfaceName} to have a renderable type signature before interface cache rendering.",
                 )
             body.addStatement(
-                "Metadata.acquireInterface(nativeObject, %T.createFromSignature(%L))",
-                PARAMETERIZED_INTERFACE_ID_CLASS_NAME,
-                signature,
+                "Metadata.acquireInterface(nativeObject, %L)",
+                closedInterfaceIdOrDynamic(binding, signature),
             )
         } else {
             body.add(acquireExpression())
             body.add("\n")
         }
         return body.build()
+    }
+
+    private fun KotlinProjectionInterfaceBinding.referencePropertyName(): String =
+        "_${qualifiedName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+
+    private fun addMarshalingInterfaceResolver(
+        builder: TypeSpec.Builder,
+        plan: KotlinTypeProjectionPlan,
+        bindings: List<KotlinProjectionInterfaceBinding>,
+    ) {
+        if (!plan.type.isSealedType || plan.runtimeClassBaseTypeName != null || plan.composableFactoryBindings.isNotEmpty()) return
+        builder.addSuperinterface(WinRTNativeProjectionInput::class.asClassName())
+        val interfaces = bindings.filter { binding ->
+            val type = plan.typesByQualifiedName[binding.qualifiedName]
+            type?.kind == WinRTTypeKind.Interface && !type.isExclusiveTo && type.genericParameterCount == 0 &&
+                plan.isPublicRuntimeClassInterface(binding.qualifiedName) && binding.qualifiedName !in nativeAbiOnlyInterfaces &&
+                mappedTypeByAbiName(binding.qualifiedName) == null &&
+                '<' !in binding.qualifiedName
+        }
+        if (interfaces.isEmpty()) return
+
+        val resolver = FunSpec.builder("resolveInterfaceForMarshaling")
+            .addModifiers(KModifier.PROTECTED, KModifier.OVERRIDE)
+            .addParameter("type", WINRT_TYPE_HANDLE_CLASS_NAME)
+            .returns(COM_OBJECT_REFERENCE_CLASS_NAME.copy(nullable = true))
+        // Dispatch on the WinMD GUID's first word before touching a companion.
+        // Type handles for unrelated interfaces may register factories on first use.
+        resolver.beginControlFlow("when (type.interfaceId.abiLowBits.toInt())")
+        for ((word, candidates) in interfaces.groupBy { requireNotNull(it.iid).abiLowBits.toInt() }) {
+            resolver.beginControlFlow("%L ->", word)
+            for (binding in candidates) {
+                val field = binding.referencePropertyName() + "Cache"
+                resolver.beginControlFlow(
+                    "if (type.projectedTypeName == %S && type.interfaceId == %L)",
+                    projectionClassName(binding.qualifiedName).canonicalName,
+                    runtimeClassInterfaceIdCode(binding.qualifiedName, plan),
+                )
+                resolver.addCode(
+                    "return borrowGeneratedInterface(\n  type,\n  { %N },\n  { %N·=·it },\n)\n",
+                    field, field,
+                )
+                resolver.endControlFlow()
+            }
+            resolver.endControlFlow()
+        }
+        resolver.endControlFlow()
+        resolver.addStatement("return super.resolveInterfaceForMarshaling(type)")
+        builder.addFunction(resolver.build())
     }
 
     private fun addFastAbiDefaultInterfaceResolver(
@@ -3924,7 +4032,7 @@ class KotlinProjectionRenderer(
                 .returns(type)
                 .addCode(
                     CodeBlock.builder()
-                        .add("val candidate: %T = kotlin.run {\n", type)
+                        .add("val candidate: %T = kotlin.run·{\n", type)
                         .indent()
                         .add(createReference)
                         .unindent()
@@ -3989,12 +4097,11 @@ class KotlinProjectionRenderer(
         if (mappedTypeByAbiName(rawInterfaceName)?.isBindableCollectionMapping() == true) {
             return CodeBlock.of("%T.Metadata.IID", projectionClassName(rawInterfaceName))
         }
-        val signature = abiTypeSignature(
-            renderAbiTypeBinding(interfaceName, plan.typesByQualifiedName, plan.type.namespace),
-        ) ?: throw IllegalArgumentException(
+        val binding = renderAbiTypeBinding(interfaceName, plan.typesByQualifiedName, plan.type.namespace)
+        val signature = abiTypeSignature(binding) ?: throw IllegalArgumentException(
             "Generator requires runtime class ${plan.type.qualifiedName} interface $interfaceName to have a renderable type signature before interface cache rendering.",
         )
-        return CodeBlock.of("%T.createFromSignature(%L)", PARAMETERIZED_INTERFACE_ID_CLASS_NAME, signature)
+        return closedInterfaceIdOrDynamic(binding, signature)
     }
 
     private fun runtimeOwnedPublicInterfaceIdCode(rawInterfaceName: String): CodeBlock? =
@@ -4042,6 +4149,16 @@ class KotlinProjectionRenderer(
         if (invokeShape != null && supportsProjectedDelegateObjectMarshaller(plan, invokeShape)) {
             builder.addSuperinterface(WINRT_PROJECTED_DELEGATE_CLASS_NAME)
             val useStaticInbound = supportsProjectedDelegateStaticInbound(plan, invokeShape)
+            if (useStaticInbound) {
+                builder.addAnnotation(
+                    AnnotationSpec.builder(ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateType"))
+                        .addMember("adapterFunction = %S", "${plan.packageName}.${delegateSamAdapterFunctionName(plan)}")
+                        .addMember("inlineAdapterFunction = %S", "${plan.packageName}.${delegateInlineSamAdapterFunctionName(plan)}")
+                        .addMember("descriptorProperty = %S", "DESCRIPTOR")
+                        .addMember("handleFactoryProperty = %S", "CCW_FACTORY")
+                        .build(),
+                )
+            }
             builder.addFunction(
                 FunSpec.builder("createWinRTDelegateHandle")
                     .addModifiers(KModifier.OVERRIDE)
@@ -4050,15 +4167,8 @@ class KotlinProjectionRenderer(
                         if (useStaticInbound) {
                             CodeBlock.of(
                                 """
-                                return %T.createDelegateStatic(
-                                    descriptor = Metadata.DESCRIPTOR,
-                                    managedTarget = this,
-                                    abiEntryPoint = %M(::%L),
-                                )
+                                return Metadata.CCW_FACTORY.create(this)
                                 """.trimIndent() + "\n",
-                                WINRT_DELEGATE_BRIDGE_CLASS_NAME,
-                                WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME,
-                                delegateInboundCallSiteFunctionName(plan),
                             )
                         } else {
                             CodeBlock.of(
@@ -4090,6 +4200,7 @@ class KotlinProjectionRenderer(
         )
         if (invokeShape != null && invokeShape.isSupportedProjectedDelegateShape()) {
             val projectedType = plan.projectedSelfTypeName()
+            val directInvoke = directDelegateInvokeBodyCode(invokeShape, "this.nativeObject")
             builder.addType(
                 TypeSpec.companionObjectBuilder("Metadata")
                     .addProperty(
@@ -4100,11 +4211,28 @@ class KotlinProjectionRenderer(
                     )
                     .addProperty(
                         PropertySpec.builder("DESCRIPTOR", WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME)
+                            .addAnnotation(PublishedApi::class)
                             .addModifiers(KModifier.INTERNAL)
                             .initializer("%L", delegateDescriptorCode(invokeShape, plan.type.qualifiedName))
                             .build(),
                     )
                     .apply {
+                        if (supportsProjectedDelegateObjectMarshaller(plan, invokeShape) &&
+                            supportsProjectedDelegateStaticInbound(plan, invokeShape)
+                        ) {
+                            addProperty(
+                                PropertySpec.builder("CCW_FACTORY", ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateFactory"))
+                                    .addAnnotation(PublishedApi::class)
+                                    .addModifiers(KModifier.INTERNAL)
+                                    .initializer(
+                                        "%T.prepareDelegateStatic(DESCRIPTOR, %M(::%L))",
+                                        WINRT_DELEGATE_BRIDGE_CLASS_NAME,
+                                        WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME,
+                                        delegateInboundCallSiteFunctionName(plan),
+                                    )
+                                    .build(),
+                            )
+                        }
                         if (plan.type.genericParameterCount == 0) {
                             addProperty(
                                 PropertySpec.builder("TYPE_HANDLE", WINRT_TYPE_HANDLE_CLASS_NAME)
@@ -4121,9 +4249,18 @@ class KotlinProjectionRenderer(
                             )
                         }
                     }
-                    .addProperty(renderDelegateRcwFactoryProperty(plan, projectedType))
-                    .addFunction(renderDelegateFromOwnedAbi(plan, projectedType))
-                    .addFunction(renderDelegateRcwFactory(plan, projectedType, invokeMethod, invokeShape))
+                    .apply {
+                        if (directInvoke != null && plan.type.genericParameterCount == 0 && invokeShape.hasTemporaryScalarResult()) {
+                            addTemporaryDelegateInvocation(projectedType, resolveValueTypeName(invokeMethod.returnTypeName), invokeShape.returnBinding.kind)
+                        }
+                    }
+                    .addProperty(renderDelegateRcwFactoryProperty(plan, projectedType, directInvoke != null, directInvoke != null && invokeShape.hasTemporaryScalarResult()))
+                    .addFunction(renderDelegateFromOwnedAbi(plan, projectedType, directInvoke != null))
+                    .apply {
+                        if (directInvoke != null && plan.type.genericParameterCount == 0 && invokeShape.hasTemporaryScalarResult()) {
+                            addType(renderScalarDelegateReference(projectedType, invokeMethod, directInvoke))
+                        } else addFunction(renderDelegateRcwFactory(plan, projectedType, invokeMethod, invokeShape, directInvoke))
+                    }
                     .build(),
             )
         }
@@ -4187,6 +4324,110 @@ class KotlinProjectionRenderer(
             .build()
     }
 
+    // CsWinRT's CLR delegate owns its ComWrappers identity. Supply equivalent
+    // object storage in generated Kotlin SAM adapters; hand-written implementations
+    // retain the runtime's weak-key fallback. The nominal callback needs no type probe.
+    private fun renderDelegateSamAdapter(plan: KotlinTypeProjectionPlan): FunSpec {
+        val invoke = requireDelegateInvokeMethod(plan.type)
+        val delegateType = plan.projectedSelfTypeName()
+        val implementation = TypeSpec.anonymousClassBuilder()
+            .superclass(ClassName("io.github.composefluent.winrt.runtime", "WinRTManagedDelegate").parameterizedBy(delegateType))
+            .addSuperclassConstructorParameter("__callback")
+            .addSuperinterface(delegateType)
+            .addProperty(delegateCcwFactoryProperty(delegateType))
+            .addFunction(
+                FunSpec.builder("equals")
+                    .addModifiers(KModifier.OVERRIDE)
+                    .addParameter("other", ANY.copy(nullable = true))
+                    .returns(Boolean::class)
+                    .addStatement("return hasSameDelegateCallback(other)")
+                    .build(),
+            )
+            .addFunction(
+                FunSpec.builder("hashCode")
+                    .addModifiers(KModifier.OVERRIDE)
+                    .returns(Int::class)
+                    .addStatement("return managedDelegate.hashCode()")
+                    .build(),
+            )
+            .addFunction(
+                FunSpec.builder("invoke")
+                    .addModifiers(KModifier.OVERRIDE)
+                    .addParameters(invoke.parameters.map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
+                    .returns(resolveValueTypeName(invoke.returnTypeName))
+                    .addCode("return managedDelegate(%L)\n", CodeBlock.builder().apply {
+                        invoke.parameters.forEachIndexed { index, parameter ->
+                            if (index > 0) add(", ")
+                            add("%N", parameter.name)
+                        }
+                    }.build())
+                    .build(),
+            )
+            .build()
+        return FunSpec.builder(delegateSamAdapterFunctionName(plan))
+            .addAnnotation(PublishedApi::class)
+            .addModifiers(KModifier.INTERNAL)
+            .addParameter("__callback", delegateType)
+            .returns(delegateType)
+            .addCode("return %L\n", implementation)
+            .build()
+    }
+
+    private fun delegateSamAdapterFunctionName(plan: KotlinTypeProjectionPlan): String =
+        "adapt" + delegateInboundCallSiteFunctionName(plan).removePrefix("invoke")
+
+    // A lambda's captures and ComWrappers identity belong to the same managed
+    // object. Crossinline lets both Kotlin backends place captures in this class
+    // instead of constructing a SAM object and then a second identity adapter.
+    // Callable references keep the nominal adapter above for backend equality.
+    private fun renderDelegateInlineSamAdapter(plan: KotlinTypeProjectionPlan): FunSpec {
+        val invoke = requireDelegateInvokeMethod(plan.type)
+        val delegateType = plan.projectedSelfTypeName()
+        val parameters = invoke.parameters.map {
+            ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build()
+        }
+        val resultType = resolveValueTypeName(invoke.returnTypeName)
+        val implementation = TypeSpec.anonymousClassBuilder()
+            .superclass(ClassName("io.github.composefluent.winrt.runtime", "WinRTManagedDelegateStorage"))
+            .addSuperinterface(delegateType)
+            .addProperty(delegateCcwFactoryProperty(delegateType))
+            .addFunction(
+                FunSpec.builder("invoke")
+                    .addModifiers(KModifier.OVERRIDE)
+                    .addParameters(parameters)
+                    .returns(resultType)
+                    .addCode("return __callback(%L)\n", CodeBlock.builder().apply {
+                        parameters.forEachIndexed { index, parameter ->
+                            if (index > 0) add(", ")
+                            add("%N", parameter.name)
+                        }
+                    }.build())
+                    .build(),
+            )
+            .build()
+        return FunSpec.builder(delegateInlineSamAdapterFunctionName(plan))
+            .addAnnotation(PublishedApi::class)
+            .addModifiers(KModifier.INTERNAL, KModifier.INLINE)
+            .addParameter(
+                ParameterSpec.builder(
+                    "__callback",
+                    com.squareup.kotlinpoet.LambdaTypeName.get(parameters = parameters, returnType = resultType),
+                ).addModifiers(KModifier.CROSSINLINE).build(),
+            )
+            .returns(delegateType)
+            .addCode("return %L\n", implementation)
+            .build()
+    }
+
+    private fun delegateCcwFactoryProperty(delegateType: TypeName): PropertySpec =
+        PropertySpec.builder("delegateCcwFactory", ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateFactory"))
+            .addModifiers(KModifier.PROTECTED, KModifier.OVERRIDE)
+            .getter(FunSpec.getterBuilder().addStatement("return %T.Metadata.CCW_FACTORY", delegateType).build())
+            .build()
+
+    private fun delegateInlineSamAdapterFunctionName(plan: KotlinTypeProjectionPlan): String =
+        "inline" + delegateSamAdapterFunctionName(plan).replaceFirstChar(Char::uppercaseChar)
+
     private fun delegateInboundCallSiteFunctionName(plan: KotlinTypeProjectionPlan): String =
         "invokeWinRTDelegate_" + plan.type.qualifiedName
             .replace('.', '_')
@@ -4196,6 +4437,7 @@ class KotlinProjectionRenderer(
     private fun renderDelegateFromOwnedAbi(
         plan: KotlinTypeProjectionPlan,
         projectedType: TypeName,
+        useObjectReference: Boolean,
     ): FunSpec =
         FunSpec.builder("fromAbi")
             .addModifiers(KModifier.INTERNAL)
@@ -4217,12 +4459,17 @@ class KotlinProjectionRenderer(
                         }
                     }
                     .add(
-                        "return %T.createRcwForOwnedComObject(\n" +
+                        "return %T.%L(\n" +
                             "·pointer = pointer,\n" +
                             "·staticallyDeterminedType = %L,\n" +
                             "·factory = RCW_FACTORY,\n" +
                             ")",
                         COM_WRAPPERS_SUPPORT_CLASS_NAME,
+                        when {
+                            useObjectReference && plan.type.genericParameterCount == 0 -> "createRcwForOwnedDelegateResult"
+                            useObjectReference -> "createRcwForOwnedObjectReference"
+                            else -> "createRcwForOwnedComObject"
+                        },
                         if (plan.type.genericParameterCount == 0) CodeBlock.of("TYPE_HANDLE") else CodeBlock.of("__typeHandle"),
                     )
                     .apply {
@@ -4239,7 +4486,18 @@ class KotlinProjectionRenderer(
     private fun renderDelegateRcwFactoryProperty(
         plan: KotlinTypeProjectionPlan,
         projectedType: TypeName,
+        useObjectReference: Boolean,
+        namedReference: Boolean,
     ): PropertySpec {
+        if (useObjectReference && plan.type.genericParameterCount == 0) {
+            val factoryType = Function1::class.asClassName().parameterizedBy(
+                WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME.copy(nullable = true), WINRT_GENERATED_DELEGATE_REFERENCE_CLASS_NAME,
+            )
+            return PropertySpec.builder("RCW_FACTORY", factoryType)
+                .addModifiers(KModifier.PRIVATE)
+                .initializer(if (namedReference) "::NativeReference" else "::createRcw")
+                .build()
+        }
         val factoryReturnType = if (plan.type.genericParameterCount == 0) {
             projectedType
         } else {
@@ -4248,7 +4506,7 @@ class KotlinProjectionRenderer(
             )
         }
         val factoryType = Function2::class.asClassName().parameterizedBy(
-            IUNKNOWN_REFERENCE_CLASS_NAME,
+            if (useObjectReference) WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME else IUNKNOWN_REFERENCE_CLASS_NAME,
             WINRT_TYPE_HANDLE_CLASS_NAME,
             factoryReturnType,
         )
@@ -4266,42 +4524,71 @@ class KotlinProjectionRenderer(
             .build()
     }
 
+    private fun renderScalarDelegateReference(projectedType: TypeName, method: WinRTMethodDefinition, invoke: CodeBlock): TypeSpec =
+        TypeSpec.classBuilder("NativeReference")
+            .addModifiers(KModifier.PRIVATE)
+            .primaryConstructor(FunSpec.constructorBuilder().addParameter("reference", WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME.copy(nullable = true)).build())
+            .superclass(WINRT_GENERATED_DELEGATE_REFERENCE_CLASS_NAME)
+            .addSuperclassConstructorParameter("reference")
+            .addSuperinterface(projectedType)
+            .addProperty(PropertySpec.builder("primaryTypeHandle", WINRT_TYPE_HANDLE_CLASS_NAME, KModifier.OVERRIDE)
+                .getter(FunSpec.getterBuilder().addStatement("return TYPE_HANDLE").build()).build())
+            .addFunction(FunSpec.builder("invoke").addModifiers(KModifier.OVERRIDE)
+                .returns(resolveValueTypeName(method.returnTypeName)).addCode(invoke).build())
+            .build()
+
     private fun renderDelegateRcwFactory(
         plan: KotlinTypeProjectionPlan,
         projectedType: TypeName,
         invokeMethod: WinRTMethodDefinition,
         invokeShape: KotlinProjectionDelegateInvokeShape,
-    ): FunSpec =
-        FunSpec.builder("createRcw")
+        direct: CodeBlock?,
+    ): FunSpec {
+        // Like CsWinRT's delegate CreateObject callback, bind a statically known Invoke
+        // directly to the incoming interface reference. Only dynamic Invoke uses a descriptor.
+        val staticHandle = direct != null && plan.type.genericParameterCount == 0
+        val baseReference = when {
+            staticHandle -> CodeBlock.of("%T(reference)", WINRT_GENERATED_DELEGATE_REFERENCE_CLASS_NAME)
+            direct != null -> CodeBlock.of("%T(reference, typeHandle)", WINRT_PROJECTED_OBJECT_REFERENCE_CLASS_NAME)
+            else -> CodeBlock.of(
+                "%T<%T>(%T.fromOwnedReference(reference, DESCRIPTOR), typeHandle)",
+                WINRT_OBJECT_BASE_CLASS_NAME,
+                WINRT_DELEGATE_REFERENCE_CLASS_NAME,
+                WINRT_DELEGATE_REFERENCE_CLASS_NAME,
+            )
+        }
+        return FunSpec.builder("createRcw")
             .addModifiers(KModifier.PRIVATE)
             .apply {
                 repeat(plan.type.genericParameterCount) { index ->
                     addTypeVariable(TypeVariableName("T$index"))
                 }
             }
-            .addParameter("reference", IUNKNOWN_REFERENCE_CLASS_NAME)
-            .addParameter("typeHandle", WINRT_TYPE_HANDLE_CLASS_NAME)
-            .returns(projectedType)
-            .addCode(
-                CodeBlock.of(
-                    """
-                    val __native = %T.fromOwnedReference(reference, DESCRIPTOR)
-                    return object : %T<%T>(__native, typeHandle), %T {
-                        override fun invoke(%L): %T {
-                            %L
-                        }
-                    }
-                    """.trimIndent() + "\n",
-                    WINRT_DELEGATE_REFERENCE_CLASS_NAME,
-                    WINRT_OBJECT_BASE_CLASS_NAME,
-                    WINRT_DELEGATE_REFERENCE_CLASS_NAME,
-                    projectedType,
-                    invokeMethod.parameters.joinToString(", ") { "${it.name}: ${resolveValueTypeName(it.typeName)}" },
-                    resolveValueTypeName(invokeMethod.returnTypeName),
-                    delegateInvokeBodyCode(invokeShape),
-                ),
+            .apply {
+                if (staticHandle) {
+                    addParameter("reference", WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME.copy(nullable = true))
+                    returns(WINRT_GENERATED_DELEGATE_REFERENCE_CLASS_NAME)
+                } else {
+                    addParameter("reference", if (direct != null) WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME else IUNKNOWN_REFERENCE_CLASS_NAME)
+                    addParameter("typeHandle", WINRT_TYPE_HANDLE_CLASS_NAME)
+                    returns(projectedType)
+                }
+            }
+            .beginControlFlow("return object : %L, %T", baseReference, projectedType)
+            .apply {
+                if (staticHandle) addStatement("override val primaryTypeHandle: %T get() = TYPE_HANDLE", WINRT_TYPE_HANDLE_CLASS_NAME)
+            }
+            .beginControlFlow(
+                "override fun invoke(%L): %T",
+                invokeMethod.parameters.joinToString(", ") { "${it.name}: ${resolveValueTypeName(it.typeName)}" },
+                resolveValueTypeName(invokeMethod.returnTypeName),
             )
+            .addCode(direct ?: dynamicDelegateInvokeBodyCode(invokeShape))
+            .addCode("\n")
+            .endControlFlow()
+            .endControlFlow()
             .build()
+    }
 
     private fun delegateErasedTypeVariables(plan: KotlinTypeProjectionPlan): CodeBlock =
         CodeBlock.builder()
@@ -4316,6 +4603,13 @@ class KotlinProjectionRenderer(
 
 private val WINRT_ENUM_CONSTANT_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.runtime", "WinRTEnumConstant")
+
+// CsWinRT 3 sealed callbacks leave identity publication to ComWrappers. Keep
+// activation and composable/inherited construction on their existing ownership path.
+internal fun KotlinTypeProjectionPlan.usesUnpublishedSealedRuntimeClassFactory(): Boolean =
+    type.kind == WinRTTypeKind.RuntimeClass && type.isSealedType &&
+        type.genericParameterCount == 0 && defaultInterfaceIid != null &&
+        runtimeClassBaseTypeName == null && KotlinProjectionCompanionKind.ComposableFactory !in companionKinds
 
 internal fun KotlinTypeProjectionPlan.supportsDerivedComposableConstruction(): Boolean =
     type.kind == WinRTTypeKind.RuntimeClass &&
@@ -4351,19 +4645,27 @@ private fun KotlinProjectionRenderer.supportsProjectedDelegateObjectMarshaller(
         invokeShape.parameterBindings.all { binding -> supportsProjectedDelegateObjectMarshallerArgument(binding.typeBinding) }
 
 /**
- * Keep the first static-entry rollout deliberately narrow. A zero-argument scalar return has a
- * single primitive ABI carrier and needs no generated ownership codec, so it can be lowered to a
- * callback-free entry without changing any reference or cleanup semantics. Other delegate shapes
- * continue using the established compatibility path until their inbound recipes are separately
- * profiled and validated.
+ * CsWinRT write_abi_delegate/write_managed_method_call emits a typed entry from the closed
+ * signature. Scalar inputs and scalar/Unit results need no ownership codec: the existing inbound
+ * lowering can pass them directly without runtime argument lists, boxing, or shape validation.
+ * Resource-bearing and generic shapes retain the compatibility path until their inbound
+ * ownership recipes are supported here.
  */
 private fun KotlinProjectionRenderer.supportsProjectedDelegateStaticInbound(
     plan: KotlinTypeProjectionPlan,
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): Boolean =
     supportsProjectedDelegateObjectMarshaller(plan, invokeShape) &&
-        invokeShape.parameterBindings.isEmpty() &&
-        invokeShape.returnBinding.kind in STATIC_INBOUND_SCALAR_KINDS
+        // Kotlin/Native staticCFunction supports at most 22 ABI parameters, including
+        // this and the optional return address. Preserve the generic path above that limit.
+        invokeShape.parameterBindings.size +
+            (if (invokeShape.returnBinding.kind == KotlinProjectionAbiValueKind.Unit) 1 else 2) <= 22 &&
+        invokeShape.parameterBindings.all { parameter ->
+            parameter.category == WinRTMetadataParameterCategory.In &&
+                parameter.typeBinding.kind in STATIC_INBOUND_SCALAR_KINDS
+        } &&
+        (invokeShape.returnBinding.kind == KotlinProjectionAbiValueKind.Unit ||
+            invokeShape.returnBinding.kind in STATIC_INBOUND_SCALAR_KINDS)
 
 private val STATIC_INBOUND_SCALAR_KINDS = setOf(
     KotlinProjectionAbiValueKind.Boolean,
@@ -4418,3 +4720,63 @@ private fun KotlinProjectionRenderer.supportsProjectedDelegateObjectMarshallerAr
         KotlinProjectionAbiValueKind.ProjectedRuntimeClass -> true
         else -> false
     }
+
+/** The private object is initialized only when a consumer lowers an immediate invocation. */
+private fun TypeSpec.Builder.addTemporaryDelegateInvocation(
+    projectedType: TypeName,
+    returnType: TypeName,
+    returnKind: KotlinProjectionAbiValueKind,
+) {
+    val result = requireNotNull(nativeScalarValueReadCode(returnKind, CodeBlock.of("TemporaryInvoke.invokeOwnedScalar(pointer, cached)"), fromResultWord = true))
+    val invocation = ClassName("io.github.composefluent.winrt.runtime", "WinRTTemporaryDelegateInvocation")
+    addType(TypeSpec.objectBuilder("TemporaryInvoke")
+        .addModifiers(KModifier.PRIVATE)
+        .superclass(invocation)
+        .addSuperclassConstructorParameter("TYPE_HANDLE")
+        .addSuperclassConstructorParameter("RCW_FACTORY")
+        .addSuperclassConstructorParameter("reusable = true")
+        .build())
+    addFunction(FunSpec.builder("__winrtReadTemporaryDelegate")
+        .addAnnotation(PublishedApi::class)
+        .addModifiers(KModifier.INTERNAL)
+        .addParameter("receiver", IWINRT_OBJECT_CLASS_NAME)
+        .addParameter("slot", INT)
+        .returns(LONG)
+        .addStatement("return TemporaryInvoke.readOwnedPointer(receiver, slot)")
+        .build())
+    addFunction(FunSpec.builder("__winrtInvokeTemporary")
+        .addAnnotation(PublishedApi::class)
+        .addModifiers(KModifier.INTERNAL)
+        .addParameter("pointer", LONG)
+        .returns(returnType)
+        .addStatement("val cached = TemporaryInvoke.cachedCandidate(pointer)")
+        .beginControlFlow("if (cached is NativeReference && TemporaryInvoke.matchesOwnedPointer(pointer, cached))")
+        .addStatement("return %L", result)
+        .endControlFlow()
+        .addStatement("return invokeTemporaryMiss(pointer, cached)")
+        .build())
+    addFunction(FunSpec.builder("invokeTemporaryMiss")
+        .addModifiers(KModifier.PRIVATE)
+        .addParameter("pointer", LONG)
+        .addParameter("cached", ANY.copy(nullable = true))
+        .returns(returnType)
+        .addStatement("return TemporaryInvoke.consumeAfterLookup(pointer, cached) { (it as %T)() }", projectedType)
+        .build())
+}
+
+internal fun KotlinProjectionDelegateInvokeShape.hasTemporaryScalarResult(): Boolean =
+    parameterBindings.isEmpty() && returnBinding.kind in STATIC_INBOUND_SCALAR_KINDS
+
+internal fun KotlinTypeProjectionPlan.usesInnerForDefaultInterface(): Boolean =
+    objectReferenceSurfaceDescriptor?.objectReferencePlans?.any {
+        it.interfaceName.substringBefore('<') == defaultInterfaceName?.substringBefore('<') && it.usesInner
+    } == true
+
+// Dynamic wrapper inputs may be IInspectable tear-offs. The activation and owned
+// ABI paths have already acquired the declared default interface.
+internal fun KotlinTypeProjectionPlan.wrapperInput(name: String): CodeBlock =
+    if (usesInnerForDefaultInterface()) {
+        CodeBlock.of("%M(%L, Metadata.DEFAULT_INTERFACE_IID)", MemberName(
+            "io.github.composefluent.winrt.runtime", "castOwnedInspectableReference",
+        ), name)
+    } else CodeBlock.of("%L", name)

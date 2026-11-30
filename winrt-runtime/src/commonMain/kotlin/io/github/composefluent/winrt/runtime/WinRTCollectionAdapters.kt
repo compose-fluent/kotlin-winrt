@@ -6,11 +6,11 @@ import kotlin.collections.AbstractMutableList
 import kotlin.collections.AbstractMutableMap
 
 class WinRTVectorViewListAdapter<T>(
-    private val vectorView: WinRTVectorViewReference,
+    internal val vectorView: WinRTVectorViewReference,
     private val elementAdapter: WinRTReferenceValueAdapter<T>,
 ) : AbstractList<T>(), AutoCloseable {
     override val size: Int
-        get() = vectorView.size().toIntChecked("IVectorView.Size")
+        get() = vectorView.listSize()
 
     override fun get(index: Int): T {
         require(index >= 0) { "index must be non-negative." }
@@ -18,8 +18,8 @@ class WinRTVectorViewListAdapter<T>(
     }
 
     override fun indexOf(element: T): Int {
-        val (found, index) = if (elementAdapter.valueAbi == null) elementAdapter.withInputAbi(element, vectorView::indexOf)
-            else vectorView.indexOfElement(8, element, elementAdapter)
+        if (elementAdapter.valueAbi != null) return vectorView.indexOfElement(8, element, elementAdapter, "IVectorView.IndexOf")
+        val (found, index) = elementAdapter.withInputAbi(element, vectorView::indexOf)
         return if (found) index.toIntChecked("IVectorView.IndexOf") else -1
     }
 
@@ -30,13 +30,22 @@ class WinRTVectorViewListAdapter<T>(
     }
 }
 
-class WinRTVectorListAdapter<T>(
-    private val vector: WinRTVectorReference,
+class WinRTVectorListAdapter<T> private constructor(
+    internal val vector: WinRTVectorReference,
+    private val elementMarshaller: ((T) -> WinRTObjectMarshaler)?,
     private val elementAdapter: WinRTReferenceValueAdapter<T>,
-    private val elementMarshaller: (T) -> WinRTObjectMarshaler,
 ) : AbstractMutableList<T>(), AutoCloseable {
+    constructor(
+        vector: WinRTVectorReference,
+        elementAdapter: WinRTReferenceValueAdapter<T>,
+        elementMarshaller: (T) -> WinRTObjectMarshaler,
+    ) : this(vector, elementMarshaller, elementAdapter)
+
+    internal constructor(vector: WinRTVectorReference, elementAdapter: WinRTReferenceValueAdapter<T>) :
+        this(vector, null, elementAdapter)
+
     override val size: Int
-        get() = vector.size().toIntChecked("IVector.Size")
+        get() = vector.listSize()
 
     override fun get(index: Int): T {
         require(index >= 0) { "index must be non-negative." }
@@ -46,8 +55,9 @@ class WinRTVectorListAdapter<T>(
     // CsWinRT IListMethods<T> delegates membership to IVector.IndexOf. Comparing
     // projected wrappers instead would make the result depend on RCW caching.
     override fun indexOf(element: T): Int {
-        val (found, index) = if (elementAdapter.valueAbi == null) elementMarshaller(element).use { vector.indexOf(it.abi) }
-            else vector.indexOfElement(9, element, elementAdapter)
+        if (elementAdapter.valueAbi != null) return vector.indexOfElement(9, element, elementAdapter, "IVector.IndexOf")
+        val (found, index) = if (elementMarshaller != null) elementMarshaller(element).use { vector.indexOf(it.abi) }
+            else elementAdapter.withInputAbi(element, vector::indexOf)
         return if (found) index.toIntChecked("IVector.IndexOf") else -1
     }
 
@@ -92,26 +102,34 @@ class WinRTVectorListAdapter<T>(
     }
 }
 
-class WinRTMapViewAdapter<K, V>(
+class WinRTMapViewAdapter<K, V> internal constructor(
     private val mapView: WinRTMapViewReference,
     private val iterableInterfaceId: Guid,
     private val iteratorInterfaceId: Guid,
-    private val keyValuePairInterfaceId: Guid,
     private val keyAdapter: WinRTReferenceValueAdapter<K>,
     private val valueAdapter: WinRTReferenceValueAdapter<V>,
     private val keyMarshaller: (K) -> WinRTObjectMarshaler,
 ) : AbstractMap<K, V>(), AutoCloseable {
+    // Keep the original public constructor for existing projection callers.
+    @Suppress("UNUSED_PARAMETER")
+    constructor(
+        mapView: WinRTMapViewReference,
+        iterableInterfaceId: Guid,
+        iteratorInterfaceId: Guid,
+        keyValuePairInterfaceId: Guid,
+        keyAdapter: WinRTReferenceValueAdapter<K>,
+        valueAdapter: WinRTReferenceValueAdapter<V>,
+        keyMarshaller: (K) -> WinRTObjectMarshaler,
+    ) : this(mapView, iterableInterfaceId, iteratorInterfaceId, keyAdapter, valueAdapter, keyMarshaller)
+
     override val size: Int
         get() = mapView.size().toIntChecked("IMapView.Size")
 
     override val entries: Set<Map.Entry<K, V>>
-        get() = object : AbstractSet<Map.Entry<K, V>>() {
-            override val size: Int get() = this@WinRTMapViewAdapter.size
-            override fun iterator(): Iterator<Map.Entry<K, V>> =
-                mapView.asIterable(iterableInterfaceId).elementIterator(iteratorInterfaceId, winRTKeyValuePairAdapter(keyAdapter, valueAdapter))
-            override fun contains(element: Map.Entry<K, V>): Boolean =
-                containsKey(element.key) && this@WinRTMapViewAdapter[element.key] == element.value
-        }
+        get() = WinRTReadOnlyMapEntries(this) { it.entryIterator() }
+
+    internal fun entryIterator(): Iterator<Map.Entry<K, V>> =
+        mapView.asIterable(iterableInterfaceId).elementIterator(iteratorInterfaceId, winRTKeyValuePairAdapter(keyAdapter, valueAdapter))
 
     override fun containsKey(key: K): Boolean =
         if (keyAdapter.valueAbi != null) mapView.hasElementKey(key, keyAdapter) else keyMarshaller(key).use { marshaledKey ->
@@ -132,24 +150,36 @@ class WinRTMapViewAdapter<K, V>(
 
 }
 
-class WinRTMapAdapter<K, V>(
+class WinRTMapAdapter<K, V> internal constructor(
     private val map: WinRTMapReference,
-    private val mapViewInterfaceId: Guid,
     private val iterableInterfaceId: Guid,
     private val iteratorInterfaceId: Guid,
-    private val keyValuePairInterfaceId: Guid,
     private val keyAdapter: WinRTReferenceValueAdapter<K>,
     private val valueAdapter: WinRTReferenceValueAdapter<V>,
     private val keyMarshaller: (K) -> WinRTObjectMarshaler,
-    private val valueMarshaller: (V) -> WinRTObjectMarshaler,
 ) : AbstractMutableMap<K, V>(), AutoCloseable {
+    // Keep the original public constructor for existing projection callers.
+    @Suppress("UNUSED_PARAMETER")
+    constructor(
+        map: WinRTMapReference,
+        mapViewInterfaceId: Guid,
+        iterableInterfaceId: Guid,
+        iteratorInterfaceId: Guid,
+        keyValuePairInterfaceId: Guid,
+        keyAdapter: WinRTReferenceValueAdapter<K>,
+        valueAdapter: WinRTReferenceValueAdapter<V>,
+        keyMarshaller: (K) -> WinRTObjectMarshaler,
+        valueMarshaller: (V) -> WinRTObjectMarshaler,
+    ) : this(map, iterableInterfaceId, iteratorInterfaceId, keyAdapter, valueAdapter, keyMarshaller)
+
     override val size: Int
         get() = map.size().toIntChecked("IMap.Size")
 
     override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
-        get() = WinRTMutableMapEntries(this) {
-            map.asIterable(iterableInterfaceId).elementIterator(iteratorInterfaceId, winRTKeyValuePairAdapter(keyAdapter, valueAdapter))
-        }
+        get() = WinRTMutableMapEntries(this) { it.entryIterator() }
+
+    internal fun entryIterator(): Iterator<Map.Entry<K, V>> =
+        map.asIterable(iterableInterfaceId).elementIterator(iteratorInterfaceId, winRTKeyValuePairAdapter(keyAdapter, valueAdapter))
 
     override fun containsKey(key: K): Boolean =
         if (keyAdapter.valueAbi != null) map.hasElementKey(key, keyAdapter) else keyMarshaller(key).use { marshaledKey ->
@@ -194,6 +224,28 @@ internal fun UInt.toIntChecked(operation: String): Int {
     return toInt()
 }
 
+internal class WinRTMapIteration<K, V>(
+    private val iterableInterfaceId: Guid,
+    iteratorInterfaceId: Guid,
+    private val entries: WinRTReferenceValueAdapter<Map.Entry<K, V>>,
+) {
+    private val iteratorType = WinRTTypeHandle("kotlin.collections.Iterator<${entries.projectedTypeName}>", iteratorInterfaceId)
+
+    inline fun open(first: (Guid, Guid) -> WinRTIteratorReference): Iterator<Map.Entry<K, V>> =
+        WinRTIteratorProjection.FromAbiHelper(first(iterableInterfaceId, iteratorType.interfaceId), entries, iteratorType)
+
+    companion object {
+        fun <K, V> forAdapters(key: WinRTReferenceValueAdapter<K>, value: WinRTReferenceValueAdapter<V>): WinRTMapIteration<K, V> {
+            val entries = winRTKeyValuePairAdapter(key, value)
+            return WinRTMapIteration(
+                WinRTCollectionInterfaceIds.iterable(entries.typeSignature),
+                WinRTCollectionInterfaceIds.iterator(entries.typeSignature),
+                entries,
+            )
+        }
+    }
+}
+
 private fun <T> WinRTIterableReference.elementIterator(
     iteratorInterfaceId: Guid,
     adapter: WinRTReferenceValueAdapter<T>,
@@ -204,10 +256,22 @@ private fun <T> WinRTIterableReference.elementIterator(
     )
 }
 
+// The entry view forwards size and membership to the live map. Only iteration needs
+// IIterable<IKeyValuePair<K, V>>, as in the generated C++/WinRT collection projection.
+internal class WinRTReadOnlyMapEntries<K, V, M : Map<K, V>>(
+    private val map: M,
+    private val iteratorFactory: (M) -> Iterator<Map.Entry<K, V>>,
+) : AbstractSet<Map.Entry<K, V>>() {
+    override val size: Int get() = map.size
+    override fun iterator(): Iterator<Map.Entry<K, V>> = iteratorFactory(map)
+    override fun contains(element: Map.Entry<K, V>): Boolean =
+        map.containsKey(element.key) && map[element.key] == element.value
+}
+
 /** Kotlin mutable views over the same native map, alongside CsWinRT IDictionary's views. */
-private class WinRTMutableMapEntries<K, V>(
-    private val map: MutableMap<K, V>,
-    private val iteratorFactory: () -> Iterator<Map.Entry<K, V>>,
+internal class WinRTMutableMapEntries<K, V, M : MutableMap<K, V>>(
+    private val map: M,
+    private val iteratorFactory: (M) -> Iterator<Map.Entry<K, V>>,
 ) : AbstractMutableSet<MutableMap.MutableEntry<K, V>>() {
     override val size: Int get() = map.size
     override fun contains(element: MutableMap.MutableEntry<K, V>): Boolean =
@@ -221,7 +285,7 @@ private class WinRTMutableMapEntries<K, V>(
         return true
     }
     override fun iterator(): MutableIterator<MutableMap.MutableEntry<K, V>> = object : MutableIterator<MutableMap.MutableEntry<K, V>> {
-        private var source = iteratorFactory()
+        private var source = iteratorFactory(map)
         private var last: Map.Entry<K, V>? = null
         private var detachedRemainder = false
         override fun hasNext(): Boolean = source.hasNext()

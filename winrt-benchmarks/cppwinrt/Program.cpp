@@ -21,8 +21,8 @@
 
 namespace
 {
-    constexpr int schema_version = 3;
-    constexpr std::size_t expected_scenario_count = 97 + 1; // Reference + supplemental workloads.
+    constexpr int schema_version = 4;
+    constexpr std::size_t expected_scenario_count = 97 + 10; // Reference + supplemental workloads.
     constexpr double target_batch_nanoseconds = 5'000'000.0;
     constexpr int max_calibrated_iterations = 100'000;
     constexpr int max_calibration_steps = 8;
@@ -44,6 +44,7 @@ namespace
         std::filesystem::path output_path;
         std::set<std::string> filter;
         bool list_scenarios{};
+        bool fixed_work{};
     };
 
     struct benchmark_result
@@ -55,6 +56,10 @@ namespace
         int measurement_rounds;
         int minimum_iterations;
         int iterations;
+        bool fixed_work;
+        std::uint64_t validation_operations;
+        std::uint64_t calibration_operations;
+        std::uint64_t measurement_operations;
         double min_ns_per_op;
         double median_ns_per_op;
         double p95_ns_per_op;
@@ -62,11 +67,11 @@ namespace
         std::vector<double> samples_ns_per_op;
     };
 
-    struct adaptive_warmup
+    struct benchmark_warmup
     {
-        explicit adaptive_warmup(int minimum) :
+        explicit benchmark_warmup(int minimum, bool fixed_work) :
             minimum_rounds(minimum),
-            final_round(minimum == 0 ? 0 : -1)
+            final_round(fixed_work || minimum == 0 ? minimum : -1)
         {
             if (minimum < 0)
             {
@@ -193,6 +198,10 @@ namespace
             {
                 options.list_scenarios = true;
             }
+            else if (option == L"--fixed-work")
+            {
+                options.fixed_work = true;
+            }
             else
             {
                 throw std::runtime_error("Unknown benchmark option '" + narrow(option) + "'.");
@@ -216,18 +225,26 @@ namespace
         return sorted_values[index];
     }
 
-    int calibrate_iterations(
+    struct calibration_result
+    {
+        int iterations;
+        std::uint64_t operations;
+    };
+
+    calibration_result calibrate_iterations(
         benchmark::benchmark_scenario const& scenario,
         benchmark::prepared_benchmark_scenario const& prepared,
         std::uint64_t expected_single_checksum,
         int minimum_iterations)
     {
         int iterations = std::min(minimum_iterations, max_calibrated_iterations);
+        std::uint64_t operations{};
         for (int step = 0; step < max_calibration_steps; ++step)
         {
             auto const start = std::chrono::steady_clock::now();
             std::uint64_t const checksum = prepared.run_batch(iterations);
             auto const elapsed = std::chrono::steady_clock::now() - start;
+            operations += static_cast<std::uint64_t>(iterations);
             double const elapsed_ns = std::max(
                 std::chrono::duration<double, std::nano>(elapsed).count(),
                 1.0);
@@ -240,7 +257,7 @@ namespace
             }
             if (elapsed_ns >= target_batch_nanoseconds || iterations == max_calibrated_iterations)
             {
-                return iterations;
+                return { iterations, operations };
             }
 
             std::uint64_t const scale = std::clamp<std::uint64_t>(
@@ -251,17 +268,18 @@ namespace
                 static_cast<std::uint64_t>(iterations) * scale,
                 max_calibrated_iterations));
         }
-        return iterations;
+        return { iterations, operations };
     }
 
-    adaptive_warmup warm_up(
+    benchmark_warmup warm_up(
         benchmark::benchmark_scenario const& scenario,
         benchmark::prepared_benchmark_scenario const& prepared,
         std::uint64_t expected_single_checksum,
         int iterations,
-        int minimum_rounds)
+        int minimum_rounds,
+        bool fixed_work)
     {
-        adaptive_warmup warmup{ minimum_rounds };
+        benchmark_warmup warmup{ minimum_rounds, fixed_work };
         std::uint64_t const expected_checksum =
             expected_single_checksum * static_cast<std::uint64_t>(iterations);
         while (warmup.should_continue())
@@ -295,18 +313,23 @@ namespace
 
         std::uint64_t const expected_single_checksum =
             scenario.expected_single_checksum.value_or(validation_checksum);
-        int iterations = calibrate_iterations(
+        calibration_result const initial_calibration = options.fixed_work
+            ? calibration_result{ options.iterations, 0 }
+            : calibrate_iterations(
             scenario,
             prepared,
             expected_single_checksum,
             options.iterations);
-        adaptive_warmup const warmup = warm_up(
+        benchmark_warmup const warmup = warm_up(
             scenario,
             prepared,
             expected_single_checksum,
-            iterations,
-            options.warmup_rounds);
-        iterations = calibrate_iterations(scenario, prepared, expected_single_checksum, iterations);
+            initial_calibration.iterations,
+            options.warmup_rounds,
+            options.fixed_work);
+        calibration_result const final_calibration = options.fixed_work ? initial_calibration
+            : calibrate_iterations(scenario, prepared, expected_single_checksum, initial_calibration.iterations);
+        int const iterations = final_calibration.iterations;
         std::uint64_t const expected_checksum =
             expected_single_checksum * static_cast<std::uint64_t>(iterations);
 
@@ -335,6 +358,10 @@ namespace
             options.measurement_rounds,
             options.iterations,
             iterations,
+            options.fixed_work,
+            1,
+            initial_calibration.operations + final_calibration.operations,
+            static_cast<std::uint64_t>(options.measurement_rounds) * iterations,
             sorted_samples.front(),
             median(sorted_samples),
             nearest_rank_percentile(sorted_samples, 0.95),
@@ -357,6 +384,10 @@ namespace
             << ",\"measurementRounds\":" << result.measurement_rounds
             << ",\"minimumIterations\":" << result.minimum_iterations
             << ",\"iterations\":" << result.iterations
+            << ",\"fixedWork\":" << (result.fixed_work ? "true" : "false")
+            << ",\"validationOperations\":" << result.validation_operations
+            << ",\"calibrationOperations\":" << result.calibration_operations
+            << ",\"measurementOperations\":" << result.measurement_operations
             << ",\"minNsPerOp\":" << result.min_ns_per_op
             << ",\"medianNsPerOp\":" << result.median_ns_per_op
             << ",\"p95NsPerOp\":" << result.p95_ns_per_op

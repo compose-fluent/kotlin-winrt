@@ -9,45 +9,75 @@ package io.github.composefluent.winrt.runtime
  */
 internal object EventSourceCache {
     private val lock = PlatformLock()
-    private val caches = ConcurrentCacheMap<Long, CacheEntry>()
+    private val caches = mutableMapOf<Long, CacheEntry>()
 
     fun create(
         obj: ComObjectReference,
         index: Int,
-        state: PlatformManagedWeakReference<Any>,
+        state: EventSourceState.CacheReference,
+        knownPublisher: CacheEntry? = null,
     ) {
-        val target = obj.comPtr.tryWithQueryInterfacePointer(IID.IWeakReferenceSource, ::getWeakReferenceFromSource)
-            ?: return
-        val cacheKey = PlatformAbi.pointerKey(obj.pointer)
-        val staleTarget: WeakReferenceReference? =
-            lock.withLock {
-            val existing = caches[cacheKey]
-            if (existing == null) {
-                caches[cacheKey] = CacheEntry(target).also { it.setState(index, state) }
-                null
-            } else {
-                val stale = existing.updateIfDead(target)
-                existing.setState(index, state)
-                stale
+        if (knownPublisher != null) {
+            // Keep the current apartment's publisher alive through admission. A new
+            // registration or a reused address has a different immutable cache entry.
+            val reused = obj.comPtr.withCallPointer { pointer ->
+                lock.withLock {
+                    if (caches[PlatformAbi.pointerKey(pointer)] !== knownPublisher) return@withLock false
+                    knownPublisher.setState(index, state)
+                    true
+                }
             }
+            if (reused) return
+        }
+        val target = obj.tryGetWeakReference() ?: return
+        val retired = ComWrappersSupport.withProjectionFailureCleanup<AutoCloseable?>(target) {
+            val key = PlatformAbi.pointerKey(obj.pointer)
+            withPublisher(key) { entry, alive ->
+                if (entry != null && alive) {
+                    entry.setState(index, state)
+                    target
+                } else {
+                    val created = CacheEntry(target)
+                    created.setState(index, state)
+                    caches.put(key, created)
+                }
             }
-        staleTarget?.close()
+        }
+        retired?.close()
     }
 
-    fun getState(
+    inline fun getState(
         obj: ComObjectReference,
         index: Int,
-    ): PlatformManagedWeakReference<Any>? {
-        val cacheKey = PlatformAbi.pointerKey(obj.pointer)
-        return lock.withLock {
-            val entry = caches[cacheKey] ?: return@withLock null
-            if (!entry.isTargetAlive()) {
-                caches.remove(cacheKey)?.close()
-                return@withLock null
+        rememberPublisher: (CacheEntry) -> Unit = {},
+    ): EventSourceState.CacheReference? {
+        val key = PlatformAbi.pointerKey(obj.pointer)
+        var stale: CacheEntry? = null
+        val state = withPublisher(key) { entry, alive ->
+            if (entry == null) null else if (alive) {
+                rememberPublisher(entry)
+                entry.getState(index)
+            } else {
+                stale = caches.remove(key)
+                null
             }
-            entry.getState(index)
         }
+        stale?.close()
+        return state
     }
+
+    // Resolve and Release can reenter from COM while the registry lock is held.
+    // Only retire the entry that was examined; release its weak owner outside the lock.
+    private inline fun <T> withPublisher(key: Long, action: (CacheEntry?, Boolean) -> T): T =
+        lock.withLock {
+            var entry: CacheEntry
+            var alive: Boolean
+            do {
+                entry = caches[key] ?: return@withLock action(null, false)
+                alive = entry.isTargetAlive()
+            } while (caches[key] !== entry)
+            action(entry, alive)
+        }
 
     /**
      * Resolves the cached publisher only when shutdown cleanup actually runs.
@@ -76,7 +106,7 @@ internal object EventSourceCache {
     fun remove(
         objectPointerKey: Long,
         index: Int,
-        state: PlatformManagedWeakReference<Any>,
+        state: EventSourceState.CacheReference,
     ) {
         val staleTarget = lock.withLock {
             val entry = caches[objectPointerKey] ?: return@withLock null
@@ -99,29 +129,55 @@ internal object EventSourceCache {
         entries.forEach(CacheEntry::close)
     }
 
-    private class CacheEntry(
-        private var target: WeakReferenceReference,
+    internal class CacheEntry(
+        private val target: WeakReferenceReference,
     ) : AutoCloseable {
-        private val states = mutableMapOf<Int, PlatformManagedWeakReference<Any>>()
+        // Keep the common single-event owner as fixed fields, like C++/WinRT's
+        // compact event owner. Kotlin still preserves shared weak state across
+        // wrapper churn; a map is needed only for additional event indices.
+        private var firstIndex = 0
+        private var firstState: EventSourceState.CacheReference? = null
+        private var additionalStates: MutableMap<Int, EventSourceState.CacheReference>? = null
 
         val isEmpty: Boolean
-            get() = states.isEmpty()
+            get() = firstState == null && additionalStates == null
 
-        fun getState(index: Int): PlatformManagedWeakReference<Any>? = states[index]
+        fun getState(index: Int): EventSourceState.CacheReference? =
+            if (index == firstIndex) firstState else additionalStates?.get(index)
 
         fun setState(
             index: Int,
-            state: PlatformManagedWeakReference<Any>,
+            state: EventSourceState.CacheReference,
         ) {
-            states[index] = state
+            if (index == firstIndex) {
+                firstState = state
+            } else if (firstState == null && additionalStates == null) {
+                firstIndex = index
+                firstState = state
+            } else {
+                val additional = additionalStates
+                if (additional != null) {
+                    additional[index] = state
+                } else {
+                    val created = mutableMapOf<Int, EventSourceState.CacheReference>()
+                    created[index] = state
+                    additionalStates = created
+                }
+            }
         }
 
         fun removeState(
             index: Int,
-            state: PlatformManagedWeakReference<Any>,
+            state: EventSourceState.CacheReference,
         ) {
-            if (states[index] === state) {
-                states.remove(index)
+            if (index == firstIndex) {
+                if (firstState === state) firstState = null
+                return
+            }
+            val additional = additionalStates ?: return
+            if (additional[index] === state) {
+                additional.remove(index)
+                if (additional.isEmpty()) additionalStates = null
             }
         }
 
@@ -132,16 +188,6 @@ internal object EventSourceCache {
 
         fun resolveTarget(interfaceId: Guid): ComObjectReference? =
             runCatching { target.resolve(interfaceId) }.getOrNull()
-
-        fun updateIfDead(newTarget: WeakReferenceReference): WeakReferenceReference? {
-            if (isTargetAlive()) {
-                return newTarget
-            }
-            val staleTarget = target
-            target = newTarget
-            states.clear()
-            return staleTarget
-        }
 
         override fun close() {
             target.close()

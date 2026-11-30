@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 private object OwnedInspectableResultCallSite {
@@ -12,6 +13,53 @@ private object OwnedInspectableResultCallSite {
 }
 
 class CallSiteOwnershipParityTest {
+    @Test
+    fun a_reentrant_release_failure_balances_the_getter_output_and_preserves_the_hresult() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("780186b7-0719-4e5b-9275-54902261a1ca")
+        val resultDefinition = WinRTInspectableInterfaceDefinition(iid, emptyList())
+        WinRTInspectableComObject(listOf(resultDefinition), defaultInterfaceId = iid).use { result ->
+            for (status in listOf(KnownHResults.S_OK, KnownHResults.E_FAIL)) {
+                lateinit var source: ComObjectReference
+                var receiverPointer = RawAddress.Null
+                var duringCall = 0u
+                val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                    PlatformAbi.writePointer(args[0] as RawAddress, checkNotNull(result.tryCreateDetachedReference(iid)))
+                    source.close()
+                    duringCall = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(receiverPointer))
+                    status.value
+                }
+                WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter))), defaultInterfaceId = iid).use { host ->
+                    val releaseFailure = IllegalStateException("inner release")
+                    val inner = checkNotNull(host.tryCreateDetachedReference(iid)).asRawComPtr()
+                    val lifetime = WinRTNativeObjectLifetime.create(inner) { throw releaseFailure }
+                    source = lifetime.use {
+                        ComObjectReference(ComPtr.create(
+                            checkNotNull(host.tryCreateDetachedReference(iid)).asRawComPtr(), iid,
+                            nativeObjectLifetime = lifetime,
+                        ))
+                    }
+                    receiverPointer = source.pointer.asRawAddress()
+                    val baseline = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(receiverPointer))
+                    if (status == KnownHResults.S_OK) {
+                        assertSame(releaseFailure, assertFailsWith<IllegalStateException> {
+                            winRTReadOwnedInterfaceGetter(source, GET_RESULT_SLOT)
+                        })
+                    } else {
+                        val error = assertFailsWith<WinRTRuntimeException> {
+                            winRTReadOwnedInterfaceGetter(source, GET_RESULT_SLOT)
+                        }
+                        assertEquals(status, error.hResult)
+                        assertSame(releaseFailure, error.suppressedExceptions.single())
+                    }
+                    assertEquals(baseline, duringCall)
+                    assertEquals(baseline - 2u, WinRTInspectableComObject.tryProbeReferenceCount(receiverPointer))
+                    assertEquals(1, result.currentReferenceCount())
+                }
+            }
+        }
+    }
+
     @Test
     fun owned_com_result_matches_reference_abi_transfer_balance() {
         OwnedInspectableGetterHost.create(KnownHResults.S_OK.value).use { host ->

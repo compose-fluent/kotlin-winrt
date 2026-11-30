@@ -5,3 +5,10 @@ internal actual fun platformCurrentThreadToken(): Long =
 
 internal actual fun platformCurrentThreadIsVirtual(): Boolean =
     Thread.currentThread().isVirtual
+
+private val runtimeApartment = ThreadLocal<RuntimeApartment>()
+internal actual var currentRuntimeApartment: RuntimeApartment?
+    get() = runtimeApartment.get()
+    set(value) {
+        if (value == null) runtimeApartment.remove() else runtimeApartment.set(value)
+    }

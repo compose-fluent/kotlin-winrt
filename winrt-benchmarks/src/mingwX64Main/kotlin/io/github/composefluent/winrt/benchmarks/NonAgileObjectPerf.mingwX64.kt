@@ -29,9 +29,38 @@ import platform.windows.WAIT_OBJECT_0
 import platform.windows.WaitForSingleObject
 import windows.ui.popups.PopupMenu
 
-internal actual fun createNonAgileObjectPerf(): NonAgileObjectPerf = NativeNonAgileObjectPerf()
+internal actual fun createNonAgileObjectPerf(): NonAgileObjectPerf = NativeNonAgileObjectPerf(ProjectedPopupMenu())
 
-private class NativeNonAgileObjectPerf : NonAgileObjectPerf {
+internal fun createPreparedNonAgileObjectPerf(): NonAgileObjectPerf =
+    NativeNonAgileObjectPerf(ProjectedPopupMenu(prepareHandoff = true))
+
+internal interface ApartmentPopupMenu {
+    fun createOnSta(forCaller: Boolean)
+    fun queryOnCaller()
+    fun closeOnSta()
+}
+
+private class ProjectedPopupMenu(private val prepareHandoff: Boolean = false) : ApartmentPopupMenu {
+    @Volatile
+    private var menu: PopupMenu? = null
+
+    override fun createOnSta(forCaller: Boolean) {
+        menu = PopupMenu()
+        queryOnCaller()
+        if (forCaller && prepareHandoff) checkNotNull(menu).nativeObject.prepareForCrossApartmentAccess()
+    }
+
+    override fun queryOnCaller() {
+        requireNotNull(requireNotNull(menu).commands).size
+    }
+
+    override fun closeOnSta() {
+        menu?.nativeObject?.close()
+        menu = null
+    }
+}
+
+internal class NativeNonAgileObjectPerf(private val menu: ApartmentPopupMenu) : NonAgileObjectPerf {
     private val createObject = checkNotNull(CreateEventW(null, FALSE, FALSE, null))
     private val exitThread = checkNotNull(CreateEventW(null, FALSE, FALSE, null))
     private val objectCreated = checkNotNull(CreateEventW(null, FALSE, FALSE, null))
@@ -48,17 +77,20 @@ private class NativeNonAgileObjectPerf : NonAgileObjectPerf {
     )
 
     @Volatile
-    private var nonAgileObject: PopupMenu? = null
+    private var queryAfterCreation = false
 
     @Volatile
     private var threadFailure: Throwable? = null
 
     override fun constructAndQueryNonAgileObject() {
-        constructNonAgileObject()
-        callObject()
+        requestCreation(true)
+        menu.queryOnCaller()
     }
 
-    override fun constructNonAgileObject() {
+    override fun constructNonAgileObject() = requestCreation(false)
+
+    private fun requestCreation(forCaller: Boolean) {
+        queryAfterCreation = forCaller
         check(SetEvent(createObject) != FALSE)
         check(WaitForSingleObject(objectCreated, INFINITE) == WAIT_OBJECT_0)
         ResetEvent(objectCreated)
@@ -76,6 +108,7 @@ private class NativeNonAgileObjectPerf : NonAgileObjectPerf {
         CloseHandle(exitThread)
         CloseHandle(createObject)
         stableRef.dispose()
+        threadFailure?.let { throw IllegalStateException("The non-agile object STA worker failed.", it) }
     }
 
     fun objectAllocationLoop() {
@@ -88,7 +121,7 @@ private class NativeNonAgileObjectPerf : NonAgileObjectPerf {
                     try {
                         while (true) {
                             val result = CoWaitForMultipleHandles(
-                                COM_AWARE_WAIT_FLAGS,
+                                nonAgileWorkerWaitFlags.toUInt(),
                                 INFINITE,
                                 1u,
                                 handles,
@@ -104,13 +137,11 @@ private class NativeNonAgileObjectPerf : NonAgileObjectPerf {
                                 return
                             }
                             ResetEvent(createObject)
-                            nonAgileObject = PopupMenu()
-                            callObject()
+                            menu.createOnSta(queryAfterCreation)
                             check(SetEvent(objectCreated) != FALSE)
                         }
                     } finally {
-                        nonAgileObject?.nativeObject?.close()
-                        nonAgileObject = null
+                        menu.closeOnSta()
                     }
                 }
             }
@@ -120,10 +151,7 @@ private class NativeNonAgileObjectPerf : NonAgileObjectPerf {
         }
     }
 
-    private fun callObject(): Int = requireNotNull(requireNotNull(nonAgileObject).commands).size
 }
-
-private const val COM_AWARE_WAIT_FLAGS: UInt = 0x0000000Au
 
 private fun nonAgileObjectThreadMain(parameter: COpaquePointer?): UInt {
     checkNotNull(parameter).asStableRef<NativeNonAgileObjectPerf>().get().objectAllocationLoop()

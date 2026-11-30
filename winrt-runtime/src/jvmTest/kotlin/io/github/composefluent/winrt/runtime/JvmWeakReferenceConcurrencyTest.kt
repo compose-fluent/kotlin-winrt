@@ -14,11 +14,10 @@ class JvmWeakReferenceConcurrencyTest {
     @Test
     fun concurrent_first_use_of_weak_reference_lock_is_mutually_exclusive() {
         // Same platform-weak-storage and atomic owner-retargeting contract as Native;
-        // the JVM owner now also defers allocating its lock until first use.
+        // both targets serialize concurrent mutation and allow reentry.
         val reference = WeakReference<Any>()
         val targets = Array(4) { Any() }
         val ready = CyclicBarrier(4)
-        val lock = PlatformWeakReferenceLock()
         val active = AtomicInteger()
         val executor = Executors.newFixedThreadPool(4)
         try {
@@ -28,7 +27,7 @@ class JvmWeakReferenceConcurrencyTest {
                     repeat(1_000) { iteration ->
                         // Check mutual exclusion explicitly; concurrent weak reads alone
                         // would not detect accidentally publishing multiple owner locks.
-                        lock.withWeakReferenceLock {
+                        reference.withTargetAccess {
                             val previouslyActive = active.getAndIncrement()
                             try {
                                 assertEquals(0, previouslyActive)

@@ -6,11 +6,16 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_create_scalar_result_fls_index
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_map_try_lookup
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_string_input_entry
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_try_lookup
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_wide_result_no_args
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
 import kotlinx.cinterop.ByteVar
 import kotlinx.cinterop.CFunction
 import kotlinx.cinterop.COpaque
 import kotlinx.cinterop.COpaquePointer
-import kotlinx.cinterop.COpaquePointerVar
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.CPointed
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -21,7 +26,6 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.get
 import kotlinx.cinterop.invoke
-import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.nativeHeap
 import kotlinx.cinterop.pointed
@@ -34,7 +38,8 @@ import kotlinx.cinterop.staticCFunction
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.value
-import platform.windows.FlsAlloc
+import platform.posix.free
+import platform.posix.malloc
 import platform.windows.FlsSetValue
 import platform.windows.FlushInstructionCache
 import platform.windows.GetCurrentProcess
@@ -327,27 +332,13 @@ actual object ComVtableInvoker {
             "Argument word count ${args.size} must match COM signature arity ${signature.explicitParameterKinds.size}."
         }
         require(args.size <= maxHResultArgumentWordCount)
-        var floatingPointKinds = 0L
-        val words = LongArray(args.size) { index ->
-            val kind = signature.explicitParameterKinds[index]
-            when (kind) {
-                ComAbiValueKind.Float -> { floatingPointKinds = floatingPointKinds or (1L shl (index * 2)); args[index] }
-                ComAbiValueKind.Double -> { floatingPointKinds = floatingPointKinds or (2L shl (index * 2)); args[index] }
-                is ComAbiValueKind.Struct -> if (!kind.layout.isWin64RegisterStruct()) args[index] else when (kind.layout.byteSize) {
-                    1L -> PlatformAbi.readInt8(RawAddress(args[index])).toLong()
-                    2L -> PlatformAbi.readInt16(RawAddress(args[index])).toLong()
-                    4L -> PlatformAbi.readInt32(RawAddress(args[index])).toLong()
-                    8L -> PlatformAbi.readInt64(RawAddress(args[index]))
-                    else -> error("Invalid Win64 register struct size")
-                }
-                else -> args[index]
-            }
+        var words = args
+        val floatingPointKinds = classifyHResultRegisters(signature) { index, size ->
+            if (words === args) words = args.copyOf()
+            words[index] = readHResultStructWord(args[index], size)
         }
         if (floatingPointKinds == 0L) return invokeHResultWordArray(instance, slot, words)
-        val thunk = winRTCreateHResultRecipeThunk(words.size, floatingPointKinds)
-            .value.toCPointer<CFunction<(Long, Long, Long, Long, Long, Long, Long, Long) -> Int>>()!!
-        return thunk(instance.value, slot.toLong(), words.getOrElse(0) { 0L }, words.getOrElse(1) { 0L },
-            words.getOrElse(2) { 0L }, words.getOrElse(3) { 0L }, words.getOrElse(4) { 0L }, words.getOrElse(5) { 0L })
+        return invokeFloatingHResult(instance, slot, words, winRTCreateHResultRecipeThunk(words.size, floatingPointKinds))
     }
 
     internal actual fun createComMethodCallback(
@@ -611,13 +602,9 @@ internal inline fun nativeInvokeHResultPointer1(
     slot: Int,
     arg0: COpaquePointer?,
 ): Int {
-    val objectMemory = instance.value.toCPointer<COpaquePointerVar>()
-        ?: nativeNullComObjectPointer()
-    val vtable = objectMemory.pointed.value ?: nativeNullComVtable()
-    val function = vtable.reinterpret<COpaquePointerVar>()[slot]
-        ?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?) -> Int>>()
-        ?: nativeNullComVtableSlot(slot)
-    return function.invoke(objectMemory.reinterpret<COpaque>(), arg0)
+    val function = nativeVtableEntryWord(instance, slot)
+        .toNativeCPointer<CFunction<(COpaquePointer?, COpaquePointer?) -> Int>>()!!
+    return function.invoke(instance.value.toNativeCPointer<COpaque>(), arg0)
 }
 
 @PublishedApi
@@ -666,6 +653,34 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
     winRTDirectRawAddressToOpaquePointer(arg1),
 )
 
+internal actual fun <V> stringMapLookup(
+    reference: WinRTCollectionReferenceBase,
+    values: WinRTReferenceValueAdapter<V>,
+): (String) -> V? {
+    val owner = reference.comPtr
+    return { key ->
+        val length = key.length
+        val pinned = key.toNativePinnable()
+        val result = try {
+            owner.withCallPointer { instance ->
+                kotlin_winrt_hstring_map_try_lookup(
+                    instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
+                    winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+                )
+            }
+        } finally {
+            winRTKeepAlive(pinned)
+        }
+        projectMapLookupResult(result.getLongAt(1), values) { RawAddress(result.getLongAt(0)) }
+    }
+}
+
+internal actual fun invokeMapTryLookup(
+    instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
+): Long = kotlin_winrt_map_try_lookup(
+    instance.value.toULong(), hasKeySlot, lookupSlot, key.value.toULong(), resultOut.value.toULong(),
+).toLong()
+
 internal actual inline fun <R> winRTDirectInvokeHStringPointerResult(
     instance: RawComPtr,
     slot: Int,
@@ -673,7 +688,7 @@ internal actual inline fun <R> winRTDirectInvokeHStringPointerResult(
     crossinline consume: (hResult: Int, result: RawAddress) -> R,
 ): R {
     val length = winRTStringLength(value)
-    val pinnedValue = winRTPinString(value, length)
+    val pinnedValue = winRTPinRecipeString(value, length)
     return try {
         val result = WinRTHStringPointerResultThunk.function.invoke(
             instance.value,
@@ -729,11 +744,31 @@ internal actual fun winRTCreateScalarResultRecipeThunk(
 )
 
 @PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun winRTWideResultNoArgs(instance: RawComPtr, slot: Int): Vector128 =
+    kotlin_winrt_wide_result_no_args(instance.value.toULong(), slot)
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun winRTPackedResultNoArgs(instance: RawComPtr, slot: Int): Long =
+    kotlin_winrt_packed_result_no_args(instance.value.toULong(), slot).toLong()
+
+@PublishedApi
 internal actual fun winRTCreateWideScalarResultRecipeThunk(
     inputCount: Int,
     floatingPointKinds: Long,
 ): RawAddress = Win64ComRecipeThunkCache.getOrCreate(
     transport = Win64ComRecipeThunkTransport.WIDE_SCALAR_RESULT,
+    inputCount = inputCount,
+    floatingPointKinds = floatingPointKinds,
+)
+
+@PublishedApi
+internal actual fun winRTCreateReferenceScalarResultRecipeThunk(
+    inputCount: Int,
+    floatingPointKinds: Long,
+): RawAddress = Win64ComRecipeThunkCache.getOrCreate(
+    transport = Win64ComRecipeThunkTransport.REFERENCE_SCALAR_RESULT,
     inputCount = inputCount,
     floatingPointKinds = floatingPointKinds,
 )
@@ -749,9 +784,10 @@ internal actual fun winRTScalarResultRecord(): RawAddress {
 private external fun winRTFlsGetValue(index: UInt): Long
 
 private fun createWinRTScalarResultRecord(index: UInt): RawAddress {
-    val storage = nativeHeap.allocArray<LongVar>(2).reinterpret<COpaque>()
+    val storage = malloc((2 * Long.SIZE_BYTES).toULong())
+        ?: throw OutOfMemoryError("Unable to allocate a mingw COM scalar-result record.")
     if (FlsSetValue(index, storage) == 0) {
-        nativeHeap.free(storage.rawValue)
+        free(storage)
         error("FlsSetValue failed for a mingw COM scalar-result record.")
     }
     return RawAddress(storage.rawValue.toLong())
@@ -772,13 +808,9 @@ internal inline fun nativeInvokeHResultUInt32Pointer2(
     arg0: UInt,
     arg1: COpaquePointer?,
 ): Int {
-    val objectMemory = instance.value.toCPointer<COpaquePointerVar>()
-        ?: nativeNullComObjectPointer()
-    val vtable = objectMemory.pointed.value ?: nativeNullComVtable()
-    val function = vtable.reinterpret<COpaquePointerVar>()[slot]
-        ?.reinterpret<CFunction<(COpaquePointer?, UInt, COpaquePointer?) -> Int>>()
-        ?: nativeNullComVtableSlot(slot)
-    return function.invoke(objectMemory.reinterpret<COpaque>(), arg0, arg1)
+    val function = nativeVtableEntryWord(instance, slot)
+        .toNativeCPointer<CFunction<(COpaquePointer?, UInt, COpaquePointer?) -> Int>>()!!
+    return function.invoke(instance.value.toNativeCPointer<COpaque>(), arg0, arg1)
 }
 
 @PublishedApi
@@ -788,13 +820,9 @@ internal inline fun nativeInvokeHResultInt32Pointer2(
     arg0: Int,
     arg1: COpaquePointer?,
 ): Int {
-    val objectMemory = instance.value.toCPointer<COpaquePointerVar>()
-        ?: nativeNullComObjectPointer()
-    val vtable = objectMemory.pointed.value ?: nativeNullComVtable()
-    val function = vtable.reinterpret<COpaquePointerVar>()[slot]
-        ?.reinterpret<CFunction<(COpaquePointer?, Int, COpaquePointer?) -> Int>>()
-        ?: nativeNullComVtableSlot(slot)
-    return function.invoke(objectMemory.reinterpret<COpaque>(), arg0, arg1)
+    val function = nativeVtableEntryWord(instance, slot)
+        .toNativeCPointer<CFunction<(COpaquePointer?, Int, COpaquePointer?) -> Int>>()!!
+    return function.invoke(instance.value.toNativeCPointer<COpaque>(), arg0, arg1)
 }
 
 @PublishedApi
@@ -804,13 +832,9 @@ internal inline fun nativeInvokeHResultPointer2(
     arg0: COpaquePointer?,
     arg1: COpaquePointer?,
 ): Int {
-    val objectMemory = instance.value.toCPointer<COpaquePointerVar>()
-        ?: nativeNullComObjectPointer()
-    val vtable = objectMemory.pointed.value ?: nativeNullComVtable()
-    val function = vtable.reinterpret<COpaquePointerVar>()[slot]
-        ?.reinterpret<CFunction<(COpaquePointer?, COpaquePointer?, COpaquePointer?) -> Int>>()
-        ?: nativeNullComVtableSlot(slot)
-    return function.invoke(objectMemory.reinterpret<COpaque>(), arg0, arg1)
+    val function = nativeVtableEntryWord(instance, slot)
+        .toNativeCPointer<CFunction<(COpaquePointer?, COpaquePointer?, COpaquePointer?) -> Int>>()!!
+    return function.invoke(instance.value.toNativeCPointer<COpaque>(), arg0, arg1)
 }
 
 @PublishedApi
@@ -883,104 +907,111 @@ private typealias HResultPointer2 = CFunction<(COpaquePointer?, COpaquePointer?,
 private typealias HResultInt32 = CFunction<(COpaquePointer?, Int) -> Int>
 private typealias HResultUInt32 = CFunction<(COpaquePointer?, UInt) -> Int>
 private typealias HResultInt64 = CFunction<(COpaquePointer?, Long) -> Int>
-private typealias HResultUniversal =
-    CFunction<(Long, Long, Long, Long, Long, Long, Long, Long) -> Int>
+
+// Win64 passes integer, pointer and register-sized struct words in the same ABI slots.
+// Call the vtable directly; floating-point arguments use the separate typed recipe path.
+private fun invokeHResultWords(
+    instance: RawComPtr, slot: Int,
+    arg0: Long, arg1: Long,
+): Int = instance.vtableMethod<CFunction<(Long, Long, Long) -> Int>>(slot)
+    .invoke(instance.value, arg0, arg1)
 
 private fun invokeHResultWords(
-    instance: RawComPtr,
-    slot: Int,
-    arg0: Long = 0L,
-    arg1: Long = 0L,
-    arg2: Long = 0L,
-    arg3: Long = 0L,
-    arg4: Long = 0L,
-    arg5: Long = 0L,
-): Int {
-    val target = vtableEntry(instance, slot).rawValue.toLong()
-    return Win64ComHResultDispatcher.invoke(
-        target,
-        instance.value,
-        arg0,
-        arg1,
-        arg2,
-        arg3,
-        arg4,
-        arg5,
-    )
+    instance: RawComPtr, slot: Int,
+    arg0: Long, arg1: Long, arg2: Long,
+): Int = instance.vtableMethod<CFunction<(Long, Long, Long, Long) -> Int>>(slot)
+    .invoke(instance.value, arg0, arg1, arg2)
+
+private fun invokeHResultWords(
+    instance: RawComPtr, slot: Int,
+    arg0: Long, arg1: Long, arg2: Long, arg3: Long,
+): Int = instance.vtableMethod<CFunction<(Long, Long, Long, Long, Long) -> Int>>(slot)
+    .invoke(instance.value, arg0, arg1, arg2, arg3)
+
+private fun invokeHResultWords(
+    instance: RawComPtr, slot: Int,
+    arg0: Long, arg1: Long, arg2: Long, arg3: Long, arg4: Long,
+): Int = instance.vtableMethod<CFunction<(Long, Long, Long, Long, Long, Long) -> Int>>(slot)
+    .invoke(instance.value, arg0, arg1, arg2, arg3, arg4)
+
+private fun invokeHResultWords(
+    instance: RawComPtr, slot: Int,
+    arg0: Long, arg1: Long, arg2: Long, arg3: Long, arg4: Long, arg5: Long,
+): Int = instance.vtableMethod<CFunction<(Long, Long, Long, Long, Long, Long, Long) -> Int>>(slot)
+    .invoke(instance.value, arg0, arg1, arg2, arg3, arg4, arg5)
+
+private inline fun classifyHResultRegisters(signature: ComMethodSignature, registerStruct: (Int, Long) -> Unit): Long {
+    var floating = 0L
+    for (index in signature.explicitParameterKinds.indices) {
+        when (val kind = signature.explicitParameterKinds[index]) {
+            ComAbiValueKind.Float -> floating = floating or (1L shl (index * 2))
+            ComAbiValueKind.Double -> floating = floating or (2L shl (index * 2))
+            is ComAbiValueKind.Struct -> if (kind.layout.isWin64RegisterStruct()) registerStruct(index, kind.layout.byteSize)
+            else -> Unit
+        }
+    }
+    return floating
 }
 
-private fun invokeHResultWordArray(
-    instance: RawComPtr,
-    slot: Int,
-    args: LongArray,
-): Int {
-    require(args.size <= maxHResultArgumentWordCount) {
-        "mingw COM HRESULT ABI supports at most $maxHResultArgumentWordCount explicit words, got ${args.size}."
+private fun readHResultStructWord(word: Long, size: Long): Long {
+    val address = RawAddress(word)
+    return when (size) {
+        1L -> PlatformAbi.readInt8(address).toLong()
+        2L -> PlatformAbi.readInt16(address).toLong()
+        4L -> PlatformAbi.readInt32(address).toLong()
+        8L -> PlatformAbi.readInt64(address)
+        else -> error("Invalid Win64 register struct size")
     }
-    return invokeHResultWords(
-        instance,
-        slot,
-        args.getOrElse(0) { 0L },
-        args.getOrElse(1) { 0L },
-        args.getOrElse(2) { 0L },
-        args.getOrElse(3) { 0L },
-        args.getOrElse(4) { 0L },
-        args.getOrElse(5) { 0L },
-    )
 }
+
+private fun invokeFloatingHResult(instance: RawComPtr, slot: Int, words: LongArray, address: RawAddress): Int {
+    val thunk = address.value.toCPointer<CFunction<(Long, Long, Long, Long, Long, Long, Long, Long) -> Int>>()!!
+    return thunk(instance.value, slot.toLong(), words.getOrElse(0) { 0L }, words.getOrElse(1) { 0L },
+        words.getOrElse(2) { 0L }, words.getOrElse(3) { 0L }, words.getOrElse(4) { 0L }, words.getOrElse(5) { 0L })
+}
+
+private val integerHResultCall = PreparedComMethodCall(::invokeHResultWordArray)
+
+internal actual fun prepareComMethodCall(signature: ComMethodSignature): PreparedComMethodCall {
+    val count = signature.explicitParameterKinds.size
+    if (count > maxHResultArgumentWordCount || signature.resultKind != ComAbiValueKind.Int32) {
+        // A descriptor can also be used exclusively for inbound calls.
+        return PreparedComMethodCall { instance, slot, words -> ComVtableInvoker.invokeGeneric(instance, slot, signature, words) }
+    }
+    var widths: ByteArray? = null
+    val floating = classifyHResultRegisters(signature) { index, size ->
+        val sizes = widths ?: ByteArray(count).also { widths = it }
+        sizes[index] = size.toByte()
+    }
+    val sizes = widths
+    if (sizes == null && floating == 0L) return integerHResultCall
+    // Resolve executable code only if a caller actually invokes this outgoing floating-point signature.
+    val thunk = if (floating == 0L) null else lazy(LazyThreadSafetyMode.PUBLICATION) {
+        winRTCreateHResultRecipeThunk(count, floating)
+    }
+    return PreparedComMethodCall { instance, slot, words ->
+        if (sizes != null) for (index in sizes.indices) {
+            val size = sizes[index].toLong()
+            if (size != 0L) words[index] = readHResultStructWord(words[index], size)
+        }
+        if (thunk == null) invokeHResultWordArray(instance, slot, words)
+        else invokeFloatingHResult(instance, slot, words, thunk.value)
+    }
+}
+
+private fun invokeHResultWordArray(instance: RawComPtr, slot: Int, args: LongArray): Int =
+    when (args.size) {
+        0 -> ComVtableInvoker.invoke(instance, slot)
+        1 -> ComVtableInvoker.invokeArgs(instance, slot, args[0])
+        2 -> invokeHResultWords(instance, slot, args[0], args[1])
+        3 -> invokeHResultWords(instance, slot, args[0], args[1], args[2])
+        4 -> invokeHResultWords(instance, slot, args[0], args[1], args[2], args[3])
+        5 -> invokeHResultWords(instance, slot, args[0], args[1], args[2], args[3], args[4])
+        6 -> invokeHResultWords(instance, slot, args[0], args[1], args[2], args[3], args[4], args[5])
+        else -> error("mingw COM HRESULT ABI supports at most $maxHResultArgumentWordCount explicit words, got ${args.size}.")
+    }
 
 private const val maxHResultArgumentWordCount = 6
-
-private object Win64ComHResultDispatcher {
-    private val pointer: RawAddress by lazy(::allocate)
-
-    fun invoke(
-        target: Long,
-        arg0: Long,
-        arg1: Long,
-        arg2: Long,
-        arg3: Long,
-        arg4: Long,
-        arg5: Long,
-        arg6: Long,
-    ): Int {
-        val method = pointer.toOpaquePointer()?.reinterpret<HResultUniversal>()
-            ?: error("mingw COM HRESULT dispatcher is null.")
-        return method.invoke(target, arg0, arg1, arg2, arg3, arg4, arg5, arg6)
-    }
-
-    private fun allocate(): RawAddress =
-        allocateWin64ExecutableCode(buildCode(), "mingw COM HRESULT dispatcher")
-
-    private fun buildCode(): ByteArray {
-        // Windows x64 ABI only: ARM64 must provide its own dispatcher in an ARM64 source set.
-        val code = mutableListOf<Byte>()
-        val stackSize = 0x48
-        code.emit(0x48, 0x89, 0xC8)
-        code.emit(0x48, 0x89, 0xD1)
-        code.emit(0x4C, 0x89, 0xC2)
-        code.emit(0x4D, 0x89, 0xC8)
-        code.emit(0x48, 0x83, 0xEC, stackSize)
-        code.emit(0x4C, 0x8B, 0x8C, 0x24)
-        code.emitInt32(stackSize + 0x28)
-        code.emitStackArgument(sourceOffset = stackSize + 0x30, destinationOffset = 0x20)
-        code.emitStackArgument(sourceOffset = stackSize + 0x38, destinationOffset = 0x28)
-        code.emitStackArgument(sourceOffset = stackSize + 0x40, destinationOffset = 0x30)
-        code.emit(0xFF, 0xD0)
-        code.emit(0x48, 0x83, 0xC4, stackSize)
-        code.emit(0xC3)
-        return code.toByteArray()
-    }
-
-    private fun MutableList<Byte>.emitStackArgument(
-        sourceOffset: Int,
-        destinationOffset: Int,
-    ) {
-        emit(0x4C, 0x8B, 0x94, 0x24)
-        emitInt32(sourceOffset)
-        emit(0x4C, 0x89, 0x54, 0x24, destinationOffset)
-    }
-}
 
 private const val maxRecipeThunkInputCount = 20
 
@@ -989,6 +1020,7 @@ private enum class Win64ComRecipeThunkTransport {
     PACKED_SCALAR_RESULT,
     SCALAR_RESULT_RECORD,
     WIDE_SCALAR_RESULT,
+    REFERENCE_SCALAR_RESULT,
 }
 
 private enum class Win64ComRecipeFloatingPointKind(
@@ -1084,6 +1116,7 @@ private object Win64ComRecipeThunkCache {
         Win64ComRecipeThunkTransport.PACKED_SCALAR_RESULT -> buildPackedScalarResultCode(kinds)
         Win64ComRecipeThunkTransport.SCALAR_RESULT_RECORD -> buildScalarResultRecordCode(kinds)
         Win64ComRecipeThunkTransport.WIDE_SCALAR_RESULT -> buildWideScalarResultCode(kinds)
+        Win64ComRecipeThunkTransport.REFERENCE_SCALAR_RESULT -> buildWideScalarResultCode(kinds, consumeReference = true)
     }
 
     private fun buildHResultCode(kinds: List<Win64ComRecipeFloatingPointKind>): ByteArray {
@@ -1099,11 +1132,26 @@ private object Win64ComRecipeThunkCache {
 
         val targetArgumentCount = kinds.size + 1
         val headerStart = outgoingStackEnd(targetArgumentCount)
-        val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringHeaderSizeBytes)
+        val singleString = kinds.size == 1
+        val stringStorage = if (singleString) recipeHStringHeaderSizeBytes + singleStringBufferUnits * Char.SIZE_BYTES
+            else kinds.hStringCount() * recipeHStringFrameSizeBytes
+        val frameSize = alignedCallFrameSize(headerStart + stringStorage)
         val code = mutableListOf<Byte>()
+        if (singleString) {
+            // The caller supplies (this, slot, UTF-16 address, length). Tail-call the
+            // owned-string helper before changing registers or reserving a stack frame.
+            code.emit(0x41, 0x81, 0xF9) // cmp r9d, first long length
+            code.emitInt32(singleStringBufferUnits)
+            code.emit(0x72, 0) // jb short input
+            val shortInput = code.lastIndex
+            code.emit(0x48, 0xB8) // mov rax, helper
+            code.emitInt64(kotlin_winrt_owned_string_input_entry())
+            code.emit(0xFF, 0xE0) // jmp rax
+            code.patchShortJump(shortInput)
+        }
         code.emitSubRsp(frameSize)
         code.emitLoadVtableEntryFromInstanceAndSlot()
-        code.emitRecipeHStringHeaders(kinds, headerStart, frameSize)
+        code.emitRecipeHStringHeaders(kinds, headerStart, frameSize, bounded = singleString)
         kinds.forEachIndexed { index, kind ->
             code.emitCallRecipeArgument(index, kind, frameSize, headerStart, kinds)
         }
@@ -1116,7 +1164,7 @@ private object Win64ComRecipeThunkCache {
     private fun buildPackedScalarResultCode(kinds: List<Win64ComRecipeFloatingPointKind>): ByteArray {
         val targetArgumentCount = kinds.size + 2
         val headerStart = outgoingStackEnd(targetArgumentCount)
-        val outputLocal = headerStart + kinds.hStringCount() * recipeHStringHeaderSizeBytes
+        val outputLocal = headerStart + kinds.hStringCount() * recipeHStringFrameSizeBytes
         val frameSize = alignedCallFrameSize(outputLocal + Long.SIZE_BYTES)
         val code = mutableListOf<Byte>()
 
@@ -1142,7 +1190,7 @@ private object Win64ComRecipeThunkCache {
         val recordLocal = outgoingStackEnd(targetArgumentCount)
         val outputLocal = recordLocal + Long.SIZE_BYTES
         val headerStart = outputLocal + Long.SIZE_BYTES
-        val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringHeaderSizeBytes)
+        val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringFrameSizeBytes)
         val code = mutableListOf<Byte>()
 
         code.emitSubRsp(frameSize)
@@ -1170,11 +1218,14 @@ private object Win64ComRecipeThunkCache {
         return code.toByteArray()
     }
 
-    private fun buildWideScalarResultCode(kinds: List<Win64ComRecipeFloatingPointKind>): ByteArray {
+    private fun buildWideScalarResultCode(
+        kinds: List<Win64ComRecipeFloatingPointKind>,
+        consumeReference: Boolean = false,
+    ): ByteArray {
         val targetArgumentCount = kinds.size + 2
         val outputLocal = outgoingStackEnd(targetArgumentCount)
-        val headerStart = outputLocal + Long.SIZE_BYTES
-        val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringHeaderSizeBytes)
+        val headerStart = outputLocal + (if (consumeReference) 3 else 1) * Long.SIZE_BYTES
+        val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringFrameSizeBytes)
         val code = mutableListOf<Byte>()
 
         code.emitSubRsp(frameSize)
@@ -1187,11 +1238,14 @@ private object Win64ComRecipeThunkCache {
         code.emitOutputArgument(kinds.size + 1, outputLocal)
         code.emit(0xFF, 0xD0) // call rax
 
-        // Return { valueBits, zeroExtendedHResult } in XMM0. Kotlin/Native models
-        // Vector128 as the native 128-bit vector return register on Windows x64.
-        code.emitLoadQwordRspToXmm0(outputLocal)
-        code.emit(0x66, 0x0F, 0x6E, 0xC8) // movd xmm1, eax
-        code.emit(0x66, 0x0F, 0x6C, 0xC1) // punpcklqdq xmm0, xmm1
+        // Return both lanes in XMM0 through an ordinary cinterop transition.
+        if (consumeReference) {
+            code.emitReferenceScalarResult(outputLocal)
+        } else {
+            code.emitLoadQwordRspToXmm0(outputLocal)
+            code.emit(0x66, 0x0F, 0x6E, 0xC8) // movd xmm1, eax
+            code.emit(0x66, 0x0F, 0x6C, 0xC1) // punpcklqdq xmm0, xmm1
+        }
         code.emitAddRsp(frameSize)
         code.emit(0xC3) // ret
         return code.toByteArray()
@@ -1199,10 +1253,62 @@ private object Win64ComRecipeThunkCache {
 
 }
 
+/** C++/WinRT's known IReference<T>::Value and temporary Release, in the producer's Native call.
+ * Failures retain the box in lane zero so Kotlin can capture error info before releasing it.
+ * Success uses lane zero for the value, and bit 32 of lane one for non-null presence.
+ */
+private fun MutableList<Byte>.emitReferenceScalarResult(boxLocal: Int) {
+    val valueLocal = boxLocal + Long.SIZE_BYTES
+    val hResultLocal = valueLocal + Long.SIZE_BYTES
+    fun branch(condition: Int): Int {
+        emit(0x0F, condition, 0, 0, 0, 0)
+        return size - 4
+    }
+    fun patch(displacement: Int, target: Int) {
+        val delta = target - displacement - Int.SIZE_BYTES
+        repeat(Int.SIZE_BYTES) { index -> this[displacement + index] = (delta ushr (index * 8)).toByte() }
+    }
+
+    emit(0x85, 0xC0) // test eax, eax (producer HRESULT)
+    val producerFailed = branch(0x88) // js failure
+    emitLoadRspToRegister(registerCodeRcX, boxLocal)
+    emitTestRegister(registerCodeRcX)
+    val nullBox = branch(0x84) // jz failure/null transport
+    emitZeroQwordRsp(valueLocal)
+    emitLoadEffectiveAddressRsp(registerCodeRdX, valueLocal)
+    emit(0x48, 0x8B, 0x01, 0xFF, 0x50, 0x30) // mov rax, [rcx]; call [rax + 6 * 8]
+    emit(0x85, 0xC0) // test eax, eax (get_Value HRESULT)
+    val valueFailed = branch(0x88)
+    emitStoreRspFromRegister(hResultLocal, registerCodeRaX)
+    emitLoadRspToRegister(registerCodeRcX, boxLocal)
+    emit(0x48, 0x8B, 0x01, 0xFF, 0x50, 0x10) // mov rax, [rcx]; call [rax + 2 * 8]
+    emitLoadQwordRspToXmm0(valueLocal)
+    emitLoadDwordRspToRegister(registerCodeRaX, hResultLocal)
+    emit(0x49, 0xBA, 0, 0, 0, 0, 1, 0, 0, 0) // mov r10, 1 << 32
+    emit(0x4C, 0x09, 0xD0) // or rax, r10
+    emit(0x66, 0x48, 0x0F, 0x6E, 0xC8) // movq xmm1, rax
+    emit(0x66, 0x0F, 0x6C, 0xC1) // punpcklqdq xmm0, xmm1
+    emit(0xE9, 0, 0, 0, 0)
+    val completed = size - 4
+
+    val failure = size
+    emitLoadQwordRspToXmm0(boxLocal)
+    emit(0x66, 0x0F, 0x6E, 0xC8) // movd xmm1, eax (no presence bit)
+    emit(0x66, 0x0F, 0x6C, 0xC1)
+    patch(producerFailed, failure)
+    patch(nullBox, failure)
+    patch(valueFailed, failure)
+    patch(completed, size)
+}
+
 private fun outgoingStackEnd(argumentCount: Int): Int =
     0x20 + (argumentCount - 4).coerceAtLeast(0) * Long.SIZE_BYTES
 
 private const val recipeHStringHeaderSizeBytes = 24
+private const val recipeHStringFrameSizeBytes = recipeHStringHeaderSizeBytes + recipeHStringBufferUnits * Char.SIZE_BYTES
+// A one-input call needs only one buffer. Keeping it below a Windows stack
+// page also lets read-only callees borrow medium strings without a heap owner.
+private const val singleStringBufferUnits = 256
 
 private fun List<Win64ComRecipeFloatingPointKind>.hStringCount(): Int =
     count { kind -> kind == Win64ComRecipeFloatingPointKind.HSTRING }
@@ -1217,13 +1323,9 @@ private fun alignedCallFrameSize(minimumSize: Int): Int {
     return if (alignedToWord and 0xF == 0x8) alignedToWord else alignedToWord + Long.SIZE_BYTES
 }
 
-private fun releaseWinRTScalarResultRecord(storage: COpaquePointer?) {
-    if (storage != null) nativeHeap.free(storage.rawValue)
-}
-
 /** Owns one native record per Windows fiber without a Kotlin managed-TLS lookup on hot calls. */
 private object Win64ComScalarResultRecords {
-    val index: UInt = FlsAlloc(staticCFunction(::releaseWinRTScalarResultRecord)).also { value ->
+    val index: UInt = kotlin_winrt_create_scalar_result_fls_index().also { value ->
         check(value != UInt.MAX_VALUE) { "FlsAlloc failed for mingw COM scalar-result records." }
     }
 }
@@ -1263,6 +1365,7 @@ private fun MutableList<Byte>.emitRecipeHStringHeaders(
     kinds: List<Win64ComRecipeFloatingPointKind>,
     headerStart: Int,
     frameSize: Int,
+    bounded: Boolean = false,
 ) {
     var headerIndex = 0
     kinds.forEachIndexed { index, kind ->
@@ -1270,20 +1373,72 @@ private fun MutableList<Byte>.emitRecipeHStringHeaders(
             val entryStart = kinds.entryWordStart(index)
             val pointerPosition = entryStart + 2
             val lengthPosition = pointerPosition + 1
-            emitLoadEntryArgumentToRegister(pointerPosition, frameSize, registerCodeR10)
             emitLoadEntryArgumentToRegister(lengthPosition, frameSize, registerCodeR11)
 
-            val headerOffset = headerStart + headerIndex * recipeHStringHeaderSizeBytes
+            val headerOffset = headerStart + headerIndex * recipeHStringFrameSizeBytes
+            emitMoveRegister(registerCodeRdX, registerCodeR11)
+            emitShiftLeftImmediate(registerCodeRdX, Int.SIZE_BITS)
+            emitOrRegisterImmediate(registerCodeRdX, 1)
+            emitStoreRspFromRegister(headerOffset, registerCodeRdX)
+            // Argument placement uses the length to pass a null handle for an empty string.
+            emitTestRegister(registerCodeR11)
+            emit(0x74, 0) // jz next header
+            val empty = lastIndex
+            emitLoadEntryArgumentToRegister(pointerPosition, frameSize, registerCodeR10)
+            emitTerminatedRecipeString(headerOffset + recipeHStringHeaderSizeBytes, bounded)
             emitStoreRspFromRegister(headerOffset + 16, registerCodeR10)
-            emitMoveRegister(registerCodeR10, registerCodeR11)
-            emitShiftLeftImmediate(registerCodeR10, Int.SIZE_BITS)
-            emitOrRegisterImmediate(registerCodeR10, 1)
-            emitStoreRspFromRegister(headerOffset, registerCodeR10)
             emitZeroRegister(registerCodeR11)
             emitStoreRspFromRegister(headerOffset + 8, registerCodeR11)
+            patchShortJump(empty)
             headerIndex += 1
         }
     }
+}
+
+// r10 holds the pinned input, r11 its UTF-16 length. The vtable slot is already in rax,
+// so edx is free until argument placement. Each short input gets a distinct stack buffer
+// for the whole call, including reentry. Other recipes supply a terminated buffer for long inputs.
+private fun MutableList<Byte>.emitTerminatedRecipeString(bufferOffset: Int, bounded: Boolean) {
+    val skip = if (bounded) null else {
+        emit(0x41, 0x83, 0xFB, recipeHStringBufferUnits - 1) // cmp r11d, maximum short length
+        emit(0x77, 0) // ja done
+        lastIndex
+    }
+    emit(0x66, 0x42, 0xC7, 0x84, 0x5C) // mov word [rsp+r11*2+bufferOffset], 0
+    emitInt32(bufferOffset)
+    emit(0, 0)
+    emit(0x41, 0x83, 0xFB, 8) // cmp r11d, 8 UTF-16 units
+    emit(0x72, 0) // jb individual code units
+    val small = lastIndex
+    // Entry arguments are integer words. XMM0 is free until the target returns.
+    // A final first block covers any prefix left by the backward 16-byte copies.
+    val blocks = size
+    emit(0x41, 0x83, 0xEB, 8) // sub r11d, 8
+    emit(0xF3, 0x43, 0x0F, 0x6F, 0x04, 0x5A) // movdqu xmm0, [r10+r11*2]
+    emit(0xF3, 0x42, 0x0F, 0x7F, 0x84, 0x5C) // movdqu [rsp+r11*2+bufferOffset], xmm0
+    emitInt32(bufferOffset)
+    emit(0x41, 0x83, 0xFB, 8, 0x73, blocks - (size + 6)) // cmp r11d, 8; jae blocks
+    emit(0xF3, 0x41, 0x0F, 0x6F, 0x02) // movdqu xmm0, [r10]
+    emit(0xF3, 0x0F, 0x7F, 0x84, 0x24) // movdqu [rsp+bufferOffset], xmm0
+    emitInt32(bufferOffset)
+    emit(0xEB, 0) // jmp copied
+    val copied = lastIndex
+    patchShortJump(small)
+    val loop = size
+    emit(0x41, 0xFF, 0xCB) // dec r11d
+    emit(0x43, 0x0F, 0xB7, 0x14, 0x5A) // movzx edx, word [r10+r11*2]
+    emit(0x66, 0x42, 0x89, 0x94, 0x5C) // mov word [rsp+r11*2+bufferOffset], dx
+    emitInt32(bufferOffset)
+    emit(0x75, loop - (size + 2)) // jnz loop
+    patchShortJump(copied)
+    emitLoadEffectiveAddressRsp(registerCodeR10, bufferOffset)
+    if (skip != null) patchShortJump(skip)
+}
+
+private fun MutableList<Byte>.patchShortJump(displacement: Int) {
+    val distance = size - displacement - 1
+    require(distance <= Byte.MAX_VALUE) { "Win64 short branch exceeds its displacement range." }
+    this[displacement] = distance.toByte()
 }
 
 private fun MutableList<Byte>.emitCallRecipeArgument(
@@ -1298,7 +1453,7 @@ private fun MutableList<Byte>.emitCallRecipeArgument(
         val headerIndex = kinds.take(index).count { value ->
             value == Win64ComRecipeFloatingPointKind.HSTRING
         }
-        val headerOffset = headerStart + headerIndex * recipeHStringHeaderSizeBytes
+        val headerOffset = headerStart + headerIndex * recipeHStringFrameSizeBytes
         emitLoadEffectiveAddressRsp(registerCodeR10, headerOffset)
         emitLoadDwordRspToRegister(registerCodeR11, headerOffset + 4)
         emitTestRegister(registerCodeR11)
@@ -1530,27 +1685,28 @@ private fun MutableList<Byte>.emitMoveRegister(destination: Int, source: Int) {
 private inline fun <reified T : CPointed> RawComPtr.vtableMethod(
     slot: Int,
 ): CPointer<T> =
-    vtableEntry(this, slot).reinterpret<T>()
+    nativeVtableEntryWord(this, slot).toNativeCPointer<T>()!!
 
 @PublishedApi
-internal fun vtableEntry(instance: RawComPtr, slot: Int): COpaquePointer {
-    val objectMemory = instance.asCPointer<COpaquePointerVar>()
-    val vtable = objectMemory.pointed.value ?: error("COM object has a null vtable.")
-    return vtable.reinterpret<COpaquePointerVar>()[slot] ?: error("COM vtable slot $slot is null.")
+internal fun vtableEntry(instance: RawComPtr, slot: Int): COpaquePointer =
+    nativeVtableEntryWord(instance, slot).toNativeCPointer<COpaque>()!!
+
+@PublishedApi
+internal inline fun nativeVtableEntryWord(instance: RawComPtr, slot: Int): Long {
+    if (instance.value == 0L) nativeNullComObjectPointer()
+    val vtable = readNativeWord(instance.value)
+    if (vtable == 0L) nativeNullComVtable()
+    val entry = checkedNativeWord(vtable + slot.toLong() * Long.SIZE_BYTES)
+    if (entry == 0L) nativeNullComVtableSlot(slot)
+    return entry
 }
 
 private fun RawComPtr.toOpaquePointer(): COpaquePointer? =
-    if (value == 0L) null else value.toCPointer<COpaque>()
-
-private inline fun <reified T : CPointed> RawComPtr.asCPointer(): CPointer<T> =
-    value.toCPointer<T>() ?: error("Cannot dereference a null COM pointer.")
+    if (value == 0L) null else value.toNativeCPointer<COpaque>()
 
 private fun RawAddress.toOpaquePointer(): COpaquePointer? =
-    if (value == 0L) null else value.toCPointer<COpaque>()
+    if (value == 0L) null else value.toNativeCPointer<COpaque>()
 
 @PublishedApi
 internal fun winRTDirectRawAddressToOpaquePointer(value: RawAddress): COpaquePointer? =
-    if (value.value == 0L) null else value.value.toCPointer<COpaque>()
-
-private fun COpaquePointer?.asRawAddress(): RawAddress =
-    RawAddress(this?.rawValue?.toLong() ?: 0L)
+    if (value.value == 0L) null else value.value.toNativeCPointer<COpaque>()

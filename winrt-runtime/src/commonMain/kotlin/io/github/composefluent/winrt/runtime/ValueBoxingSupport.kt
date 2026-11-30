@@ -57,11 +57,14 @@ internal fun coerceFloat(value: Any): Float = numericCoerce("Float", value) { (i
 
 internal fun coerceDouble(value: Any): Double = numericCoerce("Double", value) { (it as Number).toDouble() }
 
-private fun <T> numericCoerce(
+private inline fun <reified T : Any> numericCoerce(
     label: String,
     value: Any,
     convert: (Any) -> T,
 ): T {
+    // The closed property getter already names T. Preserve exact values (including
+    // unsigned and floating-point bit patterns) without generic result boxing.
+    if (value is T) return value
     val coercible =
         value is Byte ||
             value is UByte ||

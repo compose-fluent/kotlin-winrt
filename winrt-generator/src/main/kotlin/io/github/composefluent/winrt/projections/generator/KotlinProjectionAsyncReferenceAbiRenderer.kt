@@ -136,16 +136,17 @@ internal fun KotlinProjectionRenderer.asyncReferenceExpression(
     returnBinding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
     hoistMetadata: Boolean = false,
+    ownsAbi: Boolean = false,
 ): CodeBlock? =
     when (returnBinding.kind) {
         KotlinProjectionAbiValueKind.MappedAsyncAction ->
-            CodeBlock.of("%T(%L)", WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME, pointerExpression)
+            if (ownsAbi) CodeBlock.of("%T.fromOwnedAction(%L)", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, pointerExpression)
+            else CodeBlock.of("%T(%L)", WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME, pointerExpression)
         KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress ->
-            asyncActionWithProgressExpression(returnBinding, pointerExpression, hoistMetadata)
-        KotlinProjectionAbiValueKind.MappedAsyncOperation ->
-            asyncOperationExpression(returnBinding, pointerExpression, hoistMetadata)
+            asyncActionWithProgressExpression(returnBinding, pointerExpression, hoistMetadata, ownsAbi)
+        KotlinProjectionAbiValueKind.MappedAsyncOperation,
         KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress ->
-            asyncOperationWithProgressExpression(returnBinding, pointerExpression, hoistMetadata)
+            asyncOperationExpression(returnBinding, pointerExpression, hoistMetadata, ownsAbi)
         else -> null
     }
 
@@ -153,12 +154,14 @@ private fun KotlinProjectionRenderer.asyncActionWithProgressExpression(
     returnBinding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
     hoistMetadata: Boolean,
+    ownsAbi: Boolean,
 ): CodeBlock? {
     val progressBinding = returnBinding.typeArguments.singleOrNull() ?: return null
     val progressTypeSignature = asyncOperationResultTypeSignature(progressBinding) ?: return null
     val progressGuidSignature = progressBinding.guidSignature
+    val factory = if (ownsAbi && hoistMetadata && progressGuidSignature != null) "fromOwnedActionWithProgress" else "actionWithProgress"
     return CodeBlock.builder()
-        .add("%T.actionWithProgress<%T>(\n", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, resolveValueTypeName(progressBinding))
+        .add("%T.%L<%T>(\n", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, factory, resolveValueTypeName(progressBinding))
         .indent()
         .add("pointer = %L,\n", pointerExpression)
         .apply {
@@ -203,119 +206,66 @@ private fun KotlinProjectionRenderer.asyncOperationExpression(
     returnBinding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
     hoistMetadata: Boolean,
+    ownsAbi: Boolean,
 ): CodeBlock? {
-    val resultBinding = returnBinding.typeArguments.singleOrNull() ?: return null
-    val resultTypeSignature = asyncOperationResultTypeSignature(resultBinding) ?: return null
-    val resultGuidSignature = resultBinding.guidSignature
-    val resultOutAllocation = abiResultAllocationForAsyncOperationResult(resultBinding, "__operationScope") ?: return null
-    val resultReadbackExpression = asyncOperationResultReadbackExpression(resultBinding, hoistMetadata) ?: return null
-    return CodeBlock.builder()
-        .add("%T.operation<%T>(\n", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, resolveValueTypeName(resultBinding))
-        .indent()
-        .add("pointer = %L,\n", pointerExpression)
-        .apply {
-            if (hoistMetadata && resultGuidSignature != null) {
-                add(
-                    "interfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "interface-id",
-                        WinRTAsyncInterfaceIds.IAsyncOperationGeneric,
-                        resultGuidSignature,
-                    ),
-                )
-                add(
-                    "completedHandlerInterfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "completed-handler-interface-id",
-                        WinRTAsyncInterfaceIds.AsyncOperationCompletedHandlerGeneric,
-                        resultGuidSignature,
-                    ),
-                )
-            } else {
-                add("resultSignature = %L,\n", resultTypeSignature)
+    val withProgress = returnBinding.kind == KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress
+    val arguments = returnBinding.typeArguments
+    if (arguments.size != (if (withProgress) 2 else 1)) return null
+    val result = arguments.first()
+    val progress = arguments.getOrNull(1)
+    val closed = hoistMetadata && arguments.all { it.guidSignature != null }
+    return CodeBlock.builder().apply {
+        if (closed && !ownsAbi) {
+            val reference = if (withProgress) WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME
+                else WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME
+            add("%T(\n", reference.parameterizedBy(arguments.map { resolveValueTypeName(it) }))
+        } else {
+            val factory = when {
+                closed && withProgress -> "fromOwnedOperationWithProgress"
+                closed -> "fromOwnedOperation"
+                withProgress -> "operationWithProgress"
+                else -> "operation"
             }
+            add("%T.%L<%T", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, factory, resolveValueTypeName(result))
+            if (progress != null) add(", %T", resolveValueTypeName(progress))
+            add(">(\n")
         }
-        .add("resultOut = { __operationScope -> %L },\n", resultOutAllocation)
-        .add("resultReader = { __operationResultOut ->\n")
-        .indent()
-        .add("%L\n", resultReadbackExpression)
-        .unindent()
-        .add("},\n")
-        .unindent()
-        .add(")")
-        .build()
-}
+        indent()
+        add("pointer = %L,\n", pointerExpression)
+        if (closed) {
+            val signatures = arguments.map { requireNotNull(it.guidSignature) }.toTypedArray()
+            fun id(role: String, generic: Guid) = hoistAsyncInterfaceId(returnBinding, role, generic, *signatures)
+            val operationId = if (withProgress) WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric
+                else WinRTAsyncInterfaceIds.IAsyncOperationGeneric
+            val completedId = if (withProgress) WinRTAsyncInterfaceIds.AsyncOperationWithProgressCompletedHandlerGeneric
+                else WinRTAsyncInterfaceIds.AsyncOperationCompletedHandlerGeneric
+            add("interfaceId = %L,\n", id("interface-id", operationId))
+            if (withProgress) {
+                add("progressHandlerInterfaceId = %L,\n",
+                    id("progress-handler-interface-id", WinRTAsyncInterfaceIds.AsyncOperationProgressHandlerGeneric))
+            }
+            add("completedHandlerInterfaceId = %L,\n", id("completed-handler-interface-id", completedId))
 
-private fun KotlinProjectionRenderer.asyncOperationWithProgressExpression(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-    pointerExpression: CodeBlock,
-    hoistMetadata: Boolean,
-): CodeBlock? {
-    val resultBinding = returnBinding.typeArguments.getOrNull(0) ?: return null
-    val progressBinding = returnBinding.typeArguments.getOrNull(1) ?: return null
-    val resultTypeSignature = asyncOperationResultTypeSignature(resultBinding) ?: return null
-    val progressTypeSignature = asyncOperationResultTypeSignature(progressBinding) ?: return null
-    val resultGuidSignature = resultBinding.guidSignature
-    val progressGuidSignature = progressBinding.guidSignature
-    val resultOutAllocation = abiResultAllocationForAsyncOperationResult(resultBinding, "__operationScope") ?: return null
-    val resultReadbackExpression = asyncOperationResultReadbackExpression(resultBinding, hoistMetadata) ?: return null
-    return CodeBlock.builder()
-        .add(
-            "%T.operationWithProgress<%T, %T>(\n",
-            WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME,
-            resolveValueTypeName(resultBinding),
-            resolveValueTypeName(progressBinding),
-        )
-        .indent()
-        .add("pointer = %L,\n", pointerExpression)
-        .apply {
-            if (hoistMetadata && resultGuidSignature != null && progressGuidSignature != null) {
-                add(
-                    "interfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "interface-id",
-                        WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric,
-                        resultGuidSignature,
-                        progressGuidSignature,
-                    ),
-                )
-                add(
-                    "progressHandlerInterfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "progress-handler-interface-id",
-                        WinRTAsyncInterfaceIds.AsyncOperationProgressHandlerGeneric,
-                        resultGuidSignature,
-                        progressGuidSignature,
-                    ),
-                )
-                add(
-                    "completedHandlerInterfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "completed-handler-interface-id",
-                        WinRTAsyncInterfaceIds.AsyncOperationWithProgressCompletedHandlerGeneric,
-                        resultGuidSignature,
-                        progressGuidSignature,
-                    ),
-                )
-            } else {
-                add("resultSignature = %L,\n", resultTypeSignature)
-                add("progressSignature = %L,\n", progressTypeSignature)
-            }
+            // C++/WinRT consumes GetResults with the same typed ABI as an ordinary getter.
+            // The generated reference can share one capture-free reader for this closed type.
+            val plan = buildAbiCallPlan(result, emptyList()) ?: return null
+            val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
+            val invocation = composeTypedProjectionCallSite(plan, support)
+            val slots = if (withProgress) WINRT_ASYNC_OPERATION_WITH_PROGRESS_VFTBL_SLOTS_CLASS_NAME
+                else WINRT_ASYNC_OPERATION_VFTBL_SLOTS_CLASS_NAME
+            val read = support.typedInvocation("operation", CodeBlock.of("%T.GetResults", slots), invocation)
+            add("resultReader = { operation -> %L },\n", read)
+        } else {
+            add("resultSignature = %L,\n", asyncOperationResultTypeSignature(result) ?: return null)
+            if (progress != null) add("progressSignature = %L,\n", asyncOperationResultTypeSignature(progress) ?: return null)
+            val allocation = abiResultAllocationForAsyncOperationResult(result, "__operationScope") ?: return null
+            val reader = asyncOperationResultReadbackExpression(result, hoistMetadata) ?: return null
+            add("resultOut = { __operationScope -> %L },\n", allocation)
+            add("resultReader = { __operationResultOut ->\n").indent().add("%L\n", reader).unindent().add("},\n")
         }
-        .add("resultOut = { __operationScope -> %L },\n", resultOutAllocation)
-        .add("resultReader = { __operationResultOut ->\n")
-        .indent()
-        .add("%L\n", resultReadbackExpression)
-        .unindent()
-        .add("},\n")
-        .unindent()
-        .add(")")
-        .build()
+        unindent()
+        add(")")
+    }.build()
 }
 
 private fun KotlinProjectionRenderer.hoistAsyncInterfaceId(
@@ -324,17 +274,11 @@ private fun KotlinProjectionRenderer.hoistAsyncInterfaceId(
     genericInterfaceId: Guid,
     vararg argumentSignatures: String,
 ): CodeBlock {
-    val signature = buildString {
-        append("pinterface(")
-        append(WinRTTypeSignature.guid(genericInterfaceId).render())
-        argumentSignatures.forEach { argument -> append(';').append(argument) }
-        append(')')
-    }
-    val interfaceId = ParameterizedInterfaceId.createFromSignature(signature)
+    val signature = parameterizedProjectionSignature(genericInterfaceId, *argumentSignatures)
     return hoistModuleMetadata(
         identity = binding.moduleMetadataIdentity("async-$role"),
         type = GUID_CLASS_NAME,
-        initializer = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, interfaceId.toString()),
+        initializer = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, ParameterizedInterfaceId.createFromSignature(signature).toString()),
     )
 }
 
@@ -899,14 +843,14 @@ private fun KotlinProjectionRenderer.asyncRuntimeReadOnlyCollectionResultReadbac
             )
         }
         KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding), hoistMetadata) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding), hoistMetadata) ?: return null
+            val arguments = closedMapProjectionArguments(
+                WinRTCollectionInterfaceIds.iMapView, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding), hoistMetadata,
+            ) ?: return null
             CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L, %L) ?: error(%S)\n}",
+                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
                 PLATFORM_ABI_CLASS_NAME,
                 WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
-                keyAdapter,
-                valueAdapter,
+                arguments,
                 "WINRT_E_NULL_ABI_RETURN",
             )
         }
@@ -928,14 +872,14 @@ private fun KotlinProjectionRenderer.asyncRuntimeMutableCollectionResultReadback
             )
         }
         KotlinProjectionMutableCollectionKind.Map -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding), hoistMetadata) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding), hoistMetadata) ?: return null
+            val arguments = closedMapProjectionArguments(
+                WinRTCollectionInterfaceIds.iMap, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding), hoistMetadata,
+            ) ?: return null
             CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L, %L) ?: error(%S)\n}",
+                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
                 PLATFORM_ABI_CLASS_NAME,
                 WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
-                keyAdapter,
-                valueAdapter,
+                arguments,
                 "WINRT_E_NULL_ABI_RETURN",
             )
         }
@@ -990,14 +934,14 @@ private fun KotlinProjectionRenderer.renderRuntimeMutableCollectionReturnReadbac
             )
         }
         KotlinProjectionMutableCollectionKind.Map -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
+            val arguments = closedMapProjectionArguments(
+                WinRTCollectionInterfaceIds.iMap, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding),
+            ) ?: return null
             CodeBlock.of(
-                "val __collectionPointer = %T.readPointer(__resultOut)\nval __collection = %T.fromAbi(__collectionPointer, %L, %L)\nreturn __collection ?: error(%S)\n",
+                "val __collectionPointer = %T.readPointer(__resultOut)\nval __collection = %T.fromAbi(__collectionPointer, %L)\nreturn __collection ?: error(%S)\n",
                 PLATFORM_ABI_CLASS_NAME,
                 WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
-                keyAdapter,
-                valueAdapter,
+                arguments,
                 "WINRT_E_NULL_ABI_RETURN",
             )
         }
@@ -1028,14 +972,14 @@ private fun KotlinProjectionRenderer.renderRuntimeReadOnlyCollectionReturnReadba
             )
         }
         KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
+            val arguments = closedMapProjectionArguments(
+                WinRTCollectionInterfaceIds.iMapView, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding),
+            ) ?: return null
             CodeBlock.of(
-                "val __collectionPointer = %T.readPointer(__resultOut)\nval __collection = %T.fromAbi(__collectionPointer, %L, %L)\nreturn __collection ?: error(%S)\n",
+                "val __collectionPointer = %T.readPointer(__resultOut)\nval __collection = %T.fromAbi(__collectionPointer, %L)\nreturn __collection ?: error(%S)\n",
                 PLATFORM_ABI_CLASS_NAME,
                 WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
-                keyAdapter,
-                valueAdapter,
+                arguments,
                 "WINRT_E_NULL_ABI_RETURN",
             )
         }
@@ -1109,10 +1053,10 @@ internal fun KotlinProjectionRenderer.observableVectorReturnReadback(
             override val nativeObject: %T
                 get() = __collectionRef
 
-            override val vectorChanged: %T by lazy(%T.PUBLICATION) {
+            override val vectorChanged: %T by %M({
                 val __eventSource = %T.%L(__collectionRef, %T.Metadata.VECTORCHANGED_ADD_SLOT) as? %T
-                __eventSource?.let { %T(it) } ?: error(%S)
-            }
+                __eventSource?.let { %T.fromEventSource(it) } ?: error(%S)
+            })
 
             override fun addVectorChanged(handler: %T): %T =
                 vectorChanged.add(handler)
@@ -1130,7 +1074,7 @@ internal fun KotlinProjectionRenderer.observableVectorReturnReadback(
         IWINRT_OBJECT_CLASS_NAME,
         COM_OBJECT_REFERENCE_CLASS_NAME,
         vectorChangedEventType,
-        LAZY_THREAD_SAFETY_MODE_CLASS_NAME,
+        WINRT_PROJECTION_LAZY_FUNCTION_NAME,
         ClassName(
             WINRT_EVENT_PROJECTION_HELPERS_CLASS_NAME.packageName,
             eventSourceOwnerHelperName(
@@ -1218,112 +1162,16 @@ internal fun KotlinProjectionRenderer.collectionReferenceAdapterCode(
     if (typeBinding.kind == KotlinProjectionAbiValueKind.InspectableReference) {
         return CodeBlock.of("%T.inspectable", WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME)
     }
-    if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedIterable && typeBinding.typeArguments.size == 1) {
-        val elementAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments.single(), hoistMetadata = false) ?: return null
-        val projectedType = mappedCollectionProjectedType(typeBinding)
-        val typeSignature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
-        return hoistAdapter(projectedType, CodeBlock.of(
-            "%T<%T>(projectedTypeName = %S, typeSignature = %L, projector = { reference -> if (reference == null) emptyList() else %T.fromAbi(reference.acquireOwnedPointer().asRawAddress(), %L) ?: emptyList() }, marshaller = { value -> %T((%T.fromManaged(value, %L)).asRawComPtr(), %T.createFromSignature(%L)) })",
-            WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME,
-            projectedType,
-            typeBinding.typeName.trim().removeSuffix("?"),
-            typeSignature,
-            WINRT_ITERABLE_PROJECTION_CLASS_NAME,
-            elementAdapter,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            WINRT_ITERABLE_PROJECTION_CLASS_NAME,
-            elementAdapter,
-            PARAMETERIZED_INTERFACE_ID_CLASS_NAME,
-            typeSignature,
-        ))
-    }
-    if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedVectorView && typeBinding.typeArguments.size == 1) {
-        val elementAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments.single(), hoistMetadata = false) ?: return null
-        val projectedType = mappedCollectionProjectedType(typeBinding)
-        val typeSignature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
-        return hoistAdapter(projectedType, CodeBlock.of(
-            "%T<%T>(projectedTypeName = %S, typeSignature = %L, projector = { reference -> if (reference == null) emptyList() else %T.fromAbi(reference.acquireOwnedPointer().asRawAddress(), %L) ?: emptyList() }, marshaller = { value -> %T((%T.fromManaged(value, %L)).asRawComPtr(), %T.createFromSignature(%L)) })",
-            WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME,
-            projectedType,
-            typeBinding.typeName.trim().removeSuffix("?"),
-            typeSignature,
-            WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME,
-            elementAdapter,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME,
-            elementAdapter,
-            PARAMETERIZED_INTERFACE_ID_CLASS_NAME,
-            typeSignature,
-        ))
-    }
-    if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedVector && typeBinding.typeArguments.size == 1) {
-        val elementAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments.single(), hoistMetadata = false) ?: return null
-        val projectedType = mappedCollectionProjectedType(typeBinding)
-        val typeSignature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
-        return hoistAdapter(projectedType, CodeBlock.of(
-            "%T<%T>(projectedTypeName = %S, typeSignature = %L, projector = { reference -> if (reference == null) mutableListOf() else %T.fromAbi(reference.acquireOwnedPointer().asRawAddress(), %L) ?: mutableListOf() }, marshaller = { value -> %T((%T.fromManaged(value, %L)).asRawComPtr(), %T.createFromSignature(%L)) })",
-            WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME,
-            projectedType,
-            typeBinding.typeName.trim().removeSuffix("?"),
-            typeSignature,
-            WINRT_LIST_PROJECTION_CLASS_NAME,
-            elementAdapter,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            WINRT_LIST_PROJECTION_CLASS_NAME,
-            elementAdapter,
-            PARAMETERIZED_INTERFACE_ID_CLASS_NAME,
-            typeSignature,
-        ))
-    }
-    if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedMapView && typeBinding.typeArguments.size == 2) {
-        val keyAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments[0], hoistMetadata = false) ?: return null
-        val valueAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments[1], hoistMetadata = false) ?: return null
-        val projectedType = mappedCollectionProjectedType(typeBinding)
-        val typeSignature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
-        val interfaceId = collectionInterfaceIdCode(typeBinding, hoistMetadata) ?: return null
-        return hoistAdapter(projectedType, CodeBlock.of(
-            "%T<%T>(projectedTypeName = %S, typeSignature = %L, projector = { reference -> if (reference == null) emptyMap() else %T.fromAbi(reference.acquireOwnedPointer().asRawAddress(), %L, %L, %L) ?: emptyMap() }, marshaller = { value -> %T((%T.fromManaged(value, %L, %L, %L)).asRawComPtr(), %T.createFromSignature(%L)) })",
-            WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME,
-            projectedType,
-            typeBinding.typeName.trim().removeSuffix("?"),
-            typeSignature,
-            WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
-            keyAdapter,
-            valueAdapter,
-            interfaceId,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
-            keyAdapter,
-            valueAdapter,
-            interfaceId,
-            PARAMETERIZED_INTERFACE_ID_CLASS_NAME,
-            typeSignature,
-        ))
-    }
-    if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedMap && typeBinding.typeArguments.size == 2) {
-        val keyAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments[0], hoistMetadata = false) ?: return null
-        val valueAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments[1], hoistMetadata = false) ?: return null
-        val projectedType = mappedCollectionProjectedType(typeBinding)
-        val typeSignature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
-        val interfaceId = collectionInterfaceIdCode(typeBinding, hoistMetadata) ?: return null
-        return hoistAdapter(projectedType, CodeBlock.of(
-            "%T<%T>(projectedTypeName = %S, typeSignature = %L, projector = { reference -> if (reference == null) linkedMapOf() else %T.fromAbi(reference.acquireOwnedPointer().asRawAddress(), %L, %L, %L) ?: linkedMapOf() }, marshaller = { value -> %T((%T.fromManaged(value, %L, %L, %L)).asRawComPtr(), %T.createFromSignature(%L)) })",
-            WINRT_REFERENCE_VALUE_ADAPTER_CLASS_NAME,
-            projectedType,
-            typeBinding.typeName.trim().removeSuffix("?"),
-            typeSignature,
-            WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
-            keyAdapter,
-            valueAdapter,
-            interfaceId,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
-            keyAdapter,
-            valueAdapter,
-            interfaceId,
-            PARAMETERIZED_INTERFACE_ID_CLASS_NAME,
-            typeSignature,
-        ))
+    val mapped = mappedTypeByAbiKind(typeBinding.kind)?.callSiteAdapter
+    if (mapped?.collectionReferenceAdapterFunction != null) {
+        if (typeBinding.typeArguments.size != mapped.inputTypeArgumentAdapterCount) return null
+        val factory = CodeBlock.builder()
+            .add("%T.%N(%S", requireNotNull(mapped.runtimeProjectionClassName),
+                mapped.collectionReferenceAdapterFunction, typeBinding.typeName.trim().removeSuffix("?"))
+        for (argument in typeBinding.typeArguments) {
+            factory.add(", %L", collectionReferenceAdapterCode(argument, hoistMetadata) ?: return null)
+        }
+        return hoistAdapter(mappedCollectionProjectedType(typeBinding), factory.add(")").build())
     }
     if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedKeyValuePair && typeBinding.typeArguments.size == 2) {
         val keyAdapter = collectionReferenceAdapterCode(typeBinding.typeArguments[0], hoistMetadata = false) ?: return null
@@ -1396,11 +1244,18 @@ internal fun KotlinProjectionRenderer.collectionReferenceAdapterCode(
     val projectedTypeName = typeBinding.resolvedTypeName
     if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass) {
         return hoistAdapter(projectedType, CodeBlock.of(
-            "%T.runtimeClass(%T::class, %T.Metadata.TYPE_HANDLE) { %T.Metadata.wrap(it) }",
+            "%T.generatedRuntimeClass(%T::class, %T.Metadata.TYPE_HANDLE) { %T.Metadata.wrap(it) }",
             WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME,
             projectedClassLiteralType,
             projectedClassLiteralType,
             projectedType,
+        ))
+    }
+    if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface && typeBinding.typeArguments.isEmpty()) {
+        val signature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
+        return hoistAdapter(projectedType, CodeBlock.of(
+            "%T.generatedInterface(%S, %L, %T.Metadata.TYPE_HANDLE) { %T.Metadata.wrap(it) }",
+            WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME, projectedTypeName, signature, projectedType, projectedType,
         ))
     }
     val projector = when (typeBinding.kind) {

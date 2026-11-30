@@ -540,12 +540,42 @@ private fun KotlinProjectionRenderer.materializeDirectTypeCodecs(
         return recipe
     }
 
-    if (customStructAbi(binding) == null) {
+    val customAbi = customStructAbi(binding)
+    if (customAbi == null) {
         // Generated struct Metadata already owns the exact closed conversion and cleanup methods.
         // Its declaration-level ABI annotation supplies layout facts directly to the IR planner.
         return recipe
     }
 
+    customAbi.borrowedSetterFunctionName?.let { functionName ->
+        support.registerCodec(
+            operation = "invokeBorrowedSetter",
+            role = KotlinProjectionAbiCodecRole.INVOKE_BORROWED_SETTER,
+            abiTypeName = abiTypeName,
+            signature = recipe.typeSignature,
+            parameters = listOf(
+                KotlinProjectionCallSiteCodecParameter("__instance", RAW_COM_PTR_CLASS_NAME),
+                KotlinProjectionCallSiteCodecParameter("__slot", Int::class.asClassName()),
+                KotlinProjectionCallSiteCodecParameter("__value", projectedType),
+            ),
+            returnType = UNIT,
+            body = CodeBlock.of("%T.%L(__instance, __slot, __value)\n", owner, functionName),
+        )
+    }
+    customAbi.ownedGetterFunctionName?.let { functionName ->
+        support.registerCodec(
+            operation = "invokeOwnedGetter",
+            role = KotlinProjectionAbiCodecRole.INVOKE_OWNED_GETTER,
+            abiTypeName = abiTypeName,
+            signature = recipe.typeSignature,
+            parameters = listOf(
+                KotlinProjectionCallSiteCodecParameter("__instance", RAW_COM_PTR_CLASS_NAME),
+                KotlinProjectionCallSiteCodecParameter("__slot", Int::class.asClassName()),
+            ),
+            returnType = projectedType,
+            body = CodeBlock.of("return %T.%L(__instance, __slot)\n", owner, functionName),
+        )
+    }
     val toAbi = original.toAbi.takeIf(String::isNotBlank)?.let { functionName ->
         support.registerCodec(
             operation = "toAbi",
@@ -668,6 +698,19 @@ private fun KotlinProjectionRenderer.materializeProjectionOutputCodecs(
             body = body,
             consumesOwnedAbi = if (borrowed) false else codec.consumesOwnedAbi,
         )
+        if (!borrowed) {
+            codec.scalarReferenceBody?.let { scalarBody ->
+                support.registerCodec(
+                    operation = "fromReferenceValue",
+                    role = KotlinProjectionAbiCodecRole.FROM_REFERENCE_VALUE,
+                    abiTypeName = codec.abiTypeName,
+                    signature = recipe.typeSignature,
+                    parameters = listOf(KotlinProjectionCallSiteCodecParameter("__bits", ClassName("kotlin", "Long"))),
+                    returnType = codec.returnType.copy(nullable = false),
+                    body = scalarBody,
+                )
+            }
+        }
         return composed.copy(
             callables = WinRTProjectionCallSiteCallables(
                 ownerFqName = support.codecOwnerFqName(codec.abiTypeName),

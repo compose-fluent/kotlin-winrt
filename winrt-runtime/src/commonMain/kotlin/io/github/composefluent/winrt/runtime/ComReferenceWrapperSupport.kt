@@ -14,19 +14,8 @@ internal object ComReferenceWrapperSupport {
             else -> ComReferenceWrapperKind.Unknown
         }
 
-    fun <T> wrap(
-        kind: ComReferenceWrapperKind,
-        pointer: RawComPtr,
-        interfaceId: Guid,
-        wrapUnknown: (RawComPtr, Guid) -> T,
-        wrapInspectable: (RawComPtr, Guid) -> T,
-        wrapActivationFactory: (RawComPtr, Guid) -> T,
-        ): T =
-        when (kind) {
-            ComReferenceWrapperKind.Unknown -> wrapUnknown(pointer, interfaceId)
-            ComReferenceWrapperKind.Inspectable -> wrapInspectable(pointer, interfaceId)
-            ComReferenceWrapperKind.ActivationFactory -> wrapActivationFactory(pointer, interfaceId)
-        }
+    fun wrap(kind: ComReferenceWrapperKind, owner: ComPtr): ComObjectReference =
+        wrap(kind, owner, ::IUnknownReference, ::InspectableReference, ::ActivationFactoryReference)
 
     fun <T> wrap(
         kind: ComReferenceWrapperKind,

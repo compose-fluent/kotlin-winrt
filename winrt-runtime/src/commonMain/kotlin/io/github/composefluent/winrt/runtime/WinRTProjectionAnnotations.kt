@@ -60,8 +60,14 @@ annotation class WinRTDefaultInterface(
 annotation class WinRTDelegateType(
     /** Generic WinRT delegate definition IID before pinterface composition. */
     val genericInterfaceIid: String = "",
-    /** Fully-qualified runtime adapter which receives a closed descriptor. */
+    /** Fully-qualified SAM adapter; generic adapters also receive a closed descriptor. */
     val adapterFunction: String = "",
+    /** Generated inline adapter for lambda bodies with identity-based equality. */
+    val inlineAdapterFunction: String = "",
+    /** Closed descriptor property on the generated companion, for compiler-owned capture lowering. */
+    val descriptorProperty: String = "",
+    /** Prepared factory used by this generated delegate's default handle constructor. */
+    val handleFactoryProperty: String = "",
 )
 
 @Retention(AnnotationRetention.RUNTIME)

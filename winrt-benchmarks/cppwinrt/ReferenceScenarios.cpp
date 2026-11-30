@@ -262,6 +262,38 @@ namespace benchmark
             ClassWithFastAbiDerived fast_abi_derived_instance{ nullptr };
         };
 
+        class ExistingObjectIdentityPerf
+        {
+        public:
+            void Setup()
+            {
+                first_source = ClassWithMultipleInterfaces();
+                second_source = ClassWithMultipleInterfaces();
+                first_source.DefaultObjectProperty(ClassWithMultipleInterfaces());
+                second_source.DefaultObjectProperty(ClassWithMultipleInterfaces());
+                expected_first = first_source.DefaultObjectProperty();
+                expected_second = second_source.DefaultObjectProperty();
+                if (!expected_first || !expected_second || get_abi(expected_first) == get_abi(expected_second))
+                {
+                    throw std::logic_error("Alternating object identities must be distinct and non-null.");
+                }
+            }
+
+            int32_t ReadAlternating() const
+            {
+                auto first = first_source.DefaultObjectProperty();
+                auto second = second_source.DefaultObjectProperty();
+                return (get_abi(first) == get_abi(expected_first) ? 1 : 0)
+                    + (get_abi(second) == get_abi(expected_second) ? 1 : 0);
+            }
+
+        private:
+            ClassWithMultipleInterfaces first_source{ nullptr };
+            ClassWithMultipleInterfaces second_source{ nullptr };
+            IInspectable expected_first{ nullptr };
+            IInspectable expected_second{ nullptr };
+        };
+
         std::vector<benchmark_scenario> query_interface_scenarios()
         {
             auto setup = [](QueryInterfacePerf& value) { value.Setup(); };
@@ -293,6 +325,10 @@ namespace benchmark
                 int_scenario<QueryInterfacePerf>("QueryInterfacePerf.StaticPropertyCall", setup, [](auto& value) { return value.StaticPropertyCall(); }),
                 void_scenario<QueryInterfacePerf>("QueryInterfacePerf.QueryInterfaceOnManagedObject", setup, [](auto& value) { value.QueryInterfaceOnManagedObject(); }),
                 void_scenario<QueryInterfacePerf>("QueryInterfacePerf.QueryNativeInterfaceOnComposedObject", setup, [](auto& value) { value.QueryNativeInterfaceOnComposedObject(); }),
+                scenario<ExistingObjectIdentityPerf>(
+                    "ProjectionStressPerf.ReadAlternatingExistingObjects", 2,
+                    [](auto& value) { value.Setup(); },
+                    [](auto& value) { return static_cast<std::uint64_t>(value.ReadAlternating()); }),
             };
         }
 
@@ -522,6 +558,55 @@ namespace benchmark
             };
         }
 
+        class DelegateInputPerf
+        {
+        public:
+            int32_t FreshCapture()
+            {
+                next = (next + 1) & 255;
+                int32_t const value = 1000 + next;
+                instance.CallForInt([value] { return value; });
+                if (instance.IntProperty() != value) throw std::logic_error("Delegate capture was not observed.");
+                return 1;
+            }
+
+            int32_t HeldNative() const
+            {
+                instance.CallForInt(held);
+                return instance.IntProperty();
+            }
+
+        private:
+            ClassWithMarshalingRoutines instance;
+            ProvideInt held{ instance.NewIntDelegate() };
+            int32_t next{};
+        };
+
+        class DelegateResultPerf
+        {
+        public:
+            int32_t ObserveFresh() const { return instance.NewIntDelegate() ? 1 : 0; }
+            int32_t InvokeFresh() const { return instance.NewIntDelegate()(); }
+
+            int32_t RetainFresh()
+            {
+                auto fresh = instance.NewIntDelegate();
+                bool const distinct = fresh && get_abi(fresh) != get_abi(previous);
+                previous = std::move(fresh);
+                return distinct ? 1 : 0;
+            }
+
+            void VerifyRetained()
+            {
+                if (!previous || previous() != 4) throw std::logic_error("Invalid retained delegate.");
+                previous = nullptr;
+            }
+
+        private:
+            ClassWithMarshalingRoutines instance;
+            ProvideInt previous{ nullptr };
+        };
+
         class ReflectionPerf
         {
         public:
@@ -538,6 +623,20 @@ namespace benchmark
             IInspectable ExecuteMarshalingForExistingKeyvaluePair() const { return instance.ExistingTypeErasedKeyValuePairObject(); }
             IInspectable ExecuteMarshalingForExistingArray() const { return instance.ExistingTypeErasedArrayObject(); }
             IInspectable ExecuteMarshalingForExistingNullable() const { return instance.ExistingTypeErasedNullableObject(); }
+
+            int32_t ReadExistingNullable() const
+            {
+                return unbox_value<int32_t>(instance.ExistingTypeErasedNullableObject());
+            }
+
+            int32_t SumExistingArray() const
+            {
+                auto values = instance.ExistingTypeErasedArrayObject().as<IReferenceArray<int32_t>>().Value();
+                int32_t sum{};
+                for (auto value : values) sum += value;
+                return sum;
+            }
+
             hstring ExecuteMarshalingForString() const { return instance.DefaultStringProperty(); }
             WrappedClass ExecuteMarshalingForCustomObject() const { return instance.NewWrappedClassObject(); }
 
@@ -586,6 +685,12 @@ namespace benchmark
             }
 
             WrappedClass ExistingDictionaryLookup2() const { return instance_dictionary.Lookup(L"a"); }
+            WrappedClass TryGetExistingDictionaryValue() const
+            {
+                if (!instance_dictionary.HasKey(L"a")) return nullptr;
+                try { return instance_dictionary.Lookup(L"a"); }
+                catch (hresult_out_of_bounds const&) { return nullptr; }
+            }
             WrappedClass ExistingDictionaryLookup3() const { return instance.ExistingDictionary().Lookup(L"a"); }
             int32_t GetNullableInt() const { return instance.NullableInt().Value(); }
             void SetNullableInt() const { instance.NullableInt(box_value(4).as<IReference<int32_t>>()); }
@@ -694,6 +799,7 @@ namespace benchmark
                 int_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup", setup, [](auto& value) { return value.ExistingDictionaryLookup(); }),
                 object_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookupCached", setup, [](auto& value) { return value.ExistingDictionaryLookupCached(); }),
                 object_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup2", setup, [](auto& value) { return value.ExistingDictionaryLookup2(); }),
+                object_scenario<ReflectionPerf>("ProjectionValuePerf.TryGetExistingDictionaryValue", setup, [](auto& value) { return value.TryGetExistingDictionaryValue(); }),
                 object_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup3", setup, [](auto& value) { return value.ExistingDictionaryLookup3(); }),
                 int_scenario<ReflectionPerf>("ReflectionPerf.GetNullableInt", setup, [](auto& value) { return value.GetNullableInt(); }),
                 void_scenario<ReflectionPerf>("ReflectionPerf.SetNullableInt", setup, [](auto& value) { value.SetNullableInt(); }),
@@ -726,6 +832,22 @@ namespace benchmark
                     value.SetNullableBittableStruct();
                     value.SetNullableTimeSpan();
                 }),
+                scenario<DelegateInputPerf>("ProjectionDelegatePerf.PassFreshCapture", 1, [](auto&) {},
+                    [](auto& value) { return static_cast<std::uint64_t>(value.FreshCapture()); }),
+                scenario<DelegateInputPerf>("ProjectionDelegatePerf.PassHeldNative", 4, [](auto&) {},
+                    [](auto& value) { return static_cast<std::uint64_t>(value.HeldNative()); }),
+                scenario<DelegateResultPerf>("ProjectionDelegatePerf.ObserveFreshResult", 1, [](auto&) {},
+                    [](auto& value) { return value.ObserveFresh(); }),
+                scenario<DelegateResultPerf>("ProjectionDelegatePerf.InvokeFreshResult", 4, [](auto&) {},
+                    [](auto& value) { return value.InvokeFresh(); }),
+                scenario<DelegateResultPerf>("ProjectionDelegatePerf.RetainFreshResult", 1, [](auto&) {},
+                    [](auto& value) { return value.RetainFresh(); }, [](auto& value) { value.VerifyRetained(); }),
+                // Consume the same values as the managed projections, not just the IInspectable.
+                // The pinned TestWinRT component stores 123 and {0, 42, 1729, -1} respectively.
+                scenario<ReflectionPerf>("ProjectionValuePerf.ReadExistingNullable", 123, setup,
+                    [](auto& value) { return static_cast<std::uint64_t>(value.ReadExistingNullable()); }),
+                scenario<ReflectionPerf>("ProjectionValuePerf.SumExistingArray", 1770, setup,
+                    [](auto& value) { return static_cast<std::uint64_t>(value.SumExistingArray()); }),
             };
         }
 
@@ -804,15 +926,24 @@ namespace benchmark
 
             void ConstructAndQueryNonAgileObject()
             {
-                ConstructNonAgileObject();
-                CallObject();
+                RequestObjectCreation(true);
+                // CsWinRT/Kotlin resolve a context-valid object reference here.
+                // A raw STA interface is not a cross-apartment C++/WinRT proxy.
+                CallObject(non_agile_reference.get());
             }
 
             void ConstructNonAgileObject()
             {
+                RequestObjectCreation(false);
+            }
+
+        private:
+            void RequestObjectCreation(bool marshal_for_caller)
+            {
                 char const* stage = "signal object creation";
                 try
                 {
+                    marshal_requested = marshal_for_caller;
                     ++construction_calls;
                     if (!SetEvent(create_object))
                     {
@@ -842,7 +973,6 @@ namespace benchmark
                 }
             }
 
-        private:
             static HANDLE create_auto_reset_event()
             {
                 HANDLE const value = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -893,6 +1023,7 @@ namespace benchmark
             {
                 thread_stage = "initialize STA apartment";
                 init_apartment(apartment_type::single_threaded);
+                Windows::UI::Popups::PopupMenu non_agile_object{ nullptr };
                 while (true)
                 {
                     thread_stage = "wait for object creation with COM dispatch";
@@ -905,16 +1036,25 @@ namespace benchmark
                     thread_stage = "construct PopupMenu";
                     non_agile_object = Windows::UI::Popups::PopupMenu();
                     thread_stage = "query PopupMenu.Commands on STA";
-                    CallObject();
+                    CallObject(non_agile_object);
+                    if (marshal_requested)
+                    {
+                        thread_stage = "marshal PopupMenu for caller";
+                        non_agile_reference = make_agile(non_agile_object);
+                    }
+                    else
+                    {
+                        non_agile_reference = nullptr;
+                    }
                     thread_stage = "signal object creation";
                     check_bool(SetEvent(object_created));
                 }
-                non_agile_object = nullptr;
+                non_agile_reference = nullptr;
             }
 
-            int32_t CallObject() const
+            static int32_t CallObject(Windows::UI::Popups::PopupMenu const& object)
             {
-                return static_cast<int32_t>(non_agile_object.Commands().Size());
+                return static_cast<int32_t>(object.Commands().Size());
             }
 
             HANDLE create_object{};
@@ -925,7 +1065,8 @@ namespace benchmark
             std::string thread_stage;
             std::string thread_failure;
             int construction_calls{};
-            Windows::UI::Popups::PopupMenu non_agile_object{ nullptr };
+            bool marshal_requested{};
+            agile_ref<Windows::UI::Popups::PopupMenu> non_agile_reference;
         };
 
         std::vector<benchmark_scenario> non_agile_object_scenarios()

@@ -31,6 +31,7 @@ import kotlinx.cinterop.value
 import kotlin.native.concurrent.ThreadLocal
 import kotlin.native.concurrent.TransferMode
 import kotlin.native.concurrent.Worker
+import kotlin.native.concurrent.waitWorkerTermination
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -77,6 +78,47 @@ private var reentrantWideInstance: Long = 0L
 
 class Win64ComRecipeThunkTest {
     @Test
+    fun genericRegisterStructMaterializationPreservesTheCallersReusableAddressWords() {
+        // Win64 passes an eight-byte value struct in a register, even though
+        // the dynamic caller supplies its address. Reuse that same array after changing the value.
+        val storage = nativeHeap.allocArray<LongVar>(1)
+        try {
+            withFakeComObject(staticCFunction(::registerStructWordTarget).reinterpret<COpaque>()) { instance ->
+                val signature = ComMethodSignature.of(ComAbiValueKind.Struct(NativeAbiLayout(8)))
+                val address = storage.rawValue.toLong()
+                val words = longArrayOf(address)
+                for (value in listOf(0x1_0000_0031L, 0x2_0000_0052L)) {
+                    storage[0] = value
+                    assertEquals((value xor (value ushr 32)).toInt(), ComVtableInvoker.invokeGeneric(instance, 0, signature, words))
+                    assertEquals(address, words[0])
+                }
+            }
+        } finally {
+            nativeHeap.free(storage.rawValue)
+        }
+    }
+
+    @Test
+    fun integerWordVtableCallsPreserveRegisterAndStackArgumentsAndReturnTheHResult() {
+        // Like CsWinRT's unmanaged vtable function pointers, these calls use the
+        // target's native ABI. Arguments beyond the fourth position are on the stack.
+        withFakeComObject(staticCFunction(::checkedWordArguments).reinterpret<COpaque>()) { instance ->
+            val receiver = instance.asRawAddress()
+            val first = RawAddress(0x1_0000_0001L)
+            val last = RawAddress(0x2_0000_0002L)
+            val expected = KnownHResults.E_BOUNDS.value
+            assertEquals(expected, ComVtableInvoker.invokeArgs(instance, 0, first, receiver, -17, last, -31, receiver))
+            val pointer = ComAbiValueKind.Pointer
+            val int = ComAbiValueKind.Int32
+            val signature = ComMethodSignature.of(pointer, pointer, int, pointer, int, pointer)
+            val words = longArrayOf(first.value, receiver.value, -17L, last.value, -31L, receiver.value)
+            assertEquals(expected, ComVtableInvoker.invokeGeneric(instance, 0, signature, words))
+        }
+    }
+
+    @Test
+    @Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+    @OptIn(kotlin.native.internal.InternalForKotlinNative::class)
     fun scalarResultRecordIsStableAndIsolatedAcrossWorkers() {
         val mainRecord = winRTScalarResultRecord()
         assertEquals(mainRecord, winRTScalarResultRecord())
@@ -91,6 +133,9 @@ class Win64ComRecipeThunkTest {
             assertNotEquals(mainRecord.value, workerRecord)
         } finally {
             worker.requestTermination().result
+            // Unlike the completed job, joining the native thread includes FLS
+            // destruction after Kotlin runtime teardown. No Kotlin callback may run here.
+            waitWorkerTermination(worker)
         }
     }
 
@@ -156,6 +201,37 @@ class Win64ComRecipeThunkTest {
 
             assertEquals(packedHResult, winRTPackedScalarResultHResult(packed))
             assertEquals(13.25f, winRTPackedScalarResultFloat32(packed))
+        }
+    }
+
+    @Test
+    fun noInputPackedGetterPreservesShortWritesAndBothSignBits() {
+        withFakeComObject(
+            staticCFunction(::byteResultGetter).reinterpret<COpaque>(),
+            staticCFunction(::intResultGetter).reinterpret<COpaque>(),
+            staticCFunction(::reentrantShortResultGetter).reinterpret<COpaque>(),
+        ) { instance ->
+            val byteResult = winRTPackedResultNoArgs(instance, 0)
+            assertEquals(0xfe, winRTPackedScalarResultInt32(byteResult))
+            assertEquals(innerHResult, winRTPackedScalarResultHResult(byteResult))
+            val intResult = winRTPackedResultNoArgs(instance, 1)
+            assertEquals(Int.MIN_VALUE, winRTPackedScalarResultInt32(intResult))
+            assertEquals(KnownHResults.E_FAIL.value, winRTPackedScalarResultHResult(intResult))
+            val shortResult = winRTPackedResultNoArgs(instance, 2)
+            assertEquals(0xfedc, winRTPackedScalarResultInt32(shortResult))
+            assertEquals(innerHResult, winRTPackedScalarResultHResult(shortResult))
+        }
+    }
+
+    @Test
+    fun noInputGetterKeepsItsOwnOutputAcrossReentryAndFailure() {
+        withFakeComObject(
+            staticCFunction(::nestedNoInputGetter).reinterpret<COpaque>(),
+            staticCFunction(::innerNoInputGetter).reinterpret<COpaque>(),
+        ) { instance ->
+            val result = winRTWideResultNoArgs(instance, 0)
+            assertEquals(KnownHResults.E_FAIL.value, result.getIntAt(2))
+            assertEquals(outerValue, result.getLongAt(0))
         }
     }
 
@@ -302,10 +378,11 @@ class Win64ComRecipeThunkTest {
         first[0] = 0x0041u
         first[1] = 0u
         first[2] = 0x4E2Du
-        first[3] = 0u
+        // Supply unterminated slices. Both HSTRINGs must have independent trailing NULs.
+        first[3] = 0xFFFFu
         second[0] = 0x03A9u
         second[1] = 0xD83Du
-        second[2] = 0u
+        second[2] = 0xFFFFu
         try {
             withFakeComObject(staticCFunction(::mixedHStringTarget).reinterpret<COpaque>()) { instance ->
                 val kinds = encodeFloatingPointKinds(0, 3, 1, 3)
@@ -333,6 +410,46 @@ class Win64ComRecipeThunkTest {
     }
 
     @Test
+    fun singleStringHResultAcceptsUnterminatedSpansAndPropagatesFailure() {
+        // C++/WinRT consume passes the HSTRING to the setter and preserves its HRESULT.
+        withFakeComObject(staticCFunction(::readSingleStringSpan).reinterpret<COpaque>()) { instance ->
+            val address = winRTCreateHResultRecipeThunk(1, encodeFloatingPointKinds(3))
+            val thunk = requireNotNull(address.value.toCPointer<CFunction<(Long, Long, Long, Long) -> Int>>())
+            for (length in intArrayOf(0, 1, 63, 64, 65, 255, 256, 257, 4096)) {
+                val units = CharArray(length) { "A\u0000中\uD83D\uDE42"[it % 5] }
+                val buffer = nativeHeap.allocArray<UShortVar>(length + 1)
+                try {
+                    for (i in units.indices) buffer[i] = units[i].code.toUShort()
+                    buffer[length] = 0xFFFFu
+                    expectedSingleStringSpan = units.concatToString()
+                    assertEquals(KnownHResults.E_FAIL.value, thunk.invoke(instance.value, 0L, buffer.rawValue.toLong(), length.toLong()))
+                } finally {
+                    expectedSingleStringSpan = null
+                    nativeHeap.free(buffer.rawValue)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun directStringInputsPreserveCodeUnitsAtCopyBoundaries() {
+        // C++/WinRT param::hstring supplies a trailing NUL outside the logical length.
+        withFakeComObject(staticCFunction(::checkRecipeStringTarget).reinterpret<COpaque>()) { instance ->
+            try {
+                for (length in listOf(0, 1, 7, 8, 9, 15, 16, 17, 62, 63, 64, 65)) {
+                    val chars = CharArray(length) { index -> "A\u0000中\uD83D\uDE42"[index % 5] }
+                    expectedRecipeUnits = UShortArray(length) { chars[it].code.toUShort() }
+                    winRTDirectInvokeHStringPointerResult(instance, 0, chars.concatToString()) { hr, _ ->
+                        assertEquals(KnownHResults.S_OK.value, hr, "UTF-16 length $length")
+                    }
+                }
+            } finally {
+                expectedRecipeUnits = null
+            }
+        }
+    }
+
+    @Test
     fun mapsEmptyHStringEntryToNullAbiHandle() {
         withFakeComObject(staticCFunction(::emptyHStringTarget).reinterpret<COpaque>()) { instance ->
             val address = winRTCreatePackedScalarResultRecipeThunk(1, encodeFloatingPointKinds(3))
@@ -345,6 +462,17 @@ class Win64ComRecipeThunkTest {
         }
     }
 }
+
+private fun registerStructWordTarget(instance: COpaquePointer?, word: Long): Int =
+    if (instance == null) KnownHResults.E_POINTER.value else (word xor (word ushr 32)).toInt()
+
+private fun checkedWordArguments(
+    instance: COpaquePointer?, first: COpaquePointer?, second: COpaquePointer?, third: Int,
+    fourth: COpaquePointer?, fifth: Int, sixth: COpaquePointer?,
+): Int = if (
+    instance != null && first.rawValue.toLong() == 0x1_0000_0001L && second == instance && third == -17 &&
+    fourth.rawValue.toLong() == 0x2_0000_0002L && fifth == -31 && sixth == instance
+) KnownHResults.E_BOUNDS.value else KnownHResults.E_INVALIDARG.value
 
 private fun mixedCarrierTarget(
     instance: COpaquePointer?,
@@ -426,6 +554,40 @@ private fun reentrantScalarTarget(
     return if (depth == 0L) innerHResult else outerHResult
 }
 
+private fun byteResultGetter(instance: COpaquePointer?, out: CPointer<ByteVar>?): Int {
+    if (instance == null || out == null) return -1
+    out.pointed.value = 0xfe.toByte()
+    return innerHResult
+}
+
+private fun intResultGetter(instance: COpaquePointer?, out: CPointer<IntVar>?): Int {
+    if (instance == null || out == null) return -1
+    out.pointed.value = Int.MIN_VALUE
+    return KnownHResults.E_FAIL.value
+}
+
+private fun reentrantShortResultGetter(instance: COpaquePointer?, out: CPointer<UShortVar>?): Int {
+    if (instance == null || out == null) return -1
+    out.pointed.value = 0xfedcu
+    val nested = winRTPackedResultNoArgs(RawComPtr(instance.rawValue.toLong()), 1)
+    if (winRTPackedScalarResultHResult(nested) != KnownHResults.E_FAIL.value) return -2
+    return innerHResult
+}
+
+private fun nestedNoInputGetter(instance: COpaquePointer?, out: CPointer<LongVar>?): Int {
+    if (instance == null || out == null || out.pointed.value != 0L) return -1
+    out.pointed.value = outerValue
+    val inner = winRTWideResultNoArgs(RawComPtr(instance.rawValue.toLong()), 1)
+    if (inner.getIntAt(2) != innerHResult || inner.getLongAt(0) != innerValue) return -2
+    return KnownHResults.E_FAIL.value
+}
+
+private fun innerNoInputGetter(instance: COpaquePointer?, out: CPointer<LongVar>?): Int {
+    if (instance == null || out == null || out.pointed.value != 0L) return -3
+    out.pointed.value = innerValue
+    return innerHResult
+}
+
 private fun reentrantWideScalarTarget(
     instance: COpaquePointer?,
     depth: Long,
@@ -479,6 +641,26 @@ private fun scalarHStringInputTarget(
     }
     output.pointed.value = scalarHStringInputValue
     return scalarHStringInputHResult
+}
+
+@ThreadLocal
+private var expectedSingleStringSpan: String? = null
+
+private fun readSingleStringSpan(instance: COpaquePointer?, value: COpaquePointer?): Int {
+    if (instance == null) return KnownHResults.E_POINTER.value
+    val actual = nativeReadHString(RawAddress(value?.rawValue?.toLong() ?: 0L))
+    return if (actual == expectedSingleStringSpan) KnownHResults.E_FAIL.value else KnownHResults.E_INVALIDARG.value
+}
+
+@ThreadLocal
+private var expectedRecipeUnits: UShortArray? = null
+
+private fun checkRecipeStringTarget(instance: COpaquePointer?, value: COpaquePointer?, output: CPointer<COpaquePointerVar>?): Int {
+    val expected = expectedRecipeUnits ?: return KnownHResults.E_FAIL.value
+    if (instance == null || output == null) return KnownHResults.E_POINTER.value
+    output.pointed.value = null
+    val matches = if (expected.isEmpty()) value == null else matchesHString(value, expected)
+    return if (matches) KnownHResults.S_OK.value else KnownHResults.E_FAIL.value
 }
 
 private fun matchesHString(handle: COpaquePointer?, expected: UShortArray): Boolean {

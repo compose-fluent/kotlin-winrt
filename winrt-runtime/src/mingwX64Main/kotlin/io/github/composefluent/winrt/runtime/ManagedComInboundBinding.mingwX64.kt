@@ -1,27 +1,32 @@
 @file:OptIn(
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
+    kotlin.experimental.ExperimentalNativeApi::class,
 )
 @file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
 
 package io.github.composefluent.winrt.runtime
 
 import kotlinx.cinterop.COpaque
-import kotlinx.cinterop.LongVar
-import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.asStableRef
-import kotlinx.cinterop.get
 import kotlinx.cinterop.rawValue
-import kotlinx.cinterop.toCPointer
 import kotlin.native.internal.NativePtr
+import kotlin.native.internal.GCUnsafeCall
 import kotlin.native.internal.ref.createUnretainedExternalRCRef
 import kotlin.native.internal.ref.dereferenceExternalRCRefOrNull
 import kotlin.native.internal.ref.disposeExternalRCRef
 
 @PublishedApi
-internal actual class PlatformManagedComInboundWeakReference actual constructor(value: Any) : AutoCloseable {
-    @PublishedApi
-    internal var reference = createUnretainedExternalRCRef(value)
+internal actual class PlatformManagedComInboundWeakReference private constructor(
+    @PublishedApi internal var reference: NativePtr,
+) : AutoCloseable {
+    actual constructor(value: Any) : this(createUnretainedExternalRCRef(value))
+
+    internal companion object {
+        // The compact allocation keeps the handle live until its ABI storage is retired.
+        internal fun borrowCompactTarget(reference: NativePtr): PlatformManagedComInboundWeakReference =
+            PlatformManagedComInboundWeakReference(reference)
+    }
 
     @PublishedApi
     internal actual inline fun get(): Any? = dereferenceExternalRCRefOrNull(reference)
@@ -36,18 +41,23 @@ internal actual class PlatformManagedComInboundWeakReference actual constructor(
 internal actual fun platformCreateManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
     @Suppress("UNUSED_PARAMETER") canonicalObjectMemory: RawAddress,
-): RawAddress = RawAddress(
-    StableRef.create(binding).asCPointer().rawValue.toLong(),
-)
+): RawAddress {
+    val handle = binding.host.hostOwnedMemory as NativeManagedComHostMemory
+    handle.binding = binding
+    return RawAddress(handle.reference.asCPointer().rawValue.toLong())
+}
 
 internal actual fun platformDisposeManagedComInboundBindingHandle(
-    @Suppress("UNUSED_PARAMETER") binding: ManagedComInboundBinding,
-    platformHandle: RawAddress,
+    binding: ManagedComInboundBinding,
+    @Suppress("UNUSED_PARAMETER") platformHandle: RawAddress,
 ) {
-    platformHandle.value
-        .toCPointer<COpaque>()
-        ?.asStableRef<ManagedComInboundBinding>()
-        ?.dispose()
+    // The final owner still has the ABI block. Drop its strong target before
+    // releasing that block, even when the final release runs on another thread.
+    val storage = binding.host.hostOwnedMemory as NativeManagedComHostMemory
+    val weak = binding.weakReference
+    if (storage is AdoptedCompactManagedOwnerMemory) weak?.reference = NativePtr.NULL
+    else weak?.close()
+    storage.binding = null
 }
 
 internal actual fun platformCreateInspectableQueryInterfaceCallback(): NativeCallbackHandle =
@@ -73,34 +83,76 @@ internal actual inline fun platformWinRTProjectionInboundBinding(
     thisWord: Long,
 ): ManagedComInboundBinding? {
     if (thisWord == 0L) return null
-    val bindingReference =
-        (thisWord + managedComInboundBindingSlot * Long.SIZE_BYTES.toLong())
-            .toCPointer<LongVar>()
-            ?.get(0)
-            ?: 0L
-    if (bindingReference == 0L) return null
-    return bindingReference
-        .toCPointer<COpaque>()
-        ?.asStableRef<ManagedComInboundBinding>()
-        ?.get()
+    val slot = thisWord + managedComInboundBindingSlot * Long.SIZE_BYTES
+    if (slot == 0L) return null
+    val bindingReference = readNativeWord(slot)
+    return if (bindingReference == 0L) nativeOwnerInboundBinding(thisWord)
+    else managedBindingFromHandle(bindingReference)
 }
 
-internal actual fun platformTryWinRTProjectionInboundBinding(thisWord: Long): ManagedComInboundBinding? {
-    if (thisWord == 0L) return null
-    val vtable = readPointerWord(thisWord)
-    if (vtable == 0L) return null
-    if (
-        readPointerWord(vtable + IUnknownVftblSlots.QueryInterface * Long.SIZE_BYTES) !=
-            Win64ManagedComIUnknownCallbacks.queryInterface.value ||
-        readPointerWord(vtable + IUnknownVftblSlots.AddRef * Long.SIZE_BYTES) !=
-            Win64ManagedComIUnknownCallbacks.addRef.value ||
-        readPointerWord(vtable + IUnknownVftblSlots.Release * Long.SIZE_BYTES) !=
-            Win64ManagedComIUnknownCallbacks.release.value
-    ) {
-        return null
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun managedBindingFromHandle(reference: Long): ManagedComInboundBinding? =
+    reference.toNativeCPointer<COpaque>()?.asStableRef<NativeManagedComHostMemory>()?.get()?.binding
+
+internal actual fun platformTryWinRTProjectionInboundBinding(thisWord: Long): ManagedComInboundBinding? =
+    readRegisteredInbound(thisWord, ::compactManagedOwnerInboundBinding) { it }
+
+internal actual inline fun platformReadRegisteredManagedValue(thisWord: Long, unregistered: () -> Any?): Any? =
+    readRegisteredInbound(thisWord, ::knownCompactManagedOwnerValue) { binding ->
+        if (binding == null) unregistered() else binding.get()
     }
-    return platformWinRTProjectionInboundBinding(thisWord)
+
+private inline fun <T> readRegisteredInbound(
+    thisWord: Long,
+    fromCompact: (Long) -> T,
+    fromBinding: (ManagedComInboundBinding?) -> T,
+): T {
+    val kind = nativeOwnerKind(thisWord)
+    if (kind == 3) return fromBinding(platformWinRTProjectionInboundBinding(thisWord))
+    return readNativeOwner(thisWord, kind, fromCompact, fromBinding)
 }
 
-private fun readPointerWord(address: Long): Long =
-    address.toCPointer<LongVar>()?.get(0) ?: 0L
+// C++/WinRT get_self uses its statically known producer layout. For an arbitrary
+// COM pointer, prove our layout once before touching private words. Keep this
+// dispatcher in the stateless binding file: the scalar-capture file owns a TLS
+// cache whose initialization must not run when probing ordinary foreign objects.
+@PublishedApi
+internal inline fun nativeOwnerInboundBinding(address: Long): ManagedComInboundBinding? =
+    readNativeOwner(address, nativeOwnerKind(address), ::compactManagedOwnerInboundBinding) { it }
+
+@PublishedApi
+internal inline fun <T> readNativeOwner(
+    address: Long,
+    kind: Int,
+    fromCompact: (Long) -> T,
+    fromBinding: (ManagedComInboundBinding?) -> T,
+): T =
+    when (kind) {
+        1 -> fromBinding(promoteNativeCapture(address))
+        2 -> fromCompact(address)
+        else -> fromBinding(null)
+    }
+
+// Native storage reads only. Promotion/retain/release keep normal interop:
+// those operations can enter Kotlin or participate in GC.
+@GCUnsafeCall("kotlin_winrt_native_owner_kind")
+@PublishedApi
+internal external fun nativeOwnerKind(address: Long): Int
+
+@PublishedApi
+internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? {
+    // Generated methods need the target, not weak/tracker/metadata host state.
+    // Full hosts retain the existing published binding and hot-entry behavior.
+    val slot = thisWord + managedComInboundBindingSlot * Long.SIZE_BYTES
+    if (slot == 0L) throw NullPointerException()
+    val bindingReference = readNativeWord(slot)
+    val binding = if (bindingReference != 0L) {
+        managedBindingFromHandle(bindingReference)
+    } else {
+        compactManagedOwnerTarget(thisWord)?.let { return it }
+        // Promotion may have attached a full host during target resolution.
+        platformWinRTProjectionInboundBinding(thisWord)
+    } ?: return null
+    return if (binding.publishHotEntry()) binding.get() else null
+}

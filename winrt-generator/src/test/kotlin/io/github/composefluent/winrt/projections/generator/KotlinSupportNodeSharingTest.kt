@@ -34,8 +34,10 @@ class KotlinSupportNodeSharingTest {
         val helper = files.filter { it.relativePath.contains("WinRTClosedGenericProjectionHelper_") }
             .joinToString("\n") { it.contents }
         assertFalse(helper.contains("WinRTReferenceValueAdapters.runtimeClass"))
+        assertTrue(helper.contains("WinRTIteratorProjection.fromReference("))
+        assertTrue(helper.contains("WinRTIteratorProjection.referenceAdapter("))
         val references = Regex("metadata_[0-9a-f]{16}").findAll(helper).map { it.value }.toList()
-        assertEquals(3, references.size)
+        assertEquals(2, references.size)
         assertEquals(1, references.distinct().size)
     }
 

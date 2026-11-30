@@ -202,6 +202,7 @@ internal class WinRTDirectCallBackend private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
+        consumeReference: Boolean = false,
     ): IrExpression? = native?.emitWideScalarResultDirect(
         builder = builder,
         pluginContext = pluginContext,
@@ -209,7 +210,13 @@ internal class WinRTDirectCallBackend private constructor(
         instance = instance,
         slot = slot,
         inputs = inputs.map { input -> canonicalInput(builder, input) ?: return null },
+        consumeReference = consumeReference,
     )
+
+    fun emitReferenceScalarResultPresence(
+        builder: DeclarationIrBuilder,
+        result: IrExpression,
+    ): IrExpression? = native?.emitReferenceScalarResultPresence(builder, result)
 
     fun emitWideScalarResultValueBits(
         builder: DeclarationIrBuilder,
@@ -632,6 +639,9 @@ private class NativeCInteropSymbols private constructor(
     private val createPackedScalarResultThunk: IrSimpleFunctionSymbol,
     private val createScalarResultThunk: IrSimpleFunctionSymbol,
     private val createWideScalarResultThunk: IrSimpleFunctionSymbol,
+    private val wideResultNoArgs: IrSimpleFunctionSymbol?,
+    private val packedResultNoArgs: IrSimpleFunctionSymbol?,
+    private val createReferenceScalarResultThunk: IrSimpleFunctionSymbol,
     private val scalarResultRecord: IrSimpleFunctionSymbol,
     private val rawAddressToLong: IrSimpleFunctionSymbol,
     private val byteToLong: IrSimpleFunctionSymbol,
@@ -801,16 +811,27 @@ private class NativeCInteropSymbols private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
+        consumeReference: Boolean = false,
     ): IrExpression? = emitDirect(
         builder = builder,
         pluginContext = pluginContext,
         ownerFunction = ownerFunction,
-        transport = NativeThunkTransport.WIDE_SCALAR_RESULT,
+        transport = if (consumeReference) NativeThunkTransport.REFERENCE_SCALAR_RESULT else NativeThunkTransport.WIDE_SCALAR_RESULT,
         instance = instance,
         slot = slot,
         inputs = inputs,
         resultType = vector128.owner.defaultType,
     )
+
+    fun emitReferenceScalarResultPresence(
+        builder: DeclarationIrBuilder,
+        result: IrExpression,
+    ): IrExpression? = result.takeIf { it.type.classFqName == KOTLINX_CINTEROP_VECTOR128_FQ_NAME }?.let { value ->
+        builder.irCall(vector128GetIntAt).apply {
+            arguments[0] = value
+            arguments[1] = builder.irInt(3)
+        }
+    }
 
     fun emitWideScalarResultValueBits(
         builder: DeclarationIrBuilder,
@@ -927,6 +948,19 @@ private class NativeCInteropSymbols private constructor(
         trailingWords: List<IrExpression> = emptyList(),
         resultType: IrType,
     ): IrExpression? {
+        if (inputs.isEmpty()) {
+            val getter = when (transport) {
+                NativeThunkTransport.WIDE_SCALAR_RESULT -> wideResultNoArgs
+                NativeThunkTransport.PACKED_SCALAR_RESULT -> packedResultNoArgs
+                else -> null
+            }
+            if (getter != null) {
+                return builder.irCall(getter).apply {
+                    arguments[0] = instance
+                    arguments[1] = slot
+                }
+            }
+        }
         if (inputs.size > MAX_NATIVE_RECIPE_THUNK_INPUT_COUNT) return null
         val invokeArguments = listOf(
             builder.irCall(rawComPtrValueGetter).apply { arguments[0] = instance },
@@ -1071,6 +1105,7 @@ private class NativeCInteropSymbols private constructor(
         NativeThunkTransport.PACKED_SCALAR_RESULT -> createPackedScalarResultThunk
         NativeThunkTransport.SCALAR_RESULT_RECORD -> createScalarResultThunk
         NativeThunkTransport.WIDE_SCALAR_RESULT -> createWideScalarResultThunk
+        NativeThunkTransport.REFERENCE_SCALAR_RESULT -> createReferenceScalarResultThunk
     }
 
     private fun functionPointer(
@@ -1175,6 +1210,21 @@ private class NativeCInteropSymbols private constructor(
                 recipeFactoryParameters,
                 WINRT_RAW_ADDRESS_FQ_NAME,
             )
+            // Older runtime KLIBs can still use their existing recipes.
+            fun noInputGetter(name: String, returnType: FqName): IrSimpleFunctionSymbol? =
+                pluginContext.findDirectFunctions(
+                    CallableId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier(name)), fromFile,
+                ).singleOrNull { symbol ->
+                    symbol.owner.matchesCallSiteSignature(
+                        listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), KOTLIN_INT_FQ_NAME.asString()),
+                        returnType.asString(),
+                    )
+                }
+            val createReferenceScalarResultThunk = runtimeFunction(
+                "winRTCreateReferenceScalarResultRecipeThunk",
+                recipeFactoryParameters,
+                WINRT_RAW_ADDRESS_FQ_NAME,
+            )
             val scalarResultRecord = runtimeFunction(
                 "winRTScalarResultRecord",
                 emptyList(),
@@ -1229,6 +1279,9 @@ private class NativeCInteropSymbols private constructor(
                 createPackedScalarResultThunk,
                 createScalarResultThunk,
                 createWideScalarResultThunk,
+                noInputGetter("winRTWideResultNoArgs", KOTLINX_CINTEROP_VECTOR128_FQ_NAME),
+                noInputGetter("winRTPackedResultNoArgs", KOTLIN_LONG_FQ_NAME),
+                createReferenceScalarResultThunk,
                 scalarResultRecord,
                 rawAddressValueGetter,
                 byteToLong,
@@ -1248,6 +1301,7 @@ private enum class NativeThunkTransport(
     PACKED_SCALAR_RESULT("NativePackedScalarResult"),
     SCALAR_RESULT_RECORD("NativeScalarResult"),
     WIDE_SCALAR_RESULT("NativeWideScalarResult"),
+    REFERENCE_SCALAR_RESULT("NativeReferenceScalarResult"),
 }
 
 private data class NativeThunkFieldKey(

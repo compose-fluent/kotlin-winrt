@@ -11,7 +11,7 @@ import windows.foundation.EventRegistrationToken
  * snapshots retain registration order and duplicate registrations exactly as before.
  */
 @PublishedApi
-internal class EventRegistrationTokenTableSnapshot<T : Any>(
+internal open class EventRegistrationTokenTableSnapshot<out T : Any>(
     @PublishedApi
     internal val singleHandler: T? = null,
     @PublishedApi
@@ -29,94 +29,101 @@ internal class EventRegistrationTokenTableSnapshot<T : Any>(
 class EventRegistrationTokenTable<T : Any> private constructor(
     private val delegateTypeHash: Int,
 ) {
-    // Native needs a synchronization resource only on first mutation. JVM synchronizes
-    // directly on this table, matching CsWinRT's per-dictionary monitor without a lock owner.
-    private val lock = atomic<PlatformLock?>(null)
+    private class SingleRegistration<out T : Any>(handler: T, val token: Int) :
+        EventRegistrationTokenTableSnapshot<T>(singleHandler = handler)
 
-    // Kotlin/Native's empty LinkedHashMap allocates backing storage. Keep CsWinRT's token
-    // dictionary semantics, but defer its backing storage until a second live registration.
+    private val published = atomic<EventRegistrationTokenTableSnapshot<T>?>(null)
+    private val lock = atomic<EventRegistrationLock?>(null)
     private var tokens: MutableMap<Int, T>? = null
-    /**
-     * Immutable update-time snapshot used by authored event raisers.
-     *
-     * This is the Kotlin equivalent of the multicast delegate field behind a C# event: raising
-     * an event only loads the already-composed snapshot and never copies the token map.
-     * Mutations hold the table lock; volatile publication makes the snapshot visible to readers.
-     */
-    @PublishedApi
-    @kotlin.concurrent.Volatile
-    internal var handlerSnapshot: EventRegistrationTokenTableSnapshot<T>? = null
-        private set
-    private var nextLow32Bits: Int = 0
-    private var counterInitialized = false
-    private var singleToken: Int = 0
+    // Zero is an unused cursor. Its first published value carries a high bit
+    // outside the token's 32-bit range, including when the next low word is zero.
+    private val tokenCursor = atomic(0L)
 
-    internal fun lockForMutation(): PlatformLock =
+    @PublishedApi
+    internal fun snapshotForInvocation(): EventRegistrationTokenTableSnapshot<T>? = published.value
+
+    @PublishedApi
+    internal val handlerSnapshot: EventRegistrationTokenTableSnapshot<T>?
+        get() = snapshotForInvocation()?.takeIf { it.singleHandler != null || it.manyHandlers != null }
+
+
+    internal fun lockForMutation(): EventRegistrationLock =
         lock.value ?: initializeLock()
 
-    private fun initializeLock(): PlatformLock {
+    private fun initializeLock(): EventRegistrationLock {
         // CsWinRT synchronizes each dictionary independently. Publish per-table
         // synchronization without serializing unrelated events through a global lock.
         // AtomicFU keeps the nullable reference in the table, with no atomic wrapper.
-        val candidate = PlatformLock()
+        val candidate = EventRegistrationLock()
         return if (lock.compareAndSet(null, candidate)) candidate else checkNotNull(lock.value)
     }
 
     fun addEventHandler(handler: T?): EventRegistrationToken {
-        if (handler == null) {
-            return EventRegistrationToken()
+        if (handler == null) return EventRegistrationToken()
+        val token = reserveToken()
+        while (true) {
+            if (published.value == null) {
+                if (published.compareAndSet(null, SingleRegistration(handler, token))) {
+                    return EventRegistrationToken(composeTokenValue(delegateTypeHash, token))
+                }
+            } else {
+                val value = tryAddToDictionary(handler, token)
+                if (value != 0L) return EventRegistrationToken(value)
+            }
+        }
+    }
+
+    private fun reserveToken(): Int {
+        if (tokenCursor.value == 0L) {
+            val first = Random.nextInt()
+            val next = (1L shl 32) or (first + 1).toUInt().toLong()
+            if (tokenCursor.compareAndSet(0L, next)) return first
+        }
+        return tokenCursor.getAndIncrement().toInt()
+    }
+
+    // Like C++/WinRT event, raises keep the immutable handler snapshot they
+    // observed. Only two simultaneously live registrations require a dictionary
+    // and writer lock. Zero signals a racing transition back to a single slot.
+    private fun tryAddToDictionary(handler: T, reservedToken: Int): Long = withEventRegistrationLock(this) {
+        var token = reservedToken
+        val entries = tokens
+        if (entries != null) {
+            while (entries.containsKey(token)) token = tokenCursor.getAndIncrement().toInt()
+            entries[token] = handler
+            published.value = composeHandlerSnapshot(entries)
+            return@withEventRegistrationLock composeTokenValue(delegateTypeHash, token)
         }
 
-        return withEventRegistrationLock(this) {
-            if (!counterInitialized) {
-                nextLow32Bits = Random.nextInt()
-                counterInitialized = true
-            }
-            // CsWinRT's dictionary contract only needs one token/handler pair here.
-            // Unlike its Dictionary, Native LinkedHashMap eagerly allocates backing arrays.
-            // Reuse the published single-handler snapshot until a second registration needs
-            // a dictionary; token sequencing and duplicate registrations remain unchanged.
-            val previous = handlerSnapshot?.singleHandler
-            if (tokens == null && previous == null) {
-                val token = nextLow32Bits++
-                singleToken = token
-                handlerSnapshot = EventRegistrationTokenTableSnapshot(singleHandler = handler)
-                return@withEventRegistrationLock EventRegistrationToken(composeTokenValue(delegateTypeHash, token))
-            }
-            val tokens = tokens ?: linkedMapOf(singleToken to checkNotNull(previous)).also {
-                this.tokens = it
-            }
-            var tokenLow32Bits: Int
-            do {
-                tokenLow32Bits = nextLow32Bits++
-            } while (tokens.containsKey(tokenLow32Bits))
-            tokens[tokenLow32Bits] = handler
-            handlerSnapshot = composeHandlerSnapshot()
-            EventRegistrationToken(composeTokenValue(delegateTypeHash, tokenLow32Bits))
-        }
+        val single = published.value as? SingleRegistration<T> ?: return@withEventRegistrationLock 0L
+        val previous = checkNotNull(single.singleHandler)
+        while (token == single.token) token = tokenCursor.getAndIncrement().toInt()
+        val dictionary = linkedMapOf<Int, T>()
+        dictionary[single.token] = previous
+        dictionary[token] = handler
+        val snapshot = EventRegistrationTokenTableSnapshot(manyHandlers = listOf(previous, handler))
+        if (!published.compareAndSet(single, snapshot)) return@withEventRegistrationLock 0L
+        // Other writers must now acquire this lock before touching the map.
+        tokens = dictionary
+        composeTokenValue(delegateTypeHash, token)
     }
 
     fun removeEventHandler(token: EventRegistrationToken): T? {
-        if (upper32Bits(token) != delegateTypeHash) {
-            return null
-        }
-
-        return withEventRegistrationLock(this) {
-            if (tokens == null) {
-                val handler = handlerSnapshot?.singleHandler
-                if (handler != null && lower32Bits(token) == singleToken) {
-                    handlerSnapshot = null
-                    return@withEventRegistrationLock handler
-                }
-                return@withEventRegistrationLock null
-            }
-            tokens?.remove(lower32Bits(token)).also {
-                if (it != null) {
-                    handlerSnapshot = composeHandlerSnapshot()
+        if (upper32Bits(token) != delegateTypeHash) return null
+        val low = lower32Bits(token)
+        while (true) {
+            val current = published.value ?: return null
+            if (current !is SingleRegistration<T>) {
+                return withEventRegistrationLock(this) {
+                    val entries = checkNotNull(tokens)
+                    entries.remove(low)?.also { published.value = composeHandlerSnapshot(entries) }
                 }
             }
+            if (current.token != low) return null
+            if (published.compareAndSet(current, null)) return current.singleHandler
         }
     }
+
 
     /**
      * Invokes the current handler snapshot without allocating an iterator or copying the token
@@ -124,7 +131,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
      * site, matching the update-time composition used by `.cswinrt`.
      */
     inline fun forEachHandler(action: (T) -> Unit) {
-        val snapshot = handlerSnapshot ?: return
+        val snapshot = snapshotForInvocation() ?: return
         val singleHandler = snapshot.singleHandler
         if (singleHandler != null) {
             action(singleHandler)
@@ -140,16 +147,16 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         }
     }
 
-    private fun composeHandlerSnapshot(): EventRegistrationTokenTableSnapshot<T>? {
-        val tokens = tokens ?: return null
+    private fun composeHandlerSnapshot(tokens: Map<Int, T>): EventRegistrationTokenTableSnapshot<T> {
         return when (tokens.size) {
-            0 -> null
+            0 -> emptyDictionarySnapshot
             1 -> EventRegistrationTokenTableSnapshot(singleHandler = tokens.values.first())
             else -> EventRegistrationTokenTableSnapshot(manyHandlers = tokens.values.toList())
         }
     }
 
     companion object {
+        private val emptyDictionarySnapshot = EventRegistrationTokenTableSnapshot<Nothing>()
         private const val zeroHashReplacement = 0x5FC74196
 
         inline fun <reified T : Any> create(): EventRegistrationTokenTable<T> =

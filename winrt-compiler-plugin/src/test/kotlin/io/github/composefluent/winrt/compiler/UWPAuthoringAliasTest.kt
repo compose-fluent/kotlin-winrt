@@ -6,18 +6,23 @@ import io.github.composefluent.winrt.runtime.Guid
 import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import org.junit.Assert.assertEquals
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
 import java.nio.file.Files
 
 class UWPAuthoringAliasTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun authored_interfaces_preserve_uwp_identity_after_typealias_expansion() {
         // CsWinRT Projections.cs selects the WUX ABI for shared managed interfaces.
         // Compile against the real runtime aliases to exercise K2's expanded IR names.
-        val root = Files.createTempDirectory("uwp-authoring-alias-").toFile()
+        val root = Files.createTempDirectory(temporary.root.toPath(), "uwp-authoring-alias-").toFile()
         val source = File(root, "Model.kt").apply { writeText("""
             package sample
             import io.github.composefluent.winrt.runtime.WinRTAuthoredRuntimeClass

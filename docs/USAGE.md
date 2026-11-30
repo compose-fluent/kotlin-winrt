@@ -11,6 +11,14 @@ Current supported validation targets are:
 
 WinUI validation runs through both the generated JVM application host and the `mingwX64` executable path.
 
+For `mingwX64` desktop executables and Kotlin/Native test executables, the Windows
+toolkit selects Windows thread-local storage at final linking. This removes the
+compiler's emulated-TLS lookup from frequent runtime and callback paths without
+changing GC or COM ownership. UWP application executables and standalone native
+libraries retain the compiler's compatibility defaults. Set
+`kotlinWinRT.mingw.nativeTls=false` in `gradle.properties` to retain those defaults
+for desktop executables too. Shared KLIBs and JVM compilation are unaffected.
+
 The application model, XAML framework, package identity and Windows App SDK deployment
 are separate settings:
 

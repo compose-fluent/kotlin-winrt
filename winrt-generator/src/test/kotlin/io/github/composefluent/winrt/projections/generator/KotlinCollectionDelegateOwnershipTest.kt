@@ -1,12 +1,14 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
+import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KotlinCollectionDelegateOwnershipTest {
     @Test
-    fun nested_collection_adapters_retain_borrowed_callback_references() {
+    fun nested_collection_callbacks_use_the_runtime_ownership_adapter() {
         val renderer = KotlinProjectionRenderer()
         val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")
         val kinds = listOf(
@@ -21,9 +23,70 @@ class KotlinCollectionDelegateOwnershipTest {
                 kind, name, typeArguments = List(if (name.endsWith("`2")) 2 else 1) { string },
             )
             val source = requireNotNull(renderer.collectionReferenceAdapterCode(binding)).toString()
-            assertTrue(source, source.contains("reference.acquireOwnedPointer()"))
+            assertTrue(source, source.contains(".referenceAdapter(\"$name\","))
             assertFalse(source, source.contains("reference.pointer"))
         }
+    }
+
+    @Test
+    fun vector_view_reader_uses_the_closed_element_iid_when_known() {
+        // The C++/WinRT IVectorView<T> consumer specializes guid_v for its element type.
+        val renderer = KotlinProjectionRenderer()
+        val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
+        val expected = WinRTCollectionInterfaceIds.vectorView(WinRTTypeSignature.string())
+        assertTrue(renderer.closedVectorViewInterfaceId(string).toString().contains(expected.toString()))
+        assertTrue(renderer.closedVectorViewInterfaceId(string.copy(guidSignature = null)) == null)
+    }
+
+    @Test
+    fun closed_map_facades_embed_their_own_iid_and_unresolved_arguments_keep_the_adapter_path() {
+        // CsWinRT emits the PIID for each closed IMap / IMapView; the two interfaces are distinct.
+        val renderer = KotlinProjectionRenderer()
+        val key = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
+        val value = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int", guidSignature = "i4")
+        val keySig = WinRTTypeSignature.string()
+        val valueSig = WinRTTypeSignature.int32()
+        val entry = WinRTCollectionInterfaceIds.keyValuePairSignature(keySig, valueSig)
+        for (kind in listOf(KotlinProjectionAbiValueKind.MappedMap, KotlinProjectionAbiValueKind.MappedMapView)) {
+            val binding = KotlinProjectionAbiTypeBinding(kind, "Sample.Map", typeArguments = listOf(key, value))
+            val ids = renderer.closedMapIterationArguments(binding).map { it.toString() }
+            assertTrue(ids.size == 2)
+            assertTrue(ids[0].contains(WinRTCollectionInterfaceIds.iterable(entry).toString()))
+            assertTrue(ids[1].contains(WinRTCollectionInterfaceIds.iterator(entry).toString()))
+            val unresolvedValue = value.copy(guidSignature = null)
+            assertTrue(renderer.closedMapIterationArguments(binding.copy(typeArguments = listOf(key, unresolvedValue))).isEmpty())
+            val iid = WinRTCollectionInterfaceIds.iMap
+            val runtimeSignature = WinRTTypeSignature.runtimeClass("Sample.Widget", WinRTTypeSignature.guid(iid))
+            val widget = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
+                "Sample.Widget", interfaceId = iid, guidSignature = runtimeSignature.render())
+            val projected = binding.copy(typeArguments = listOf(key, widget))
+            val pair = WinRTCollectionInterfaceIds.keyValuePairSignature(keySig, runtimeSignature)
+            val projectedIds = renderer.closedMapIterationArguments(projected)
+            assertTrue(projectedIds[0].toString().contains(WinRTCollectionInterfaceIds.iterable(pair).toString()))
+            assertTrue(projectedIds[1].toString().contains(WinRTCollectionInterfaceIds.iterator(pair).toString()))
+            assertTrue(renderer.closedMapIterationArguments(projected.copy(typeArguments = listOf(key, widget.copy(interfaceId = null)))).isEmpty())
+        }
+        val map = KotlinProjectionMutableCollectionBinding(
+            KotlinProjectionMutableCollectionKind.Map, "Sample.Map", "_owner", "Sample.Map", "delegate",
+            keyBinding = key, valueBinding = value,
+        )
+        val view = KotlinProjectionReadOnlyCollectionBinding(
+            KotlinProjectionReadOnlyCollectionKind.MapView, "Sample.View", "_owner", "Sample.View", "delegate",
+            keyBinding = key, valueBinding = value,
+        )
+        val mapCode = renderer.renderMutableCollectionDelegateInitializer(map).toString()
+        val viewCode = renderer.renderReadOnlyCollectionDelegateInitializer(view).toString()
+        assertTrue(mapCode, mapCode.contains(WinRTCollectionInterfaceIds.map(keySig, valueSig).toString()))
+        assertTrue(viewCode, viewCode.contains(WinRTCollectionInterfaceIds.mapView(keySig, valueSig).toString()))
+        renderer.withFileIids("Sample") {
+            val field = renderer.closedMapInterfaceId(WinRTCollectionInterfaceIds.iMap, key, value).toString()
+            val facade = renderer.renderMutableCollectionDelegateInitializer(map).toString()
+            assertTrue(facade, facade.contains(field))
+            assertTrue(requireNotNull(renderer.fileIids).properties.size == 1)
+        }
+        val unresolved = renderer.renderMutableCollectionDelegateInitializer(map.copy(valueBinding = value.copy(guidSignature = null))).toString()
+        assertFalse(unresolved, unresolved.contains("Guid("))
+        assertTrue(unresolved, unresolved.contains("_owner.acquireOwnedPointer()"))
     }
 
     @Test

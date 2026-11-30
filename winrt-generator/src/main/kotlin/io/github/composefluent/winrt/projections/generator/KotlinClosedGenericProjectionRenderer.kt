@@ -15,7 +15,6 @@ import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.ComObjectReference
 import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.IWinRTObject
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
 import io.github.composefluent.winrt.runtime.WinRTTypeHandle
@@ -403,30 +402,16 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(
                         .initializer(
                             if (mappedAdapter == null) {
                                 CodeBlock.of(
-                                    "%T<%T>(projectedTypeName = %S, typeSignature = %L, " +
-                                        "projector = { reference -> wrap(requireNotNull(reference)) }, " +
-                                        "marshaller = { value -> %T((value as %T).nativeObject.acquireOwnedPointer()) })",
-                                    WinRTReferenceValueAdapter::class,
-                                    projectedType,
-                                    binding.typeName.removeSuffix("?"),
-                                    typeSignature,
-                                    IUnknownReference::class,
-                                    IWinRTObject::class,
+                                    "%T.generatedInterface(%S, %L, TYPE_HANDLE, ::wrap)",
+                                    WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME, binding.typeName.removeSuffix("?"), typeSignature,
                                 )
                             } else {
                                 CodeBlock.of(
-                                    "%T<%T>(projectedTypeName = %S, typeSignature = %L, " +
-                                        "projector = { reference -> %T.%L(requireNotNull(reference)%L) }, " +
-                                        "marshaller = { value -> %T.%L(value%L) })",
-                                    WinRTReferenceValueAdapter::class,
-                                    projectedType,
+                                    "%T.%L(%S, %L, TYPE_HANDLE.interfaceId%L)",
+                                    mappedAdapter.runtimeProjectionClassName,
+                                    mappedAdapter.referenceAdapterFunctionName,
                                     binding.typeName.removeSuffix("?"),
                                     typeSignature,
-                                    mappedAdapter.runtimeProjectionClassName,
-                                    mappedAdapter.fromReferenceFunctionName,
-                                    mappedAdapterArgumentCode,
-                                    mappedAdapter.runtimeProjectionClassName,
-                                    mappedAdapter.createReferenceFunctionName,
                                     mappedAdapterArgumentCode,
                                 )
                             },

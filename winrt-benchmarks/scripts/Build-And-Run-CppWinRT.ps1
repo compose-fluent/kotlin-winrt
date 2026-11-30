@@ -23,10 +23,13 @@ param(
 
     [string]$Filter = "",
 
-    [switch]$ListScenarios
+    [switch]$ListScenarios,
+
+    [switch]$FixedWork
 )
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'BenchmarkRuntimeAssets.ps1')
 
 $programFilesX86 = ${env:ProgramFiles(x86)}
 $defaultWindowsSdkRoot = if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
@@ -134,7 +137,7 @@ $benchmarkComponentDll = Join-Path $BenchmarkComponentRoot "BenchmarkComponent.d
 if (-not (Test-Path -LiteralPath $benchmarkComponentDll -PathType Leaf)) {
     throw "BenchmarkComponent.dll was not produced at '$benchmarkComponentDll'."
 }
-Copy-Item -LiteralPath $benchmarkComponentDll -Destination (Join-Path (Split-Path -Parent $executable) "BenchmarkComponent.dll") -Force
+Copy-BenchmarkAssetIfChanged $benchmarkComponentDll (Split-Path -Parent $executable)
 
 $runnerArguments = if ($ListScenarios) {
     @("--list-scenarios", "--output", $OutputPath)
@@ -149,6 +152,7 @@ $runnerArguments = if ($ListScenarios) {
 if (-not [string]::IsNullOrWhiteSpace($Filter)) {
     $runnerArguments += @("--filter", $Filter)
 }
+if ($FixedWork) { $runnerArguments += '--fixed-work' }
 
 & $executable @runnerArguments
 if ($LASTEXITCODE -ne 0) {

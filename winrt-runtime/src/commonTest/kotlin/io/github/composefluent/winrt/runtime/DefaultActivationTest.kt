@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class DefaultActivationTest {
     @Test
@@ -20,13 +21,15 @@ class DefaultActivationTest {
             PlatformAbi.writePointer(defaultPointer, defaultVtable)
             var references = 1
             var defaultQueries = 0
+            var activationStatus = KnownHResults.S_OK
+            var defaultQueryStatus = KnownHResults.S_OK
             val query = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) { _, iidWord, outWord, _, _, _, _ ->
                 val iid = PlatformAbi.readGuid(RawAddress(iidWord))
                 if (iid == defaultIid) defaultQueries++
                 if (iid == defaultIid || iid == IID.IInspectable || iid == IID.IUnknown || iid == IID.IAgileObject) {
                     references++
                     PlatformAbi.writePointer(RawAddress(outWord), if (iid == defaultIid) defaultPointer else pointer)
-                    KnownHResults.S_OK.value
+                    if (iid == defaultIid) defaultQueryStatus.value else KnownHResults.S_OK.value
                 } else {
                     PlatformAbi.writePointer(RawAddress(outWord), RawAddress.Null)
                     KnownHResults.E_NOINTERFACE.value
@@ -53,7 +56,7 @@ class DefaultActivationTest {
                             listOf(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
                                 references++
                                 PlatformAbi.writePointer(args.single() as RawAddress, pointer)
-                                KnownHResults.S_OK.value
+                                activationStatus.value
                             }),
                         ),
                         WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), baseKind = WinRTComInterfaceBaseKind.IUnknown),
@@ -76,6 +79,17 @@ class DefaultActivationTest {
                             }
                             assertEquals(1, references)
                         }
+                        // A failing ABI producer may already have transferred an out reference.
+                        activationStatus = KnownHResults.E_FAIL
+                        val failedActivation = assertFailsWith<WinRTRuntimeException> { factory.activateInstance() }
+                        assertEquals(KnownHResults.E_FAIL, failedActivation.hResult)
+                        assertEquals(1, references)
+
+                        activationStatus = KnownHResults.S_OK
+                        defaultQueryStatus = KnownHResults.E_FAIL
+                        val failedQuery = assertFailsWith<WinRTRuntimeException> { factory.activateDefaultInstance(defaultIid) }
+                        assertEquals(KnownHResults.E_FAIL, failedQuery.hResult)
+                        assertEquals(1, references)
                     }
                 }
             } finally {

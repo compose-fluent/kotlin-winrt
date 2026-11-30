@@ -11,11 +11,6 @@ internal fun platformEnsureInspectableProjectionInteropRegistered() {
     WinRTBuiltInProjectionRuntimeHooks.ensureRegistered()
 }
 
-internal fun platformTryProjectInspectable(
-    inspectable: IInspectableReference,
-    runtimeClassName: String?,
-): Any? = tryProjectInspectableValue(inspectable, runtimeClassName)
-
 internal fun platformTryCreateProjectedReference(
     value: Any,
     interfaceId: Guid?,

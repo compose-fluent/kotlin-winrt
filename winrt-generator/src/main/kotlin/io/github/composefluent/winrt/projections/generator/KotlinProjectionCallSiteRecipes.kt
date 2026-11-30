@@ -3,10 +3,13 @@ package io.github.composefluent.winrt.projections.generator
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeName
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
+import io.github.composefluent.winrt.metadata.isWinRTValueType
+import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 
 /** The sole recursive recipe builder, called only while [buildAbiCallPlan] is assembled. */
 internal fun KotlinProjectionRenderer.buildCallSiteRecipe(
@@ -68,6 +71,8 @@ internal data class KotlinProjectionCallSiteOutputCodec(
     val consumesOwnedAbi: Boolean,
     /** Optional decode body for an inbound ABI argument whose reference is borrowed. */
     val borrowedBody: CodeBlock? = null,
+    /** Optional ownership-free scalar decode; the Native backend can consume the box in its call. */
+    val scalarReferenceBody: CodeBlock? = null,
 )
 
 /** Ordinary inline array elements are fully recoverable from the closed IR element declaration. */
@@ -100,6 +105,18 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
     if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
         val elementRecipe = recipe.children.singleOrNull()
             ?: error("Closed WinMD array '${binding.typeName}' has no element recipe.")
+        if (elementRecipe.kind == WinRTProjectionCallSiteRecipeKind.VALUE &&
+            elementRecipe.valueTransform == WinRTProjectionCallSiteValueTransform.UNSIGNED &&
+            elementRecipe.valueCarrier == WinRTProjectionCallSiteAbiCarrier.INT8
+        ) {
+            return KotlinProjectionCallSiteFactory(
+                returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
+                body = CodeBlock.of("return %T.fromUInt8Array(__value)\n", WINRT_ABI_ARRAY_CLASS_NAME),
+                carrierProperties = listOf("length", "data"),
+                copyFromAbiBody = if (category == WinRTMetadataParameterCategory.FillArray)
+                    CodeBlock.of("__abi?.copyUInt8To(__value)\n") else null,
+            )
+        }
         val elementMarshaler = arrayElementMarshalerFromRecipe(elementRecipe, childInputValueAdapter)
         return KotlinProjectionCallSiteFactory(
             returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
@@ -148,6 +165,43 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
             ),
             carrierProperties = listOf("abi"),
         )
+    }
+
+    if (binding.kind == KotlinProjectionAbiValueKind.Reference) {
+        val element = binding.typeArguments.singleOrNull()
+        val knownValue = element?.let {
+            if (it.kind == KotlinProjectionAbiValueKind.Struct) {
+                // BoxToUnmanaged<T> also knows the closed Kotlin value behind a mapped scalar.
+                customStructAbi(it)?.isClosedScalarValue ?: (it.abiSize != null && it.abiAlignment != null)
+            } else {
+                winRTFundamentalTypeForName(it.typeName)?.isWinRTValueType == true
+            }
+        }
+        if (element != null && knownValue == true) {
+            val iid = requireNotNull(referenceInterfaceIdCode(binding, hoistMetadata = true))
+            val valueType = resolveValueTypeName(element)
+            // C++/WinRT reference<T> binds the closed value shape once. A standalone
+            // projection has no metadata owner: keep its existing inline factory.
+            val prepared = if (modulePlatformAbiCalls?.sharesTypedInputs == true) {
+                hoistModuleMetadata(
+                    identity = binding.moduleMetadataIdentity("reference-argument"),
+                    type = ClassName("io.github.composefluent.winrt.runtime", "WinRTReferenceArgumentFactory")
+                        .parameterizedBy(valueType),
+                    initializer = CodeBlock.of(
+                        "%T.prepareStructArgument<%T>(%L)", WINRT_REFERENCE_PROJECTION_CLASS_NAME, valueType, iid,
+                    ),
+                    deferredInitialization = true,
+                )
+            } else null
+            return KotlinProjectionCallSiteFactory(
+                returnType = WINRT_REFERENCE_PROJECTION_CLASS_NAME.nestedClass("StructArgument"),
+                body = if (prepared != null) CodeBlock.of("return %L.create(__value)\n", prepared) else CodeBlock.of(
+                    "return %T.createStructArgument<%T>(__value, %L)\n",
+                    WINRT_REFERENCE_PROJECTION_CLASS_NAME, valueType, iid,
+                ),
+                carrierProperties = listOf("abi"),
+            )
+        }
     }
 
     val adapter = mappedCallSiteAdapter(binding) ?: return null
@@ -774,6 +828,9 @@ internal fun KotlinProjectionRenderer.buildProjectionOutputCodec(
         returnType = returnType,
         body = renderProjectionOutputCodecBody(binding, recipe, returnType, owned = true),
         consumesOwnedAbi = consumesOwnedAbi,
+        scalarReferenceBody = referenceScalarValueReadCode(binding, CodeBlock.of("__bits"))?.let {
+            CodeBlock.of("return %L\n", it)
+        },
         borrowedBody = if (projectionOutputCodecSupportsBorrowedAbi(binding)) {
             renderProjectionOutputCodecBody(binding, recipe, returnType, owned = false)
         } else {
@@ -852,8 +909,74 @@ private fun KotlinProjectionRenderer.renderProjectionOutputCodecBody(
     }
 }
 
-/** CsWinRT 3 typed unboxing uses the known value layout, not an IID adapter lookup. */
+private fun KotlinProjectionRenderer.referenceScalarReadCode(
+    element: KotlinProjectionAbiTypeBinding,
+    bits: CodeBlock,
+): CodeBlock? {
+    if (element.kind == KotlinProjectionAbiValueKind.Enum) {
+        val kind = element.enumUnderlyingType?.valueKind() ?: return null
+        val type = resolvedReturnClassName(element) ?: return null
+        val value = nativeScalarValueReadCode(kind, bits, fromResultWord = true) ?: return null
+        return CodeBlock.of("%T.Metadata.fromAbi(%L)", type, value)
+    }
+    if (element.kind == KotlinProjectionAbiValueKind.Struct) {
+        val abi = customStructAbi(element) ?: return packedStructReferenceReadCode(element, bits)
+        val decode = abi.fromAbiCarrierFunctionName ?: return null
+        if (abi.disposeAbiFunctionName != null || abi.sizeBytes !in 1L..8L || (abi.alignmentBytes ?: 1) > 8) return null
+        val carrier = abi.abiArgumentKind?.scalarWordReadCode(bits) ?: return null
+        return CodeBlock.of("%T.%L(%L)", abi.helperTypeName, decode, carrier)
+    }
+    return nativeScalarValueReadCode(element.kind, bits, fromResultWord = true)
+}
+
+private fun KotlinProjectionRenderer.packedStructReferenceReadCode(
+    element: KotlinProjectionAbiTypeBinding,
+    bits: CodeBlock,
+): CodeBlock? {
+    if (!element.packedStructWord) return null
+    val type = resolvedReturnClassName(element) ?: return null
+    // Keep the companion's boxing registration when materializing the value. Constructor
+    // arguments follow the metadata declaration order, independently of their ABI offsets.
+    val result = CodeBlock.builder().add("%T.Metadata.run { %T(", type, type)
+    element.structFieldBindings.forEachIndexed { index, field ->
+        val offset = element.structFieldOffsets[index]
+        val fieldBits = if (offset == 0) bits else CodeBlock.of("(%L ushr %L)", bits, offset * Byte.SIZE_BITS)
+        val value = nativeScalarValueReadCode(field.kind, fieldBits, fromResultWord = true) ?: return null
+        if (index > 0) result.add(", ")
+        result.add("%L", value)
+    }
+    return result.add(") }").build()
+}
+
+private fun KotlinProjectionRenderer.referenceScalarValueReadCode(
+    binding: KotlinProjectionAbiTypeBinding,
+    bits: CodeBlock,
+): CodeBlock? {
+    if (binding.kind != KotlinProjectionAbiValueKind.Reference) return null
+    val element = binding.typeArguments.singleOrNull() ?: return null
+    return referenceScalarReadCode(element, bits)
+}
+
+/** C++/WinRT IReference<T>::Value uses the declared value layout without dynamic type discovery. */
 internal fun KotlinProjectionRenderer.typedReferenceReadbackExpression(
+    binding: KotlinProjectionAbiTypeBinding,
+    pointer: CodeBlock,
+): CodeBlock? = scalarReferenceReadbackExpression(binding, pointer, owned = false)
+    ?: storedReferenceReadbackExpression(binding, pointer)
+
+private fun KotlinProjectionRenderer.scalarReferenceReadbackExpression(
+    binding: KotlinProjectionAbiTypeBinding,
+    pointer: CodeBlock,
+    owned: Boolean,
+): CodeBlock? {
+    val scalar = referenceScalarValueReadCode(binding, CodeBlock.of("__bits")) ?: return null
+    return CodeBlock.of(
+        "%T.%L(%L) { __bits -> %L }", WINRT_REFERENCE_PROJECTION_CLASS_NAME,
+        if (owned) "fromOwnedScalarAbi" else "fromScalarAbi", pointer, scalar,
+    )
+}
+
+private fun KotlinProjectionRenderer.storedReferenceReadbackExpression(
     binding: KotlinProjectionAbiTypeBinding,
     pointer: CodeBlock,
 ): CodeBlock? {
@@ -898,7 +1021,7 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
     owned: Boolean,
 ): CodeBlock {
     if (adapter.outputUsesAsyncExpression) {
-        val expression = asyncReferenceExpression(binding, CodeBlock.of("__abi"), hoistMetadata = true)
+        val expression = asyncReferenceExpression(binding, CodeBlock.of("__abi"), hoistMetadata = true, ownsAbi = owned)
             ?: error("Closed async projection '${binding.typeName}' has no direct ABI expression.")
         return CodeBlock.builder()
             .add("%L", projectionNullGuard(binding))
@@ -927,7 +1050,11 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
     }
 
     if (owned && adapter.outputConsumesAbi) {
-        val expression = typedReferenceReadbackExpression(binding, CodeBlock.of("__abi")) ?: run {
+        val pointer = CodeBlock.of("__abi")
+        scalarReferenceReadbackExpression(binding, pointer, owned = true)?.let {
+            return CodeBlock.of("return %L\n", it)
+        }
+        val expression = storedReferenceReadbackExpression(binding, pointer) ?: run {
             val interfaceId = referenceInterfaceIdCode(binding, hoistMetadata = true)
                 ?: error("Closed mapped projection '${binding.typeName}' has no parameterized IID.")
             CodeBlock.of("%T.%L(__abi, %L) as %T", owner, adapter.outputFromAbiFunctionName, interfaceId, returnType)
@@ -963,11 +1090,26 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
                 ?: error("Mapped WinMD output '${binding.typeName}' has an unbound argument adapter.")
         }.toMutableList()
     }
-    if (binding.kind == KotlinProjectionAbiValueKind.MappedMapView ||
-        binding.kind == KotlinProjectionAbiValueKind.MappedMap
-    ) {
-        arguments += collectionInterfaceIdCode(binding, hoistMetadata = true)
+    val mapResult = binding.kind == KotlinProjectionAbiValueKind.MappedMapView || binding.kind == KotlinProjectionAbiValueKind.MappedMap
+    if (mapResult || binding.kind == KotlinProjectionAbiValueKind.MappedVectorView) {
+        val viewId = if (mapResult) null else closedVectorViewInterfaceId(binding.typeArguments.single())
+        arguments += viewId ?: collectionInterfaceIdCode(binding, hoistMetadata = true)
             ?: error("Mapped WinMD output '${binding.typeName}' has no collection IID.")
+        if (modulePlatformAbiCalls?.sharesTypedInputs == true) {
+            val reader = hoistModuleMetadata(
+                identity = binding.moduleMetadataIdentity(if (mapResult) "owned-map-result-reader" else "owned-vector-view-result-reader"),
+                type = WINRT_CLOSED_COLLECTION_READER_CLASS_NAME.parameterizedBy(returnType.copy(nullable = false)),
+                initializer = CodeBlock.builder().add("%T.ownedReader(", owner).apply {
+                    val readerArguments = if (mapResult) arguments + closedMapIterationArguments(binding) else arguments
+                    readerArguments.forEachIndexed { index, argument ->
+                        if (index > 0) add(", ")
+                        add("%L", argument)
+                    }
+                }.add(")").build(),
+                deferredInitialization = true,
+            )
+            return renderProjectionExpressionResult(binding, CodeBlock.of("%L.fromAbi(__abi)", reader))
+        }
     }
     val expression = CodeBlock.builder()
         .add("%T.%L(__abi", owner, if (owned) adapter.outputFromAbiFunctionName else adapter.fromAbiFunctionName)
@@ -1123,6 +1265,7 @@ internal fun KotlinProjectionAbiTypeBinding.canonicalCallSiteTypeSignature(
             append(';')
             append(argument.canonicalCallSiteTypeSignature())
         }
+        if (packedStructWord) append(";packed")
         if (structFieldBindings.isNotEmpty()) {
             append(";fields[")
             structFieldBindings.forEachIndexed { index, field ->

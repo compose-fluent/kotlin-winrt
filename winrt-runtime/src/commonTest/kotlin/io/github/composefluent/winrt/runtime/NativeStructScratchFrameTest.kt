@@ -7,6 +7,39 @@ import kotlin.test.assertNotEquals
 
 class NativeStructScratchFrameTest {
     @Test
+    fun query_interface_consumer_receives_owned_pointer_after_scratch_is_released() {
+        // WinRT.Runtime2/InteropServices/Vtables/IUnknownVftbl.cs returns HRESULT
+        // and an owned out pointer independently, including on a reentrant call.
+        val primaryScratch = acquireNativeStructScratchFrame(24L, 8L).use { it.pointer }
+        WinRTInspectableComObject.inspectableBox(null, "test.QiConsumer").use { host ->
+            host.createReference(IID.IInspectable).use { reference ->
+                val before = host.state.currentReferenceCount()
+                assertFailsWith<IllegalStateException> {
+                    withQueryInterfaceResult(reference.pointer.asRawAddress(), IID.IUnknown) { hResult, pointer ->
+                        assertEquals(KnownHResults.S_OK.value, hResult)
+                        try {
+                            acquireNativeStructScratchFrame(24L, 8L).use {
+                                assertEquals(primaryScratch, it.pointer)
+                            }
+                            assertEquals(before + 1, host.state.currentReferenceCount())
+                        } finally { WinRTPlatformApi.releaseRaw(pointer) }
+                        error("consumer failure")
+                    }
+                }
+                assertEquals(before, host.state.currentReferenceCount())
+                withQueryInterfaceResult(reference.pointer.asRawAddress(), Guid("76991856-e052-422e-ad66-0a3c8301709d")) { hResult, pointer ->
+                    assertEquals(KnownHResults.E_NOINTERFACE.value, hResult)
+                    assertEquals(RawAddress.Null, pointer)
+                }
+            }
+        }
+        withQueryInterfaceResult(RawAddress.Null, IID.IUnknown) { hResult, pointer ->
+            assertEquals(KnownHResults.E_POINTER.value, hResult)
+            assertEquals(RawAddress.Null, pointer)
+        }
+    }
+
+    @Test
     fun query_interface_fields_use_guid_abi_layout_and_clear_reused_result() {
         // CsWinRT ComWrappersSupport.IsFreeThreaded passes GUID storage and an owned pointer
         // result to QueryInterface. Verify direct frame access against the generic ABI helpers.

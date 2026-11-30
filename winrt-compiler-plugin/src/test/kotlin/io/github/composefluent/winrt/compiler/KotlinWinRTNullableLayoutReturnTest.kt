@@ -7,9 +7,14 @@ import io.github.composefluent.winrt.runtime.Guid
 import java.nio.file.Files
 import kotlin.io.path.readText
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class KotlinWinRTNullableLayoutReturnTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun authored_layout_callback_preserves_nullable_transition_provider() {
         // WinUI Layout.h returns nullptr; CsWinRT MarshalInterface<T>.FromAbi
@@ -29,7 +34,7 @@ class KotlinWinRTNullableLayoutReturnTest {
                 methods = listOf(WinRTMethodDefinition("CreateDefaultItemTransitionProvider",
                     "$namespace.ItemCollectionTransitionProvider"))),
         )))).normalized()
-        val output = Files.createTempDirectory("nullable-layout-return-")
+        val output = Files.createTempDirectory(temporary.root.toPath(), "nullable-layout-return-")
         KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
             candidates = listOf(KotlinWinRTAuthoredTypeCandidate(
                 packageName = "sample", className = "LocalLayout", sourceTypeName = "sample.LocalLayout",

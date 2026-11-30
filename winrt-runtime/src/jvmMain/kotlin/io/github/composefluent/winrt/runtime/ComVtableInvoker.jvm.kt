@@ -740,6 +740,22 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
     arg1: RawAddress,
 ): Int = ComVtableInvoker.invokeArgs(instance, slot, arg0, arg1)
 
+internal actual fun <V> stringMapLookup(
+    reference: WinRTCollectionReferenceBase,
+    values: WinRTReferenceValueAdapter<V>,
+): (String) -> V? = ReferenceMapLookup(reference, WinRTReferenceValueAdapters.string, values)
+
+internal actual fun invokeMapTryLookup(
+    instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
+): Long {
+    PlatformAbi.writeInt8(resultOut, 0)
+    val presentHr = ComVtableInvoker.invokeArgs(instance, hasKeySlot, key, resultOut)
+    if (presentHr < 0 || PlatformAbi.readInt8(resultOut) == 0.toByte()) return presentHr.toUInt().toLong()
+    PlatformAbi.writePointer(resultOut, RawAddress.Null)
+    val lookupHr = ComVtableInvoker.invokeArgs(instance, lookupSlot, key, resultOut)
+    return (1L shl 32) or lookupHr.toUInt().toLong()
+}
+
 internal actual inline fun <R> winRTDirectInvokeHStringPointerResult(
     instance: RawComPtr,
     slot: Int,
@@ -770,6 +786,12 @@ internal actual fun winRTCreateScalarResultRecipeThunk(
 
 @PublishedApi
 internal actual fun winRTCreateWideScalarResultRecipeThunk(
+    inputCount: Int,
+    floatingPointKinds: Long,
+): RawAddress = error("Native recipe thunks are only available on mingwX64.")
+
+@PublishedApi
+internal actual fun winRTCreateReferenceScalarResultRecipeThunk(
     inputCount: Int,
     floatingPointKinds: Long,
 ): RawAddress = error("Native recipe thunks are only available on mingwX64.")
@@ -896,3 +918,6 @@ private fun asSegment(pointer: RawAddress): MemorySegment =
     } else {
         MemorySegment.ofAddress(pointer.value)
     }
+
+internal actual fun prepareComMethodCall(signature: ComMethodSignature): PreparedComMethodCall =
+    PreparedComMethodCall { instance, slot, words -> ComVtableInvoker.invokeGeneric(instance, slot, signature, words) }

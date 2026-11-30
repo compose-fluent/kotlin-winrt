@@ -6,6 +6,31 @@ import kotlin.test.assertEquals
 
 class TypeProjectionCacheTest {
     @Test
+    fun decoded_type_names_compare_the_full_text_and_follow_registration_changes() {
+        if (!PlatformRuntime.isWindows) return
+        // ABI.System.Type resolves an HSTRING by its length and contents.
+        fun read(name: String) = HString.create(name).use { TypeProjection.fromAbi(TypeProjection.TypeAbi(it.handle)) }
+        // Aa and BB collide under the polynomial hash; the embedded NUL is part of the key.
+        val first = "Test.甲\u0000Aa"
+        val second = "Test.甲\u0000BB"
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            assertEquals(null, read(first))
+            TypeNameSupport.registerProjectionType(Int::class, first)
+            TypeNameSupport.registerProjectionType(String::class, second)
+            repeat(3) {
+                assertEquals(Int::class, TypeNameSupport.findKClassByNameCached(first))
+                assertEquals(Int::class, read(first))
+                assertEquals(String::class, read(second))
+            }
+            TypeNameSupport.registerProjectionType(Long::class, first)
+            assertEquals(Long::class, read(first))
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun cached_name_and_kind_follow_metadata_registration_and_reset() {
         if (!PlatformRuntime.isWindows) return
         // CsWinRT 3 ABI.System.Type.TypeNameCache caches ManagedTypeReference.

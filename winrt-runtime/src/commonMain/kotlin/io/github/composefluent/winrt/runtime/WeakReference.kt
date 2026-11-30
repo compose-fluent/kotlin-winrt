@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
+
 /**
  * Combines a platform managed weak reference with a shared IWeakReference RCW.
  * CsWinRT 3 delegates RCW resurrection to ComWrappers; Kotlin keeps the equivalent
@@ -8,18 +10,23 @@ package io.github.composefluent.winrt.runtime
 class WeakReference<T : Any>(
     target: T? = null,
 ) {
-    private val lock = PlatformWeakReferenceLock()
-    private var managedWeakReference = target?.let(::PlatformManagedWeakReference)
+    @kotlin.concurrent.Volatile
+    private var managedTarget = ManagedWeakTarget.of(target)
     private var nativeWeakReference = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
+    // Managed-only targets can expire without a COM lookup. During a mutation
+    // or native resolve the published lock also serializes reentrant callbacks.
+    private val targetAccess = atomic<Any?>(if (nativeWeakReference == null) ManagedOnly else null)
+
+    private object ManagedOnly
+    internal object PreviouslyAccessed
 
     fun setTarget(target: T?) {
-        val previous = lock.withWeakReferenceLock {
-            managedWeakReference = target?.let(::PlatformManagedWeakReference)
-            nativeWeakReference.also {
-                nativeWeakReference = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
-            }
+        withTargetAccess {
+            val managed = ManagedWeakTarget.of(target)
+            val native = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
+            nativeWeakReference = native
+            managedTarget = managed
         }
-        previous?.close()
     }
 
     /** CsWinRT EventSourceCache resolves IUnknown directly for identity/liveness.
@@ -33,18 +40,101 @@ class WeakReference<T : Any>(
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun tryGetTarget(): T? =
-        lock.withWeakReferenceLock {
-            managedWeakReference?.get()?.let { return@withWeakReferenceLock it }
-            val resolved = nativeWeakReference
-                ?.let(WeakReferenceInterop::resolveNativeWeakReference) as? T
-            if (resolved != null) {
-                managedWeakReference = PlatformManagedWeakReference(resolved)
+    fun tryGetTarget(): T? {
+        val observed = managedTarget
+        if (observed.handle == null) return null
+        observed.get()?.let { return it }
+        if (targetAccess.value === ManagedOnly) return null
+        return withTargetAccess {
+            val current = managedTarget
+            current.get()?.let { return@withTargetAccess it }
+            val native = nativeWeakReference
+            if (native == null) {
+                managedTarget = ManagedWeakTarget.of(null)
+                return@withTargetAccess null
+            }
+            val resolved = WeakReferenceInterop.resolveNativeWeakReference(native) as T?
+            // Resolve may reenter setTarget on this thread.
+            if (resolved != null && current.handle === managedTarget.handle && native === nativeWeakReference) {
+                managedTarget = ManagedWeakTarget.of(resolved)
             }
             resolved
         }
+    }
 
+
+    internal inline fun <R> withTargetAccess(block: () -> R): R {
+        while (true) {
+            val observed = targetAccess.value
+            if (observed is PlatformLock) return observed.withLock(block)
+            // Keep a per-owner gate on its second slow access, so frequently
+            // retargeted or repeatedly expired owners pay the normal lock cost.
+            if (observed === PreviouslyAccessed) {
+                val gate = PlatformLock()
+                if (targetAccess.compareAndSet(observed, gate)) return gate.withLock(block)
+                continue
+            }
+            if (observed is WeakTargetAccess) {
+                // A second caller (including a reentrant callback) first claims
+                // this gate for the owner. Its lender can no longer recycle it.
+                if (targetAccess.compareAndSet(observed, observed.gate)) return observed.gate.withLock(block)
+                continue
+            }
+            val active = WeakTargetAccess.take()
+            active.gate.enter()
+            if (targetAccess.compareAndSet(observed, active)) {
+                try {
+                    return block()
+                } finally {
+                    val reusable = targetAccess.compareAndSet(active, PreviouslyAccessed)
+                    active.gate.exit()
+                    if (reusable) active.recycle()
+                }
+            }
+            active.gate.exit()
+            active.recycle()
+        }
+    }
 }
+
+// Each nested resolution gets its own recursive gate. The thread-local list
+// contains only idle gates and carries no references to a target or weak owner.
+internal class WeakTargetAccess private constructor() {
+    val gate = PlatformLock()
+    private var next: WeakTargetAccess? = null
+
+    fun recycle() {
+        next = idleWeakTargetAccess
+        idleWeakTargetAccess = this
+    }
+
+    companion object {
+        fun take(): WeakTargetAccess {
+            val idle = idleWeakTargetAccess ?: return WeakTargetAccess()
+            idleWeakTargetAccess = idle.next
+            idle.next = null
+            return idle
+        }
+    }
+}
+
+internal expect var idleWeakTargetAccess: WeakTargetAccess?
+
+// The owner replaces the handle on retargeting. Its platform storage only needs a read.
+@kotlin.jvm.JvmInline
+internal value class ManagedWeakTarget<T : Any> private constructor(val handle: Any?) {
+    @Suppress("UNCHECKED_CAST")
+    fun get(): T? = handle?.let(::readManagedWeakTarget) as T?
+
+    companion object {
+        fun <T : Any> of(target: T?): ManagedWeakTarget<T> =
+            ManagedWeakTarget(target?.let(::createManagedWeakTarget))
+    }
+}
+
+internal expect fun createManagedWeakTarget(target: Any): Any
+internal expect fun readManagedWeakTarget(handle: Any): Any?
+
 
 // CsWinRT 3 ManagedWeakReference stores the platform weak reference directly.
 // Mutability belongs to the owner; immutable handles need no extra wrapper on either target.
@@ -58,28 +148,6 @@ internal expect class PlatformLock() {
     fun exit()
 }
 
-/** Allocates a platform lock only when a weak-reference owner is first read or retargeted. */
-internal class PlatformWeakReferenceLock {
-    @kotlin.concurrent.Volatile
-    private var delegate: PlatformLock? = null
-
-    fun enter() {
-        (delegate ?: initialize()).enter()
-    }
-
-    fun exit() {
-        checkNotNull(delegate).exit()
-    }
-
-    private fun initialize(): PlatformLock = Initialization.lock.withLock {
-        delegate ?: PlatformLock().also { delegate = it }
-    }
-
-    private object Initialization {
-        val lock = PlatformLock()
-    }
-}
-
 internal inline fun <R> PlatformLock.withLock(block: () -> R): R {
     enter()
     try {
@@ -89,36 +157,14 @@ internal inline fun <R> PlatformLock.withLock(block: () -> R): R {
     }
 }
 
-internal inline fun <R> PlatformWeakReferenceLock.withWeakReferenceLock(block: () -> R): R {
-    enter()
-    try {
-        return block()
-    } finally {
-        exit()
-    }
-}
-
-internal class NativeWeakReferenceHandle internal constructor(
-    owner: IWinRTObject,
-) : AutoCloseable {
-    // CsWinRT WeakReference stores a shared IWeakReference RCW. This handle owns only
-    // its managed reference; the RCW's ComPtr releases after its last managed owner dies.
-    private var sharedOwner: IWinRTObject? = owner
-
-    fun resolve(interfaceId: Guid): IUnknownReference? =
-        sharedOwner?.resolveProjectedWeakReference(interfaceId)
-
-    override fun close() {
-        sharedOwner = null
-    }
-}
-
 internal object WeakReferenceInterop {
-    fun tryCreateNativeWeakReference(target: Any): NativeWeakReferenceHandle? {
+    // The projected weak interface is shared. Keeping the RCW in the owner field
+    // retains it until retargeting or collection; other owners keep their own reference.
+    fun tryCreateNativeWeakReference(target: Any): IWinRTObject? {
         val winrtObject = target as? IWinRTObject
         if (winrtObject?.hasUnwrappableNativeObject == true) {
             return try {
-                winrtObject.nativeObject.tryGetProjectedWeakReference()?.let(::NativeWeakReferenceHandle)
+                winrtObject.nativeObject.tryGetProjectedWeakReference()
             } finally {
                 winRTKeepAlive(target)
             }
@@ -126,12 +172,19 @@ internal object WeakReferenceInterop {
 
         val unwrapped = ComWrappersSupport.tryUnwrapObject(target) ?: return null
         return unwrapped.use { reference ->
-            reference.tryGetProjectedWeakReference()?.let(::NativeWeakReferenceHandle)
+            reference.tryGetProjectedWeakReference()
         }
     }
 
-    fun resolveNativeWeakReference(reference: NativeWeakReferenceHandle): Any? =
-        reference.resolve(IID.IUnknown)?.use { resolved ->
-            ComWrappersSupport.createRcwForComObject(resolved.pointer.asRawAddress())
+    fun resolveNativeWeakReference(reference: IWinRTObject): Any? =
+        reference.withResolvedProjectedWeakReference(IID.IUnknown) { pointer ->
+            if (PlatformAbi.isNull(pointer)) return@withResolvedProjectedWeakReference null
+            // Resolve transfers one IUnknown in the current apartment. Reprojection may
+            // find a cached RCW or query for IInspectable before acquiring its own owner.
+            try {
+                ComWrappersSupport.createRcwForComObject(pointer)
+            } finally {
+                disposeComAbi(pointer)
+            }
         }
 }

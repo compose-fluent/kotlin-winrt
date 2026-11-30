@@ -5,6 +5,17 @@ internal expect fun allocateWin64ExecutableCode(
     description: String,
 ): RawAddress
 
+internal expect fun platformManagedComBaseTrustEntry(): RawAddress
+internal expect fun platformManagedComPointerMethodEntry(index: Int, signature: ComMethodSignature): RawAddress
+
+/** CsWinRT IInspectableImpl.GetTrustLevel returns BaseTrust without accessing its CCW. */
+internal fun buildManagedComBaseTrustStub(): ByteArray =
+    Win64ManagedComCodeBuilder().apply {
+        emit(0x31, 0xC0) // xor eax, eax (BaseTrust and S_OK)
+        emit(0x89, 0x02) // mov [rdx], eax (TrustLevel is a 32-bit ABI value)
+        emit(0xC3) // ret
+    }.build()
+
 internal fun buildManagedComQueryInterfaceStub(fallbackAddress: Long): ByteArray {
     val tableSlotOffset = managedComQueryInterfaceTableSlot * Long.SIZE_BYTES
     val counterSlotOffset = managedComReferenceCounterSlot * Long.SIZE_BYTES
@@ -29,7 +40,7 @@ internal fun buildManagedComQueryInterfaceStub(fallbackAddress: Long): ByteArray
         emit(0x4C, 0x8B, 0x49, tableSlotOffset) // mov r9, [rcx + tableSlotOffset]
         emit(0x4D, 0x85, 0xC9) // test r9, r9
         jumpIf(0x84, ManagedComCodeLabel.Fallback)
-        emit(0x4D, 0x8B, 0x59, tableForwardTargetOffset) // mov r11, [r9 + forward target offset]
+        emit(0x4D, 0x89, 0xCB) // mov r11, r9 (keep this table snapshot across the scan)
         emit(0x45, 0x8B, 0x11) // mov r10d, [r9]
         emit(0x45, 0x85, 0xD2) // test r10d, r10d
         jumpIf(0x8E, ManagedComCodeLabel.Forward)
@@ -50,27 +61,12 @@ internal fun buildManagedComQueryInterfaceStub(fallbackAddress: Long): ByteArray
         jump(ManagedComCodeLabel.Forward)
 
         mark(ManagedComCodeLabel.Found)
-        emit(0x4C, 0x8B, 0x59, counterSlotOffset) // mov r11, [rcx + counter slot]
-        emit(0x4D, 0x85, 0xDB) // test r11, r11
-        jumpIf(0x84, ManagedComCodeLabel.Fallback)
-
-        mark(ManagedComCodeLabel.ReferenceLoop)
-        emit(0x49, 0x8B, 0x03) // mov rax, [r11]
-        emitManagedComReferenceCountMinimumCheck(managedComAddRefFastPathMinimumCount)
-        emit(0x3D)
-        emitInt32(Int.MAX_VALUE) // cmp low reference count, Int.MAX_VALUE
-        jumpIf(0x84, ManagedComCodeLabel.Fallback)
-        emit(0x4C, 0x8D, 0x50, 0x01) // lea r10, [rax + 1]
-        emit(0xF0, 0x4D, 0x0F, 0xB1, 0x13) // lock cmpxchg [r11], r10
-        jumpIf(0x85, ManagedComCodeLabel.ReferenceLoop)
-        emit(0x49, 0x8B, 0x41, Long.SIZE_BYTES * 2) // mov rax, [r9 + relative target offset]
-        emit(0x4C, 0x8B, 0x51, tableSlotOffset) // mov r10, [rcx + table slot]
-        emit(0x49, 0x03, 0x42, tableObjectBaseOffset) // add rax, [r10 + instance base]
-        emit(0x49, 0x89, 0x00) // mov [r8], rax
-        emit(0x31, 0xC0) // xor eax, eax (S_OK)
-        emit(0xC3) // ret
+        emitManagedComQueryInterfaceResult(counterSlotOffset, tableSlotOffset, tableObjectBaseOffset)
 
         mark(ManagedComCodeLabel.Forward)
+        emit(0x41, 0x80, 0x7B, managedComQueryInterfaceTableRejectUnlistedOffset, 0) // cmp byte [r11 + 4], 0
+        jumpIf(0x85, ManagedComCodeLabel.NoInterface)
+        emit(0x4D, 0x8B, 0x5B, tableForwardTargetOffset) // mov r11, [r11 + forward target offset]
         emit(0x4D, 0x85, 0xDB) // test r11, r11
         jumpIf(0x84, ManagedComCodeLabel.Fallback)
         emit(0x49, 0x8B, 0x03) // mov rax, [r11]
@@ -81,6 +77,48 @@ internal fun buildManagedComQueryInterfaceStub(fallbackAddress: Long): ByteArray
         jumpIf(0x84, ManagedComCodeLabel.Fallback)
         emit(0x4C, 0x89, 0xD9) // mov rcx, r11
         emit(0xFF, 0xE0) // jmp rax
+
+        mark(ManagedComCodeLabel.NoInterface)
+        emit(0x31, 0xC0) // xor eax, eax
+        emit(0x49, 0x89, 0x00) // mov [r8], rax (clear the entire out pointer)
+        emit(0xB8) // mov eax, E_NOINTERFACE
+        emitInt32(KnownHResults.E_NOINTERFACE.value)
+        emit(0xC3) // ret
+
+        mark(ManagedComCodeLabel.Fallback)
+        emit(0x48, 0xB8) // mov rax, fallbackAddress
+        emitInt64(fallbackAddress)
+        emit(0xFF, 0xE0) // jmp rax
+    }.build()
+}
+
+/**
+ * CsWinRT write_reference_impl transfers one reference to the delegate. Its prepared
+ * template fixes the primary interface, so the ordinary ABI path needs no managed callback.
+ */
+internal fun buildManagedComDelegateReferenceValueStub(fallbackAddress: Long): ByteArray {
+    val tableSlotOffset = managedComQueryInterfaceTableSlot * Long.SIZE_BYTES
+    val counterSlotOffset = managedComReferenceCounterSlot * Long.SIZE_BYTES
+    val tableEntriesOffset = managedComQueryInterfaceTableEntriesWord * Long.SIZE_BYTES
+    val tableObjectBaseOffset = managedComQueryInterfaceTableObjectBaseWord * Long.SIZE_BYTES
+    require(tableSlotOffset in 0..Byte.MAX_VALUE)
+    require(counterSlotOffset in 0..Byte.MAX_VALUE)
+    require(tableEntriesOffset in 0..Byte.MAX_VALUE)
+    require(tableObjectBaseOffset in 0..Byte.MAX_VALUE)
+
+    return Win64ManagedComCodeBuilder().apply {
+        emit(0x48, 0x85, 0xC9) // test rcx, rcx
+        jumpIf(0x84, ManagedComCodeLabel.Fallback)
+        emit(0x48, 0x85, 0xD2) // test rdx, rdx
+        jumpIf(0x84, ManagedComCodeLabel.Fallback)
+        emit(0x4C, 0x8B, 0x49, tableSlotOffset) // mov r9, [rcx + table slot]
+        emit(0x4D, 0x85, 0xC9) // test r9, r9
+        jumpIf(0x84, ManagedComCodeLabel.Fallback)
+        // ManagedCcwShape places IUnknown first, mapped to the primary offset.
+        // The ABI caller owns the storage while this entry acquires the returned reference.
+        emit(0x4D, 0x8B, 0x49, tableEntriesOffset) // mov r9, [r9 + entries pointer]
+        emit(0x49, 0x89, 0xD0) // mov r8, rdx (Value out pointer)
+        emitManagedComQueryInterfaceResult(counterSlotOffset, tableSlotOffset, tableObjectBaseOffset)
 
         mark(ManagedComCodeLabel.Fallback)
         emit(0x48, 0xB8) // mov rax, fallbackAddress
@@ -133,6 +171,7 @@ private enum class ManagedComCodeLabel {
     Found,
     ReferenceLoop,
     Forward,
+    NoInterface,
     Fallback,
 }
 
@@ -155,6 +194,34 @@ private class Win64ManagedComCodeBuilder {
         repeat(Long.SIZE_BYTES) { shift ->
             code.add((value ushr (shift * Byte.SIZE_BITS)).toByte())
         }
+    }
+
+    // The caller selects a prepared QI entry in r9 and an out pointer in r8.
+    // Preserve rcx/rdx so every rejected state can tail-call its original ABI fallback.
+    fun emitManagedComQueryInterfaceResult(
+        counterSlotOffset: Int,
+        tableSlotOffset: Int,
+        tableObjectBaseOffset: Int,
+    ) {
+        emit(0x4C, 0x8B, 0x59, counterSlotOffset) // mov r11, [rcx + counter slot]
+        emit(0x4D, 0x85, 0xDB) // test r11, r11
+        jumpIf(0x84, ManagedComCodeLabel.Fallback)
+
+        mark(ManagedComCodeLabel.ReferenceLoop)
+        emit(0x49, 0x8B, 0x03) // mov rax, [r11]
+        emitManagedComReferenceCountMinimumCheck(managedComAddRefFastPathMinimumCount)
+        emit(0x3D)
+        emitInt32(Int.MAX_VALUE) // cmp low reference count, Int.MAX_VALUE
+        jumpIf(0x84, ManagedComCodeLabel.Fallback)
+        emit(0x4C, 0x8D, 0x50, 0x01) // lea r10, [rax + 1]
+        emit(0xF0, 0x4D, 0x0F, 0xB1, 0x13) // lock cmpxchg [r11], r10
+        jumpIf(0x85, ManagedComCodeLabel.ReferenceLoop)
+        emit(0x49, 0x8B, 0x41, Long.SIZE_BYTES * 2) // mov rax, [r9 + relative target offset]
+        emit(0x4C, 0x8B, 0x51, tableSlotOffset) // mov r10, [rcx + table slot]
+        emit(0x49, 0x03, 0x42, tableObjectBaseOffset) // add rax, [r10 + instance base]
+        emit(0x49, 0x89, 0x00) // mov [r8], rax
+        emit(0x31, 0xC0) // xor eax, eax (S_OK)
+        emit(0xC3) // ret
     }
 
     fun emitManagedComReferenceCountMinimumCheck(minimumCurrentCount: Int) {

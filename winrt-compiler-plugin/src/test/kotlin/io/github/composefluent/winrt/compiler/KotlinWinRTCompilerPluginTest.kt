@@ -28,19 +28,24 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.net.URLClassLoader
 
 @OptIn(ExperimentalCompilerApi::class, CompilerConfiguration.Internals::class)
 class KotlinWinRTCompilerPluginTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun authoring_marshals_out_storage_and_runtime_mapped_arguments() {
         // cswinrt/code_writers.h managed_marshaler::{write_out_initialize,
         // write_marshal_to_managed,write_marshal_from_managed}; runtime mapping:
         // WinRT.Runtime/Projections/NotifyCollectionChangedEventArgs.cs.
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-out-")
+        val output = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-out-")
         val mappedName = "Microsoft.UI.Xaml.Interop.NotifyCollectionChangedEventArgs"
         val model = WinRTMetadataModel(namespaces = listOf(
             WinRTNamespace("Sample", listOf(WinRTTypeDefinition(
@@ -240,7 +245,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun authoring_type_details_dispatches_overrides_through_kotlin_base_cast() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-type-details-")
+        val output = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-type-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "App",
@@ -483,7 +488,7 @@ class KotlinWinRTCompilerPluginTest {
             winRTInterfaceNames = listOf(plainInterface.qualifiedName),
             overridableInterfaceNames = emptyList(),
         )
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-inbound-callsites-")
+        val output = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-inbound-callsites-")
 
         KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(listOf(owner, authoredPeer), model, output)
 
@@ -594,7 +599,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_records_generated_support_tables() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -614,7 +619,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_unexpected_headers() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-header-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-header-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -635,7 +640,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_malformed_rows() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-malformed-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-malformed-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -656,7 +661,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_extra_columns() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-extra-column-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-extra-column-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -677,7 +682,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_negative_entry_counts() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-negative-count-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-negative-count-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -698,7 +703,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_blank_required_columns() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-blank-columns-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-blank-columns-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -719,7 +724,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_unknown_kinds() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-unknown-kind-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-unknown-kind-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -740,7 +745,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_mismatched_class_names() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-mismatched-class-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-mismatched-class-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -761,7 +766,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_removed_generic_instantiation_kind() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-generic-owner-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-generic-owner-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -779,7 +784,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_allows_artifact_scoped_authoring_type_details_registrar_class_names() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-authoring-registrar-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-authoring-registrar-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -800,7 +805,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_mismatched_source_files() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-mismatched-source-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-mismatched-source-", ".tsv")
         Files.writeString(
             manifest,
             """
@@ -821,7 +826,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_duplicate_entries() {
-        val manifest = Files.createTempFile("kotlin-winrt-compiler-support-duplicate-", ".tsv")
+        val manifest = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-compiler-support-duplicate-", ".tsv")
         Files.writeString(
             manifest,
             listOf(
@@ -853,7 +858,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_option_rejects_missing_file() {
-        val missingManifest = Files.createTempDirectory("kotlin-winrt-missing-compiler-support-")
+        val missingManifest = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-missing-compiler-support-")
             .resolve("compiler-support.tsv")
 
         val error = runCatching {
@@ -876,7 +881,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_writes_class_artifact() {
-        val outputDirectory = Files.createTempDirectory("kotlin-winrt-support-class-")
+        val outputDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-support-class-")
         val internalName = writeCompilerSupportManifestClass(
             entries = listOf(
                 KotlinWinRTCompilerSupportManifestEntry(
@@ -924,8 +929,8 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_class_is_owner_scoped() {
-        val sdkOutput = Files.createTempDirectory("kotlin-winrt-support-class-sdk-")
-        val appSdkOutput = Files.createTempDirectory("kotlin-winrt-support-class-app-sdk-")
+        val sdkOutput = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-support-class-sdk-")
+        val appSdkOutput = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-support-class-app-sdk-")
         val sdkName = writeCompilerSupportManifestClass(
             listOf(
                 KotlinWinRTCompilerSupportManifestEntry(
@@ -958,7 +963,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_deletes_stale_class_artifact_when_entries_are_empty() {
-        val outputDirectory = Files.createTempDirectory("kotlin-winrt-empty-support-class-")
+        val outputDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-empty-support-class-")
         val manifestInternalName = writeCompilerSupportManifestClass(
             entries = listOf(
                 KotlinWinRTCompilerSupportManifestEntry(
@@ -980,7 +985,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_writes_content_addressed_class_artifact() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-", ".tsv")
         Files.writeString(
             input,
             listOf(
@@ -988,7 +993,7 @@ class KotlinWinRTCompilerPluginTest {
                 listOf("java.lang.String", "Sample.Foundation.Widget", "RuntimeClass", "Sample.Foundation.WidgetBase", "", ""),
             ).joinToString(separator = "\n", postfix = "\n") { row -> row.joinToString("\t") },
         )
-        val outputDirectory = Files.createTempDirectory("kotlin-winrt-projection-support-class-")
+        val outputDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-projection-support-class-")
 
         val entries = readProjectionRegistrarEntries(input)
         val internalName = writeProjectionSupportInitializerClass(entries, outputDirectory)
@@ -1045,7 +1050,7 @@ class KotlinWinRTCompilerPluginTest {
     @Test
     fun projection_support_initializer_loads_the_generated_metadata_companion() {
         val className = ProjectionRegistrarMetadataFixture::class.java.name
-        val output = Files.createTempDirectory("kotlin-winrt-companion-registration-")
+        val output = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-companion-registration-")
         val internalName = requireNotNull(writeProjectionSupportInitializerClass(
             listOf(KotlinWinRTProjectionRegistrarEntry(
                 kotlinClassName = className,
@@ -1076,7 +1081,7 @@ class KotlinWinRTCompilerPluginTest {
             metadataClassName = "",
             interfaceIid = "",
         )
-        val output = Files.createTempDirectory("kotlin-winrt-alias-registration-")
+        val output = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-alias-registration-")
         val unresolvedIdentity = writeProjectionSupportInitializerClass(listOf(entry), output)
         val resolvedIdentity = requireNotNull(writeProjectionSupportInitializerClass(
             listOf(entry), output,
@@ -1101,7 +1106,7 @@ class KotlinWinRTCompilerPluginTest {
                 interfaceIid = "",
             ),
         )
-        val outputDirectory = Files.createTempDirectory("kotlin-winrt-projection-support-owner-class-")
+        val outputDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-projection-support-owner-class-")
 
         val libraryInternalName = writeProjectionSupportInitializerClass(
             entries = entries,
@@ -1123,7 +1128,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_deletes_stale_content_addressed_class_artifacts() {
-        val outputDirectory = Files.createTempDirectory("kotlin-winrt-projection-support-stale-class-")
+        val outputDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-projection-support-stale-class-")
         val firstEntries = listOf(
             KotlinWinRTProjectionRegistrarEntry(
                 kotlinClassName = "java.lang.String",
@@ -1156,7 +1161,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_deletes_stale_class_artifacts_when_entries_are_empty() {
-        val outputDirectory = Files.createTempDirectory("kotlin-winrt-projection-support-empty-stale-class-")
+        val outputDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-projection-support-empty-stale-class-")
         val entries = listOf(
             KotlinWinRTProjectionRegistrarEntry(
                 kotlinClassName = "java.lang.String",
@@ -1179,7 +1184,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_rejects_malformed_rows() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-malformed-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-malformed-", ".tsv")
         Files.writeString(
             input,
             """
@@ -1200,7 +1205,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_rejects_extra_columns() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-extra-column-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-extra-column-", ".tsv")
         Files.writeString(
             input,
             """
@@ -1221,7 +1226,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_rejects_unexpected_headers() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-header-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-header-", ".tsv")
         Files.writeString(
             input,
             """
@@ -1242,7 +1247,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_rejects_blank_required_columns() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-blank-columns-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-blank-columns-", ".tsv")
         Files.writeString(
             input,
             """
@@ -1263,7 +1268,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_rejects_unknown_kinds() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-unknown-kind-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-unknown-kind-", ".tsv")
         Files.writeString(
             input,
             """
@@ -1284,7 +1289,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_support_initializer_input_rejects_duplicate_entries() {
-        val input = Files.createTempFile("kotlin-winrt-projection-support-duplicate-", ".tsv")
+        val input = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-projection-support-duplicate-", ".tsv")
         Files.writeString(
             input,
             listOf(
@@ -1431,7 +1436,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_missing_declared_source_file() {
-        val manifestDirectory = Files.createTempDirectory("kotlin-winrt-compiler-support-missing-source-")
+        val manifestDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-compiler-support-missing-source-")
         val manifest = manifestDirectory.resolve("compiler-support.tsv")
         Files.writeString(
             manifest,
@@ -1492,7 +1497,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun compiler_support_manifest_rejects_declared_entry_count_mismatches() {
-        val manifestDirectory = Files.createTempDirectory("kotlin-winrt-compiler-support-count-mismatch-")
+        val manifestDirectory = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-compiler-support-count-mismatch-")
         val manifest = manifestDirectory.resolve("compiler-support.tsv")
         val projectionRegistrar = manifestDirectory.resolve("projection-registrar.tsv")
         Files.writeString(
@@ -1531,7 +1536,7 @@ class KotlinWinRTCompilerPluginTest {
 
     @Test
     fun projection_registrar_reads_guid_signatures_and_legacy_rows() {
-        val root = Files.createTempDirectory("kotlin-winrt-projection-registrar-guid-signature-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-projection-registrar-guid-signature-")
         val current = root.resolve("current.tsv")
         Files.writeString(
             current,

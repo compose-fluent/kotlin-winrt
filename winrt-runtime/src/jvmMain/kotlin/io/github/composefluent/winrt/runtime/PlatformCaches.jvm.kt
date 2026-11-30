@@ -1,11 +1,29 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.atomics.AtomicReference
+import kotlin.reflect.KClass
+import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import java.lang.ref.Cleaner
 import java.lang.ref.PhantomReference
 import java.lang.ref.Reference
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+
+internal actual class TypeNameLookupCache actual constructor(private val resolve: (String) -> KClass<*>?) {
+    private class Entry(val type: KClass<*>?)
+    private val missing = Entry(null)
+    private val entries = ConcurrentCacheMap<String, Entry>()
+
+    actual fun get(name: String): KClass<*>? = entries.computeIfAbsent(name) { resolve(it)?.let(::Entry) ?: missing }.type
+
+    actual fun getAbiName(handle: RawAddress): KClass<*>? {
+        val name = NativeStringMarshaller.fromAbi(handle)
+        return if (name.isBlank()) null else get(name)
+    }
+
+    actual fun clear() = entries.clear()
+}
 
 actual class ConcurrentCacheMap<K, V> {
     private val delegate: ConcurrentHashMap<K, V>
@@ -78,15 +96,25 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
 
     internal actual fun enableGcReclamation() = Unit
 
-    actual operator fun get(key: K): V? = reference(key)?.get()
+    actual operator fun get(key: K): V? = readEntry(key) { _, value -> value }
 
-    internal actual fun reference(key: K): WeakValueCacheReference<K, V>? {
+    internal actual fun reference(key: K): WeakValueCacheReference<K, V>? = readEntry(key) { entry, _ -> entry }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    internal actual fun readValue(key: K, publication: AtomicReference<WeakValueCacheReference<K, V>?>): V? =
+        readEntry(key) { entry, value ->
+            publication.store(entry)
+            value
+        }
+
+    private inline fun <R : Any> readEntry(key: K, live: (WeakValueCacheEntry<K, V>, V) -> R): R? {
         val entry = delegate[key] ?: return null
-        if (entry.get() == null) {
+        val value = entry.get()
+        if (value == null) {
             delegate.remove(key, entry)
             return null
         }
-        return entry
+        return live(entry, value)
     }
 
     actual operator fun set(
@@ -104,6 +132,12 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
         return WeakValueCacheEntry(key, value, referenceQueue).also { entry ->
             delegate[key] = entry
         }
+    }
+
+    internal actual fun removeIfSame(key: K, expected: V): Boolean {
+        drainClearedValues()
+        val entry = delegate[key] ?: return false
+        return entry.get() === expected && delegate.remove(key, entry)
     }
 
     actual fun remove(key: K): V? {
@@ -399,3 +433,11 @@ internal actual fun closeComPtrFinalizationRegistration(
 // Pure COM-reference workloads use the existing queue consumer and do not need
 // to start the generic Cleaner thread as a side effect of this file's initialization.
 private val runtimeCleaner: Cleaner by lazy { Cleaner.create() }
+
+
+internal actual fun createManagedProjectionCcwFinalizationRegistration(
+    target: Any,
+    resource: ManagedProjectionCcwCleanup,
+): Any = runtimeCleaner.register(target) { finalizeManagedProjectionCcw(resource) }
+
+internal actual fun armCompactCcwCollection(registration: Any?): Boolean = false

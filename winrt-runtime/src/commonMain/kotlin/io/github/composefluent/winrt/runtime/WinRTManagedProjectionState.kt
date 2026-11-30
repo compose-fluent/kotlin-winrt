@@ -2,18 +2,34 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.reflect.KClass
 
 /**
- * Object-owned access to the shared CCW identity selected by [ComWrappersSupport].
+ * Object-owned CCW identity selected by [ComWrappersSupport].
  *
  * The compiler plugin injects one instance into source classes that implement a
- * [WinRTProjectedInterface]. The state is only a fast binding to the global
- * weak-key cache; that cache remains responsible for host lifetime and cleanup.
+ * [WinRTProjectedInterface]. Current generated owners also keep the finalization
+ * registration in their own field. Older owners retain the weak-cache lifetime.
  */
 @OptIn(ExperimentalAtomicApi::class)
 class WinRTManagedProjectionState {
     @PublishedApi
     internal val binding = AtomicReference<WinRTManagedProjectionStateBinding?>(null)
+
+    // Accessed under the owner's object-reference lock. Optional ABI bindings
+    // may miss without discarding this canonical identity.
+    internal var ownedBinding: WinRTManagedProjectionStateBinding? = null
+
+    @PublishedApi
+    internal inline fun tryBorrowInspectableAbi(): RawAddress {
+        val snapshot = binding.load() ?: return RawAddress.Null
+        val prepared = snapshot.inspectableAbi
+        if (prepared != RawAddress.Null) return prepared
+
+        val abi = snapshot.cache.tryBorrowAbi(IID.IInspectable)
+        if (abi != RawAddress.Null) binding.compareAndSet(snapshot, snapshot.withInspectable(abi))
+        return abi
+    }
 
     @PublishedApi
     internal inline fun tryBorrowAbi(interfaceId: Guid): RawAddress {
@@ -27,16 +43,7 @@ class WinRTManagedProjectionState {
 
         val abi = snapshot.cache.tryBorrowAbi(interfaceId)
         if (!PlatformAbi.isNull(abi)) {
-            binding.compareAndSet(
-                snapshot,
-                WinRTManagedProjectionStateBinding(
-                    generation = snapshot.generation,
-                    cache = snapshot.cache,
-                    borrowedInterfaceIdLowBits = interfaceId.abiLowBits,
-                    borrowedInterfaceIdHighBits = interfaceId.abiHighBits,
-                    borrowedAbi = abi,
-                ),
-            )
+            binding.compareAndSet(snapshot, snapshot.withInterface(interfaceId, abi, null))
         }
         return abi
     }
@@ -55,36 +62,29 @@ class WinRTManagedProjectionState {
         }
 
         val lease = snapshot.cache.tryAcquireCallLease(knownManagedValue, interfaceId) ?: return null
-        binding.compareAndSet(
-            snapshot,
-            WinRTManagedProjectionStateBinding(
-                generation = snapshot.generation,
-                cache = snapshot.cache,
-                borrowedInterfaceIdLowBits = interfaceId.abiLowBits,
-                borrowedInterfaceIdHighBits = interfaceId.abiHighBits,
-                borrowedAbi = lease.abi,
-                borrowedCallLease = lease,
-            ),
-        )
+        binding.compareAndSet(snapshot, snapshot.withInterface(interfaceId, lease.abi, lease))
         return lease
     }
 
     internal fun invalidateBorrowedAbi(source: WinRTManagedProjectionAbiSource) {
+        replaceBinding(source) { snapshot ->
+            WinRTManagedProjectionStateBinding(snapshot.generation, snapshot.cache)
+        }
+    }
+
+    internal fun detachBinding(source: WinRTManagedProjectionAbiSource) {
+        replaceBinding(source) { null }
+    }
+
+    private inline fun replaceBinding(
+        source: WinRTManagedProjectionAbiSource,
+        replacement: (WinRTManagedProjectionStateBinding) -> WinRTManagedProjectionStateBinding?,
+    ) {
         while (true) {
             val snapshot = binding.load() ?: return
-            if (
-                snapshot.cache !== source ||
-                (PlatformAbi.isNull(snapshot.borrowedAbi) && snapshot.borrowedCallLease == null)
-            ) {
-                return
-            }
-            val cleared = WinRTManagedProjectionStateBinding(
-                generation = snapshot.generation,
-                cache = snapshot.cache,
-            )
-            if (binding.compareAndSet(snapshot, cleared)) {
-                return
-            }
+            if (snapshot.cache !== source) return
+            // An in-flight lookup may still try to publish against an empty snapshot.
+            if (binding.compareAndSet(snapshot, replacement(snapshot))) return
         }
     }
 }
@@ -103,15 +103,50 @@ interface WinRTManagedProjectionStateAccess {
 
 interface WinRTManagedProjectionStateOwner : WinRTManagedProjectionStateAccess
 
+/** Compiler hook implemented only when the owner's exact runtime class is statically known. */
+interface WinRTManagedProjectionTypeOwner : WinRTManagedProjectionStateOwner {
+    fun winRTManagedProjectionImplementationType(): KClass<*>
+}
+
+/**
+ * Compiler implementation hook. The registration must be stored directly on the
+ * managed owner, never on its separately accessible state. Retaining a state
+ * snapshot must not prevent collection of an otherwise abandoned CCW owner.
+ */
+interface WinRTManagedProjectionLifetimeOwner : WinRTManagedProjectionStateOwner {
+    fun winRTAttachManagedProjectionFinalization(registration: Any)
+}
+
 @PublishedApi
-internal class WinRTManagedProjectionStateBinding(
+internal class WinRTManagedProjectionStateBinding private constructor(
     val generation: Int,
     val cache: WinRTManagedProjectionAbiSource,
-    val borrowedInterfaceIdLowBits: Long = 0L,
-    val borrowedInterfaceIdHighBits: Long = 0L,
-    val borrowedAbi: RawAddress = RawAddress.Null,
-    val borrowedCallLease: WinRTProjectionMarshaler? = null,
-)
+    val borrowedInterfaceIdLowBits: Long,
+    val borrowedInterfaceIdHighBits: Long,
+    val borrowedAbi: RawAddress,
+    val borrowedCallLease: WinRTProjectionMarshaler?,
+    val inspectableAbi: RawAddress,
+) {
+    // The existing constructor is also called by already compiled projection code.
+    constructor(
+        generation: Int,
+        cache: WinRTManagedProjectionAbiSource,
+        borrowedInterfaceIdLowBits: Long = 0L,
+        borrowedInterfaceIdHighBits: Long = 0L,
+        borrowedAbi: RawAddress = RawAddress.Null,
+        borrowedCallLease: WinRTProjectionMarshaler? = null,
+    ) : this(generation, cache, borrowedInterfaceIdLowBits, borrowedInterfaceIdHighBits, borrowedAbi, borrowedCallLease, RawAddress.Null)
+
+    // System.Object always borrows IInspectable. Keep its pointer alongside the last
+    // typed interface so alternating generated parameters can reuse both addresses.
+    fun withInspectable(abi: RawAddress) = WinRTManagedProjectionStateBinding(
+        generation, cache, borrowedInterfaceIdLowBits, borrowedInterfaceIdHighBits, borrowedAbi, borrowedCallLease, abi,
+    )
+
+    fun withInterface(iid: Guid, abi: RawAddress, lease: WinRTProjectionMarshaler?) = WinRTManagedProjectionStateBinding(
+        generation, cache, iid.abiLowBits, iid.abiHighBits, abi, lease, inspectableAbi,
+    )
+}
 
 @PublishedApi
 internal interface WinRTManagedProjectionAbiSource {

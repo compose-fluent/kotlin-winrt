@@ -7,17 +7,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class ProjectionSupportReferenceTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test fun reference_matches_implementation_identity_without_running_registration() {
         // CsWinRT code_writers.h reference_projection: preserve signatures, emit throw null.
         val entries = listOf(KotlinWinRTProjectionRegistrarEntry(
             kotlinClassName = "sample.Widget", projectedTypeName = "Sample.Widget",
             kind = "RuntimeClass", baseTypeName = "", metadataClassName = "", interfaceIid = "",
         ))
-        val implementation = Files.createTempDirectory("winrt-support-implementation-")
-        val reference = Files.createTempDirectory("winrt-support-reference-")
+        val implementation = Files.createTempDirectory(temporary.root.toPath(), "winrt-support-implementation-")
+        val reference = Files.createTempDirectory(temporary.root.toPath(), "winrt-support-reference-")
         val name = requireNotNull(writeProjectionSupportInitializerClass(entries, implementation, "projection"))
         assertEquals(name, writeProjectionSupportInitializerReferenceClass(entries, reference, "projection"))
         URLClassLoader(arrayOf(reference.toUri().toURL()), javaClass.classLoader).use { loader ->

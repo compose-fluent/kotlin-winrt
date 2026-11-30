@@ -22,12 +22,17 @@ internal data class WinRTValueTypeMetadata(
      * value shape without scanning every registered descriptor.
      */
     val projectedTypeName: String? = null,
+    // A generated immutable struct with no padding or owned fields can snapshot its ABI value.
+    val packedStructWriter: WinRTValueAdapter<*>? = null,
 ) {
     // CsWinRT 3 WindowsRuntimeMarshallingInfo retains exact per-type facts.
     // Classify lazily to avoid initializing the intrinsic registry while its
     // metadata is being built. Concurrent initializers compute the same result.
     @kotlin.concurrent.Volatile
     private var primitiveArrayClassification: Int = -1
+
+    @kotlin.concurrent.Volatile
+    internal var preparedArrayHost: PreparedReferenceArrayHost? = null
 
     internal val isPrimitiveArrayType: Boolean
         get() {
@@ -38,11 +43,6 @@ internal data class WinRTValueTypeMetadata(
             return result
         }
 }
-
-private data class ManagedArrayMetadata(
-    val elements: Array<*>,
-    val metadata: WinRTValueTypeMetadata,
-)
 
 internal data class WinRTEnumBoxingMetadata(
     val projectedTypeName: String,
@@ -75,6 +75,10 @@ internal object ValueBoxingMetadata {
     private val dynamicDescriptorsByProjectedName = ConcurrentCacheMap<String, WinRTValueTypeMetadata>()
     private val dynamicDescriptorsByNullableInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
     private val dynamicDescriptorsByReferenceArrayInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
+
+    @kotlin.concurrent.Volatile
+    internal var referenceArgumentGeneration: Any = Any()
+        private set
 
     private val builtInDescriptors =
         listOf(
@@ -127,6 +131,7 @@ internal object ValueBoxingMetadata {
         descriptor.projectedTypeName?.let { projectedName ->
             dynamicDescriptorsByProjectedName[projectedName] = descriptor
         }
+        referenceArgumentGeneration = Any()
     }
 
     fun boxedRuntimeClassNameForType(type: KClass<*>): String? {
@@ -152,7 +157,7 @@ internal object ValueBoxingMetadata {
         value: Any,
         declaredElementType: KClass<*>? = null,
     ): String? =
-        normalizeManagedArray(value, declaredElementType)?.metadata?.let { descriptor ->
+        arrayDescriptor(value, declaredElementType)?.let { descriptor ->
             descriptor.referenceArrayInterfaceId?.let { interfaceId ->
                 boxedReferenceArrayRuntimeClassName(interfaceId, descriptor)
             }
@@ -175,17 +180,19 @@ internal object ValueBoxingMetadata {
         value: Any,
         declaredElementType: KClass<*>? = null,
     ): Boolean =
-        propertyTypeOf(value, declaredElementType).let { it != PropertyType.OtherType && it != PropertyType.OtherTypeArray }
+        compatiblePropertyType(value, declaredElementType) != null
+
+    fun compatiblePropertyType(value: Any, declaredElementType: KClass<*>? = null): PropertyType? =
+        propertyTypeOf(value, declaredElementType).asCompatiblePropertyType()
+
+    private fun PropertyType.asCompatiblePropertyType(): PropertyType? =
+        takeUnless { it == PropertyType.OtherType || it == PropertyType.OtherTypeArray }
 
     fun propertyTypeOf(
         value: Any,
         declaredElementType: KClass<*>? = null,
     ): PropertyType {
-        val managedArray = normalizeManagedArray(value, declaredElementType)
-        if (managedArray != null) {
-            return managedArray.metadata.propertyTypeArray
-                ?: if (managedArray.metadata == objectMetadata) PropertyType.InspectableArray else PropertyType.OtherTypeArray
-        }
+        arrayDescriptor(value, declaredElementType)?.let { return it.propertyTypeArray ?: PropertyType.OtherTypeArray }
         if (isSupportedArrayValue(value)) {
             return PropertyType.OtherTypeArray
         }
@@ -194,7 +201,7 @@ internal object ValueBoxingMetadata {
     }
 
     fun isNumericScalar(value: Any): Boolean =
-        normalizeManagedArray(value) == null &&
+        !isSupportedArrayValue(value) &&
             (classifyPropertyValue(value)?.isNumericScalar == true || enumMetadataForClass(value::class) != null)
 
     fun referenceInterfaceIdForValue(value: Any): Guid? =
@@ -204,10 +211,39 @@ internal object ValueBoxingMetadata {
         value: Any,
         declaredElementType: KClass<*>? = null,
     ): Guid? =
-        normalizeManagedArray(value, declaredElementType)?.metadata?.referenceArrayInterfaceId
+        arrayDescriptor(value, declaredElementType)?.referenceArrayInterfaceId
 
+    // Only the payload writer needs boxed elements. Metadata lookup never copies a primitive array.
     fun normalizedManagedArrayElements(value: Any): Array<*>? =
-        normalizeManagedArray(value)?.elements
+        value as? Array<*> ?: WinRTTypeClassifier.boxPrimitiveArray(value)
+
+    fun valueHostDefinition(value: Any, type: KClass<*>, declaredElementType: KClass<*>?): WinRTCcwDefinition? {
+        val array = arrayDescriptor(value, declaredElementType, type)
+        val arrayId = array?.referenceArrayInterfaceId
+        if (arrayId != null) {
+            // An erased array can change element type. Reuse the layout only after
+            // selecting this value's descriptor and observing the current projected name.
+            val elementName = TypeNameSupport.getNameForType(array.projectedClass)
+            val prepared = array.preparedArrayHost
+            if (prepared != null && prepared.elementName == elementName) return prepared.definition
+            val definition = syntheticValueHostDefinition(
+                ValueHostShapeKind.REFERENCE_ARRAY, arrayId, array.propertyTypeArray?.asCompatiblePropertyType(),
+                WinRTReferenceTypeNames.boxedReferenceArray(elementName),
+            )
+            array.preparedArrayHost = PreparedReferenceArrayHost(elementName, definition)
+            return definition
+        }
+        val scalar = descriptorForValue(value, type)
+        val enum = if (array == null) enumMetadataForClass(type) else null
+        val propertyType = (if (array != null) array.propertyTypeArray else enum?.propertyType ?: scalar?.propertyType)
+            ?.asCompatiblePropertyType()
+        val iid = scalar?.nullableInterfaceId ?: enum?.nullableInterfaceId
+        if (iid == null && propertyType == null) return null
+        val kind = if (iid != null) ValueHostShapeKind.REFERENCE else ValueHostShapeKind.PROPERTY_VALUE
+        val name = scalar?.nullableInterfaceId?.let { boxedReferenceRuntimeClassName(it, scalar) }
+            ?: boxedRuntimeClassNameForType(type)
+        return syntheticValueHostDefinition(kind, iid, propertyType, name)
+    }
 
     fun descriptorForPropertyType(propertyType: PropertyType): WinRTValueTypeMetadata? =
         dynamicDescriptorsByClass.values.firstOrNull { it.propertyType == propertyType }
@@ -235,11 +271,12 @@ internal object ValueBoxingMetadata {
     fun invariantReferenceHostMetadata(
         interfaceId: Guid,
         value: Any,
+        declaredType: KClass<*>? = null,
     ): WinRTValueTypeMetadata? {
         // Preserve the bootstrap performed by TypeNameSupport before reusing a cached name.
         ensureProjectionMappingsRegistered()
         val descriptor = descriptorForReferenceInterface(interfaceId) ?: return null
-        val valueClass = value::class
+        val valueClass = declaredType ?: value::class
         return descriptor.takeIf {
             it.projectedClass == valueClass &&
                 value !is Array<*> && !it.isPrimitiveArrayType &&
@@ -271,6 +308,7 @@ internal object ValueBoxingMetadata {
         dynamicDescriptorsByProjectedName.clear()
         dynamicDescriptorsByNullableInterfaceId.clear()
         dynamicDescriptorsByReferenceArrayInterfaceId.clear()
+        referenceArgumentGeneration = Any()
     }
 
     fun enumMetadataForClass(type: KClass<*>): WinRTEnumBoxingMetadata? {
@@ -322,27 +360,26 @@ internal object ValueBoxingMetadata {
         }
     }
 
-    private fun descriptorForValue(value: Any): WinRTValueTypeMetadata? =
+    private fun descriptorForValue(value: Any, type: KClass<*>? = null): WinRTValueTypeMetadata? =
         // CsWinRT TypeExtensions.IsTypeOfType includes concrete reflection
         // implementations. Use a value check so both Kotlin targets normalize
         // KClass implementations without depending on JVM reflection.
         when (value) {
             is KClass<*> -> builtInDescriptorsByClass[KClass::class]
             is Exception -> exceptionMetadata
-            else -> descriptorForClass(value::class)
+            else -> descriptorForClass(type ?: value::class)
         }
 
     private fun classifyPropertyValue(value: Any): WinRTValueTypeMetadata? =
         descriptorForValue(value)?.takeIf { it.propertyType != null }
 
-    private fun normalizeManagedArray(
+    private fun arrayDescriptor(
         value: Any,
         declaredElementType: KClass<*>? = null,
-    ): ManagedArrayMetadata? =
-        when (value) {
-            is Array<*> -> ManagedArrayMetadata(value, classifyReferenceArray(value, declaredElementType))
-            else -> normalizePrimitiveManagedArray(value)
-        }
+        type: KClass<*>? = null,
+    ): WinRTValueTypeMetadata? =
+        if (value is Array<*>) classifyReferenceArray(value, declaredElementType)
+        else WinRTTypeClassifier.primitiveArrayElementType(type ?: value::class)?.let(::descriptorForClass)
 
     fun classifyReferenceArray(
         value: Array<*>,
@@ -389,13 +426,6 @@ internal object ValueBoxingMetadata {
         valueClass: KClass<*> = value::class,
     ): Boolean =
         WinRTTypeClassifier.primitiveArrayElementType(valueClass) != null || value is Array<*>
-
-    private fun normalizePrimitiveManagedArray(value: Any): ManagedArrayMetadata? {
-        val elementType = WinRTTypeClassifier.primitiveArrayElementType(value::class) ?: return null
-        val descriptor = descriptorForClass(elementType) ?: return null
-        val boxedElements = WinRTTypeClassifier.boxPrimitiveArray(value) ?: return null
-        return ManagedArrayMetadata(boxedElements, descriptor)
-    }
 
     private fun boxedReferenceRuntimeClassName(
         interfaceId: Guid,

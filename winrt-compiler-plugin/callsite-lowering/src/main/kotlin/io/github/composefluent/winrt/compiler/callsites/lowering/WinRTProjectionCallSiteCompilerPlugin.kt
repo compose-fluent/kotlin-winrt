@@ -88,6 +88,7 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.platform.konan.isNative
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -115,10 +116,17 @@ fun lowerWinRTProjectionCallSites(
     pluginContext: IrPluginContext,
     guidSignaturesByKotlinClass: Map<String, String> = emptyMap(),
 ) {
+    lowerWinRTAuthoredEventInitialization(moduleFragment, pluginContext)
     lowerWinRTManagedProjectionStateOwners(moduleFragment, pluginContext)
     lowerWinRTGuidGeneratorCalls(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
-    lowerWinRTGenericDelegateSamReferences(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
+    val freshAdapters = lowerWinRTGenericDelegateSamReferences(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
     lowerWinRTEnumConstantReads(moduleFragment, pluginContext)
+    val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
+    if (pluginContext.platform?.isNative() == true) {
+        lowerFreshSecondaryGetters(moduleFragment, pluginContext)
+        lowerTemporaryProjectionCalls(moduleFragment, pluginContext)
+    }
+    val nativeCaptureFunctions = lowerFreshDelegateProjectionCalls(moduleFragment, pluginContext, context, freshAdapters)
     val annotatedFunctions = mutableListOf<Pair<IrSimpleFunction, IrFunctionAccessExpression>>()
     val abiFunctions = mutableListOf<IrSimpleFunction>()
     val inlineCallSites = mutableListOf<InlineProjectionCallSite>()
@@ -178,12 +186,11 @@ fun lowerWinRTProjectionCallSites(
             }
         },
     )
-    val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
     abiFunctions.forEach { function ->
         runCatching { lowerWinRTAbiCallSite(function, pluginContext, context.directBackend) }
             .onFailure { pluginContext.reportError(function, "cannot lower fixed ABI signature: ${it.message}") }
     }
-    lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context)
+    lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
 
     if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) return
 
@@ -399,7 +406,7 @@ private fun parseMetadata(
         null
 }
 
-private fun IrFunctionAccessExpression.callSiteMetadataForParameters(
+internal fun IrFunctionAccessExpression.callSiteMetadataForParameters(
     parameters: List<IrValueParameter>,
 ): WinRTProjectionCallSiteMetadata = callSiteMetadataFromAnnotations(
     parameterAnnotations = parameters.map { parameter -> parameter.annotations },

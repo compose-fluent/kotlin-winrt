@@ -7,6 +7,27 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ComObjectReferenceOwnershipTest {
+    @Test
+    fun projection_rollback_closes_once_and_preserves_the_primary_failure() {
+        // C++/WinRT drops an adopted interface during unwind. A Kotlin close may
+        // also throw, so its failure must remain attached to the original one.
+        val projectionFailure = IllegalArgumentException("projection")
+        val closeFailure = IllegalStateException("close")
+        var closes = 0
+        val owner = AutoCloseable {
+            closes++
+            throw closeFailure
+        }
+        assertEquals(7, ComWrappersSupport.withProjectionFailureCleanup(owner) { 7 })
+        assertEquals(0, closes)
+        val caught = assertFailsWith<IllegalArgumentException> {
+            ComWrappersSupport.withProjectionFailureCleanup(owner) { throw projectionFailure }
+        }
+        assertSame(projectionFailure, caught)
+        assertEquals(listOf(closeFailure), caught.suppressedExceptions)
+        assertEquals(1, closes)
+    }
+
     // CsWinRT IInspectable.net5.cs/IWinRTObject.net5.cs retain lazy QI references on the RCW.
     // Kotlin's explicit owner close must release that graph without waiting for GC.
     @Test
@@ -25,6 +46,31 @@ class ComObjectReferenceOwnershipTest {
         assertTrue(first.isDisposed)
         assertTrue(second.isDisposed)
         assertEquals(1, cleanupCount)
+    }
+
+    @Test
+    fun projection_cache_initialization_preserves_owned_children_and_closed_state() {
+        // CsWinRT retains its QI/type cache for the RCW lifetime. Kotlin also closes the
+        // lazy interface children attached before and after a caller observes that cache.
+        for (alreadyOwned in 0..2) {
+            var releases = 0
+            val parent = reference { releases++ }
+            val children = List(alreadyOwned) { parent.ownInterfaceReference(reference { releases++ }) }
+            val state = parent.projectedObjectState
+            val last = parent.ownInterfaceReference(reference { releases++ })
+            parent.close()
+            assertSame(state, parent.projectedObjectState)
+            assertTrue(children.all { it.isDisposed } && last.isDisposed)
+            assertEquals(alreadyOwned + 2, releases)
+        }
+
+        val closed = reference {}
+        closed.close()
+        val state = closed.projectedObjectState
+        val late = reference {}
+        assertFailsWith<WinRTObjectDisposedException> { closed.ownInterfaceReference(late) }
+        assertTrue(late.isDisposed)
+        assertSame(state, closed.projectedObjectState)
     }
 
     @Test
@@ -54,6 +100,21 @@ class ComObjectReferenceOwnershipTest {
     }
 
     @Test
+    fun child_release_cannot_reopen_the_parent_while_it_is_releasing_children() {
+        val order = mutableListOf<String>()
+        val parent = reference { order += "parent" }
+        val late = reference { order += "late" }
+        parent.ownInterfaceReference(reference {
+            order += "child"
+            parent.close()
+            assertFailsWith<WinRTObjectDisposedException> { parent.ownInterfaceReference(late) }
+        })
+        parent.close()
+        parent.close()
+        assertEquals(listOf("child", "late", "parent"), order)
+    }
+
+    @Test
     fun child_close_failure_still_releases_other_children_and_parent() {
         var cleanupCount = 0
         val parent = reference { cleanupCount++ }
@@ -79,7 +140,7 @@ class ComObjectReferenceOwnershipTest {
             interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
             defaultInterfaceId = IID.IInspectable,
             runtimeClassName = "test.InterfaceOwnership",
-            cleanupAction = cleanup,
+            cleanupAction = { cleanup() },
         )
         return IInspectableReference(host.detachReference(IID.IInspectable).asRawComPtr())
     }

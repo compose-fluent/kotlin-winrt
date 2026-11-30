@@ -1,19 +1,6 @@
+@file:Suppress("NOTHING_TO_INLINE", "OVERRIDE_BY_INLINE")
+
 package io.github.composefluent.winrt.runtime
-
-private fun readFloatField(
-    source: RawAddress,
-    layout: NativeStructLayout,
-    fieldName: String,
-): Float = PlatformAbi.readFloat(layout.slice(source, fieldName))
-
-private fun writeFloatField(
-    destination: RawAddress,
-    layout: NativeStructLayout,
-    fieldName: String,
-    value: Float,
-) {
-    PlatformAbi.writeFloat(layout.slice(destination, fieldName), value)
-}
 
 @WindowsRuntimeType("struct(Windows.Foundation.Point;f4;f4)")
 data class Point(
@@ -27,23 +14,23 @@ data class Point(
                 NativeScalarFieldSpec("y", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Point =
+        override inline fun read(source: RawAddress): Point =
             Point(
-                x = readFloatField(source, layout, "x"),
-                y = readFloatField(source, layout, "y"),
+                x = readFloatField(source, 0),
+                y = readFloatField(source, 4),
             )
 
-        override fun write(
+        override inline fun write(
             value: Point,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "x", value.x)
-            writeFloatField(destination, layout, "y", value.y)
+            writeFloatField(destination, 0, value.x)
+            writeFloatField(destination, 4, value.y)
         }
 
-        fun fromAbi(source: RawAddress): Point = read(source)
+        inline fun fromAbi(source: RawAddress): Point = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Point,
             destination: RawAddress,
         ) {
@@ -64,23 +51,23 @@ data class Size(
                 NativeScalarFieldSpec("height", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Size =
+        override inline fun read(source: RawAddress): Size =
             Size(
-                width = readFloatField(source, layout, "width"),
-                height = readFloatField(source, layout, "height"),
+                width = readFloatField(source, 0),
+                height = readFloatField(source, 4),
             )
 
-        override fun write(
+        override inline fun write(
             value: Size,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "width", value.width)
-            writeFloatField(destination, layout, "height", value.height)
+            writeFloatField(destination, 0, value.width)
+            writeFloatField(destination, 4, value.height)
         }
 
-        fun fromAbi(source: RawAddress): Size = read(source)
+        inline fun fromAbi(source: RawAddress): Size = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Size,
             destination: RawAddress,
         ) {
@@ -105,27 +92,27 @@ data class Rect(
                 NativeScalarFieldSpec("height", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Rect =
+        override inline fun read(source: RawAddress): Rect =
             Rect(
-                x = readFloatField(source, layout, "x"),
-                y = readFloatField(source, layout, "y"),
-                width = readFloatField(source, layout, "width"),
-                height = readFloatField(source, layout, "height"),
+                x = readFloatField(source, 0),
+                y = readFloatField(source, 4),
+                width = readFloatField(source, 8),
+                height = readFloatField(source, 12),
             )
 
-        override fun write(
+        override inline fun write(
             value: Rect,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "x", value.x)
-            writeFloatField(destination, layout, "y", value.y)
-            writeFloatField(destination, layout, "width", value.width)
-            writeFloatField(destination, layout, "height", value.height)
+            writeFloatField(destination, 0, value.x)
+            writeFloatField(destination, 4, value.y)
+            writeFloatField(destination, 8, value.width)
+            writeFloatField(destination, 12, value.height)
         }
 
-        fun fromAbi(source: RawAddress): Rect = read(source)
+        inline fun fromAbi(source: RawAddress): Rect = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Rect,
             destination: RawAddress,
         ) {

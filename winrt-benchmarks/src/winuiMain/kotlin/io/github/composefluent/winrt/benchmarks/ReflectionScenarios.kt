@@ -10,6 +10,46 @@ import windows.foundation.EventHandler
 import windows.foundation.Uri
 import kotlin.time.Duration.Companion.microseconds
 
+private class DelegateInputPerf {
+    private val instance = ClassWithMarshalingRoutines()
+    private val held = requireNotNull(instance.newIntDelegate)
+    private var next = 0
+
+    fun freshCapture(): Int {
+        next = (next + 1) and 255
+        val value = 1000 + next
+        instance.callForInt(ProvideInt { value })
+        check(instance.intProperty == value)
+        return 1
+    }
+
+    fun heldNative(): Int {
+        instance.callForInt(held)
+        return instance.intProperty
+    }
+}
+
+private class DelegateResultPerf {
+    private val instance = ClassWithMarshalingRoutines()
+    private var previous: ProvideInt? = null
+
+    fun observeFresh(): Int = if (instance.newIntDelegate != null) 1 else 0
+
+    fun invokeFresh(): Int = instance.newIntDelegate!!.invoke()
+
+    fun retainFresh(): Int {
+        val fresh = instance.newIntDelegate
+        val distinct = fresh != null && fresh !== previous
+        previous = fresh
+        return if (distinct) 1 else 0
+    }
+
+    fun verifyRetained() {
+        check(previous?.invoke() == 4)
+        previous = null
+    }
+}
+
 private class ReflectionPerf {
     private lateinit var instance: ClassWithMarshalingRoutines
     private lateinit var instanceDictionary: MutableMap<String, WrappedClass?>
@@ -32,6 +72,15 @@ private class ReflectionPerf {
     fun executeMarshalingForExistingArray(): Any? = instance.existingTypeErasedArrayObject
 
     fun executeMarshalingForExistingNullable(): Any? = instance.existingTypeErasedNullableObject
+
+    fun readExistingNullable(): Int = instance.existingTypeErasedNullableObject as Int
+
+    fun sumExistingArray(): Int {
+        val values = instance.existingTypeErasedArrayObject as Array<*>
+        var sum = 0
+        for (value in values) sum += value as Int
+        return sum
+    }
 
     fun executeMarshalingForString(): Any = instance.defaultStringProperty
 
@@ -174,6 +223,12 @@ internal fun reflectionScenarios(): List<BenchmarkScenario> =
         intScenario("ExistingDictionaryLookup") { it.existingDictionaryLookup() },
         objectScenario("ExistingDictionaryLookupCached") { it.existingDictionaryLookupCached() },
         objectScenario("ExistingDictionaryLookup2") { it.existingDictionaryLookup2() },
+        referenceObjectScenario(
+            name = "ProjectionValuePerf.TryGetExistingDictionaryValue",
+            create = ::ReflectionPerf,
+            setup = ReflectionPerf::setup,
+            invoke = ReflectionPerf::existingDictionaryLookup2,
+        ),
         objectScenario("ExistingDictionaryLookup3") { it.existingDictionaryLookup3() },
         intScenario("GetNullableInt") { it.getNullableInt() },
         voidScenario("SetNullableInt") { it.setNullableInt() },
@@ -211,6 +266,60 @@ internal fun reflectionScenarios(): List<BenchmarkScenario> =
                 it.setNullableBittableStruct()
                 it.setNullableTimeSpan()
             },
+        ),
+        referenceValueScenario(
+            name = "ProjectionDelegatePerf.PassFreshCapture",
+            create = ::DelegateInputPerf,
+            invoke = DelegateInputPerf::freshCapture,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 1L,
+        ),
+        referenceValueScenario(
+            name = "ProjectionDelegatePerf.PassHeldNative",
+            create = ::DelegateInputPerf,
+            invoke = DelegateInputPerf::heldNative,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 4L,
+        ),
+        referenceValueScenario(
+            name = "ProjectionDelegatePerf.ObserveFreshResult",
+            create = ::DelegateResultPerf,
+            invoke = DelegateResultPerf::observeFresh,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 1L,
+        ),
+        referenceValueScenario(
+            name = "ProjectionDelegatePerf.InvokeFreshResult",
+            create = ::DelegateResultPerf,
+            invoke = DelegateResultPerf::invokeFresh,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 4L,
+        ),
+        referenceValueScenario(
+            name = "ProjectionDelegatePerf.RetainFreshResult",
+            create = ::DelegateResultPerf,
+            invoke = DelegateResultPerf::retainFresh,
+            checksum = Int::toLong,
+            cleanup = DelegateResultPerf::verifyRetained,
+            expectedSingleChecksum = 1L,
+        ),
+        // Unlike the historical object-return cases, every runner consumes the boxed value.
+        // The pinned TestWinRT component stores 123 and {0, 42, 1729, -1} respectively.
+        referenceValueScenario(
+            name = "ProjectionValuePerf.ReadExistingNullable",
+            create = ::ReflectionPerf,
+            setup = ReflectionPerf::setup,
+            invoke = ReflectionPerf::readExistingNullable,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 123L,
+        ),
+        referenceValueScenario(
+            name = "ProjectionValuePerf.SumExistingArray",
+            create = ::ReflectionPerf,
+            setup = ReflectionPerf::setup,
+            invoke = ReflectionPerf::sumExistingArray,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 1770L,
         ),
     )
 

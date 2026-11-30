@@ -6,9 +6,14 @@ import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class WinRTMetadataModelTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun mutable_vectors_follow_runtime_class_interfaces_and_inherited_contracts() {
         // Runtime2 WindowsRuntimeList<T> projects IVector<T>, including classes
@@ -3353,7 +3358,7 @@ class WinRTMetadataModelTest {
 
     @Test
     fun windows_com_interop_adapters_resolve_loaded_generic_typedef_by_base_name_and_arity() {
-        val winmd = Files.createTempFile("kotlin-winrt-com-interop-generic-prerequisite-", ".winmd")
+        val winmd = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-com-interop-generic-prerequisite-", ".winmd")
         WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
             assemblyName = "Windows.Foundation.UniversalApiContract",
             interfaces = listOf(
@@ -4316,7 +4321,7 @@ class WinRTMetadataModelTest {
         assertEquals(true, missing.hasErrors)
         assertEquals(WinRTMetadataDiagnosticCode.InvalidMetadataSource, missing.errors.single().code)
 
-        val corruptWinmd = Files.createTempFile("kotlin-winrt-corrupt-metadata", ".winmd")
+        val corruptWinmd = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-corrupt-metadata", ".winmd")
         Files.write(corruptWinmd, byteArrayOf(0x4D, 0x5A))
         val corrupt = WinRTMetadataProjectionContext(
             sources = listOf(WinRTMetadataSource.path(corruptWinmd)),

@@ -8,11 +8,22 @@ The default expectation is not to invent a new projection model. When implementi
 
 ## Primary Reference Source
 
+The performance-specific reference policy below takes precedence over structural alignment with `.cswinrt` when optimizing runtime cost.
+
 1. Treat `.cswinrt/` as the primary source of truth for architecture, layering, naming intent, feature slicing, and projection behavior.
 2. Before introducing a new runtime abstraction or generator rule, inspect the corresponding area in `.cswinrt/src` and mirror its responsibility split in Kotlin form.
 3. If `kotlin-winrt` behavior differs from `.cswinrt`, prefer changing `kotlin-winrt` to match the reference unless there is a Kotlin-specific language or toolchain constraint that makes direct parity impossible.
 4. If parity is impossible, document the exact reason in the relevant code or task notes and keep the deviation narrow, explicit, and test-covered.
 5. Do not design public APIs, runtime conventions, or generator heuristics from scratch when `.cswinrt` already has a corresponding implementation strategy.
+
+## Performance Reference
+
+1. Use C++/WinRT as the primary reference for performance investigations and hot-path design: object layout, allocation, ownership, reference counting, delegate construction, interface dispatch, and generated specialization. Inspect the C++/WinRT version used by the benchmark.
+2. Use `.cswinrt` to understand existing compatibility behavior where needed, but do not preserve its runtime layers, per-object state, or repeated checks merely for structural similarity. Preserve required WinRT ABI and Kotlin API behavior while choosing the cheaper implementation.
+3. Move facts known from metadata or generated types into prepared layouts and generated code. Keep runtime decisions for values and ownership transitions that actually vary at runtime.
+4. Attribute measured gaps separately to projection structure, Kotlin/Native runtime/GC, and the native toolchain using equivalent workloads. Validate changes against C++/WinRT and the previous Kotlin build, including allocation and completed cleanup when lifecycle costs are involved.
+5. Run iterative comparisons in the current checkout with `:winrt-benchmarks:benchmarkNativeInPlace --no-configuration-cache`. Reuse the build outputs, C++ runner, component, reference sources and tool caches. Before rebuilding, use `winrt-benchmarks/scripts/Move-BenchmarkNativeBaseline.ps1` to move the previous executable and manifest into the single `winrt-benchmarks/build/perf-active` slot described in `winrt-benchmarks/README.md`. Use a portable snapshot when the requested deliverable needs to run outside the checkout.
+6. Record source provenance with a Git revision and the diff for any uncommitted experiment. Keep the measurements, input hashes, build settings and any unique probe changes needed to reproduce the result. After validation, remove the batch's temporary files, verify the slot is empty and check the space reclaimed. Preserve existing user files and uncommitted changes.
 
 ## Superpowers Workflow Policy
 

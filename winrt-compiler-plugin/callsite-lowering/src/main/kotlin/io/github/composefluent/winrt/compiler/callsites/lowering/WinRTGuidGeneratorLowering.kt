@@ -10,6 +10,7 @@ import org.jetbrains.kotlin.ir.builders.declarations.buildField
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irGetField
 import org.jetbrains.kotlin.ir.builders.irLong
+import org.jetbrains.kotlin.ir.builders.irNull
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
@@ -36,6 +37,7 @@ import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.CallableId
+import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -48,8 +50,37 @@ internal fun lowerWinRTGuidGeneratorCalls(
     guidSignaturesByKotlinClass: Map<String, String>,
 ) {
     val constantFields = mutableMapOf<Pair<IrFile, String>, IrField>()
+    val guidClass by lazy {
+        val finder = moduleFragment.files.firstOrNull()?.let { pluginContext.finderForSource(it) } ?: pluginContext.finderForBuiltins()
+        finder.findClass(ClassId.topLevel(FqName(GUID_FQ_NAME)))
+    }
+    val preparedConstructor by lazy {
+        guidClass?.owner?.constructors?.singleOrNull { constructor ->
+            constructor.annotations.any { it.type.classFqName?.asString() == "kotlin.PublishedApi" } &&
+                constructor.parameters.filter { it.kind == IrParameterKind.Regular }.map { it.type.classFqName?.asString() } ==
+                listOf(KOTLIN_LONG_FQ_NAME, KOTLIN_LONG_FQ_NAME, KOTLIN_STRING_FQ_NAME)
+        }
+    }
+    fun preparedGuid(text: String, builder: DeclarationIrBuilder, retainText: Boolean = true): IrConstructorCall? {
+        if (text.normalizedGuid() != text) return null
+        val constructor = preparedConstructor ?: return null
+        val (low, high) = guidAbiWords(text)
+        return builder.irCall(constructor.symbol).apply {
+            arguments[0] = builder.irLong(low)
+            arguments[1] = builder.irLong(high)
+            arguments[2] = if (retainText) builder.irString(text) else builder.irNull()
+        }
+    }
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
+            override fun visitConstructorCall(expression: IrConstructorCall): IrExpression {
+                val call = super.visitConstructorCall(expression) as IrConstructorCall
+                val text = call.arguments.singleOrNull()?.stringConstant() ?: return call
+                if (call.type.classOrNull != guidClass) return call
+                val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
+                return preparedGuid(text, DeclarationIrBuilder(pluginContext, scope, call.startOffset, call.endOffset)) ?: call
+            }
+
             override fun visitCall(expression: IrCall): IrExpression {
                 val call = super.visitCall(expression) as IrCall
                 val currentScopeSymbol = currentScope?.scope?.scopeOwnerSymbol
@@ -57,18 +88,30 @@ internal fun lowerWinRTGuidGeneratorCalls(
                     lowerClosedBorrowedInterfaceReference(call, pluginContext, currentScopeSymbol)?.let { return it }
                 }
                 val owner = call.symbol.owner
+                if (owner.name.asString() == "guidOf" && owner.fqNameWhenAvailable?.asString() == "io.github.composefluent.winrt.runtime.guidOf") {
+                    val text = call.arguments.singleOrNull()?.stringConstant() ?: return call
+                    val scope = currentScopeSymbol ?: return call
+                    return preparedGuid(text, DeclarationIrBuilder(pluginContext, scope, call.startOffset, call.endOffset)) ?: call
+                }
                 if (owner.parentClassOrNull?.fqNameWhenAvailable?.asString() != GUID_GENERATOR_FQ_NAME) {
                     return call
                 }
                 val arguments = owner.parameters.mapIndexedNotNull { index, parameter ->
                     call.arguments.getOrNull(index)?.takeIf { parameter.kind == IrParameterKind.Regular }
                 }
+                var computedValue = false
                 val guid = when (owner.name.asString()) {
-                    "createIID" -> resolveCreateIid(arguments, guidSignaturesByKotlinClass)
+                    "createIID" -> resolveCreateIid(arguments, guidSignaturesByKotlinClass) { name ->
+                        builtinWinRTGuidSignature(name)?.also { computedValue = true }
+                    }
                     "getIID", "getGuid" -> resolveGetIid(arguments, guidSignaturesByKotlinClass)
                     else -> null
                 } ?: return call
                 val scope = currentScopeSymbol ?: return call
+                val builder = DeclarationIrBuilder(pluginContext, scope, call.startOffset, call.endOffset)
+                // A bootstrap call without registrar metadata used to return a newly hashed value.
+                // Preserve its object identity and ABI-only representation while precomputing the hash.
+                if (computedValue) return preparedGuid(guid, builder, retainText = false) ?: call
                 val file = (scope.owner as? IrDeclaration)?.parent?.containingFile() ?: return call
                 val constructor = call.type.classOrNull?.owner?.constructors
                     ?.singleOrNull { candidate ->
@@ -76,7 +119,6 @@ internal fun lowerWinRTGuidGeneratorCalls(
                             candidate.parameters.single { it.kind == IrParameterKind.Regular }.type.classFqName?.asString() == "kotlin.String"
                     }
                     ?: return call
-                val builder = DeclarationIrBuilder(pluginContext, scope, call.startOffset, call.endOffset)
                 val field = constantFields.getOrPut(file to guid) {
                     val fieldName = Name.identifier("kotlinWinRTGuid_${guid.filterNot { it == '-' }.lowercase()}")
                     file.declarations.filterIsInstance<IrField>().singleOrNull { candidate ->
@@ -99,7 +141,7 @@ internal fun lowerWinRTGuidGeneratorCalls(
                             call.endOffset,
                         )
                         created.initializer = pluginContext.irFactory.createExpressionBody(
-                            initializerBuilder.irCall(constructor.symbol).apply {
+                            preparedGuid(guid, initializerBuilder) ?: initializerBuilder.irCall(constructor.symbol).apply {
                                 val parameterIndex = constructor.parameters.indexOfFirst {
                                     it.kind == IrParameterKind.Regular
                                 }
@@ -165,7 +207,7 @@ private fun IrCall.regularArguments(): List<IrExpression> =
         arguments.getOrNull(index)?.takeIf { parameter.kind == IrParameterKind.Regular }
     }
 
-private fun guidAbiWords(guid: String): Pair<Long, Long> {
+internal fun guidAbiWords(guid: String): Pair<Long, Long> {
     val uuid = UUID.fromString(guid)
     val mostSignificantBits = uuid.mostSignificantBits
     val data1 = (mostSignificantBits ushr 32) and 0xffff_ffffL
@@ -178,13 +220,14 @@ private fun guidAbiWords(guid: String): Pair<Long, Long> {
 private fun resolveCreateIid(
     arguments: List<IrExpression>,
     guidSignaturesByKotlinClass: Map<String, String>,
+    missingSignature: (String) -> String?,
 ): String? = when (arguments.size) {
-    1 -> arguments.single().classGuidSignature(guidSignaturesByKotlinClass)?.let(::guidForSignature)
+    1 -> arguments.single().classGuidSignature(guidSignaturesByKotlinClass, missingSignature)?.let(::guidForSignature)
     2 -> {
         val genericInterface = arguments[0].constantGuid() ?: return null
         val typeArguments = arguments[1] as? IrVararg ?: return null
         val signatures = typeArguments.elements.map { element ->
-            (element as? IrExpression)?.classGuidSignature(guidSignaturesByKotlinClass) ?: return null
+            (element as? IrExpression)?.classGuidSignature(guidSignaturesByKotlinClass, missingSignature) ?: return null
         }
         guidForSignature(
             signatures.joinToString(
@@ -218,11 +261,15 @@ private fun resolveGetIid(
 
 private fun IrExpression.classGuidSignature(
     guidSignaturesByKotlinClass: Map<String, String>,
+    missingSignature: ((String) -> String?)? = null,
 ): String? = (this as? IrClassReference)
     ?.symbol
     ?.let { it as? IrClassSymbol }
     ?.owner
-    ?.winRTGuidSignature(guidSignaturesByKotlinClass)
+    ?.let { type ->
+        type.winRTGuidSignature(guidSignaturesByKotlinClass)
+            ?: type.fqNameWhenAvailable?.asString()?.let { missingSignature?.invoke(it) }
+    }
 
 internal fun org.jetbrains.kotlin.ir.declarations.IrClass.winRTGuidSignature(
     signatures: Map<String, String>,
@@ -237,7 +284,13 @@ internal fun org.jetbrains.kotlin.ir.declarations.IrClass.winRTGuidSignature(
 private fun IrExpression.constantGuid(): String? = when (this) {
     is IrConstructorCall -> {
         if (symbol.owner.parentClassOrNull?.fqNameWhenAvailable?.asString() != GUID_FQ_NAME) return null
-        regularArguments().singleOrNull()?.stringConstant()?.normalizedGuid()
+        val args = regularArguments()
+        val text = args.lastOrNull()?.stringConstant()?.normalizedGuid() ?: return null
+        if (args.size == 1) return text
+        if (args.size != 3) return null
+        // A nested IID call can also see a previously lowered constructor.
+        val (low, high) = guidAbiWords(text)
+        text.takeIf { (args[0] as? IrConst)?.value == low && (args[1] as? IrConst)?.value == high }
     }
     is IrCall -> symbol.owner.winRTGuidAnnotationValue()
     is IrGetField -> symbol.owner.annotations.firstNotNullOfOrNull { it.winRTGuidAnnotationValue() }
@@ -260,7 +313,7 @@ private fun IrConstructorCall.winRTGuidAnnotationValue(): String? {
 private fun IrExpression.stringConstant(): String? = (this as? IrConst)?.value as? String
 
 private fun String.normalizedGuid(): String? =
-    runCatching { UUID.fromString(this).toString().uppercase() }.getOrNull()
+    runCatching { UUID.fromString(this).toString().uppercase() }.getOrNull()?.takeIf { it.equals(this, ignoreCase = true) }
 
 internal fun guidForSignature(signature: String): String =
     if (signature.isGuidSignature()) {

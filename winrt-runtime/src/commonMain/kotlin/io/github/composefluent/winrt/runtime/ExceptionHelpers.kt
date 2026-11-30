@@ -3,40 +3,40 @@ package io.github.composefluent.winrt.runtime
 import io.github.composefluent.winrt.runtime.exception.ManagedExceptionInterop
 
 object ExceptionHelpers {
-    val S_OK = KnownHResults.S_OK
-    val S_FALSE = KnownHResults.S_FALSE
-    val E_FAIL = KnownHResults.E_FAIL
-    val E_BOUNDS = KnownHResults.E_BOUNDS
-    val E_CHANGED_STATE = KnownHResults.E_CHANGED_STATE
-    val E_ILLEGAL_STATE_CHANGE = KnownHResults.E_ILLEGAL_STATE_CHANGE
-    val E_ILLEGAL_METHOD_CALL = KnownHResults.E_ILLEGAL_METHOD_CALL
-    val RO_E_CLOSED = KnownHResults.RO_E_CLOSED
-    val E_ILLEGAL_DELEGATE_ASSIGNMENT = KnownHResults.E_ILLEGAL_DELEGATE_ASSIGNMENT
-    val E_XAMLPARSEFAILED = HResult(0x802B000A.toInt())
-    val E_LAYOUTCYCLE = HResult(0x802B0014.toInt())
-    val E_ELEMENTNOTENABLED = HResult(0x802B001E.toInt())
-    val E_ELEMENTNOTAVAILABLE = HResult(0x802B001F.toInt())
-    val ERROR_INVALID_WINDOW_HANDLE = HResult(0x80070578.toInt())
-    val E_NOTIMPL = KnownHResults.E_NOTIMPL
-    val E_NOINTERFACE = KnownHResults.E_NOINTERFACE
-    val E_POINTER = KnownHResults.E_POINTER
-    val CO_E_NOTINITIALIZED = KnownHResults.CO_E_NOTINITIALIZED
-    val REGDB_E_CLASSNOTREG = KnownHResults.REGDB_E_CLASSNOTREG
-    val RPC_E_CHANGED_MODE = KnownHResults.RPC_E_CHANGED_MODE
-    val E_ACCESSDENIED = KnownHResults.E_ACCESSDENIED
-    val E_OUTOFMEMORY = KnownHResults.E_OUTOFMEMORY
-    val E_INVALIDARG = KnownHResults.E_INVALIDARG
-    val E_NOTSUPPORTED = KnownHResults.E_NOTSUPPORTED
-    val ERROR_FILE_NOT_FOUND = KnownHResults.ERROR_FILE_NOT_FOUND
-    val ERROR_PATH_NOT_FOUND = KnownHResults.ERROR_PATH_NOT_FOUND
-    val ERROR_BAD_FORMAT = KnownHResults.ERROR_BAD_FORMAT
-    val ERROR_ARITHMETIC_OVERFLOW = HResult(0x80070216.toInt())
-    val ERROR_FILENAME_EXCED_RANGE = HResult(0x800700CE.toInt())
-    val ERROR_HANDLE_EOF = HResult(0x80070026.toInt())
-    val ERROR_CANCELLED = KnownHResults.ERROR_CANCELLED
-    val ERROR_TIMEOUT = KnownHResults.ERROR_TIMEOUT
-    val APPMODEL_ERROR_NO_PACKAGE = KnownHResults.APPMODEL_ERROR_NO_PACKAGE
-    val WEB_E_JSON_VALUE_NOT_FOUND = KnownHResults.WEB_E_JSON_VALUE_NOT_FOUND
+    val S_OK: HResult get() = KnownHResults.S_OK
+    val S_FALSE: HResult get() = KnownHResults.S_FALSE
+    val E_FAIL: HResult get() = KnownHResults.E_FAIL
+    val E_BOUNDS: HResult get() = KnownHResults.E_BOUNDS
+    val E_CHANGED_STATE: HResult get() = KnownHResults.E_CHANGED_STATE
+    val E_ILLEGAL_STATE_CHANGE: HResult get() = KnownHResults.E_ILLEGAL_STATE_CHANGE
+    val E_ILLEGAL_METHOD_CALL: HResult get() = KnownHResults.E_ILLEGAL_METHOD_CALL
+    val RO_E_CLOSED: HResult get() = KnownHResults.RO_E_CLOSED
+    val E_ILLEGAL_DELEGATE_ASSIGNMENT: HResult get() = KnownHResults.E_ILLEGAL_DELEGATE_ASSIGNMENT
+    val E_XAMLPARSEFAILED: HResult get() = HResult(0x802B000A.toInt())
+    val E_LAYOUTCYCLE: HResult get() = HResult(0x802B0014.toInt())
+    val E_ELEMENTNOTENABLED: HResult get() = HResult(0x802B001E.toInt())
+    val E_ELEMENTNOTAVAILABLE: HResult get() = HResult(0x802B001F.toInt())
+    val ERROR_INVALID_WINDOW_HANDLE: HResult get() = HResult(0x80070578.toInt())
+    val E_NOTIMPL: HResult get() = KnownHResults.E_NOTIMPL
+    val E_NOINTERFACE: HResult get() = KnownHResults.E_NOINTERFACE
+    val E_POINTER: HResult get() = KnownHResults.E_POINTER
+    val CO_E_NOTINITIALIZED: HResult get() = KnownHResults.CO_E_NOTINITIALIZED
+    val REGDB_E_CLASSNOTREG: HResult get() = KnownHResults.REGDB_E_CLASSNOTREG
+    val RPC_E_CHANGED_MODE: HResult get() = KnownHResults.RPC_E_CHANGED_MODE
+    val E_ACCESSDENIED: HResult get() = KnownHResults.E_ACCESSDENIED
+    val E_OUTOFMEMORY: HResult get() = KnownHResults.E_OUTOFMEMORY
+    val E_INVALIDARG: HResult get() = KnownHResults.E_INVALIDARG
+    val E_NOTSUPPORTED: HResult get() = KnownHResults.E_NOTSUPPORTED
+    val ERROR_FILE_NOT_FOUND: HResult get() = KnownHResults.ERROR_FILE_NOT_FOUND
+    val ERROR_PATH_NOT_FOUND: HResult get() = KnownHResults.ERROR_PATH_NOT_FOUND
+    val ERROR_BAD_FORMAT: HResult get() = KnownHResults.ERROR_BAD_FORMAT
+    val ERROR_ARITHMETIC_OVERFLOW: HResult get() = HResult(0x80070216.toInt())
+    val ERROR_FILENAME_EXCED_RANGE: HResult get() = HResult(0x800700CE.toInt())
+    val ERROR_HANDLE_EOF: HResult get() = HResult(0x80070026.toInt())
+    val ERROR_CANCELLED: HResult get() = KnownHResults.ERROR_CANCELLED
+    val ERROR_TIMEOUT: HResult get() = KnownHResults.ERROR_TIMEOUT
+    val APPMODEL_ERROR_NO_PACKAGE: HResult get() = KnownHResults.APPMODEL_ERROR_NO_PACKAGE
+    val WEB_E_JSON_VALUE_NOT_FOUND: HResult get() = KnownHResults.WEB_E_JSON_VALUE_NOT_FOUND
 
     fun throwExceptionForHR(
         hResult: Int,

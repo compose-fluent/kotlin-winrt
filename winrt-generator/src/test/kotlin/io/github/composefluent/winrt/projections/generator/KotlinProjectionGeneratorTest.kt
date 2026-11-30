@@ -6,6 +6,7 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
 import io.github.composefluent.winrt.metadata.WinRTActivationShape
@@ -48,18 +49,72 @@ import io.github.composefluent.winrt.metadata.filterProjectionSurface
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTTypeSignature
+import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 
 class KotlinProjectionGeneratorTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
+    @Test
+    fun long_event_cache_types_keep_the_initializer_lambda_attached_to_run() {
+        val handler = ClassName("windows.foundation", "TypedEventHandler").parameterizedBy(
+            ClassName("windows.ui.core", "CoreWindow").copy(nullable = true),
+            ClassName("windows.ui.core", "InputEnabledEventArgs").copy(nullable = true),
+        )
+        val implementation = TypeSpec.classBuilder("Implementation").apply {
+            addManagedValueCacheProperty(
+                "__winrtEventInputEnabled", WINRT_EVENT_CLASS_NAME.parameterizedBy(handler),
+                CodeBlock.of("error(%S)\n", "uninitialized"),
+            )
+        }
+        val source = FileSpec.builder("windows.ui.core", "CoreWindow")
+            .addType(TypeSpec.classBuilder("CoreWindow").addType(implementation.build()).build())
+            .build().toString()
+        assertTrue(source, source.contains("kotlin.run {"))
+    }
+
+    @Test
+    fun sealed_class_reuses_each_secondary_field_for_its_exact_input_type() {
+        // C++/WinRT consume_ passes the selected interface pointer to the ABI.
+        val interfaces = listOf("IPrimary", "IFirst", "ISecond").mapIndexed { index, name ->
+            WinRTTypeDefinition(namespace = "Sample", name = name, kind = WinRTTypeKind.Interface,
+                iid = Guid("12345678-1234-1234-1234-1234567890b" + index))
+        }
+        val runtimeClass = WinRTTypeDefinition(
+            namespace = "Sample", name = "Owner", kind = WinRTTypeKind.RuntimeClass,
+            isSealedType = true, defaultInterfaceName = "Sample.IPrimary",
+            implementedInterfaces = interfaces.mapIndexed { index, type ->
+                WinRTInterfaceImplementationDefinition(type.qualifiedName, isDefault = index == 0)
+            },
+        )
+        val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace(name = "Sample", types = interfaces + runtimeClass)))
+        val source = KotlinProjectionGenerator().generate(model).single { it.relativePath.endsWith("/Owner.kt") }.contents.replace(Regex("\\s+"), " ")
+        // Both interfaces have the same dispatch word. The handle selects the field.
+        for (type in listOf("IFirst", "ISecond")) {
+            assertTrue(source, source.contains("type.projectedTypeName == \"sample.$type\""))
+            assertTrue(source, source.contains("type.interfaceId == $type.Metadata.IID"))
+            assertTrue(source, source.contains("{ _" + type.replaceFirstChar(Char::lowercase) + "Cache }"))
+        }
+        assertTrue(source, source.contains("return super.resolveInterfaceForMarshaling(type)"))
+        assertTrue(source, source.contains("WinRTNativeProjectionInput"))
+        val openOwner = runtimeClass.copy(isSealedType = false)
+        val openModel = WinRTMetadataModel(namespaces = listOf(WinRTNamespace(name = "Sample", types = interfaces + openOwner)))
+        val openSource = KotlinProjectionGenerator().generate(openModel).single { it.relativePath.endsWith("/Owner.kt") }.contents
+        assertFalse(openSource, openSource.contains("WinRTNativeProjectionInput"))
+    }
+
     @Test
     fun generator_emits_struct_field_equality_and_consistent_hashes() {
         // CsWinRT code_writers.h: write_struct's field equality and XOR hash.
@@ -101,6 +156,66 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun generated_struct_adapter_uses_resolved_offsets_for_access_and_cleanup() {
+        // CsWinRT write_convert_to_{unmanaged,managed}_method_struct and
+        // write_dispose_method_struct use the actual ABI fields, including packing and padding.
+        val text = WinRTTypeDefinition(
+            namespace = "Sample", name = "PaddedText", kind = WinRTTypeKind.Struct,
+            fields = listOf(
+                WinRTFieldDefinition("Flag", "UInt8", rowId = 1, offset = 0, abiSize = 1, abiAlignment = 1),
+                WinRTFieldDefinition("Label", "String", rowId = 2, offset = 16, abiSize = 8, abiAlignment = 8),
+            ),
+            layout = WinRTTypeLayout(WinRTTypeLayoutKind.Explicit, packingSize = 8, classSize = 32),
+            abiSize = 32, abiAlignment = 8,
+        )
+        // Overlapping owned fields cannot use the direct layout: it would delete the same HSTRING twice.
+        val overlap = text.copy(name = "OverlappingText", fields = listOf(
+            text.fields[1].copy(name = "First", offset = 0), text.fields[1].copy(name = "Second", offset = 0),
+        ))
+        val scalar = text.copy(name = "Scalar", fields = listOf(text.fields.first()), isBlittable = true)
+        // CsWinRT BoxToUnmanaged<T> returns the exact value ABI; padding and ownership
+        // must never become part of a cached byte snapshot.
+        val packed = scalar.copy(name = "Packed", fields = listOf(
+            WinRTFieldDefinition("X", "Single", offset = 0, abiSize = 4, abiAlignment = 4),
+            WinRTFieldDefinition("Y", "Single", offset = 4, abiSize = 4, abiAlignment = 4),
+        ), layout = WinRTTypeLayout(WinRTTypeLayoutKind.Explicit, packingSize = 4, classSize = 8), abiSize = 8, abiAlignment = 4)
+        val gap = packed.copy(name = "Gap", fields = listOf(text.fields.first(), packed.fields.last()))
+        val owned = packed.copy(name = "Owned", fields = listOf(text.fields.last().copy(offset = 0)),
+            isBlittable = false, abiAlignment = 8)
+        val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace("Sample", listOf(text, overlap, scalar, packed, gap, owned))))
+        val files = KotlinProjectionGenerator().generate(model)
+        val legacy = files.single { it.relativePath.endsWith("/OverlappingText.kt") }.contents.normalizedSource()
+        assertTrue(legacy, legacy.contains("NativeStructLayout.sequential("))
+        assertTrue(legacy, legacy.contains("layout.slice(source, 1)"))
+        for (name in listOf("Scalar", "Gap", "Owned", "OverlappingText")) {
+            val ordinary = files.single { it.relativePath.endsWith("/$name.kt") }.contents
+            assertFalse(ordinary, ordinary.contains(".registerPackedStruct("))
+        }
+        val compact = files.single { it.relativePath.endsWith("/Packed.kt") }.contents
+        assertTrue(compact, compact.contains(".registerPackedStruct("))
+        val value = files.single { it.relativePath.endsWith("/Scalar.kt") }.contents.normalizedSource()
+        for (method in listOf("read", "write", "fromAbi", "copyTo")) {
+            assertTrue(value, value.contains("inline fun $method("))
+        }
+        val source = files.single { it.relativePath.endsWith("/PaddedText.kt") }.contents.normalizedSource()
+        for (method in listOf("read", "write", "fromAbi", "copyTo")) {
+            assertFalse(source, source.contains("inline fun $method("))
+            assertFalse(legacy, legacy.contains("inline fun $method("))
+        }
+        assertTrue(source, source.contains("NativeStructLayout.fromMetadata(32, 8,"))
+        assertTrue(source, source.contains("NativeStructField(\"label\", 16, 8)"))
+        assertTrue(source, source.contains("PlatformAbi.slice(destination, 16, 8)"))
+        assertTrue(source, source.contains("PlatformAbi.slice(source, 16, 8)"))
+        // C++/WinRT base.h passes owned HSTRING handles directly. The ABI field,
+        // not a temporary Kotlin HString object, owns the transferred handle.
+        assertTrue(source, source.contains("NativeStringMarshaller.toOwnedAbi(value.label)"))
+        assertTrue(source, source.contains("NativeStringMarshaller.fromAbi("))
+        assertTrue(source, source.contains("NativeStringMarshaller.disposeAbi("))
+        assertFalse(source, source.contains("HString"))
+        assertFalse(source, source.contains("layout.slice("))
+    }
+
+    @Test
     fun generator_rolls_back_owned_struct_writes() {
         // CsWinRT code_writers.h: struct CreateMarshaler's partial-initialization rollback.
         fun struct(name: String, vararg fields: WinRTFieldDefinition) = WinRTTypeDefinition(
@@ -111,6 +226,8 @@ class KotlinProjectionGeneratorTest {
             struct("Text", WinRTFieldDefinition("Value", "String")),
             struct("Nested", WinRTFieldDefinition("Text", "Sample.Rollback.Text"), WinRTFieldDefinition("Tail", "String")),
             struct("Plain", WinRTFieldDefinition("Value", "Int32")),
+            struct("NestedPlain", WinRTFieldDefinition("Prefix", "Boolean"), WinRTFieldDefinition("Payload", "Sample.Rollback.Plain")),
+            struct("DeepPlain", WinRTFieldDefinition("Nested", "Sample.Rollback.NestedPlain")),
         ))))
         val files = KotlinProjectionGenerator().generate(model).associateBy { it.relativePath.substringAfterLast('/') }
         val text = files.getValue("Text.kt").contents
@@ -122,6 +239,11 @@ class KotlinProjectionGeneratorTest {
         assertTrue(nested, nested.contains("Text.Metadata.disposeAbi"))
         assertFalse(plain, plain.contains("zeroBytes(destination"))
         assertFalse(plain, plain.contains("catch (failure"))
+        val deep = files.getValue("DeepPlain.kt").contents
+        assertTrue(deep, deep.contains("NestedPlain.Metadata.copyTo("))
+        assertFalse(deep, deep.contains("NestedPlain.Metadata.disposeAbi("))
+        assertFalse(deep, deep.contains("zeroBytes(destination"))
+        assertFalse(deep, deep.contains("catch (failure"))
     }
 
     private fun Map<String, KotlinProjectionFile>.combinedContents(): String =
@@ -189,7 +311,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_rejects_duplicate_normalized_output_paths() {
-        val outputRoot = Files.createTempDirectory("kotlin-winrt-duplicate-output-")
+        val outputRoot = temporary.root.toPath()
         val files = listOf(
             KotlinProjectionFile("generated/../Sample.kt", "sample", "first"),
             KotlinProjectionFile("sample.kt", "sample", "second"),
@@ -205,7 +327,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_retains_existing_output_when_only_path_casing_changes() {
-        val outputRoot = Files.createTempDirectory("kotlin-winrt-case-renamed-output-")
+        val outputRoot = temporary.root.toPath()
         val existingOutput = outputRoot.resolve("Sample.kt")
         existingOutput.toFile().writeText("old")
 
@@ -474,7 +596,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_keeps_authored_default_interfaces_rendered_for_package_grouped_component_output() {
-        val outputRoot = Files.createTempDirectory("kotlin-winrt-authored-default-interface-")
+        val outputRoot = temporary.root.toPath()
         val model = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -653,7 +775,7 @@ class KotlinProjectionGeneratorTest {
 
         // CsWinRT AuthoringExportTypesGenerator keeps native component exports even when
         // referenced SDK assemblies supply all imported projection declarations.
-        val output = java.nio.file.Files.createTempDirectory("authoring-with-shared-sdk")
+        val output = temporary.root.toPath()
         val summary = KotlinProjectionGenerator(
             emitSupportFiles = true,
             projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), component = true),
@@ -1925,10 +2047,13 @@ class KotlinProjectionGeneratorTest {
         assertTrue(common, common.contains("public fun removeChanged(token: EventRegistrationToken)"))
         assertTrue(common, common.contains("const val CHANGED_ADD_SLOT: Int = 6"))
         assertTrue(common, common.contains("const val CHANGED_REMOVE_SLOT: Int = 7"))
-        assertTrue(jvm, jvm.contains("override val changed: WinRTEvent<WidgetChangedHandler> by lazy"))
+        assertTrue(jvm, jvm.contains("override val changed: WinRTEvent<WidgetChangedHandler>"))
+        assertTrue(jvm, jvm.contains("__winrtEventChangedCache: WinRTEvent<WidgetChangedHandler>? = null"))
+        assertTrue(jvm, jvm.contains("get() = __winrtEventChangedCache ?: __winrtEventChangedMake()"))
         assertTrue(jvm, jvm.contains("WinRTEventProjectionHelper_"))
         assertTrue(jvm, jvm.contains(".createEventSource_"))
         assertTrue(jvm, jvm.contains("IWidget.Metadata.CHANGED_ADD_SLOT"))
+        assertTrue(jvm, jvm.contains("WinRTEvent.fromEventSource(it)"))
         assertTrue(jvm, jvm.contains("override fun addChanged(handler: WidgetChangedHandler?): EventRegistrationToken"))
         assertTrue(jvm, jvm.contains("changed.add(handler)"))
         assertTrue(jvm, jvm.contains("override fun removeChanged(token: EventRegistrationToken)"))
@@ -2279,7 +2404,8 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
-    fun runtime_class_members_forward_to_native_interface_projection_in_single_source_layout() {
+    fun runtime_class_default_members_use_the_existing_abi_reference_in_single_source_layout() {
+        // CsWinRT code_writers.h write_class_method/write_property call the existing object reference.
         val model = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -2345,7 +2471,11 @@ class KotlinProjectionGeneratorTest {
         val widget = filesByPath.getValue("sample/foundation/Widget.kt").contents
 
         assertTrue(widget, widget.contains("WinRTObjectBase<IInspectableReference>(_inner, Metadata.TYPE_HANDLE),\n    IWidget {"))
-        assertTrue(widget, widget.contains("IWidget.Metadata.wrap(Metadata.acquireInterface(nativeObject, IWidget.Metadata.IID))"))
+        assertFalse(widget, widget.contains("_iWidgetProjection"))
+        assertFalse(widget, widget.contains("by lazy"))
+        assertTrue(widget, widget.normalizedSource().contains("WinRTProjectionIntrinsic.getString( _defaultInterface, 7,"))
+        assertTrue(widget, widget.normalizedSource().contains("WinRTProjectionIntrinsic.setString( _defaultInterface, 8, value,"))
+        assertTrue(widget, widget.normalizedSource().contains("WinRTProjectionIntrinsic.setString( _defaultInterface, 6, value,"))
         assertTrue(widget, widget.contains("override fun rename(`value`: String)"))
         assertTrue(widget, widget.contains("override var title: String"))
         assertFalse(widget, widget.contains("ComVtableInvoker"))
@@ -2839,6 +2969,27 @@ class KotlinProjectionGeneratorTest {
         listOf("JvmAbi", "FunctionDescriptor", "ComVtableInvoker").forEach { forbidden ->
             assertFalse(interfaceJvm, interfaceJvm.contains(forbidden))
         }
+
+        // CsWinRT sealed callbacks publish identity outside the wrapper constructor.
+        val sealedModel = model.copy(namespaces = model.namespaces.map { namespace ->
+            namespace.copy(types = namespace.types.map { type ->
+                if (type.kind == WinRTTypeKind.RuntimeClass) type.copy(isSealedType = true) else type
+            })
+        })
+        val sealedFiles = KotlinProjectionGenerator(
+            generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm,
+        ).generate(sealedModel).associateBy(KotlinProjectionFile::relativePath)
+        val sealedCommon = sealedFiles.getValue("commonMain/kotlin/sample/foundation/Widget.kt").contents
+        val sealedJvm = sealedFiles.getValue("jvmMain/kotlin/sample/foundation/Widget.kt").contents.replace(Regex("\\s+"), " ")
+        assertTrue(sealedCommon, sealedCommon.contains("public expect class Widget internal constructor("))
+        assertTrue(sealedJvm, sealedJvm.contains("public actual class Widget private constructor("))
+        assertTrue(sealedJvm, sealedJvm.contains("internal actual constructor(_inner: IInspectableReference, __winrtWrapper: Unit) : this(_inner, true)"))
+        assertTrue(sealedJvm, sealedJvm.contains("if (__winrtRegisterIdentity)"))
+        assertTrue(sealedJvm, sealedJvm.contains("ComWrappersSupport.wrapGeneratedSealedRuntimeClass(instance, Widget::class)"))
+        assertTrue(sealedJvm, sealedJvm.contains("Widget(reference, false)"))
+        assertTrue(sealedJvm, sealedJvm.contains("registerSealedRuntimeClassFactory(TYPE_HANDLE,"))
+        assertTrue(sealedJvm, sealedJvm.contains("Widget(instance, registerIdentity)"))
+        assertTrue(jvm, jvm.contains("registerRuntimeClassFactory(TYPE_NAME)"))
     }
 
     @Test
@@ -3028,16 +3179,84 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_escapes_keyword_property_access_in_single_source_runtime_class_forwarders() {
-        val model = keywordPackagePropertyModel(propertyTypeName = "Int")
+        val original = keywordPackagePropertyModel(propertyTypeName = "Int")
+        val namespace = original.namespaces.single()
+        val defaultType = namespace.types.first().copy(
+            name = "IAppInfoDefault", properties = emptyList(),
+            iid = Guid("11111111-2222-3333-4444-555555555598"),
+        )
+        val types = namespace.types.map { type ->
+            if (type.name != "AppInfo") type else type.copy(
+                defaultInterfaceName = defaultType.qualifiedName,
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(defaultType.qualifiedName, isDefault = true),
+                    WinRTInterfaceImplementationDefinition("Windows.ApplicationModel.IAppInfo"),
+                ),
+            )
+        } + defaultType
+        val model = original.copy(namespaces = listOf(namespace.copy(types = types)))
 
-        val contents = KotlinProjectionGenerator()
-            .generate(model)
-            .first { it.relativePath.endsWith("AppInfo.kt") }
-            .contents
+        fun classSource(model: WinRTMetadataModel): String = KotlinProjectionGenerator().generate(model)
+            .single { it.relativePath.substringAfterLast('/') == "AppInfo.kt" }.contents
 
+        val direct = classSource(model)
+        assertFalse(direct.contains("WinRTSecondaryInt32Getter"))
+        val sealedModel = model.copy(namespaces = listOf(namespace.copy(types = types.map {
+            if (it.name == "AppInfo") it.copy(isSealedType = true) else it
+        })))
+        val sealed = classSource(sealedModel)
+        assertTrue(sealed, Regex("""@WinRTSecondaryInt32Getter\(\s*iid = "11111111-2222-3333-4444-555555555555",\s*slot = 6""").containsMatchIn(sealed))
+        assertTrue(direct, direct.contains("override val `package`: Int"))
+        assertTrue(direct, Regex("getInt32\\(\\s*_iAppInfo,\\s*6,").containsMatchIn(direct))
+        assertFalse(direct, direct.contains("_iAppInfoProjection"))
+
+        val method = WinRTMethodDefinition("Refresh", "Unit", methodRowId = 2)
+        val mixedTypes = types.map { type ->
+            if (type.name in setOf("AppInfo", "IAppInfo")) type.copy(methods = listOf(method)) else type
+        }
+        val contents = classSource(model.copy(namespaces = listOf(namespace.copy(types = mixedTypes))))
         assertTrue(contents, contents.contains("override val `package`: Int"))
         assertTrue(contents, contents.contains("_iAppInfoProjection.`package`"))
         assertFalse(contents, contents.contains("_iAppInfoProjection.package"))
+        // CsWinRT code_writers.h keeps secondary interface caches in nullable fields.
+        // A constructor must not allocate Lazy/initializer objects for an unused forwarder.
+        assertTrue(contents, contents.contains("private var _iAppInfoProjectionCache: IAppInfo? = null"))
+        assertTrue(contents, contents.contains("get() = _iAppInfoProjectionCache ?: _iAppInfoProjectionMake()"))
+        assertTrue(contents, contents.contains("IAppInfo.Metadata.wrap(_iAppInfo)"))
+        assertTrue(contents, contents.contains("publishGeneratedWinRTValue("))
+        assertFalse(contents, contents.contains("by lazy("))
+    }
+
+    @Test
+    fun generator_escapes_keyword_method_calls_in_runtime_class_forwarders() {
+        // CsWinRT write_escaped_identifier applies at use sites as well as declarations.
+        for (returnType in listOf("Int", "Unit")) {
+            val method = WinRTMethodDefinition("Return", returnType, methodRowId = 1)
+            val interfaceType = WinRTTypeDefinition(
+                namespace = "Sample.Foundation", name = "IKeyword", kind = WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555597"), methods = listOf(method),
+            )
+            val defaultType = interfaceType.copy(
+                name = "IKeywordDefault", methods = emptyList(),
+                iid = Guid("11111111-2222-3333-4444-555555555598"),
+            )
+            val runtimeClass = WinRTTypeDefinition(
+                namespace = "Sample.Foundation", name = "Keyword", kind = WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = defaultType.qualifiedName,
+                implementedInterfaces = listOf(
+                    WinRTInterfaceImplementationDefinition(defaultType.qualifiedName, isDefault = true),
+                    WinRTInterfaceImplementationDefinition(interfaceType.qualifiedName),
+                ),
+                methods = listOf(method),
+            )
+            val model = WinRTMetadataModel(listOf(WinRTNamespace(
+                "Sample.Foundation", listOf(defaultType, interfaceType, runtimeClass),
+            )))
+            val source = KotlinProjectionGenerator().generate(model)
+                .single { it.relativePath.endsWith("/Keyword.kt") }.contents
+            assertTrue(source, source.contains("_iKeywordProjection.`return`()"))
+            assertFalse(source, source.contains("_iKeywordProjection.return()"))
+        }
     }
 
     @Test
@@ -4420,7 +4639,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun expect_actual_generate_to_removes_stale_unprefixed_support_files() {
-        val outputRoot = Files.createTempDirectory("kotlin-winrt-expect-actual-support-")
+        val outputRoot = temporary.root.toPath()
         val staleSupportFile = outputRoot.resolve("io/github/composefluent/winrt/projections/support/StaleSupport.kt")
         Files.createDirectories(staleSupportFile.parent)
         Files.writeString(staleSupportFile, "package io.github.composefluent.winrt.projections.support\n")
@@ -4492,7 +4711,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generate_to_skips_unchanged_files_and_removes_stale_outputs() {
-        val outputRoot = Files.createTempDirectory("kotlin-winrt-generator-incremental-")
+        val outputRoot = temporary.root.toPath()
         val fullModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -4643,13 +4862,12 @@ class KotlinProjectionGeneratorTest {
 
         assertGeneratedProjectionSuppressions(jsonObject)
         assertGeneratedProjectionSuppressions(iJsonObject)
-        assertTrue(jsonObject, jsonObject.contains("public class JsonObject internal constructor("))
+        assertTrue(jsonObject, jsonObject.contains("public class JsonObject private constructor("))
+        assertTrue(jsonObject, jsonObject.contains("internal constructor(_inner: IInspectableReference, __winrtWrapper: Unit)"))
         assertTrue(jsonObject, jsonObject.contains("IJsonObject"))
-        assertTrue(jsonObject, jsonObject.contains("IWinRTObject"))
         assertTrue(
             jsonObject,
-            Regex("""WinRTObjectBase<IInspectableReference>\(castOwnedInspectableReference\(_inner,\s*Metadata.DEFAULT_INTERFACE_IID\), Metadata.TYPE_HANDLE\)""")
-                .containsMatchIn(jsonObject),
+            jsonObject.contains("WinRTObjectBase<IInspectableReference>(_inner, Metadata.TYPE_HANDLE)"),
         )
         assertFalse(jsonObject, jsonObject.contains("override val primaryTypeHandle"))
         assertFalse(jsonObject, jsonObject.contains("val _inner: IInspectableReference"))
@@ -4676,14 +4894,16 @@ class KotlinProjectionGeneratorTest {
         assertFalse(jsonObject, jsonObject.contains("private val _defaultInterface: ComObjectReference by lazy"))
         assertTrue(jsonObject, jsonObject.contains("override fun getNamedString(name: String): String"))
 
-        assertTrue(jsonArray, jsonArray.contains("public class JsonArray internal constructor("))
+        assertTrue(jsonArray, jsonArray.contains("public class JsonArray private constructor("))
+        assertTrue(jsonArray, jsonArray.contains("internal constructor(_inner: IInspectableReference, __winrtWrapper: Unit)"))
         assertTrue(jsonArray, jsonArray.contains("fun getStringAt(index: UInt): String"))
         assertTrue(jsonArray, jsonArray.contains("override fun getNumberAt(index: UInt): Double"))
         assertTrue(jsonArray, jsonArray.contains("fun create(): JsonArray"))
         assertTrue(jsonArray, jsonArray.contains("Metadata.wrap("))
         assertTrue(jsonArray, jsonArray.contains("ActivationFactory.activate()"))
 
-        assertTrue(jsonValue, jsonValue.contains("public class JsonValue internal constructor("))
+        assertTrue(jsonValue, jsonValue.contains("public class JsonValue private constructor("))
+        assertTrue(jsonValue, jsonValue.contains("internal constructor(_inner: IInspectableReference, __winrtWrapper: Unit)"))
         assertTrue(jsonValue, jsonValue.contains("fun stringify(): String"))
         assertTrue(jsonValue, jsonValue.contains("override fun getNumber(): Double"))
         assertTrue(jsonValue, jsonValue.contains("fun createStringValue(`value`: String): JsonValue"))
@@ -4692,7 +4912,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(
             jsonValue,
             jsonValue.contains("JsonValueType.Metadata.fromAbi") ||
-                jsonValue.contains("_iJsonValueProjection.valueType"),
+                jsonValue.memberBody("override val valueType").contains("_defaultInterface"),
         )
         assertFalse(jsonValue, jsonValue.contains("JsonValueType.Metadata.wrap"))
 
@@ -5130,6 +5350,10 @@ class KotlinProjectionGeneratorTest {
         assertTrue(contents, contents.contains("fun echoObjectAlias(input: Any?): Any?"))
         val generatedSource = generated.associateBy { it.relativePath }.combinedContents()
         assertEquals(2, generatedSource.projectionCallSiteCount())
+        // Runtime2 WindowsRuntimeObjectReferenceValue: generated input ownership is caller-scoped.
+        assertTrue(generatedSource, generatedSource.contains("WinRTObjectMarshaller.createInputMarshaler(__value)"))
+        assertTrue(generatedSource, generatedSource.contains("scopedNativeInspectable = true"))
+        assertTrue(generatedSource, generatedSource.contains("WinRTObjectMarshaller.fromOwnedAbi(__abi)"))
         assertTrue(generatedSource, generatedSource.contains("@WinRTProjectionAbiType("))
         assertTrue(generatedSource, generatedSource.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
         assertTrue(generatedSource, generatedSource.contains("reference = WinRTProjectionAbiReferenceKind.INSPECTABLE"))
@@ -5584,7 +5808,7 @@ class KotlinProjectionGeneratorTest {
             .contents
 
         assertTrue(ccwFactories, ccwFactories.contains("WinRTListProjection.fromManaged(__result"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTReferenceValueAdapters.runtimeClass(WidgetItem::class"))
+        assertTrue(ccwFactories, ccwFactories.contains("WinRTReferenceValueAdapters.generatedRuntimeClass(WidgetItem::class"))
         assertTrue(ccwFactories, ccwFactories.contains("WidgetItem.Metadata.TYPE_HANDLE"))
         assertTrue(ccwFactories, ccwFactories.contains("PlatformAbi.writePointer(rawArgs[0] as RawAddress"))
         assertFalse(ccwFactories, ccwFactories.contains("collection Vector(Sample.Foundation.WidgetItem) uses unsupported authored ABI shape"))
@@ -5664,7 +5888,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(ccwFactories, ccwFactories.contains("ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer)"))
         assertTrue(ccwFactories, ccwFactories.contains("value.__winrtAuthoringInvokeGetValueByIndex(__arg0)"))
         assertTrue(ccwFactories, ccwFactories.contains("winRTKeyValuePairAdapter(WinRTReferenceValueAdapters.string"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTReferenceValueAdapters.runtimeClass(ResourceCandidate::class"))
+        assertTrue(ccwFactories, ccwFactories.contains("WinRTReferenceValueAdapters.generatedRuntimeClass(ResourceCandidate::class"))
         assertTrue(ccwFactories, ccwFactories.contains("ResourceCandidate.Metadata.TYPE_HANDLE"))
         assertTrue(ccwFactories, ccwFactories.contains("createOutputMarshaler(__result).use"))
         assertTrue(ccwFactories, ccwFactories.contains("PlatformAbi.writePointer(rawArgs[1] as RawAddress"))
@@ -6517,7 +6741,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("RECEIVENAMESFORPREFIX_SLOT"))
         assertFalse(widgetContents.contains("receiveNamesForPrefix(prefix: String, names: Array<String>)"))
         assertTrue(widgetContents.contains("var name: String"))
-        assertTrue(widgetContents.contains("_iWidgetProjection.name=value"))
+        assertTrue(widgetContents, widgetContents.contains("WinRTProjectionIntrinsic.setString("))
         assertTrue(widgetContents.contains("val owner: Widget?"))
         assertTrue(widgetContents.contains("companion object Metadata"))
         assertFalse(widgetContents.contains("init {\n        register()\n    }"))
@@ -6530,7 +6754,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("TYPE_NAME"))
         assertTrue(widgetContents.contains("isRuntimeClass = true"))
         assertTrue(widgetContents.contains("Projections.registerDefaultInterfaceType(Widget::class, IWidget::class, DEFAULT_INTERFACE_IID)"))
-        assertTrue(widgetWrapping.contains("ComWrappersSupport.wrapRuntimeClass(instance, Widget::class)"))
+        assertTrue(widgetWrapping.contains("ComWrappersSupport.wrapSealedRuntimeClass(instance, Widget::class)"))
         assertTrue(widgetWrapping.contains("reference -> Widget(reference, kotlin.Unit)"))
         assertTrue(widgetContents.contains("public constructor() : this(ComposableFactory.createInstance(), kotlin.Unit)"))
         assertFalse(widgetContents.contains("METHOD_ROW_ID"))
@@ -6550,7 +6774,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("fun addChanged(handler: WidgetHandler?): EventRegistrationToken"))
         assertTrue(widgetContents.contains("fun removeChanged(token: EventRegistrationToken)"))
         assertTrue(widgetContents.contains("fun addLoaded(handler: WidgetHandler?): EventRegistrationToken"))
-        assertTrue(widgetContents.contains("val loaded: WinRTEvent<WidgetHandler> by lazy(LazyThreadSafetyMode.PUBLICATION)"))
+        assertTrue(widgetContents.contains("val loaded: WinRTEvent<WidgetHandler>"))
+        assertTrue(widgetContents.contains("__winrtEventLoadedCache ?: __winrtEventLoadedMake()"))
         assertTrue(widgetContents.contains("\"Sample.Foundation.IWidgetStatics\""))
         assertTrue(widgetContents.contains("StaticInterfaces.iWidgetStatics()"))
         assertTrue(widgetContents.contains("fun addLoaded(handler: WidgetHandler?): EventRegistrationToken ="))
@@ -8112,8 +8337,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("val staticToken: DependencyProperty?"))
         assertTrue(widgetContents.contains("STATIC_STATICTOKEN_GETTER_SLOT"))
         assertTrue(widgetContents.contains("staticToken"))
-        assertTrue(widgetContents.contains("val changed: WinRTEvent<EventHandler<Int>> by"))
-        assertTrue(widgetContents.contains("lazy(LazyThreadSafetyMode.PUBLICATION)"))
+        assertTrue(widgetContents.contains("val changed: WinRTEvent<EventHandler<Int>>"))
+        assertTrue(widgetContents.contains("__winrtEventChangedCache ?: __winrtEventChangedMake()"))
         assertTrue(widgetContents.contains("WinRTEventProjectionHelper_"))
         assertTrue(widgetContents.contains(".createEventSource_"))
         assertTrue(widgetContents.contains("StaticInterfaces.iWidgetStatics()"))
@@ -10082,8 +10307,11 @@ class KotlinProjectionGeneratorTest {
         assertTrue(protectedInterfaceContents.contains("internal interface IElementProtected"))
         assertTrue(protectedInterfaceContents.contains("public var protectedCursor: InputCursor"))
         assertTrue(elementContents.contains("protected var protectedCursor: InputCursor"))
-        assertTrue(elementContents.contains("get() = _iElementProtectedProjection.protectedCursor"))
-        assertTrue(elementContents.contains("_iElementProtectedProjection.protectedCursor=value"))
+        for (slot in listOf(6, 7)) {
+            val ownerAndSlot = Regex("ComObjectReference = _iElementProtected\\s+val __winrtCallSiteArgument1: Int = $slot\\b")
+            assertTrue(elementContents, ownerAndSlot.containsMatchIn(elementContents))
+        }
+        assertFalse(elementContents.contains("_iElementProtectedProjection"))
         assertFalse(elementContents.contains("override var protectedCursor"))
     }
 
@@ -10614,7 +10842,7 @@ class KotlinProjectionGeneratorTest {
         val transformerContents = filesByName.getValue("ITransformer.kt").contents
         val callSiteSupport = filesByName["WinRTModulePlatformAbiCall.kt"]?.contents.orEmpty()
 
-        assertTrue(pointContents.contains("WinRTValueBoxingRegistration.registerStruct("))
+        assertTrue(pointContents.contains("WinRTValueBoxingRegistration.registerPackedStruct("))
         assertFalse(pointContents.contains("internal fun register()"))
         assertTrue(pointContents.contains("Point::class"))
         assertTrue(pointContents.contains("\"Sample.Foundation.Point\""))
@@ -10630,7 +10858,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(delegateContents.contains("val __winrtCallSiteArgument2: Guid = id"))
         assertTrue(delegateContents.contains("val __winrtCallSiteArgument3: Point = point"))
         assertTrue(delegateContents.contains("val __winrtCallSiteResult: Point"))
-        assertFalse(delegateContents.contains("__native.invoke(listOf("))
+        assertFalse(delegateContents.contains(".invoke(listOf("))
         assertTrue(transformerContents, transformerContents.projectionCallSiteCount() > 0)
         assertTrue(transformerContents, transformerContents.contains("val __winrtCallSiteArgument2: TransformHandler"))
         assertFalse(callSiteSupport, callSiteSupport.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
@@ -10706,14 +10934,11 @@ class KotlinProjectionGeneratorTest {
         val contents = filesByName.getValue("AdvancedColorInfo.kt").contents
 
         assertTrue(contents, contents.contains("override var redPrimary: Point"))
-        if (contents.contains("_iAdvancedColorInfoProjection")) {
-            assertTrue(contents, contents.contains("_iAdvancedColorInfoProjection.redPrimary"))
-        } else {
-            assertTrue(contents, contents.contains("import windows.foundation.Point"))
-            assertTrue(contents, contents.contains("PlatformAbi.allocateBytes(__scope, 8L)"))
-            assertTrue(contents, contents.contains("val __result = Point.Metadata.fromAbi(__resultOut)"))
-            assertTrue(contents, contents.contains("Point.Metadata.copyTo(value, __valueAbi)"))
-        }
+        assertTrue(contents, contents.memberBody("override var redPrimary").contains("_defaultInterface"))
+        val support = filesByName.combinedContents()
+        assertEquals(2, contents.projectionCallSiteCount())
+        assertTrue(support, support.normalizedSource().contains("val __winrtCallSiteResult: Point ="))
+        assertTrue(support, support.contains("val __winrtCallSiteArgument2: Point = value"))
         assertTrue(filesByName.containsKey("Point.kt"))
     }
 
@@ -10752,20 +10977,17 @@ class KotlinProjectionGeneratorTest {
             .generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
         val mode = filesByName.getValue("WidgetMode.kt").contents
-        val state = filesByName.getValue("WidgetState.kt").contents
+        val state = filesByName.getValue("WidgetState.kt").contents.normalizedSource()
 
         assertTrue(mode, mode.contains("public value class WidgetMode"))
         assertTrue(mode, mode.contains("public val abiValue: UShort"))
         assertTrue(mode, mode.contains("public fun fromAbi("))
         assertTrue(mode, mode.contains("UShort): WidgetMode"))
-        assertTrue(state, state.contains("NativeScalarFieldSpec(\"mode\", NativeStructScalarKind.INT16)"))
+        assertTrue(state, state.contains("NativeStructField(\"mode\", 4, 2)"))
         assertTrue(state, state.contains("\"struct(Sample.Foundation.WidgetState;u4;enum(Sample.Foundation.WidgetMode;i4))\""))
-        assertTrue(state, state.contains("WidgetMode.Metadata.fromAbi(PlatformAbi.readInt16(layout.slice(source,"))
-        assertTrue(state, state.contains("\"mode\")).toUShort())"))
-        assertTrue(state, state.contains("PlatformAbi.writeInt16(layout.slice(destination, \"mode\"),"))
+        assertTrue(state, state.contains("WidgetMode.Metadata.fromAbi(PlatformAbi.readInt16(PlatformAbi.slice(source, 4, 2)).toUShort())"))
+        assertTrue(state, state.contains("PlatformAbi.writeInt16(PlatformAbi.slice(destination, 4, 2),"))
         assertTrue(state, state.contains("WidgetMode.Metadata.toAbi(value.mode).toShort())"))
-        assertFalse(state, state.contains("WidgetMode.Metadata.fromAbi(PlatformAbi.readInt32(layout.slice(source, \"mode\")))"))
-        assertFalse(state, state.contains("PlatformAbi.writeInt32(layout.slice(destination, \"mode\")"))
     }
 
     @Test
@@ -10832,36 +11054,31 @@ class KotlinProjectionGeneratorTest {
         val filesByName = KotlinProjectionGenerator()
             .generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
-        val namedValue = filesByName.getValue("NamedValue.kt").contents
+        val namedValue = filesByName.getValue("NamedValue.kt").contents.normalizedSource()
         val recordSource = filesByName.getValue("RecordSource.kt").contents
 
-        assertTrue(namedValue, namedValue.contains("NativeScalarFieldSpec(\"name\", NativeStructScalarKind.ADDRESS)"))
-        assertTrue(namedValue, namedValue.contains("NativeScalarFieldSpec(\"value\", NativeStructScalarKind.ADDRESS)"))
+        assertTrue(namedValue, namedValue.contains("NativeStructField(\"name\", 8, 8)"))
+        assertTrue(namedValue, namedValue.contains("NativeStructField(\"value\", 16, 8)"))
         assertTrue(namedValue, namedValue.contains("\"struct(Sample.Foundation.NamedValue;i4;string;cinterface(IInspectable))\""))
-        assertTrue(namedValue, namedValue.contains("HString.fromHandle("))
-        assertTrue(namedValue, namedValue.contains("PlatformAbi.readPointer(layout.slice(source, \"name\"))"))
-        assertTrue(namedValue, namedValue.contains("false"))
-        assertTrue(namedValue, namedValue.contains(".use { it.toKString() }"))
+        assertTrue(namedValue, namedValue.contains("NativeStringMarshaller.fromAbi("))
+        assertTrue(namedValue, namedValue.contains("PlatformAbi.readPointer(PlatformAbi.slice(source, 8, 8))"))
+        assertFalse(namedValue, namedValue.contains("HString"))
         assertTrue(namedValue, namedValue.contains("PlatformAbi.writePointer("))
-        assertTrue(namedValue, namedValue.contains("layout.slice(destination, \"name\")"))
-        assertTrue(namedValue, namedValue.contains("HString.create(value.name).handle"))
+        assertTrue(namedValue, namedValue.contains("PlatformAbi.slice(destination, 8, 8)"))
+        assertTrue(namedValue, namedValue.contains("NativeStringMarshaller.toOwnedAbi(value.name)"))
         assertTrue(namedValue, namedValue.contains(".asRawComPtr()"))
-        assertTrue(namedValue, namedValue.contains("layout.slice(source, \"value\")"))
+        assertTrue(namedValue, namedValue.contains("PlatformAbi.slice(source, 16, 8)"))
         assertTrue(namedValue, namedValue.contains("IID.IInspectable"))
         assertTrue(namedValue, namedValue.contains("preventReleaseOnDispose = true"))
         assertTrue(namedValue, namedValue.contains("IInspectableReference(it.acquireOwnedPointer(), IID.IInspectable)"))
         assertTrue(namedValue, namedValue.contains("true"))
-        assertTrue(namedValue, namedValue.contains(").close()"))
-        if (recordSource.contains("_iRecordSourceProjection")) {
-            assertTrue(recordSource, recordSource.contains("_iRecordSourceProjection.current()"))
-            assertTrue(recordSource, recordSource.contains("_iRecordSourceProjection.setCurrent(value)"))
-        } else {
-            assertTrue(recordSource, recordSource.contains("PlatformAbi.allocateBytes(__scope, NamedValue.Metadata.layout.sizeBytes)"))
-            assertTrue(recordSource, recordSource.contains("NamedValue.Metadata.copyTo(value, __valueAbi)"))
-            assertTrue(recordSource, recordSource.contains("NamedValue.Metadata.disposeAbi(__valueAbi)"))
-            assertTrue(recordSource, recordSource.contains("val __result = NamedValue.Metadata.fromAbi(__resultOut)"))
-            assertTrue(recordSource, recordSource.contains("NamedValue.Metadata.disposeAbi(__resultOut)"))
-        }
+        assertTrue(namedValue, namedValue.contains("disposeComAbi(PlatformAbi.readPointer(PlatformAbi.slice(source, 16, 8)))"))
+        assertTrue(recordSource, recordSource.memberBody("override fun current").contains("_defaultInterface"))
+        assertTrue(recordSource, recordSource.memberBody("override fun setCurrent").contains("_defaultInterface"))
+        val support = filesByName.combinedContents()
+        assertEquals(2, recordSource.projectionCallSiteCount())
+        assertTrue(support, support.normalizedSource().contains("val __winrtCallSiteResult: NamedValue ="))
+        assertTrue(support, support.contains("val __winrtCallSiteArgument2: NamedValue = value"))
     }
 
     @Test
@@ -11021,27 +11238,24 @@ class KotlinProjectionGeneratorTest {
         assertTrue(delegateContents.contains("WinRTValueBoxingRegistration.registerDelegate(WidgetHandler::class, DESCRIPTOR, ::fromAbi)"))
         assertTrue(delegateContents.contains("const val TYPE_NAME: String = \"Sample.Foundation.WidgetHandler\""))
         assertTrue(delegateContents.contains("val TYPE_HANDLE: WinRTTypeHandle = WinRTTypeHandle(TYPE_NAME, DESCRIPTOR.interfaceId)"))
-        assertTrue(delegateContents.contains("ComWrappersSupport.createRcwForOwnedComObject("))
+        assertTrue(delegateContents.contains("ComWrappersSupport.createRcwForOwnedDelegateResult("))
+        assertFalse(delegateContents.contains("handleFactoryProperty"))
         assertTrue(delegateContents.contains("factory = RCW_FACTORY"))
         assertTrue(delegateContents.contains("private val RCW_FACTORY:"))
         assertFalse(delegateContents.contains("factory = ::createRcw"))
-        assertTrue(delegateContents.contains("WinRTDelegateReference.fromOwnedReference(reference, DESCRIPTOR)"))
-        assertTrue(delegateContents.contains("return object : WinRTObjectBase<WinRTDelegateReference>(__native, typeHandle), WidgetHandler"))
+        assertFalse(delegateContents.contains("WinRTDelegateReference.fromOwnedReference("))
+        assertTrue(delegateContents.contains("WinRTGeneratedDelegateReference(reference), WidgetHandler"))
         assertFalse(delegateContents.contains("override val nativeObject"))
-        assertFalse(delegateContents.contains("override val primaryTypeHandle"))
+        assertTrue(delegateContents.contains("override val primaryTypeHandle: WinRTTypeHandle get() = TYPE_HANDLE"))
         assertTrue(delegateContents.contains("override fun invoke("))
         assertTrue(delegateContents.contains("): Boolean"))
         assertTrue(delegateContents, delegateContents.projectionCallSiteCount() > 0)
         assertTrue(delegateContents.contains("WinRTDelegateVftblSlots.Invoke"))
         assertTrue(delegateContents.contains("val __winrtCallSiteResult: Boolean"))
-        assertFalse(delegateContents.contains("__native.invoke(listOf("))
+        assertFalse(delegateContents.contains(".invoke(listOf("))
         assertTrue(callSiteSupport, callSiteSupport.contains("consumesOwnedAbi = true"))
-        if (widgetContents.contains("_iWidgetProjection")) {
-            assertTrue(widgetContents.contains("_iWidgetProjection.getHandler()"))
-        } else {
-            assertTrue(widgetContents.contains("val __resultPointer = PlatformAbi.readPointer(__resultOut)"))
-            assertTrue(widgetContents.contains("val __result = WidgetHandler.Metadata.fromAbi(__resultPointer)"))
-        }
+        assertTrue(widgetContents, widgetContents.memberBody("override fun getHandler").contains("_defaultInterface"))
+        assertTrue(callSiteSupport, callSiteSupport.contains("WidgetHandler.Metadata.fromAbi("))
         assertFalse(widgetContents.contains("fun getHandler(): WidgetHandler = error(\"WinRT ABI binding is unavailable\")"))
     }
 
@@ -11115,8 +11329,9 @@ class KotlinProjectionGeneratorTest {
             .single { it.relativePath.substringAfterLast('/') == "ScalarHandler.kt" }
             .contents
 
-        assertTrue(contents, contents.contains("createDelegateStatic("))
-        assertTrue(contents, contents.contains("managedTarget = this"))
+        assertTrue(contents, contents.contains("prepareDelegateStatic("))
+        assertTrue(contents, contents.contains("Metadata.CCW_FACTORY.create(this)"))
+        assertTrue(contents, contents.contains("handleFactoryProperty = \"CCW_FACTORY\""))
         assertTrue(
             contents,
             contents.contains("@WinRTProjectionInboundCallSite(returnAbiType = \"kotlin.Int\")"),
@@ -11131,7 +11346,7 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
-    fun generator_limits_static_inbound_to_zero_parameter_scalar_delegate_shapes() {
+    fun generator_limits_static_inbound_to_scalar_inputs_and_scalar_or_unit_results() {
         val namespace = "Sample.Foundation"
         fun delegate(
             name: String,
@@ -11192,21 +11407,19 @@ class KotlinProjectionGeneratorTest {
             .generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
 
-        listOf("BooleanHandler.kt", "LongHandler.kt").forEach { fileName ->
+        listOf("BooleanHandler.kt", "LongHandler.kt", "UnitHandler.kt", "ParameterizedHandler.kt").forEach { fileName ->
             val contents = filesByName.getValue(fileName).contents
-            assertTrue(contents, contents.contains("createDelegateStatic("))
+            assertTrue(contents, contents.contains("prepareDelegateStatic("))
             assertTrue(contents, contents.contains("winRTProjectionInboundEntryPoint(::invokeWinRTDelegate_"))
         }
         listOf(
-            "UnitHandler.kt",
             "StringHandler.kt",
-            "ParameterizedHandler.kt",
             "StructHandler.kt",
             "EnumHandler.kt",
         ).forEach { fileName ->
             val contents = filesByName.getValue(fileName).contents
             assertTrue(contents, contents.contains("createDelegate("))
-            assertFalse(contents, contents.contains("createDelegateStatic("))
+            assertFalse(contents, contents.contains("prepareDelegateStatic("))
             assertFalse(contents, contents.contains("winRTProjectionInboundEntryPoint(::invokeWinRTDelegate_"))
         }
     }
@@ -11304,6 +11517,12 @@ class KotlinProjectionGeneratorTest {
                                     parameters = listOf(WinRTParameterDefinition("handler", "Sample.Foundation.TokenizingHandler")),
                                     methodRowId = 10,
                                 ),
+                                WinRTMethodDefinition(
+                                    name = "readBytes",
+                                    returnTypeName = "Unit",
+                                    parameters = listOf(WinRTParameterDefinition("buffer", "Array<UByte>", isOutParameter = true)),
+                                    methodRowId = 11,
+                                ),
                             ),
                         ),
                         WinRTTypeDefinition(
@@ -11335,6 +11554,8 @@ class KotlinProjectionGeneratorTest {
         val callSiteSupport = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
         assertTrue(delegateContents, delegateContents.contains("operator fun invoke(tokens: Iterable<String>?, payload: Array<UByte>)"))
+        assertTrue(callSiteSupport, callSiteSupport.contains("fromUInt8Array(__value)"))
+        assertTrue(callSiteSupport, callSiteSupport.contains("__abi?.copyUInt8To(__value)"))
         assertTrue(delegateContents, delegateContents.contains("WinRTDelegateValueKind.IUNKNOWN"))
         assertTrue(delegateContents, delegateContents.contains("WinRTDelegateValueKind.UINT8_ARRAY"))
         assertTrue(delegateContents, delegateContents.projectionCallSiteCount() > 0)
@@ -11342,7 +11563,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(delegateContents, delegateContents.contains("val __winrtCallSiteArgument2: Iterable<String>? = tokens"))
         assertTrue(delegateContents, delegateContents.contains("val __winrtCallSiteArgument3: Array<UByte> = payload"))
         assertTrue(delegateContents, delegateContents.contains("direction = WinRTCallSiteParameterDirection.PASS_ARRAY"))
-        assertFalse(delegateContents, delegateContents.contains("__native.invoke(listOf("))
+        assertFalse(delegateContents, delegateContents.contains(".invoke(listOf("))
         assertTrue(tokenizerContents, tokenizerContents.projectionCallSiteCount() > 0)
         assertTrue(tokenizerContents, tokenizerContents.contains("val __winrtCallSiteArgument2: TokenizingHandler"))
         assertTrue(callSiteSupport, callSiteSupport.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
@@ -11428,13 +11649,13 @@ class KotlinProjectionGeneratorTest {
         assertTrue(delegateContents, delegateContents.contains("public operator fun invoke(`value`: T0): T0"))
         assertTrue(delegateContents, delegateContents.contains("listOf(WinRTDelegateValueKind.OBJECT)"))
         assertTrue(delegateContents, delegateContents.contains("returnKind = WinRTDelegateValueKind.OBJECT"))
-        assertTrue(delegateContents, delegateContents.contains("return __native.invoke(listOf(value)) as T0"))
+        assertTrue(delegateContents, delegateContents.contains("return this.nativeObject.invoke(listOf(value)) as T0"))
         assertTrue(delegateContents, delegateContents.contains("interfaceId: Guid"))
         assertTrue(delegateContents, delegateContents.contains("ComWrappersSupport.createRcwForOwnedComObject("))
         assertTrue(delegateContents, delegateContents.contains("factory = RCW_FACTORY"))
         assertTrue(delegateContents, delegateContents.contains("createRcw<Any?>(reference, typeHandle)"))
         assertFalse(delegateContents, delegateContents.contains("factory = { reference, typeHandle"))
-        assertTrue(delegateContents, delegateContents.contains("WinRTDelegateReference.fromOwnedReference(reference, DESCRIPTOR)"))
+        assertTrue(delegateContents, delegateContents.normalizedSource().contains("WinRTDelegateReference.fromOwnedReference(reference, DESCRIPTOR)"))
         assertTrue(sourceContents, sourceContents.projectionCallSiteCount() > 0)
         assertTrue(sourceContents, sourceContents.contains("val __winrtCallSiteArgument2: GenericHandler<String>"))
         assertFalse(callSiteSupport, callSiteSupport.contains("role = WinRTProjectionAbiCodecRole.CREATE_MARSHALER"))
@@ -12063,16 +12284,16 @@ class KotlinProjectionGeneratorTest {
         )
 
         listOf(
-            NativeStructAliasCase("System.Int32", "INT32", "readInt32(layout.slice(source, \"value\"))", "writeInt32(layout.slice(destination, \"value\"), value.value)"),
-            NativeStructAliasCase("System.Byte", "INT8", "readInt8(layout.slice(source, \"value\")).toUByte()", "writeInt8(layout.slice(destination, \"value\"), value.value.toByte())"),
-            NativeStructAliasCase("Char16", "CHAR16", "readChar16(layout.slice(source, \"value\"))", "writeChar16(layout.slice(destination, \"value\"), value.value)"),
-            NativeStructAliasCase("System.Single", "FLOAT32", "readFloat(layout.slice(source, \"value\"))", "writeFloat(layout.slice(destination, \"value\"), value.value)"),
-            NativeStructAliasCase("System.String", null, "fromHandle", "HString.create(value.value).handle"),
+            NativeStructAliasCase("System.Int32", "INT32", "readInt32(source)", "writeInt32(destination, value.value)"),
+            NativeStructAliasCase("System.Byte", "INT8", "readInt8(source).toUByte()", "writeInt8(destination, value.value.toByte())"),
+            NativeStructAliasCase("Char16", "CHAR16", "readChar16(source)", "writeChar16(destination, value.value)"),
+            NativeStructAliasCase("System.Single", "FLOAT32", "readFloat(source)", "writeFloat(destination, value.value)"),
+            NativeStructAliasCase("System.String", null, "NativeStringMarshaller.fromAbi", "NativeStringMarshaller.toOwnedAbi(value.value)"),
         ).forEach { (typeName, scalarKind, readSnippet, writeSnippet) ->
             val field = WinRTFieldDefinition("Value", typeName)
             val fieldSpec = renderer.nativeStructFieldSpec(field, "Sample.Foundation", emptyMap()).toString()
-            val readCode = renderer.nativeStructFieldReadCode(field, "source", "Sample.Foundation", emptyMap()).toString()
-            val writeCode = renderer.nativeStructFieldWriteCode(field, "value", "destination", "Sample.Foundation", emptyMap()).toString()
+            val readCode = renderer.nativeStructFieldReadCode(field, CodeBlock.of("source"), "Sample.Foundation", emptyMap()).toString()
+            val writeCode = renderer.nativeStructFieldWriteCode(field, "value", CodeBlock.of("destination"), "Sample.Foundation", emptyMap()).toString()
 
             assertEquals(scalarKind, renderer.nativeStructScalarKind(typeName))
             if (scalarKind == null) {
@@ -12113,12 +12334,13 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(contents, contents.contains("\"struct(Sample.Foundation.FundamentalAliases;c2;u1;i4;string;f4)\""))
         assertTrue(contents, contents.contains("val flags: UByte"))
-        assertTrue(contents, contents.contains("NativeScalarFieldSpec(\"name\","))
-        assertTrue(contents, contents.contains("NativeStructScalarKind.ADDRESS)"))
-        assertTrue(contents, contents.contains("HString.fromHandle("))
-        assertTrue(contents, contents.contains("HString.create(value.name).handle"))
-        assertTrue(contents, contents.containsIgnoringWhitespace("HString.fromHandle(PlatformAbi.readPointer(layout.slice(source, \"name\")), owner = true).close()"))
-        assertFalse(contents, contents.containsIgnoringWhitespace("IUnknownReference((PlatformAbi.readPointer(layout.slice(source, \"name\"))).asRawComPtr()).close()"))
+        assertTrue(contents, contents.containsIgnoringWhitespace("NativeStructField(\"name\", 8, 8)"))
+        assertTrue(contents, contents.containsIgnoringWhitespace("NativeStructLayout.fromMetadata(24, 8,"))
+        assertTrue(contents, contents.contains("NativeStringMarshaller.fromAbi("))
+        assertTrue(contents, contents.contains("NativeStringMarshaller.toOwnedAbi(value.name)"))
+        assertTrue(contents, contents.containsIgnoringWhitespace("NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(PlatformAbi.slice(source, 8, 8)))"))
+        assertFalse(contents, contents.contains("HString"))
+        assertFalse(contents, contents.containsIgnoringWhitespace("IUnknownReference((PlatformAbi.readPointer(PlatformAbi.slice(source, 8, 8))).asRawComPtr()).close()"))
     }
 
     @Test
@@ -12359,9 +12581,13 @@ class KotlinProjectionGeneratorTest {
             ccwFactories,
             ccwFactories.contains("createProjectedInterfaceCcwDefinitionFor_Sample_Foundation_ICallback"),
         )
+        // C++/WinRT event producers have direct pointer/token entries alongside the scalar getter.
+        assertTrue(ccwFactories, ccwFactories.contains("handlerPointer: RawAddress"))
+        assertTrue(ccwFactories, ccwFactories.contains("return value.addChanged(handler).value.also"))
+        assertTrue(ccwFactories, ccwFactories.contains("value.removeChanged(EventRegistrationToken(token))"))
         val normalizedCcwFactories = ccwFactories.normalizedSource()
         assertEquals(
-            1,
+            3,
             Regex("abiEntryPoint\\s*=\\s*winRTProjectionInboundEntryPoint").findAll(ccwFactories).count(),
         )
         assertTrue(
@@ -12382,13 +12608,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(ccwFactories, ccwFactories.contains("WinRTDelegateVftblSlots.Invoke"))
         assertTrue(ccwFactories, ccwFactories.contains("value.addChanged(handler)"))
         assertTrue(ccwFactories, ccwFactories.contains("managedHandler = { managedValue, rawArgs ->"))
-        assertTrue(
-            ccwFactories,
-            normalizedCcwFactories.contains(
-                "interfaceId = ParameterizedInterfaceId.createFromSignature(\"pinterface({c50898f6-c536-5f47-8583-8b2c2438a13b};i4)\")",
-            ),
-        )
-        assertTrue(ccwFactories, ccwFactories.contains("acquireBorrowedInterfaceReference("))
+        assertTrue(ccwFactories, normalizedCcwFactories.contains("WinRTBorrowedDelegateReference(__delegatePointer,"))
+        assertFalse(ccwFactories, setHandlerMethod.contains("ParameterizedInterfaceId.createFromSignature"))
+        assertTrue(filesByName.values.any { it.contents.contains("Guid(\"$eventHandlerIntInterfaceId\")") })
         assertFalse(ccwFactories, ccwFactories.contains("val __delegateInterfaceId ="))
         assertFalse(ccwFactories, ccwFactories.contains("Guid.fromAbiWords("))
         assertFalse(ccwFactories, ccwFactories.contains("Guid(\"$eventHandlerIntInterfaceId\")"))
@@ -12473,7 +12695,7 @@ class KotlinProjectionGeneratorTest {
         )
 
         val contents = KotlinProjectionGenerator().generate(model).single { it.relativePath.endsWith("IWidget.kt") }.contents
-        val groupedOutputRoot = Files.createTempDirectory("kotlin-winrt-grouped-attributes-")
+        val groupedOutputRoot = temporary.root.toPath()
         KotlinProjectionGenerator(groupProjectionFilesByPackageOnWrite = true)
             .generateTo(model, groupedOutputRoot)
         val groupedContents = groupedOutputRoot
@@ -12724,7 +12946,8 @@ class KotlinProjectionGeneratorTest {
             .single { it.relativePath == "sample/foundation/IWidget.kt" }
             .contents
         assertTrue(interfaceContents.contains("WinRTProjectionIntrinsic.getNoExceptionBoolean("))
-        assertFalse(generated.any { it.relativePath.endsWith("WinRTModulePlatformAbiCall.kt") })
+        assertTrue(contents, contents.contains("WinRTProjectionIntrinsic.getNoExceptionBoolean("))
+        assertFalse(contents, contents.contains("_iWidgetProjection"))
         assertFalse(contents.memberBody("override fun tryRefresh").contains("requireSuccess()"))
         assertFalse(contents.memberBody("override var status").contains("requireSuccess()"))
         assertTrue(
@@ -12958,12 +13181,13 @@ class KotlinProjectionGeneratorTest {
         val widgetContents = filesByName.getValue("Widget.kt").contents
 
         assertTrue(widgetContents.contains("public open class Widget"))
-        assertTrue(widgetContents.contains(": IWidget"))
+        assertTrue(widgetContents, widgetContents.contains(", IWidget,"))
         assertTrue(widgetContents.contains("IWidgetExtra"))
         assertTrue(widgetContents.contains("WinRTObjectBase<IInspectableReference>"))
         assertFalse(widgetContents.contains("val _inner: IInspectableReference"))
         assertTrue(widgetContents.contains("@Volatile\n  private var _iWidgetExtraCache: IUnknownReference? = null"))
         assertTrue(widgetContents.contains("get() = _iWidgetExtraCache ?: _iWidgetExtraMake()"))
+        assertFalse(widgetContents.contains("override fun resolveInterfaceForMarshaling"))
         assertTrue(widgetContents.contains("publishGeneratedWinRTObjectReference("))
         assertTrue(widgetContents.contains("{ _iWidgetExtraCache },"))
         assertTrue(widgetContents.contains("_iWidgetExtraCache = value"))
@@ -12978,7 +13202,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("var title: String"))
         assertTrue(widgetContents.contains("val maxCount: Int"))
         assertTrue(widgetContents.contains("fun addUpdated(handler: WidgetHandler?): EventRegistrationToken"))
-        assertTrue(widgetContents, widgetContents.contains("addUpdated(handler)") || widgetContents.contains("WinRTEvent(::addUpdated, ::removeUpdated)"))
+        assertTrue(widgetContents, widgetContents.contains("updated.add(handler)"))
         assertTrue(widgetContents.contains("updated.remove(token)") || widgetContents.contains("removeUpdated(token)"))
         assertTrue(widgetContents.contains("fun addReset(handler: WidgetHandler?): EventRegistrationToken"))
         assertTrue(widgetContents.contains("public val reset: WinRTEvent<WidgetHandler>"))
@@ -13234,13 +13458,10 @@ class KotlinProjectionGeneratorTest {
             .first { it.relativePath.substringAfterLast('/') == "Widget.kt" }
             .contents
 
-        assertTrue(widgetContents, widgetContents.contains("private val _iWidgetProjection: IWidget"))
-        assertTrue(
-            widgetContents,
-            widgetContents.contains("IWidget.Metadata.wrap(Metadata.acquireInterface(nativeObject, IWidget.Metadata.IID))"),
-        )
-        assertTrue(widgetContents, widgetContents.contains("get() = _iWidgetProjection.`value`"))
-        assertTrue(widgetContents, widgetContents.contains("get() = _iWidgetProjection.name"))
+        assertFalse(widgetContents, widgetContents.contains("_iWidgetProjection"))
+        // The inherited IValue slot still uses its own queried reference.
+        assertTrue(widgetContents, widgetContents.normalizedSource().contains("WinRTProjectionIntrinsic.getInt32( _iValue, 6,"))
+        assertTrue(widgetContents, widgetContents.normalizedSource().contains("WinRTProjectionIntrinsic.getString( _defaultInterface, 6,"))
         assertFalse(widgetContents, widgetContents.contains("IWidget.Metadata.wrap(_iValue)"))
     }
 
@@ -13300,16 +13521,16 @@ class KotlinProjectionGeneratorTest {
         assertFalse(widgetContents.contains("WinRTAbiMarshalers"))
         assertTrue(widgetContents.contains("fun refresh()"))
         assertTrue(widgetContents.contains("REFRESH_SLOT"))
-        assertTrue(widgetContents.contains("_iWidgetProjection.refresh()"))
+        assertTrue(widgetContents, widgetContents.memberBody("override fun refresh").contains("_defaultInterface"))
         assertTrue(widgetContents.contains("fun version(): Int"))
         assertTrue(widgetContents.contains("VERSION_SLOT"))
-        assertTrue(widgetContents.contains("_iWidgetProjection.version()"))
+        assertTrue(widgetContents, widgetContents.memberBody("override fun version").contains("WinRTProjectionIntrinsic.getInt32("))
         assertTrue(widgetContents.contains("fun isReady(): Boolean"))
         assertTrue(widgetContents.contains("ISREADY_SLOT"))
-        assertTrue(widgetContents.contains("_iWidgetProjection.isReady()"))
+        assertTrue(widgetContents, widgetContents.memberBody("override fun isReady").contains("WinRTProjectionIntrinsic.getBoolean("))
         assertTrue(widgetContents.contains("fun label(): String"))
         assertFalse(widgetContents.contains("invokeAbi("))
-        assertTrue(widgetContents.contains("_iWidgetProjection.label()"))
+        assertTrue(widgetContents, widgetContents.memberBody("override fun label").contains("WinRTProjectionIntrinsic.getString("))
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getString("))
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getInt32("))
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getBoolean("))
@@ -13439,31 +13660,28 @@ class KotlinProjectionGeneratorTest {
         assertFalse(widgetContents.contains("WinRTAbiMarshalers"))
         assertTrue(widgetContents.contains("fun getNamedString(name: String): String"))
         assertTrue(widgetContents.contains("fun getNamedStringOrDefault(name: String, defaultValue: String): String"))
-        if (widgetContents.contains("Projection")) {
-            assertTrue(widgetContents.contains(".getNamedString(name)"))
-        } else {
-            assertTrue(widgetContents.contains("WinRTProjectionIntrinsic.callScalar("))
-        }
-        assertEquals(3, interfaceContents.projectionCallSiteCount())
-        val normalizedInterface = interfaceContents.normalizedSource()
+        assertTrue(widgetContents, widgetContents.memberBody("override fun getNamedString").contains("_defaultInterface"))
+        val support = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
+        assertEquals(3, support.projectionCallSiteCount())
+        val normalizedInterface = support.normalizedSource()
         assertEquals(0, Regex("withWinRTOwnedHStringResult\\s*\\{").findAll(normalizedInterface).count())
-        assertTrue(interfaceContents, normalizedInterface.contains("val __winrtCallSiteArgument2: String = name"))
+        assertTrue(support, normalizedInterface.contains("arg0: String"))
         assertTrue(
             interfaceContents,
             normalizedInterface.contains(
-                "val __winrtCallSiteArgument2: UInt = index",
+                "arg0: UInt",
             ),
         )
-        assertTrue(interfaceContents, normalizedInterface.contains("val __winrtCallSiteArgument3: String = defaultValue"))
+        assertTrue(support, normalizedInterface.contains("arg1: String"))
         assertFalse(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.callScalar("))
-        assertTrue(interfaceContents, interfaceContents.contains("winRTProjectionCallSiteArguments"))
-        assertFalse(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
+        assertTrue(interfaceContents, interfaceContents.contains("WinRTModulePlatformAbiCall.callSite_"))
+        assertTrue(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
         assertFalse(interfaceContents, interfaceContents.contains("HString.createReference(name)"))
         assertFalse(interfaceContents, interfaceContents.contains("HString.createReference(defaultValue)"))
         assertFalse(interfaceContents, interfaceContents.contains("PlatformAbi.confinedScope()"))
         assertTrue(widgetContents.contains("GETNAMEDSTRING_SLOT"))
         assertTrue(widgetContents.contains("fun getStringAt(index: UInt): String"))
-        assertTrue(widgetContents, widgetContents.contains("index.toInt()") || widgetContents.contains("_iWidgetProjection.getStringAt(index)"))
+        assertTrue(widgetContents, widgetContents.memberBody("override fun getStringAt").contains("_defaultInterface"))
         assertTrue(widgetContents.contains("GETSTRINGAT_SLOT"))
         assertTrue(widgetContents.contains("fun rename(name: String)"))
         assertTrue(widgetContents.contains("RENAME_SLOT"))
@@ -13571,7 +13789,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("fun createNumberValue("))
         assertTrue(widgetContents.contains("Double): WidgetValue"))
         assertTrue(widgetContents.contains("CREATENUMBERVALUE_SLOT"))
-        assertTrue(widgetContents.contains("_iWidgetProjection.createNumberValue(value)"))
+        assertTrue(widgetContents, widgetContents.memberBody("override fun createNumberValue").contains("_defaultInterface"))
         assertTrue(widgetContents.contains("var ready: Boolean"))
         assertTrue(widgetContents.contains("READY_SETTER_SLOT"))
     }
@@ -14495,6 +14713,12 @@ class KotlinProjectionGeneratorTest {
             forwarder,
             forwarder.contains("get() = this.asWinRT<IBackdropSource>().systemBackdrop"),
         )
+        val nativeProjection = forwarder.substringAfter("private class NativeProjection")
+        assertEquals(
+            nativeProjection,
+            1,
+            Regex("override (?:val|var) systemBackdrop:").findAll(nativeProjection).count(),
+        )
     }
 
     @Test
@@ -15214,7 +15438,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(filesByName.getValue("CornerRadius.kt").contents.contains("public class CornerRadius("))
         val durationContents = filesByName.getValue("Duration.kt").contents
         assertTrue(durationContents.contains("public class Duration("))
-        assertTrue(durationContents, durationContents.contains("NativeStructScalarKind.INT64"))
+        assertTrue(durationContents, durationContents.contains("NativeStructField(\"timeSpan\", 0, 8)"))
         assertTrue(durationContents, durationContents.contains("WinRTSystemProjectionMarshalers.timeSpanFromAbi("))
         assertTrue(durationContents, durationContents.contains("WinRTSystemProjectionMarshalers.copyTimeSpanTo(value.timeSpan"))
         assertFalse(durationContents, durationContents.contains("kotlin.time.Duration.Metadata"))
@@ -15629,7 +15853,11 @@ class KotlinProjectionGeneratorTest {
         assertEquals(expander, expander.normalized())
         assertFalse(event.delegateType.typeName.contains('?'))
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("TypedEventHandler<IExpander?, ExpanderExpandingEventArgs?>"))
-        assertTrue(eventProjectionHelpers, eventProjectionHelpers.replace(Regex("\\s+"), " ").contains("if (__args[1] == null) null else ExpanderExpandingEventArgs.Metadata.wrap"))
+        val normalizedHelpers = eventProjectionHelpers.normalizedSource()
+        assertTrue(eventProjectionHelpers, normalizedHelpers.contains(
+            "@WinRTProjectionParameter(abiType = \"microsoft.ui.xaml.controls.ExpanderExpandingEventArgs?\") args: ExpanderExpandingEventArgs?",
+        ))
+        assertTrue(eventProjectionHelpers, normalizedHelpers.contains("handler.invoke(sender, args)"))
         assertTrue(widgetContents, widgetContents.contains("import windows.foundation.TypedEventHandler"))
         assertTrue(widgetContents, widgetContents.replace(Regex("\\s+"), " ").contains("fun addExpanding(handler: TypedEventHandler<IExpander?, ExpanderExpandingEventArgs?>?): EventRegistrationToken"))
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("internal class _EventSource_"))
@@ -15927,16 +16155,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(interfaceContents, interfaceContents.contains("import kotlin.reflect.KClass"))
         assertTrue(interfaceContents, interfaceContents.contains("fun currentType(): KClass<*>?"))
         assertTrue(interfaceContents, interfaceContents.contains("fun setCurrentType(type: KClass<*>?)"))
-        if (classContents.contains("_iTypeHostProjection")) {
-            assertTrue(classContents, classContents.contains("_iTypeHostProjection.currentType()"))
-            assertTrue(classContents, classContents.contains("_iTypeHostProjection.setCurrentType(type)"))
-        } else {
-            assertTrue(classContents, classContents.contains("WinRTSystemProjectionMarshalers.typeNameFromAbi(__resultOut)"))
-            assertTrue(classContents, classContents.contains("WinRTSystemProjectionMarshalers.disposeTypeNameAbi(__resultOut)"))
-            assertTrue(classContents, classContents.contains("PlatformAbi.allocateBytes(__typeStructScope, 16L)"))
-            assertTrue(classContents, classContents.contains("WinRTSystemProjectionMarshalers.copyTypeNameTo(type, __typeAbi)"))
-            assertTrue(classContents, classContents.contains("WinRTSystemProjectionMarshalers.disposeTypeNameAbi(__typeAbi)"))
-        }
+        assertTrue(classContents, classContents.memberBody("override fun currentType").contains("_defaultInterface"))
+        assertTrue(classContents, classContents.memberBody("override fun setCurrentType").contains("_defaultInterface"))
         assertFalse(classContents, classContents.contains("TypeName.Metadata"))
         // CsWinRT Type.Pinnable input is separate from owned Type.CopyManaged / DisposeAbi.
         assertTrue(supportContents, supportContents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
@@ -15944,6 +16164,10 @@ class KotlinProjectionGeneratorTest {
         assertTrue(supportContents, supportContents.contains("alignment = 8"))
         assertFalse(supportContents, supportContents.contains("consumesOwnedAbi = true"))
         val typeNameInputCall = "WinRTSystemProjectionMarshalers.createTypeNameInputMarshaler("
+        assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.INVOKE_OWNED_GETTER"))
+        assertTrue(supportContents, supportContents.contains("WinRTSystemProjectionMarshalers.getOwnedTypeName("))
+        assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.INVOKE_BORROWED_SETTER"))
+        assertTrue(supportContents, supportContents.contains("WinRTSystemProjectionMarshalers.putBorrowedTypeName("))
         assertTrue(supportContents, supportContents.contains(typeNameInputCall))
         val typeNameInputCodec = supportContents.substringBefore(typeNameInputCall)
             .substringAfterLast("@WinRTProjectionAbiCodec(")
@@ -16061,33 +16285,19 @@ class KotlinProjectionGeneratorTest {
             ),
         )
 
-        val shapeContents = KotlinProjectionGenerator().generate(model)
-            .single { it.relativePath.endsWith("/Shape.kt") }
-            .contents
+        val generated = KotlinProjectionGenerator().generate(model)
+        val shapeContents = generated.single { it.relativePath.endsWith("/Shape.kt") }.contents
+        val support = generated.joinToString("\n") { it.contents }
 
-        if (shapeContents.contains("_iShapeProjection")) {
-            assertTrue(shapeContents, shapeContents.contains("_iShapeProjection.setOffset(offset)"))
-            assertTrue(shapeContents, shapeContents.contains("_iShapeProjection.setOpacity(opacity)"))
-            assertTrue(shapeContents, shapeContents.contains("_iShapeProjection.setMarker(marker)"))
-            assertTrue(shapeContents, shapeContents.contains("_iShapeProjection.configure(enabled, offset, marker, opacity)"))
-        } else {
-            assertTrue(shapeContents, shapeContents.contains("WinRTProjectionIntrinsic.callUnit("))
-            assertTrue(shapeContents, shapeContents.contains("if (enabled) 1.toByte() else"))
-            assertTrue(shapeContents, shapeContents.contains("0.toByte()"))
-            assertTrue(shapeContents, shapeContents.contains("marker.code.toShort()"))
-            assertTrue(shapeContents, shapeContents.contains("\"Int16\","))
-            assertTrue(shapeContents, shapeContents.contains("\"Byte,Int16,Int16,Float\","))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.SETOFFSET_SLOT"))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.SETMARKER_SLOT"))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.SETOPACITY_SLOT"))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.CONFIGURE_SLOT"))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.SETOFFSET_SLOT, offset"))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.SETMARKER_SLOT, marker.code.toShort()"))
-            assertTrue(shapeContents, shapeContents.contains("Metadata.SETOPACITY_SLOT, opacity"))
-            assertTrue(shapeContents, shapeContents.contains("offset, marker.code.toShort(), opacity"))
-            assertFalse(shapeContents, shapeContents.contains("ComVtableInvoker.invokeArgs(instance = _defaultInterface.pointer"))
-            assertFalse(shapeContents, shapeContents.contains("ComVtableInvoker.invokeGenericArgs(instance = _defaultInterface.pointer"))
-        }
+        assertTrue(shapeContents, shapeContents.memberBody("override fun setOffset").contains("_defaultInterface"))
+        assertTrue(shapeContents, shapeContents.memberBody("override fun setOpacity").contains("_defaultInterface"))
+        assertTrue(shapeContents, shapeContents.memberBody("override fun setMarker").contains("_defaultInterface"))
+        assertTrue(shapeContents, shapeContents.memberBody("override fun configure").contains("_defaultInterface"))
+        assertEquals(5, shapeContents.projectionCallSiteCount())
+        assertTrue(support, support.contains("val __winrtCallSiteArgument3: Short = offset"))
+        assertTrue(support, support.contains("val __winrtCallSiteArgument4: Char = marker"))
+        assertTrue(support, support.contains("val __winrtCallSiteArgument5: Float = opacity"))
+        assertFalse(shapeContents, shapeContents.contains("ComVtableInvoker.invokeGenericArgs"))
     }
 
     @Test
@@ -16280,9 +16490,10 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents, widgetContents.contains("Sample.FastAbi.IDefaultExclusive|cache=Sample_FastAbi_IDefaultExclusiveCache|default=true|skip=|inner=false|defaultObjRef=true|hierarchy=0|defaultObjRefSlot=8|generic=false"))
         assertTrue(widgetContents, widgetContents.contains("Sample.FastAbi.IGeneric<String>|cache=Sample_FastAbi_IGeneric_String_Cache|default=false|skip=|inner=false|defaultObjRef=false|hierarchy=|defaultObjRefSlot=|generic=true"))
         assertTrue(widgetContents, widgetContents.contains("Metadata.acquireInterface(nativeObject,"))
-        assertTrue(widgetContents, widgetContents.contains("ParameterizedInterfaceId.createFromSignature("))
-        assertTrue(widgetContents, widgetContents.contains("WinRTTypeSignature.parameterizedInterface(IGeneric.Metadata.IID,"))
-        assertTrue(widgetContents, widgetContents.contains("WinRTTypeSignature.string()"))
+        val iid = ParameterizedInterfaceId.createFromSignature(
+            WinRTTypeSignature.parameterizedInterface(Guid("11111111-2222-3333-4444-555555555572"), WinRTTypeSignature.string()),
+        )
+        assertTrue(widgetContents, widgetContents.contains("Guid(\"$iid\")"))
         assertFalse(widgetContents, widgetContents.contains("Metadata.acquireInterface(nativeObject, IGeneric.Metadata.IID)"))
     }
 
@@ -16608,16 +16819,7 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(interfaceContents, interfaceContents.contains("fun command(): ICommand"))
         assertTrue(interfaceContents, interfaceContents.contains("fun tryCommand(): ICommand"))
-        if (classContents.contains("_iUriCommandHostProjection")) {
-            assertTrue(classContents, classContents.contains("_iUriCommandHostProjection.tryCommand()"))
-        } else {
-            assertTrue(classContents, classContents.contains("WinRTSystemProjectionMarshalers.objectFromAbi(__resultPointer,"))
-            assertTrue(classContents, classContents.contains("if (PlatformAbi.isNull(__resultPointer)) return null"))
-            assertTrue(classContents, classContents.contains("WinRTTypeHandle(\"microsoft.ui.xaml.input.ICommand\""))
-            assertTrue(classContents, classContents.contains("Guid(\"E5AF3542-CA67-4081-995B-709DD13792DF\")), ICommand::class)"))
-            assertTrue(classContents, classContents.contains("WinRTSystemProjectionMarshalers.createObjectReference(command,"))
-            assertTrue(classContents, classContents.contains("Guid(\"E5AF3542-CA67-4081-995B-709DD13792DF\")).use { __commandAbi ->"))
-        }
+        assertTrue(classContents, classContents.memberBody("override fun tryCommand").contains("_defaultInterface"))
         assertFalse(classContents, classContents.contains("command as IWinRTObject"))
     }
 
@@ -16724,8 +16926,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(interfaceContents.contains("fun refreshWithProgressAsync(): WinRTAsyncActionWithProgressReference<Int>"))
         assertTrue(interfaceContents.contains("fun fetchWithProgressAsync(): WinRTAsyncOperationWithProgressReference<String, UInt>"))
         assertTrue(interfaceContents, interfaceContents.contains("fun consumeAsync("))
-        assertEquals(7, interfaceContents.projectionCallSiteCount())
-        val normalizedInterface = interfaceContents.normalizedSource()
+        assertEquals(7, Regex("WinRTModulePlatformAbiCall\\.callSite_").findAll(interfaceContents).count())
+        val normalizedInterface = supportContents.normalizedSource()
         listOf(
             "Windows.Foundation.IAsyncAction",
             "Windows.Foundation.IAsyncOperation<String>",
@@ -16736,9 +16938,15 @@ class KotlinProjectionGeneratorTest {
         ).forEach { abiType ->
             assertTrue(interfaceContents, normalizedInterface.contains("returnAbiType = \"$abiType\""))
         }
-        assertTrue(interfaceContents, normalizedInterface.contains("val __winrtCallSiteArgument2: WinRTAsyncActionReference? = value"))
-        assertTrue(interfaceContents, normalizedInterface.contains("val __winrtCallSiteResult: WinRTAsyncOperationReference<String>? = winRTProjectionCallSiteArguments("))
-        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.operation"))
+        assertTrue(supportContents, normalizedInterface.contains("arg0: WinRTAsyncActionReference?"))
+        assertTrue(supportContents, normalizedInterface.contains("): WinRTAsyncOperationReference<String>?"))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.fromOwnedAction("))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.fromOwnedActionWithProgress<Int>("))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.fromOwnedOperation<String>("))
+        assertTrue(supportContents, supportContents.contains("WinRTProjectionIntrinsic.getString("))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncOperationVftblSlots.GetResults"))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncOperationWithProgressVftblSlots.GetResults"))
+        assertFalse(supportContents, supportContents.contains("resultOut ="))
         assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.toAbi"))
         assertTrue(supportContents, supportContents.contains("interfaceId ="))
         assertTrue(supportContents, supportContents.contains("progressHandlerInterfaceId ="))
@@ -16985,9 +17193,9 @@ class KotlinProjectionGeneratorTest {
         val adapter = checkNotNull(renderer.collectionReferenceAdapterCode(binding)).toString()
         assertTrue(adapter, adapter.contains(checkNotNull(renderer.abiTypeSignature(binding)).toString()))
         assertFalse(adapter.contains("object_()"))
-        // IReadOnlyList<T>.GetAtDynamic disposes its ABI result after FromAbi;
-        // the projected interface must own a retained reference independently.
-        assertTrue(adapter, adapter.contains("Metadata.wrap(io.github.composefluent.winrt.runtime.IUnknownReference(it!!.acquireOwnedPointer()))"))
+        assertTrue(adapter, adapter.contains("WinRTReferenceValueAdapters.generatedInterface("))
+        assertTrue(adapter, adapter.contains("IWidget.Metadata.TYPE_HANDLE"))
+        assertTrue(adapter, adapter.contains("IWidget.Metadata.wrap(it)"))
     }
 
     @Test
@@ -17176,7 +17384,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(contents, normalizedContents.contains("val __winrtCallSiteResult: WinRTAsyncOperationWithProgressReference<IBuffer?, UInt>? = winRTProjectionCallSiteArguments("))
         assertFalse(supportContents, supportContents.contains("kind = WinRTProjectionAbiTypeKind.ENUM"))
         assertTrue(supportContents, supportContents.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
-        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.operationWithProgress"))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.fromOwnedOperationWithProgress<IBuffer?, UInt>("))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncOperationWithProgressVftblSlots.GetResults"))
         assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
         assertFalse(contents.contains("WinRTProjectionIntrinsic.callProjectedInterface("))
         assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
@@ -18181,44 +18390,33 @@ class KotlinProjectionGeneratorTest {
         val interfaceContents = files.getValue("ICoordinateConverter.kt").contents
         val pointContents = files.getValue("Point.kt").contents
         val pointInt32Contents = files.getValue("PointInt32.kt").contents
-        val normalizedInterfaceContents = interfaceContents.normalizedSource()
+        val support = files.getValue("WinRTModulePlatformAbiCall.kt").contents
+        val normalizedInterfaceContents = support.normalizedSource()
 
-        if (contents.contains("_iCoordinateConverterProjection")) {
-            assertTrue(contents.contains("_iCoordinateConverterProjection.convert"))
-        } else {
-            assertTrue(contents.contains("@WinRTProjectionCallSite("))
-            assertTrue(contents.contains("localPoints.size"))
-            assertTrue(contents.contains("__localPointsArrayData"))
-            assertTrue(contents.contains("roundingMode.abiValue"))
-            assertTrue(contents.contains("Array(__arrayLength) { __index ->"))
-            assertFalse(contents.contains("WinRTProjectionIntrinsic.callUnit("))
-        }
+        assertTrue(contents, contents.memberBody("override fun convertLocalToScreen").contains("_defaultInterface"))
         assertTrue(interfaceContents.contains("fun convertLocalToScreen(localPoint: Point): PointInt32"))
         assertTrue(interfaceContents.contains("localPoint"))
         assertTrue(interfaceContents.contains("ICoordinateConverter.Metadata.CONVERTLOCALTOSCREEN_30_SLOT"))
-        assertEquals(3, interfaceContents.projectionCallSiteCount())
+        assertEquals(3, support.projectionCallSiteCount())
         assertEquals(
             2,
-            Regex("WinRTCallSiteParameterDirection\\.PASS_ARRAY").findAll(interfaceContents).count(),
+            Regex("WinRTCallSiteParameterDirection\\.PASS_ARRAY").findAll(support).count(),
         )
         assertTrue(
             interfaceContents,
-            normalizedInterfaceContents.contains("val __winrtCallSiteResult: PointInt32 = winRTProjectionCallSiteArguments("),
+            normalizedInterfaceContents.contains("): PointInt32"),
         )
         assertEquals(
             2,
-            Regex("val __winrtCallSiteResult: Array<PointInt32> = winRTProjectionCallSiteArguments\\(")
+            Regex("\\): Array<PointInt32>")
                 .findAll(normalizedInterfaceContents)
                 .count(),
         )
         assertTrue(pointContents, pointContents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
         assertTrue(pointInt32Contents, pointInt32Contents.contains("kind = WinRTProjectionAbiTypeKind.STRUCT"))
-        assertFalse(files.containsKey("WinRTModulePlatformAbiCall.kt"))
+        assertTrue(files.containsKey("WinRTModulePlatformAbiCall.kt"))
         assertTrue(interfaceContents.contains("fun convertLocalToScreen(localPoints: Array<Point>): Array<PointInt32>"))
-        assertTrue(
-            contents.contains("PointInt32.Metadata.fromAbi(") ||
-                contents.contains("_iCoordinateConverterProjection"),
-        )
+        assertTrue(pointInt32Contents, pointInt32Contents.contains("fun fromAbi("))
         assertFalse(interfaceContents.contains("WinRTProjectionIntrinsic.callUnit("))
         assertFalse(contents.contains("ComVtableInvoker.invokeGenericArgs"))
     }
@@ -18415,7 +18613,9 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(mapContents, mapContents.contains("Map<String, Int>"))
         assertTrue(mapContents, mapContents.contains("WinRTReadOnlyDictionaryProjection.fromAbi"))
-        assertTrue(mapContents, mapContents.contains("WinRTCollectionInterfaceIds.mapViewSignature"))
+        assertTrue(mapContents, mapContents.contains("WinRTReadOnlyDictionaryProjection.count("))
+        val iid = WinRTCollectionInterfaceIds.mapView(WinRTTypeSignature.string(), WinRTTypeSignature.int32())
+        assertTrue(mapContents, mapContents.contains("Guid(\"$iid\")"))
         if (!mapContents.contains("WinRTReadOnlyDictionaryProjection.fromAbi")) {
             assertTrue(mapContents, mapContents.contains("IMapView.Metadata.LOOKUP_SLOT"))
             assertTrue(mapContents, mapContents.contains("IMapView.Metadata.HASKEY_SLOT"))
@@ -19398,6 +19598,7 @@ class KotlinProjectionGeneratorTest {
                 closedGenericHelpers.contains("winRTProjectionCallSiteArguments("),
         )
         assertTrue(closedGenericHelpers.contains("referenceValueAdapter"))
+        assertTrue(closedGenericHelpers.contains("generatedInterface("))
         val generatedKotlin = filesByName.values
             .filter { file -> file.relativePath.endsWith(".kt") }
             .joinToString("\n", transform = KotlinProjectionFile::contents)
@@ -19512,6 +19713,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(eventProjectionHelpers.contains("handler: EventHandler<Int>"))
         assertTrue(eventProjectionHelpers.contains("sender: Any?"))
         assertTrue(eventProjectionHelpers.contains("args: Int"))
+        assertTrue(eventProjectionHelpers.normalizedSource().contains("EventHandlerEventSource<Int>(objectReference = objectReference, argsKind ="))
+        assertFalse(eventProjectionHelpers.contains("EVENT_HANDLER_ABI_ENTRY_POINT_"))
         assertTrue(eventProjectionHelpers.contains("abiType = \"System.Object\""))
         assertTrue(eventProjectionHelpers.contains("abiType = \"kotlin.Int\""))
         assertTrue(eventProjectionHelpers.contains("handler.invoke(sender, args)"))
@@ -19523,11 +19726,23 @@ class KotlinProjectionGeneratorTest {
         assertFalse(eventProjectionHelpers.contains("\"_EventSource_Windows_Foundation_TypedEventHandler"))
         assertTrue(eventProjectionHelpers.contains(Regex("""internal class _EventSource_[0-9a-f]{16}""")))
         assertTrue(eventProjectionHelpers.contains("EventSource<TypedEventHandler<Widget?, Int>>"))
+        // The C++/WinRT TypedEventHandler<TSender, TResult> implementation calls the closed
+        // delegate directly. The projected widget sender still follows its borrowed ABI recipe.
+        val typedMarshaler = eventProjectionHelpers.substringAfter("EventSource<TypedEventHandler<Widget?, Int>>")
+            .substringBefore("override fun createEventSourceState").normalizedSource()
+        assertTrue(typedMarshaler, typedMarshaler.contains("createEventSourceDelegate(Marshaler.descriptor, handler,"))
+        assertTrue(typedMarshaler, typedMarshaler.contains("winRTProjectionInboundEntryPoint(::invokeEvent_"))
+        assertFalse(typedMarshaler.contains(" is io.github.composefluent.winrt.runtime.WinRTProjectedDelegate"))
+        val typedState = eventProjectionHelpers.normalizedSource()
+        assertTrue(typedState, typedState.contains("EventSourceState.Callback<TypedEventHandler<Widget?, Int>>"))
+        assertTrue(typedState, typedState.contains("override fun createEventInvoke(): TypedEventHandler<Widget?, Int> = this"))
         assertFalse(eventProjectionHelpers.contains("usesSharedEventHandlerSource = true,\n    genericArgumentTypeNames = listOf(\"Sample.Foundation.Widget\", \"Int\")"))
         assertFalse(eventProjectionHelpers.contains("internal class _EventSource_Sample_Foundation_WidgetHandler"))
         assertTrue(eventProjectionHelpers.contains("EventSource<WidgetHandler>"))
         assertTrue(eventProjectionHelpers.contains("handler.invoke("))
         assertTrue(eventProjectionHelpers.contains("WinRTDelegateBridge.createProjectedDelegateHandle(handler)"))
+        assertTrue(eventProjectionHelpers.contains("private object Marshaler"))
+        assertTrue(eventProjectionHelpers.normalizedSource().contains("WinRTDelegateBridge.createDelegate(Marshaler.descriptor)"))
         assertFalse(eventProjectionHelpers.contains("return handler.createWinRTDelegateHandle()"))
         assertFalse(eventProjectionHelpers.contains("\"_EventSource_Sample_Foundation_WidgetHandler\" ->"))
         assertTrue(eventProjectionHelpers.contains(Regex("""_EventSource_[0-9a-f]{16}\(objectReference, vtableIndexForAddHandler\)""")))
@@ -19901,10 +20116,10 @@ class KotlinProjectionGeneratorTest {
         assertFalse(widgetCcwDefinition.contains("value.roundTripPoint(__arg0)"))
         assertTrue(widgetCcwDefinition.contains("value.__winrtAuthoringInvokeRoundTripPoint(__arg0)"))
         assertTrue(ccwFactories.contains("WidgetPoint.Metadata.copyTo(__result"))
-        assertTrue(ccwFactories.contains("acquireBorrowedInterfaceReference("))
+        assertFalse(ccwFactories.contains("acquireBorrowedInterfaceReference("))
         assertFalse(ccwFactories.contains("preventReleaseOnDispose = true"))
         assertFalse(ccwFactories.contains(".use { __borrowed -> __borrowed.acquireOwnedPointer() }"))
-        assertTrue(ccwFactories.contains("WinRTObjectBase<IUnknownReference>(__native, null)"))
+        assertTrue(ccwFactories.normalizedSource().contains("WinRTBorrowedDelegateReference(__delegatePointer,"))
         assertFalse(ccwFactories.contains("override val nativeObject"))
         assertTrue(ccwFactories.contains("WinRTDelegateVftblSlots.Invoke"))
         assertFalse(ccwFactories.contains("WidgetHandler.Metadata.fromAbi("))
@@ -19918,7 +20133,7 @@ class KotlinProjectionGeneratorTest {
         assertFalse(widgetCcwDefinition.contains("value.roundTripHandler(__arg0)"))
         assertTrue(widgetCcwDefinition.contains("value.__winrtAuthoringInvokeRoundTripHandler(__arg0)"))
         assertTrue(ccwFactories.contains("ComWrappersSupport.detachCCWForObject(__result"))
-        assertTrue(ccwFactories.contains("Guid(\"11111111-2222-3333-4444-555555555555\")"))
+        assertTrue(filesByName.values.any { it.contents.contains("Guid(\"11111111-2222-3333-4444-555555555555\")") })
         assertTrue(ccwFactories.contains("ComAbiValueKind.Int32"))
         assertTrue(ccwFactories.contains("val __arg0 = run {"))
         assertTrue(ccwFactories.contains("val __arrayLength = rawArgs[0] as Int"))
@@ -19958,8 +20173,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(ccwFactories.contains("val __returnArrayMarshaler = Marshaler.genericParameter<M0>()"))
         assertFalse(ccwFactories.contains("EventHandler.Metadata.fromAbi(rawArgs[0] as RawAddress)"))
         assertTrue(ccwFactories.contains("value.addChanged(handler)"))
-        assertTrue(ccwFactories.contains("EventRegistrationToken.Metadata.copyTo(token, rawArgs[1] as RawAddress)"))
-        assertTrue(ccwFactories.contains("value.removeChanged(EventRegistrationToken(rawArgs[0] as Long))"))
+        assertTrue(ccwFactories.contains("return value.addChanged(handler).value.also"))
+        assertTrue(ccwFactories.contains("value.removeChanged(EventRegistrationToken(token))"))
         assertTrue(ccwFactories.contains("ExceptionHelpers.hResultFromException(error).value"))
         assertTrue(ccwFactories.contains("defaultInterfaceId = IWidget.Metadata.IID"))
         assertTrue(ccwFactories.contains("runtimeClassName = \"Sample.Foundation.Widget\""))
@@ -20569,7 +20784,7 @@ class KotlinProjectionGeneratorTest {
         universalApiContractMajorVersion: Int? = null,
     ): SupplementalWindowsSdkFixture {
         val version = "10.0.22621.0"
-        val root = Files.createTempDirectory("kotlin-winrt-generator-sdk-")
+        val root = temporary.newFolder().toPath()
         val repositoryRoot = generateSequence(Path.of("").toAbsolutePath()) { it.parent }
             .first { Files.isDirectory(it.resolve("winrt-projections")) }
         val contractName = "SimpleMathComponent"
@@ -21719,29 +21934,19 @@ class KotlinProjectionGeneratorTest {
             ),
         )
 
-        val contents = KotlinProjectionGenerator()
-            .generate(model)
+        val files = KotlinProjectionGenerator().generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
-            .getValue("VectorProvider.kt")
-            .contents
+        val contents = files.getValue("VectorProvider.kt").contents
+        val support = files.combinedContents()
 
         assertTrue(contents, contents.contains("fun items(): MutableList<String>"))
         assertTrue(contents, contents.contains("val mutableItems: MutableList<String>"))
-        assertTrue(
-            contents,
-            contents.contains("WinRTListProjection.fromAbi(__collectionPointer, WinRTReferenceValueAdapters.string)") ||
-                contents.contains("_iVectorProviderProjection.items()"),
-        )
-        assertFalse(contents, contents.contains("return object : AbstractMutableList<String>(), MutableList<String>, IWinRTObject"))
-        if (!contents.contains("_iVectorProviderProjection")) {
-            assertTrue(contents, contents.contains("PlatformAbi.readPointer(__resultOut)"))
-            assertFalse(contents, contents.contains("IVector.Metadata.GETAT_SLOT"))
-            assertFalse(contents, contents.contains("IVector.Metadata.SETAT_SLOT"))
-            assertFalse(contents, contents.contains("IVector.Metadata.INSERTAT_SLOT"))
-            assertFalse(contents, contents.contains("IVector.Metadata.REMOVEAT_SLOT"))
-            assertFalse(contents, contents.contains("IVector.Metadata.APPEND_SLOT"))
-            assertFalse(contents, contents.contains("IVector.Metadata.CLEAR_SLOT"))
-        }
+        assertTrue(contents, contents.memberBody("override fun items").contains("_defaultInterface"))
+        assertTrue(contents, contents.memberBody("override val mutableItems").contains("_defaultInterface"))
+        assertTrue(support, support.contains("WinRTListProjection.fromAbi("))
+        assertTrue(support, support.contains("WinRTReferenceValueAdapters.string"))
+        assertFalse(contents, contents.contains("return object : AbstractMutableList"))
+
     }
 
     @Test
@@ -21798,7 +22003,9 @@ class KotlinProjectionGeneratorTest {
                 contents.contains("WinRTDictionaryProjection.fromAbi"),
         )
         assertTrue(contents, contents.contains("Iterable<Map.Entry<String, Int>>"))
-        assertTrue(contents, contents.contains("WinRTCollectionInterfaceIds.mapSignature"))
+        assertTrue(contents, contents.contains("WinRTDictionaryProjection.count("))
+        val iid = WinRTCollectionInterfaceIds.map(WinRTTypeSignature.string(), WinRTTypeSignature.int32())
+        assertTrue(contents, contents.contains("Guid(\"$iid\")"))
         if (!contents.contains("WinRTDictionaryProjection.fromAbi")) {
             assertTrue(contents, contents.contains("IMap.Metadata.HASKEY_SLOT"))
             assertTrue(contents, contents.contains("IMap.Metadata.LOOKUP_SLOT"))
@@ -22036,7 +22243,7 @@ class KotlinProjectionGeneratorTest {
             ),
         )
         assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyDictionaryProjection.fromAbi"))
+        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyDictionaryProjection.referenceAdapter"))
         assertFalse(contents, contents.contains("IVectorView.Metadata.GETAT_SLOT"))
         assertFalse(contents, contents.contains("IMapView.Metadata.LOOKUP_SLOT"))
     }
@@ -22190,6 +22397,12 @@ class KotlinProjectionGeneratorTest {
         assertTrue(supportContents, supportContents.contains("WinRTDictionaryProjection.fromAbi"))
         assertTrue(supportContents, supportContents.contains("WinRTReadOnlyDictionaryProjection.fromAbi"))
         assertTrue(supportContents, supportContents.contains("Widget.Metadata.wrap"))
+        val module = KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
+            .filter { it.relativePath.substringAfterLast('/').startsWith("WinRTModulePlatformAbiCall") }
+            .joinToString("\n") { it.contents }
+        assertTrue(module, module.contains("WinRTClosedCollectionReader<"))
+        assertEquals(1, Regex("WinRTDictionaryProjection\\.ownedReader").findAll(module).count())
+        assertEquals(1, Regex("WinRTReadOnlyDictionaryProjection\\.ownedReader").findAll(module).count())
         assertFalse(contents, contents.contains("return object : AbstractMutableMap<String, Widget?>?(), MutableMap<String, Widget?>?, IWinRTObject"))
         assertFalse(contents, contents.contains("return object : AbstractMap<String, Widget?>?(), Map<String, Widget?>?, IWinRTObject"))
     }
@@ -22762,16 +22975,15 @@ class KotlinProjectionGeneratorTest {
         val supportContents = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
         assertTrue(contents, contents.contains("fun setWidgets(widgets: Iterable<IWidget?>?)"))
-        assertEquals(1, contents.projectionCallSiteCount())
-        assertTrue(contents, contents.normalizedSource().contains("val __winrtCallSiteArgument2: Iterable<IWidget?>? = widgets"))
-        assertTrue(contents, contents.contains("val __winrtCallSiteResult: Unit ="))
+        assertEquals(1, Regex("WinRTModulePlatformAbiCall\\.callSite_").findAll(contents).count())
+        assertTrue(supportContents, supportContents.normalizedSource().contains("arg0: Iterable<IWidget?>?"))
         assertFalse(contents, contents.contains("WinRTIterableProjection.createMarshaler"))
         assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.createMarshaler"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapter<IWidget>"))
+        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.generatedInterface("))
         assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.CREATE_MARSHALER"))
         assertFalse(contents, contents.contains("WinRTProjectionIntrinsic.callUnit("))
-        assertFalse(contents, contents.contains("WinRTModulePlatformAbiCall."))
-        assertEquals(0, supportContents.projectionCallSiteCount())
+        assertTrue(contents, contents.contains("WinRTModulePlatformAbiCall.callSite_"))
+        assertEquals(1, supportContents.projectionCallSiteCount())
         assertFalse(contents, contents.contains("ComVtableInvoker.invokeArgs"))
     }
 
@@ -22861,8 +23073,8 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(runtimeClassContents, runtimeClassContents.contains("fun setWidgets(widgets: Iterable<Widget?>?)"))
         assertEquals(1, interfaceContents.projectionCallSiteCount())
-        assertFalse(interfaceContents, interfaceContents.contains("WinRTReferenceValueAdapters.runtimeClass("))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.runtimeClass("))
+        assertFalse(interfaceContents, interfaceContents.contains("WinRTReferenceValueAdapters.generatedRuntimeClass("))
+        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.generatedRuntimeClass("))
         assertTrue(supportContents, supportContents.contains("Widget::class"))
         assertTrue(supportContents, supportContents.contains("Widget.Metadata.TYPE_HANDLE"))
         assertFalse(supportContents, supportContents.contains("Widget::class, \"Sample.Foundation.Widget\""))
@@ -22914,21 +23126,14 @@ class KotlinProjectionGeneratorTest {
             ),
         )
 
-        val contents = KotlinProjectionGenerator()
-            .generate(model)
+        val files = KotlinProjectionGenerator().generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
-            .getValue("StringSink.kt")
-            .contents
+        val contents = files.getValue("StringSink.kt").contents
+        val support = files.combinedContents()
 
-        if (contents.contains("_iStringSinkProjection")) {
-            assertTrue(contents, contents.contains("_iStringSinkProjection.setNames(names)"))
-        } else {
-            assertTrue(contents, contents.contains("val __namesMarshaler ="))
-            assertTrue(contents, contents.contains("WinRTIterableProjection.createMarshaler(names"))
-            assertTrue(contents, contents.contains("WinRTReferenceValueAdapters.string"))
-            assertTrue(contents, contents.contains("__namesMarshaler.use { __namesAbi ->"))
-            assertFalse(contents, contents.contains("createMarshaler(names, null)"))
-        }
+        assertTrue(contents, contents.memberBody("override fun setNames").contains("_defaultInterface"))
+        assertTrue(support, support.contains("WinRTIterableProjection.createMarshaler("))
+        assertTrue(support, support.contains("WinRTReferenceValueAdapters.string"))
     }
 
     @Test
@@ -22984,10 +23189,10 @@ class KotlinProjectionGeneratorTest {
                 "returnAbiType = \"Windows.Foundation.Collections.IMap<String,Windows.Foundation.Collections.IVectorView<Sample.Foundation.TextSegment>>\"",
             ),
         )
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromManaged"))
+        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.referenceAdapter("))
+        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.valueType(TextSegment::class"))
         assertTrue(supportContents, supportContents.contains("WinRTDictionaryProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapter<List<TextSegment>>"))
+        assertTrue(supportContents, supportContents.contains("MutableMap<String, List<TextSegment>?>?"))
         assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.string"))
     }
 
@@ -23041,10 +23246,9 @@ class KotlinProjectionGeneratorTest {
         assertEquals(1, contents.projectionCallSiteCount())
         assertFalse(contents, contents.contains("WinRTIterableProjection.fromAbi"))
         assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.fromAbi"))
-        assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.fromManaged"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.nullableReference(WinRTReferenceValueAdapter<Iterable<UIElement?>>"))
-        assertTrue(supportContents, supportContents.contains("WinRTCollectionInterfaceIds.iterableSignature"))
-        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.runtimeClass(UIElement::class"))
+        assertTrue(supportContents, supportContents.contains("WinRTIterableProjection.referenceAdapter"))
+        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.nullableReference("))
+        assertTrue(supportContents, supportContents.contains("WinRTReferenceValueAdapters.generatedRuntimeClass(UIElement::class"))
     }
 
     @Test
@@ -23156,22 +23360,17 @@ class KotlinProjectionGeneratorTest {
             ),
         )
 
-        val contents = KotlinProjectionGenerator()
-            .generate(model)
+        val files = KotlinProjectionGenerator().generate(model)
             .associateBy { it.relativePath.substringAfterLast('/') }
-            .getValue("BindableHost.kt")
-            .contents
+        val contents = files.getValue("BindableHost.kt").contents
+        val support = files.combinedContents()
 
         assertTrue(contents, contents.contains("fun snapshot(): List<Any?>"))
         assertTrue(contents, contents.contains("fun setItems(items: MutableList<Any?>?)"))
-        if (contents.contains("_iBindableHostProjection")) {
-            assertTrue(contents, contents.contains("_iBindableHostProjection.setItems(items)"))
-            assertTrue(contents, contents.contains("_iBindableHostProjection.snapshot()"))
-        } else {
-            assertTrue(contents, contents.contains("WinRTBindableVectorViewProjection.fromAbi"))
-            assertTrue(contents, contents.contains("val __itemsMarshaler = WinRTBindableVectorProjection.createMarshaler(items)"))
-            assertTrue(contents, contents.contains("__itemsMarshaler.use { __itemsAbi ->"))
-        }
+        assertTrue(contents, contents.memberBody("override fun setItems").contains("_defaultInterface"))
+        assertTrue(contents, contents.memberBody("override fun snapshot").contains("_defaultInterface"))
+        assertTrue(support, support.contains("WinRTBindableVectorViewProjection.fromAbi"))
+        assertTrue(support, support.contains("WinRTBindableVectorProjection.createMarshaler("))
     }
 
     @Test
@@ -23845,8 +24044,10 @@ class KotlinProjectionGeneratorTest {
         assertTrue(contents, contents.contains("override fun current(): String"))
         assertTrue(contents, contents.contains("override val boxValue: String"))
         assertTrue(contents, contents.contains("Metadata.acquireInterface(nativeObject,"))
-        assertTrue(contents, contents.contains("ParameterizedInterfaceId.createFromSignature(WinRTTypeSignature.parameterizedInterface(IBox.Metadata.IID,"))
-        assertTrue(contents, contents.contains("WinRTTypeSignature.string())))"))
+        val iid = ParameterizedInterfaceId.createFromSignature(
+            WinRTTypeSignature.parameterizedInterface(Guid("11111111-2222-3333-4444-555555555561"), WinRTTypeSignature.string()),
+        )
+        assertTrue(contents, contents.contains("Guid(\"$iid\")"))
         assertFalse(contents, contents.contains("Metadata.acquireInterface(_inner, IBox.Metadata.IID)"))
         assertTrue(contents, contents.contains("_iBox"))
         assertFalse(contents, contents.contains("T0"))
@@ -25141,7 +25342,7 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(contents, contents.contains("Iterable<Visual?> {"))
         assertTrue(contents, contents.contains("override fun remove(child: Visual?)"))
-        assertTrue(contents, contents.contains("_iVisualCollectionProjection.remove(child)"))
+        assertTrue(contents, contents.memberBody("override fun remove").contains("_defaultInterface"))
     }
 
     @Test
@@ -26509,7 +26710,7 @@ class KotlinProjectionGeneratorTest {
         val normalizedGeneratedContents = generatedContents.normalizedSource()
 
         assertTrue(widgetContents, widgetContents.contains("Array<Map.Entry<String, String>>"))
-        assertEquals(1, generatedContents.projectionCallSiteCount())
+        assertEquals(2, generatedContents.projectionCallSiteCount())
         assertTrue(
             generatedContents,
             normalizedGeneratedContents.contains("returnAbiType = \"$arrayAbiType\""),

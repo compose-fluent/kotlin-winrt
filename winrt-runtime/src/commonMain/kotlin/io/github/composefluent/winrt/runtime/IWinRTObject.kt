@@ -1,5 +1,11 @@
 package io.github.composefluent.winrt.runtime
 
+/**
+ * Compiler hook for final generated RCWs whose projected interfaces always use their native
+ * identity. Authored and composable objects can select a managed or outer identity at call time.
+ */
+interface WinRTNativeProjectionInput : IWinRTObject
+
 interface IWinRTObject {
     val nativeObject: ComObjectReference
 
@@ -81,6 +87,38 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     final override val additionalTypeData: ConcurrentCacheMap<WinRTTypeHandle, Any>
         get() = objectState().additionalTypeData
 
+    internal fun borrowInterfaceForMarshaling(type: WinRTTypeHandle): ComObjectReference? =
+        resolveInterfaceForMarshaling(type)
+
+    protected open fun resolveInterfaceForMarshaling(type: WinRTTypeHandle): ComObjectReference? =
+        borrowInterfaceThroughPublicLookup(type)
+
+    // An explicitly cached reference takes precedence. Checking an uninitialized
+    // cache must not allocate a map or lock just to pass a typed ABI argument.
+    @PublishedApi
+    internal fun cachedInterfaceForMarshaling(type: WinRTTypeHandle): ComObjectReference? =
+        objectState?.cachedQueryInterface(type)
+
+    @PublishedApi
+    internal fun tryAcquireInterfaceForMarshaling(iid: Guid): IUnknownReference? =
+        nativeObject.comPtr.tryQueryInterface(iid)?.let { nativeObject.ownInterfaceReference(IUnknownReference(it)) }
+
+    /** Uses the same secondary-interface field as the generated member accessors. */
+    protected inline fun borrowGeneratedInterface(
+        type: WinRTTypeHandle,
+        crossinline read: () -> IUnknownReference?,
+        crossinline publish: (IUnknownReference) -> Unit,
+    ): ComObjectReference? {
+        nativeObject.comPtr.throwIfDisposed()
+        val cached = cachedInterfaceForMarshaling(type) ?: read()
+        if (cached != null) {
+            cached.comPtr.throwIfDisposed()
+            return cached
+        }
+        val candidate = tryAcquireInterfaceForMarshaling(type.interfaceId) ?: return null
+        return publishGeneratedWinRTObjectReference(candidate, read, publish)
+    }
+
     final override lateinit var nativeObject: T
         protected set
 
@@ -89,6 +127,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
      * Cache metadata must be able to observe that lifecycle state without triggering the lateinit
      * getter; callers fall back to the regular IWinRTObject validation until it is initialized.
      */
+    @PublishedApi
     internal fun tryGetInitializedNativeObject(): T? =
         if (this::nativeObject.isInitialized) nativeObject else null
 

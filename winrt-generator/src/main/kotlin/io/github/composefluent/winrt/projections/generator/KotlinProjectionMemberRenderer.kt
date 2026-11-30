@@ -396,13 +396,40 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
     val objectShape = runtimeObjectMethodShape(method)
     val invocation = renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan)
     val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
+    // Expose WinMD call facts before external Native inline lowering. Fresh SAM
+    // analysis belongs to the caller compiler, not to runtime cache inspection.
+    val directDelegateCall = objectShape == null && binding.slot != null &&
+        !plan.requiresOpenRuntimeClassShell() && KModifier.OPEN !in modifiers &&
+        binding.ownerCachePropertyName == "_defaultInterface" &&
+        !isRuntimeOwnedMappedTypeName(plan.defaultInterfaceName.orEmpty()) &&
+        plan.objectReferenceSurfaceDescriptor?.objectReferencePlans?.lastOrNull {
+            it.interfaceName.substringBefore('<') == plan.defaultInterfaceName?.substringBefore('<')
+        }?.usesInner == true &&
+        callPlan.parameterSlots.any {
+            it.recipePlan.inputFactory?.kind == KotlinProjectionCallSiteFactoryKind.PROJECTED_DELEGATE
+        }
+    val directPlan = if (directDelegateCall) {
+        composeTypedProjectionCallSite(callPlan, modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()).plan
+    } else null
     val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers)
     return FunSpec.builder(functionName)
         .addProjectedAttributeAnnotations(binding.projectedAttributes)
         .addMethodGenericParameters(method, objectShape)
         .addModifiers(modifiers)
+        .apply {
+            directPlan?.let {
+                addAnnotation(it.callSiteAnnotationSpec().toBuilder()
+                    .addMember("sourceGenerated = true")
+                    .addMember("directReceiverSlot = %L", requireNotNull(binding.slot))
+                    .build())
+            }
+        }
         .returns(objectShape?.returnType ?: resolveValueTypeName(method.projectedKotlinReturnTypeName()))
-        .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() })
+        .addParameters(objectShape?.parameters ?: method.projectedKotlinParameters().mapIndexed { index, parameter ->
+            ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName))
+                .apply { directPlan?.metadata?.parameters?.get(index)?.annotationSpecOrNull()?.let(::addAnnotation) }
+                .build()
+        })
         .apply {
             if (objectShape?.kind == RuntimeObjectMethodKind.Equals) {
                 addCode("if (other !is %T) return false\n", IWINRT_OBJECT_CLASS_NAME)
@@ -606,11 +633,52 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val calls = prepareBoundPropertyCalls(plan, property)
     val (getterBinding, getterPlan) = calls.firstOrNull() ?: return null
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
+    val getter = FunSpec.getterBuilder()
+    if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
+        getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
+        getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
+        getterBinding.ownerCachePropertyName != "_defaultInterface" &&
+        getterBinding.ownerInterfaceQualifiedName == getterBinding.slotInterfaceQualifiedName &&
+        getterBinding.slot != null && getterBinding.slot >= 6) {
+        val iid = plan.implementedInterfaceBindings.singleOrNull {
+            it.qualifiedName == getterBinding.ownerInterfaceQualifiedName && '<' !in it.qualifiedName
+        }?.iid
+        if (iid != null) {
+            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTSecondaryInt32Getter::class)
+                .addMember("iid = %S, slot = %L", iid.value, getterBinding.slot).build())
+        }
+    }
+    if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
+        plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
+        getterBinding.parameterBindings.isEmpty() &&
+        !getterBinding.suppressHResultCheck && getterBinding.ownerInterfaceQualifiedName == getterBinding.slotInterfaceQualifiedName &&
+        getterBinding.slot != null && getterBinding.slot >= 6) {
+        val binding = getterBinding.returnBinding
+        if (binding.kind == KotlinProjectionAbiValueKind.Delegate) {
+            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter::class)
+                .addMember("slot = %L", getterBinding.slot)
+                .build())
+        }
+        val genericIid = when (binding.kind) {
+            KotlinProjectionAbiValueKind.MappedVector -> WinRTCollectionInterfaceIds.iVector
+            KotlinProjectionAbiValueKind.MappedVectorView -> WinRTCollectionInterfaceIds.iVectorView
+            else -> null
+        }
+        if (genericIid != null) {
+            val signature = binding.typeArguments.singleOrNull()?.let { closedVectorSignature(genericIid, it) }
+            if (signature != null) {
+                getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTVectorResultGetter::class)
+                    .addMember("slot = %L, iid = %S, view = %L", getterBinding.slot,
+                        ParameterizedInterfaceId.createFromSignature(signature).value, binding.kind == KotlinProjectionAbiValueKind.MappedVectorView)
+                    .build())
+            }
+        }
+    }
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
         .addModifiers(runtimeClassMemberModifiers(plan, getterBinding))
         .addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
-        .getter(FunSpec.getterBuilder().addCode("%L\n", renderInlineAbiInvocation(
+        .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
         )).build())
     if (!property.isReadOnly) {

@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -26,6 +27,23 @@ class AgileReferenceInteropTest {
         }
     }
 
+    @Test
+    fun failed_resolve_preserves_hresult_and_releases_the_written_interface() {
+        FakeAgileReferenceHost.create().use { host ->
+            host.resolveResult = KnownHResults.E_FAIL
+            AgileReferenceInterfaceReference(host.agilePointer).use { agile ->
+                for (iid in listOf(IID.IInspectable, guidOf("fe12dc34-ab56-8970-81a2-ff1e23d4c5b6"))) {
+                    val failure = assertFailsWith<WinRTRuntimeException> { agile.resolve(iid) }
+                    assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                    assertEquals(iid, host.lastResolvedIid)
+                }
+            }
+            assertEquals(2, host.objectAddRefCalls)
+            assertEquals(2, host.objectReleaseCalls)
+            assertEquals(1, host.agileReleaseCalls)
+        }
+    }
+
     private class FakeAgileReferenceHost private constructor(
         private val scope: NativeScope,
         private val callbacks: List<NativeCallbackHandle>,
@@ -37,6 +55,9 @@ class AgileReferenceInteropTest {
         var objectReleaseCalls: Int = 0
             private set
         var agileReleaseCalls: Int = 0
+            private set
+        var resolveResult = KnownHResults.S_OK
+        var lastResolvedIid: Guid? = null
             private set
         var resolveCalls: Int = 0
             private set
@@ -87,10 +108,11 @@ class AgileReferenceInteropTest {
 
         private fun resolve(args: List<Any?>): Int {
             val resultPointer = args[2] as RawAddress
+            lastResolvedIid = PlatformAbi.readGuid(args[1] as RawAddress)
             resolveCalls++
             addRef(listOf(objectPointer))
             PlatformAbi.writePointer(resultPointer, objectPointer)
-            return KnownHResults.S_OK.value
+            return resolveResult.value
         }
 
         companion object {

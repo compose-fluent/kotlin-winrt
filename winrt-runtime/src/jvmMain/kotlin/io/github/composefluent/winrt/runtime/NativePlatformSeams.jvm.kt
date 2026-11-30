@@ -15,6 +15,9 @@ internal actual inline fun tryConsumeOwnedRuntimeClassRcw(
     expectedType: KClass<*>,
 ): Any? = null
 
+@PublishedApi
+internal actual inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any? = null
+
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (!PlatformRuntime.isWindows) error("HSTRING is only available on Windows.")
     if (value.isEmpty()) return RawAddress.Null
@@ -56,21 +59,26 @@ actual class NativeScope internal constructor(
     }
 }
 
-internal actual class NativeMemoryView internal constructor(
+actual class OwnedNativeAllocation internal constructor(
     internal val segment: MemorySegment,
-) {
+    private val allocationAddress: Long,
+) : AutoCloseable {
     actual val pointer: RawAddress = segment.asRawAddress()
 
-    actual fun writePointer(offsetBytes: Long, value: RawAddress) {
+    internal actual fun writePointer(offsetBytes: Long, value: RawAddress) {
         segment.set(ValueLayout.JAVA_LONG, offsetBytes, value.value)
     }
 
-    actual fun writePointer(offsetBytes: Long, value: NativeMemoryView) {
+    internal actual fun writePointer(offsetBytes: Long, value: OwnedNativeAllocation) {
         segment.set(ValueLayout.JAVA_LONG, offsetBytes, value.pointer.value)
     }
 
-    actual fun writeInt64(offsetBytes: Long, value: Long) {
+    internal actual fun writeInt64(offsetBytes: Long, value: Long) {
         segment.set(ValueLayout.JAVA_LONG, offsetBytes, value)
+    }
+
+    actual override fun close() {
+        JvmNativeHeap.free(allocationAddress)
     }
 }
 
@@ -225,6 +233,10 @@ internal actual class NativeStructScratchFrame internal constructor(
 
     actual fun readPointerAt(offsetBytes: Long): RawAddress =
         RawAddress(segment.get(ValueLayout.JAVA_LONG, offsetBytes))
+
+    actual fun writePointerAt(offsetBytes: Long, value: RawAddress) {
+        segment.set(ValueLayout.JAVA_LONG, offsetBytes, value.value)
+    }
 
     actual fun readInt16Carrier(): Short = segment.get(ValueLayout.JAVA_SHORT, 0)
 
@@ -470,6 +482,12 @@ internal fun releaseJvmScopedNativeHStringReferenceFrame(frame: RawAddress) {
 internal actual inline fun winRTPinString(value: String, length: Int): String = value
 
 @PublishedApi
+internal actual inline fun winRTPinStringSpan(value: String, length: Int): String = value
+
+@PublishedApi
+internal actual inline fun winRTPinRecipeString(value: String, length: Int): String = value
+
+@PublishedApi
 internal actual inline fun winRTStringAddress(value: String, length: Int): RawAddress = RawAddress.Null
 
 // Reserve the same 16-byte ABI scratch region as Native, after the HSTRING header.
@@ -490,6 +508,46 @@ actual class NativeCallbackHandle internal constructor(
             onClose()
         }
     }
+}
+
+internal actual inline fun readPackedInt32Array(
+    data: RawAddress, length: Int, project: (Int) -> Any?,
+): Array<Any?> {
+    val result = arrayOfNulls<Any?>(length)
+    if (length == 0) return result
+    val source = data.asMemorySegment().reinterpret(length.toLong() * Int.SIZE_BYTES)
+    for (index in result.indices) result[index] = project(source.getAtIndex(ValueLayout.JAVA_INT, index.toLong()))
+    return result
+}
+
+private fun copyPackedArraySegment(source: MemorySegment, destination: RawAddress) {
+    destination.asMemorySegment().reinterpret(source.byteSize()).copyFrom(source)
+}
+
+internal actual fun copyPackedArrayToAbi(values: ByteArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: ShortArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: IntArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: LongArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: FloatArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: DoubleArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: CharArray, destination: RawAddress) =
+    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+
+internal actual fun copyPackedArrayToAbi(values: BooleanArray, destination: RawAddress) {
+    val target = destination.asMemorySegment().reinterpret(values.size.toLong())
+    for (index in values.indices) target.set(ValueLayout.JAVA_BYTE, index.toLong(), if (values[index]) 1 else 0)
 }
 
 actual object PlatformAbi {
@@ -615,8 +673,8 @@ actual object PlatformAbi {
     }
 
     actual fun readGuid(pointer: RawAddress): Guid {
-        val bytes = pointer.asMemorySegment().reinterpret(Guid.BYTE_SIZE.toLong()).toArray(ValueLayout.JAVA_BYTE)
-        return Guid.fromLittleEndianBytes(bytes)
+        val source = pointer.asMemorySegment().reinterpret(Guid.BYTE_SIZE.toLong())
+        return Guid.fromAbiWords(source.get(guidWordLayout, 0), source.get(guidWordLayout, Long.SIZE_BYTES.toLong()))
     }
 
     actual fun writePointer(slot: RawAddress, value: RawAddress) {
@@ -705,11 +763,9 @@ actual object PlatformAbi {
             JvmNativeHeap.free(allocationAddress)
             throw failure
         }
-        val memory = NativeMemoryView(segment)
         return OwnedNativeAllocation(
-            pointer = memory.pointer,
-            memory = memory,
-            allocationAddress = RawAddress(allocationAddress),
+            segment = segment,
+            allocationAddress = allocationAddress,
         )
     }
 
@@ -718,9 +774,28 @@ actual object PlatformAbi {
     }
 }
 
-internal actual fun freeOwnedNativeAllocation(allocationAddress: RawAddress) {
-    JvmNativeHeap.free(allocationAddress.value)
-}
+// JVM keeps its existing aligned allocation path; uninitialized storage may be zeroed.
+internal actual fun allocateUninitializedBytesOwned(sizeBytes: Long, alignmentBytes: Long): OwnedNativeAllocation =
+    PlatformAbi.allocateBytesOwned(sizeBytes, alignmentBytes)
+
+internal actual fun allocateManagedComHostMemory(sizeBytes: Long): OwnedNativeAllocation =
+    allocateUninitializedBytesOwned(sizeBytes, NativeAbiLayout.ADDRESS.byteAlignment)
+
+internal actual fun tryReuseManagedComHostLayout(
+    storage: OwnedNativeAllocation,
+    shape: ManagedComQueryInterfaceTableShape,
+    tableOffsetBytes: Long,
+    rejectUnlistedIids: Boolean,
+): Boolean = false
+
+internal actual fun rememberManagedComHostLayout(
+    storage: OwnedNativeAllocation,
+    shape: ManagedComQueryInterfaceTableShape,
+    tableOffsetBytes: Long,
+    rejectUnlistedIids: Boolean,
+) = Unit
+
+internal actual fun invalidateManagedComHostLayout(storage: OwnedNativeAllocation) = Unit
 
 internal fun RawAddress.asMemorySegment(): MemorySegment =
     if (value == 0L) {

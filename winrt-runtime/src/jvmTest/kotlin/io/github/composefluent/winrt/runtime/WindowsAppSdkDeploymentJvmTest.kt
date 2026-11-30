@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.test.Test
@@ -10,11 +12,14 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class WindowsAppSdkDeploymentJvmTest {
+    @get:Rule
+    val temporaryFolder = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun staged_uwp_host_discovery_uses_the_host_configuration_resource() {
         // CsWinRT ActivationFactory.cs anchors assets at AppContext.BaseDirectory;
         // a UWP application has host metadata there without a WASDK bootstrap DLL.
-        val root = Files.createTempDirectory("kotlin-winrt-uwp-discovery-")
+        val root = temporaryFolder.root.toPath()
         val properties = root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME)
         val thread = Thread.currentThread()
         val originalLoader = thread.contextClassLoader
@@ -38,41 +43,34 @@ class WindowsAppSdkDeploymentJvmTest {
         } finally {
             thread.contextClassLoader = originalLoader
             if (originalRoot == null) System.clearProperty(propertyName) else System.setProperty(propertyName, originalRoot)
-            Files.deleteIfExists(properties)
-            Files.delete(root)
         }
     }
 
     @Test
     fun staged_uwp_host_preserves_framework_and_assets_without_windows_app_sdk() {
-        val root = Files.createTempDirectory("kotlin-winrt-uwp-host-")
-        try {
-            val rootPath = kotlinx.io.files.Path(root.toString())
-            val expected = WinAppHostConfiguration(
-                packageIdentity = WinAppPackageIdentity.Packaged,
-                windowsAppSdkDeployment = WindowsAppSdkDeploymentMode.None,
-                runtimeAssetsRoot = rootPath,
-                applicationModel = WinAppApplicationModel.UWP,
-                xamlFramework = XamlFramework.UWP,
-            )
-            Files.writeString(root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME), expected.toStagedProperties())
-            assertEquals(expected, WinAppHostConfiguration.fromStagedRuntimeAssets(rootPath))
-            Files.writeString(root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME),
-                "schemaVersion=1\npackageIdentity=Packaged\nwindowsAppSdkDeployment=None\n")
-            val legacy = WinAppHostConfiguration.fromStagedRuntimeAssets(rootPath)
-            assertEquals(WinAppApplicationModel.Desktop, legacy.applicationModel)
-            assertEquals(XamlFramework.WinUI, legacy.xamlFramework)
-        } finally {
-            Files.deleteIfExists(root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME))
-            Files.delete(root)
-        }
+        val root = temporaryFolder.root.toPath()
+        val rootPath = kotlinx.io.files.Path(root.toString())
+        val expected = WinAppHostConfiguration(
+            packageIdentity = WinAppPackageIdentity.Packaged,
+            windowsAppSdkDeployment = WindowsAppSdkDeploymentMode.None,
+            runtimeAssetsRoot = rootPath,
+            applicationModel = WinAppApplicationModel.UWP,
+            xamlFramework = XamlFramework.UWP,
+        )
+        Files.writeString(root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME), expected.toStagedProperties())
+        assertEquals(expected, WinAppHostConfiguration.fromStagedRuntimeAssets(rootPath))
+        Files.writeString(root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME),
+            "schemaVersion=1\npackageIdentity=Packaged\nwindowsAppSdkDeployment=None\n")
+        val legacy = WinAppHostConfiguration.fromStagedRuntimeAssets(rootPath)
+        assertEquals(WinAppApplicationModel.Desktop, legacy.applicationModel)
+        assertEquals(XamlFramework.WinUI, legacy.xamlFramework)
     }
 
     // Windows App SDK bootstrap and self-contained deployment are selected at the host boundary,
     // independently of the Kotlin compilation, as in CsWinRT's WinUI desktop sample.
     @Test
     fun staged_host_configuration_selects_each_packaging_mode_without_compiled_defaults() {
-        val root = Files.createTempDirectory("kotlin-winrt-host-modes-")
+        val root = temporaryFolder.root.toPath()
         val rootPath = kotlinx.io.files.Path(root.toString())
         Files.writeString(root.resolve("windows-app-sdk.properties"),
             "schemaVersion=1\nmajorMinorVersion=65544\nversionTag=preview.7\nminVersion=281509336449024\n")
@@ -95,7 +93,7 @@ class WindowsAppSdkDeploymentJvmTest {
 
     @Test
     fun staged_host_configuration_rejects_missing_unknown_or_incomplete_metadata() {
-        val root = Files.createTempDirectory("kotlin-winrt-invalid-host-")
+        val root = temporaryFolder.root.toPath()
         val rootPath = kotlinx.io.files.Path(root.toString())
         val file = root.resolve(WinAppHostConfiguration.STAGED_CONFIGURATION_FILE_NAME)
         assertFailsWith<IllegalArgumentException> { WinAppHostConfiguration.fromStagedRuntimeAssets(rootPath) }
@@ -109,7 +107,7 @@ class WindowsAppSdkDeploymentJvmTest {
 
     @Test
     fun staged_configuration_preserves_a_nonempty_windows_app_sdk_version_tag() {
-        val root = Files.createTempDirectory("kotlin-winrt-staged-windows-app-sdk-")
+        val root = temporaryFolder.root.toPath()
         Files.writeString(
             root.resolve("windows-app-sdk.properties"),
             """
@@ -135,7 +133,7 @@ class WindowsAppSdkDeploymentJvmTest {
 
     @Test
     fun staged_configuration_rejects_missing_or_invalid_version_properties() {
-        val root = Files.createTempDirectory("kotlin-winrt-invalid-windows-app-sdk-")
+        val root = temporaryFolder.root.toPath()
         val rootPath = kotlinx.io.files.Path(root.toString())
 
         assertFailsWith<IllegalArgumentException> {
@@ -171,7 +169,7 @@ class WindowsAppSdkDeploymentJvmTest {
             return
         }
 
-        val root = Files.createTempDirectory("kotlin-winrt-self-contained-rollback-")
+        val root = temporaryFolder.root.toPath()
         Files.writeString(root.resolve("rollback.exe.manifest"), minimalActivationManifest)
         val environmentVariable = "MICROSOFT_WINDOWSAPPRUNTIME_BASE_DIRECTORY"
         val originalValue = platformGetWindowsEnvironmentVariable(environmentVariable)

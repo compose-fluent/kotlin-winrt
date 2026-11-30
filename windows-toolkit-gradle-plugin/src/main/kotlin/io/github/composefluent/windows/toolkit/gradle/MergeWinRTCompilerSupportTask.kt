@@ -67,34 +67,44 @@ abstract class MergeWinRTCompilerSupportTask : DefaultTask() {
         } else {
             emptySet()
         }
-        val manifests = buildList {
-            localCompilerSupportManifest.orNull?.asFile?.takeIf(File::isFile)?.let(::add)
-            additionalLocalCompilerSupportManifests.files.filter(File::isFile)
-                .sortedBy { it.invariantSeparatorsPath }.forEach(::add)
-            writeDependencyCompilerSupportFileRecords(
-                records = readDependencyCompilerSupportFileRecords(dependencyIdentityFiles.files),
-                outputRoot = temporaryDir.toPath().resolve("dependency-compiler-support"),
-            ).forEach(::add)
-        }.distinctBy { it.absolutePath }
         val sourceRows = linkedMapOf<CompilerSupportSourceKey, MutableList<String>>()
         val sourceFileRows = linkedMapOf<String, MutableList<String>>()
-        manifests.forEach { manifest ->
-            val manifestRoot = manifest.toPath().parent ?: return@forEach
-            readCompilerSupportRows(manifest).forEach { row ->
+        fun mergeRows(manifest: File, manifestLines: List<String>, sourceLines: (Path) -> List<String>?) {
+            val manifestRoot = manifest.toPath().parent ?: return
+            readCompilerSupportRows(manifest, manifestLines).forEach { row ->
                 row.rejectRetiredRuntimeDiscoveryKind(manifest)
                 val source = manifestRoot.resolve(row.sourceFile)
-                if (!Files.isRegularFile(source)) {
-                    return@forEach
-                }
-                val lines = Files.readAllLines(source)
-                if (lines.isEmpty()) {
-                    return@forEach
-                }
+                val lines = sourceLines(source)
+                if (lines.isNullOrEmpty()) return@forEach
                 val key = CompilerSupportSourceKey(row.kind, row.className, source.name, row.owner)
                 val targetRows = sourceRows.getOrPut(key) { mutableListOf(lines.first()) }
                 targetRows += lines.asSequence().drop(1).filter(String::isNotBlank)
                 val mergedRows = sourceFileRows.getOrPut(source.name) { mutableListOf(lines.first()) }
                 mergedRows += lines.asSequence().drop(1).filter(String::isNotBlank)
+            }
+        }
+        val localManifests = listOfNotNull(localCompilerSupportManifest.orNull?.asFile) +
+            additionalLocalCompilerSupportManifests.files.sortedBy { it.invariantSeparatorsPath }
+        localManifests.filter(File::isFile).distinctBy { it.absolutePath }.forEach { manifest ->
+            mergeRows(manifest, manifest.readLines()) { source ->
+                if (Files.isRegularFile(source)) Files.readAllLines(source) else null
+            }
+        }
+        // Older plugin versions extracted every embedded table here for each merge task.
+        val dependencyRoot = temporaryDir.toPath().resolve("dependency-compiler-support")
+        GradleFileOperations.deleteDirectory(dependencyRoot)
+        val dependencyFiles = readDependencyCompilerSupportFileRecords(dependencyIdentityFiles.files)
+            .distinctBy { it.group.lowercase() to it.fileName.lowercase() }
+            .associate { record ->
+                val group = requirePortableDependencyFileName(record.group, "dependency compiler support")
+                val name = requirePortableDependencyFileName(record.fileName, "dependency compiler support")
+                dependencyRoot.resolve(group).resolve(name) to record.content
+            }
+        dependencyFiles.forEach { (path, content) ->
+            if (path.name.equals("compiler-support.tsv", ignoreCase = true)) {
+                mergeRows(path.toFile(), content.reader().readLines()) { source ->
+                    dependencyFiles[source.normalize()]?.reader()?.readLines()
+                }
             }
         }
         val sourceFileEntryCounts = sourceFileRows.mapValues { (_, lines) ->
@@ -240,8 +250,11 @@ private fun CompilerSupportManifestRow.rejectRetiredRuntimeDiscoveryKind(manifes
     )
 }
 
-private fun readCompilerSupportRows(manifest: File): List<CompilerSupportManifestRow> =
-    manifest.readLines()
+private fun readCompilerSupportRows(
+    manifest: File,
+    manifestLines: List<String> = manifest.readLines(),
+): List<CompilerSupportManifestRow> =
+    manifestLines
         .also { lines ->
             if (lines.firstOrNull() !in COMPILER_SUPPORT_MANIFEST_HEADERS) {
                 throw GradleException(
@@ -300,24 +313,4 @@ private fun readDependencyCompilerSupportFileRecord(content: String): CompilerSu
     val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
     val recordContent = readPortableIdentityJsonStringField(content, "content") ?: return null
     return CompilerSupportFileRecord(group = group, fileName = fileName, content = recordContent)
-}
-
-private fun writeDependencyCompilerSupportFileRecords(
-    records: List<CompilerSupportFileRecord>,
-    outputRoot: Path,
-): List<File> {
-    GradleFileOperations.cleanDirectory(outputRoot)
-    val files = records
-        .distinctBy { record -> "${record.group.lowercase()}/${record.fileName.lowercase()}" }
-        .map { record ->
-            val group = requirePortableDependencyFileName(record.group, "dependency compiler support")
-            val fileName = requirePortableDependencyFileName(record.fileName, "dependency compiler support")
-            val output = outputRoot.resolve(group).resolve(fileName)
-            Files.createDirectories(output.parent)
-            Files.writeString(output, record.content)
-            output
-        }
-    return files
-        .filter { path -> path.name.equals("compiler-support.tsv", ignoreCase = true) }
-        .map(Path::toFile)
 }

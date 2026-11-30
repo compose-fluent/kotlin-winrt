@@ -1,9 +1,11 @@
 package io.github.composefluent.winrt.metadata
 
 import io.github.composefluent.winrt.runtime.Guid
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.channels.FileChannel
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.serialization.KSerializer
@@ -60,26 +62,25 @@ object WinRTMetadataModelCodec {
         // Kotlin persistent representation without an additional JSON tree or full text copy.
         val document = ModelCacheDocument(MODEL_CACHE_HEADER, MODEL_CACHE_SCHEMA, normalized)
         Files.createDirectories(path.parent)
-        val lockPath = path.resolveSibling(".${path.fileName}.lock")
-        FileChannel.open(lockPath, java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE).use { channel ->
-            channel.lock().use {
-                val temporary = path.resolveSibling(".${path.fileName}.tmp-${UUID.randomUUID()}")
-                try {
-                    Files.newOutputStream(temporary).buffered().use { json.encodeToStream(document, it) }
-                    try {
-                        Files.move(
-                            temporary,
-                            path,
-                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                        )
-                    } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                        Files.move(temporary, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                    }
-                } finally {
-                    Files.deleteIfExists(temporary)
-                }
+        val temporary = path.resolveSibling(".${path.fileName}.tmp-${UUID.randomUUID()}")
+        try {
+            Files.newOutputStream(temporary).buffered().use { json.encodeToStream(document, it) }
+            try {
+                replaceFile(temporary, path)
+            } catch (denied: AccessDeniedException) {
+                // Windows can deny replacement while a reader holds another writer's result.
+                if (!Files.isRegularFile(path) || Files.mismatch(temporary, path) != -1L) throw denied
             }
+        } finally {
+            Files.deleteIfExists(temporary)
+        }
+    }
+
+    private fun replaceFile(source: Path, target: Path) {
+        try {
+            Files.move(source, target, ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(source, target, REPLACE_EXISTING)
         }
     }
 
@@ -94,18 +95,16 @@ object WinRTMetadataModelCodec {
 
     fun cacheKey(files: List<Path>): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        digest.update("kotlin-winrt-normalized-model-v1|cli-reader-v1".toByteArray(Charsets.UTF_8))
-        digest.update(0)
-        files.map { it.toAbsolutePath().normalize() }
-            .sortedBy { it.toString().lowercase() }
-            .forEach { file ->
-                digest.update(file.toString().toByteArray(Charsets.UTF_8))
-                digest.update(0)
-                java.security.DigestInputStream(Files.newInputStream(file), digest).use { input ->
-                    input.copyTo(java.io.OutputStream.nullOutputStream())
-                }
+        digest.update("kotlin-winrt-normalized-model-v1|cli-reader-v1|ordered-content-v1".toByteArray(Charsets.UTF_8))
+        val fileDigest = MessageDigest.getInstance("SHA-256")
+        // Match loadDiscoveredFiles' merge order and delimit inputs with fixed-width hashes.
+        for (file in files) {
+            java.security.DigestInputStream(Files.newInputStream(file), fileDigest).use { input ->
+                input.copyTo(java.io.OutputStream.nullOutputStream())
             }
-        return digest.digest().joinToString("") { byte -> "%02x".format(byte.toInt() and 0xFF) }
+            digest.update(fileDigest.digest())
+        }
+        return java.util.HexFormat.of().formatHex(digest.digest())
     }
 }
 

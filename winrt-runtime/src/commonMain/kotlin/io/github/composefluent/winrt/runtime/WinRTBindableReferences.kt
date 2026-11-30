@@ -58,14 +58,10 @@ open class WinRTBindableIteratorReference(
         )
 
     open fun hasCurrent(): Boolean =
-        RawAbiResultSupport.booleanResult { resultOut ->
-            invokeSlot(WinRTBindableSlots.IteratorHasCurrent, resultOut)
-        }
+        WinRTProjectionIntrinsic.getBoolean(this, WinRTBindableSlots.IteratorHasCurrent)
 
     open fun moveNext(): Boolean =
-        RawAbiResultSupport.booleanResult { resultOut ->
-            invokeSlot(WinRTBindableSlots.IteratorMoveNext, resultOut)
-        }
+        WinRTProjectionIntrinsic.getBoolean(this, WinRTBindableSlots.IteratorMoveNext)
 
     /**
      * `.cswinrt` keeps GetMany for WinUI compatibility only and throws NotImplementedException when called.
@@ -104,9 +100,7 @@ open class WinRTBindableVectorViewReference(
         )
 
     open fun size(): UInt =
-        RawAbiResultSupport.uint32Result { resultOut ->
-            invokeSlot(WinRTBindableSlots.VectorSize, resultOut)
-        }
+        WinRTProjectionIntrinsic.getUInt32(this, WinRTBindableSlots.VectorSize)
 
     open fun indexOf(valuePointer: RawAddress): Pair<Boolean, UInt> =
         RawObjectAbiSupport.indexOfResult { indexOut, foundOut ->
@@ -148,9 +142,7 @@ open class WinRTBindableVectorReference(
         )
 
     open fun size(): UInt =
-        RawAbiResultSupport.uint32Result { resultOut ->
-            invokeSlot(WinRTBindableSlots.VectorSize, resultOut)
-        }
+        WinRTProjectionIntrinsic.getUInt32(this, WinRTBindableSlots.VectorSize)
 
     open fun getView(): WinRTBindableVectorViewReference =
         RawAbiResultSupport.objectResult(

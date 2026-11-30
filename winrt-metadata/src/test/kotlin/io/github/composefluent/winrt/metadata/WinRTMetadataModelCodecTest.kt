@@ -1,17 +1,29 @@
 package io.github.composefluent.winrt.metadata
 
+import com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE
 import io.github.composefluent.winrt.runtime.Guid
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption.READ
+import java.util.concurrent.Callable
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 class WinRTMetadataModelCodecTest {
+    @get:Rule val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun round_trips_normalized_model_without_dropping_projection_facts() {
         val model = WinRTMetadataModel(
@@ -81,7 +93,7 @@ class WinRTMetadataModelCodecTest {
                 ),
             ),
         ).normalized()
-        val directory = Files.createTempDirectory("winrt-model-codec-")
+        val directory = temporary.root.toPath()
         val path = directory.resolve("model.json")
 
         WinRTMetadataModelCodec.writeAtomic(path, model)
@@ -92,7 +104,7 @@ class WinRTMetadataModelCodecTest {
 
     @Test
     fun rejects_corrupt_or_schema_incompatible_model_cache() {
-        val directory = Files.createTempDirectory("winrt-model-codec-corrupt-")
+        val directory = temporary.root.toPath()
         val path = directory.resolve("model.json")
         Files.writeString(path, "{\"header\":\"kotlin-winrt-normalized-model-v0\",\"schema\":0}")
 
@@ -109,7 +121,7 @@ class WinRTMetadataModelCodecTest {
             put("schema", 1)
             put("model", json.encodeToJsonElement(WinRTMetadataModel.serializer(), model))
         }
-        val path = Files.createTempDirectory("winrt-model-codec-compatible-").resolve("model.json")
+        val path = temporary.root.toPath().resolve("model.json")
         Files.writeString(path, json.encodeToString(JsonObject.serializer(), oldDocument))
         assertEquals(model, WinRTMetadataModelCodec.read(path))
         WinRTMetadataModelCodec.writeAtomic(path, model)
@@ -141,12 +153,74 @@ class WinRTMetadataModelCodecTest {
 
     @Test
     fun cache_key_changes_when_same_path_metadata_content_changes() {
-        val directory = Files.createTempDirectory("winrt-model-codec-key-")
+        val directory = temporary.root.toPath()
         val input = directory.resolve("sample.winmd")
         Files.writeString(input, "first")
         val first = WinRTMetadataModelCodec.cacheKey(listOf(input))
         Files.writeString(input, "second")
 
         assertNotEquals(first, WinRTMetadataModelCodec.cacheKey(listOf(input)))
+    }
+
+    @Test
+    fun relocated_inputs_share_a_model_but_keep_each_callers_sdk_selection() {
+        val directory = temporary.root.toPath()
+        val input = directory.resolve("sample.winmd")
+        WinRTPortableExecutableMetadataWriter.writeEmptyWinmd("Sample", input)
+        val relocated = Files.copy(input, temporary.newFolder("relocated").toPath().resolve("renamed.winmd"))
+        val cache = directory.resolve("cache")
+        val inputs = listOf(input, relocated)
+        val start = CyclicBarrier(inputs.size)
+        val workers = Executors.newFixedThreadPool(inputs.size)
+        try {
+            val reads = inputs.mapIndexed { index, path ->
+                val sdk = listOf(WinRTWindowsSdkSelection("10.0.$index.0", emptyList()))
+                val source = WinRTMetadataCache(listOf(path), windowsSdkSelections = sdk)
+                workers.submit(Callable {
+                    start.await(10, TimeUnit.SECONDS)
+                    assertEquals(sdk, source.load(cache).windowsSdkSelections)
+                    source
+                })
+            }
+            for (read in reads) {
+                val source = read.get(30, TimeUnit.SECONDS)
+                assertEquals(source.windowsSdkSelections, source.load(cache).windowsSdkSelections)
+            }
+            val entry = Files.list(cache).use { it.toList().single() }
+            assertEquals(emptyList<WinRTWindowsSdkSelection>(), WinRTMetadataModelCodec.read(entry).windowsSdkSelections)
+        } finally {
+            workers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun a_reader_preventing_replacement_can_only_reuse_identical_cache_contents() {
+        assumeTrue(System.getProperty("os.name").startsWith("Windows"))
+        val directory = temporary.root.toPath()
+        val entry = directory.resolve("model.json")
+        val model = WinRTMetadataModel(namespaces = emptyList())
+        val other = model.copy(windowsSdkSelections = listOf(WinRTWindowsSdkSelection("10.0.1.0", emptyList())))
+        WinRTMetadataModelCodec.writeAtomic(entry, model)
+
+        Files.newByteChannel(entry, READ, NOSHARE_DELETE).use {
+            WinRTMetadataModelCodec.writeAtomic(entry, model)
+            assertThrows(FileSystemException::class.java) { WinRTMetadataModelCodec.writeAtomic(entry, other) }
+            assertEquals(model, WinRTMetadataModelCodec.read(entry))
+        }
+        assertEquals(listOf(entry), Files.list(directory).use { it.toList() })
+        WinRTMetadataModelCodec.writeAtomic(entry, other)
+        assertEquals(other, WinRTMetadataModelCodec.read(entry))
+    }
+
+    @Test
+    fun model_key_preserves_input_precedence_and_file_boundaries() {
+        val directory = temporary.root.toPath()
+        val first = Files.writeString(directory.resolve("first.winmd"), "ab")
+        val second = Files.writeString(directory.resolve("second.winmd"), "c")
+        val key = WinRTMetadataModelCodec.cacheKey(listOf(first, second))
+        assertNotEquals(key, WinRTMetadataModelCodec.cacheKey(listOf(second, first)))
+        Files.writeString(first, "a")
+        Files.writeString(second, "bc")
+        assertNotEquals(key, WinRTMetadataModelCodec.cacheKey(listOf(first, second)))
     }
 }

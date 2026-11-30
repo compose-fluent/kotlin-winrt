@@ -74,15 +74,18 @@ class WinRTDelegateBridgeTest {
         )
         val callback: (List<Any?>) -> Any? = { 17 }
         val target: (List<Any?>) -> Any? = { 99 }
-        val comObject = WinRTDelegateComObject(descriptor, callback, target)
-        val handle = WinRTDelegateHandle(descriptor, callback, target, comObject)
+        val handle = WinRTDelegateHandle(descriptor, callback, target)
+        var cleanupTarget: Any? = null
+        // CsWinRT ComInterfaceDispatch recovers the CCW target, not a separate
+        // compatibility callback. Cleanup must keep that distinction after handoff.
+        handle.addCleanupAction { cleanupTarget = it }
         try {
             handle.createReference().use { reference ->
                 handle.releaseManagedReferenceForNativeOwnership()
                 assertEquals(17, handle.invokeForTesting(emptyList()))
                 assertEquals(17, reference.invoke(emptyList()))
-                assertSame(callback, comObject.callback())
             }
+            assertSame(target, cleanupTarget)
         } finally {
             handle.close()
         }
@@ -356,39 +359,81 @@ class WinRTDelegateBridgeTest {
 
     @Test
     fun delegate_reference_supports_nullable_delegate_reference_query_interface() {
-        var invocationCount = 0
-        val delegateIid = Guid("b60074f3-125b-534e-8f9c-9769bd3f0f64")
-        val handle = WinRTDelegateBridge.createUnitDelegate(
-            iid = delegateIid,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT),
-        ) {
-            invocationCount += 1
-        }
+        for (borrowedCall in listOf(false, true)) {
+            // CsWinRT write_reference_impl checks the out pointer and transfers an
+            // independent delegate reference from its static IReference entry.
+            var invocationCount = 0
+            var cleaned = 0
+            val delegateIid = Guid("b60074f3-125b-534e-8f9c-9769bd3f0f64")
+            val managedTarget: (List<Any?>) -> Any? = {
+                invocationCount += 1
+                Unit
+            }
+            val handle = WinRTDelegateBridge.createDelegate(
+                descriptor = WinRTDelegateDescriptor(
+                    interfaceId = delegateIid,
+                    parameterKinds = listOf(WinRTDelegateValueKind.OBJECT),
+                    returnKind = WinRTDelegateValueKind.UNIT,
+                ),
+                callback = managedTarget,
+            )
+            handle.addCleanupAction { cleaned++ }
 
-        handle.use {
-            it.createReference().use { reference ->
-                val nullableDelegateIid = it.descriptor.referenceInterfaceId()
-                assertEquals(Guid("dea1e123-12ea-5cb3-b923-abe74e426d9e"), nullableDelegateIid)
-                reference.queryInterface(nullableDelegateIid).getOrThrow().use { nullableDelegate ->
-                    assertTrue(nullableDelegate.sameIdentity(reference))
-                    PlatformAbi.confinedScope().use { scope ->
-                        val valueOut = PlatformAbi.allocatePointerSlot(scope)
-                        val hr = ComVtableInvoker.invokeArgs(
-                            instance = nullableDelegate.pointer,
-                            slot = IInspectableVftblSlots.FirstCustom,
-                            arg0 = valueOut,
+            handle.use {
+                val incoming = if (borrowedCall) {
+                    // A cached borrowed call follows an initial owned acquisition.
+                    handle.createReference().close()
+                    handle.host.beginStaticCallLease(managedTarget)
+                    IUnknownReference(
+                        handle.host.initialPrimaryReference().asRawComPtr(),
+                        delegateIid,
+                        preventReleaseOnDispose = true,
+                    )
+                } else {
+                    it.createReference()
+                }
+                incoming.use { reference ->
+                    val nullableDelegateIid = it.descriptor.referenceInterfaceId()
+                    assertEquals(Guid("dea1e123-12ea-5cb3-b923-abe74e426d9e"), nullableDelegateIid)
+                    reference.queryInterface(nullableDelegateIid).getOrThrow().use { nullableDelegate ->
+                        assertTrue(nullableDelegate.sameIdentity(reference))
+                        assertEquals(
+                            KnownHResults.E_POINTER,
+                            HResult(ComVtableInvoker.invokeArgs(
+                                instance = nullableDelegate.pointer,
+                                slot = IInspectableVftblSlots.FirstCustom,
+                                arg0 = RawAddress.Null,
+                            )),
                         )
-                        HResult(hr).requireSuccess()
-                        val delegatePointer = PlatformAbi.readPointer(valueOut)
-                        WinRTDelegateReference(delegatePointer, it.descriptor).use { value ->
-                            value.invokeAbi(listOf(PlatformAbi.nullPointer)).requireSuccess()
+                        PlatformAbi.confinedScope().use { scope ->
+                            val valueOut = PlatformAbi.allocatePointerSlot(scope)
+                            val hr = ComVtableInvoker.invokeArgs(
+                                instance = nullableDelegate.pointer,
+                                slot = IInspectableVftblSlots.FirstCustom,
+                                arg0 = valueOut,
+                            )
+                            HResult(hr).requireSuccess()
+                            val delegatePointer = PlatformAbi.readPointer(valueOut)
+                            assertEquals(reference.pointer.asRawAddress(), delegatePointer)
+                            WinRTDelegateReference(delegatePointer, it.descriptor).use { value ->
+                                nullableDelegate.close()
+                                reference.close()
+                                // A returned Value may escape the borrowed call. Its native
+                                // reference must pin the target when that call completes.
+                                if (borrowedCall) handle.host.endStaticCallLease(managedTarget)
+                                handle.close()
+                                assertEquals(0, cleaned)
+                                value.invokeAbi(listOf(PlatformAbi.nullPointer)).requireSuccess()
+                            }
+                            assertEquals(1, cleaned)
                         }
                     }
                 }
             }
-        }
 
-        assertEquals(1, invocationCount)
+            assertEquals(1, invocationCount)
+            assertEquals(1, cleaned)
+        }
     }
 
     @Test
@@ -786,7 +831,7 @@ class WinRTDelegateBridgeTest {
         assertFailsWith<WinRTObjectDisposedException> {
             handle.createReference()
         }
-        assertNull(handle.tryAcquireMarshalingReference())
+        assertTrue(PlatformAbi.isNull(handle.tryAcquireMarshalingReference()))
         assertEquals(7, reference.invoke(emptyList()))
         assertEquals(1, invocationCount)
 

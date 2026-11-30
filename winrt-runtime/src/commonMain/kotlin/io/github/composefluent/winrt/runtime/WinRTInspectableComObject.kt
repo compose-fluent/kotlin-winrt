@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.atomicfu.atomic
 
 class WinRTInspectableMethodDefinition private constructor(
     val signature: ComMethodSignature,
@@ -12,6 +13,7 @@ class WinRTInspectableMethodDefinition private constructor(
     internal var abiEntryPoint: RawAddress? = null
         private set
 
+    // The shared vtable consumes the receiver. Word zero is the first explicit ABI argument.
     internal var rawWordHandler: ComRawWordCallback? = null
         private set
 
@@ -37,6 +39,16 @@ class WinRTInspectableMethodDefinition private constructor(
         readsHostManagedValue = true,
         hostHandler = null,
     )
+
+    // Struct arguments and signatures wider than the raw thunk still use
+    // the boxed entry. Both dispatch to this particular host's managed value.
+    internal constructor(
+        signature: ComMethodSignature,
+        managedRawWordHandler: ManagedComRawWordCallback?,
+        managedHandler: (Any?, List<Any?>) -> Int,
+    ) : this(signature, managedHandler) {
+        this.managedRawWordHandler = managedRawWordHandler
+    }
 
     /**
      * Defines a shape-stable method whose behavior is resolved from the current CCW host.
@@ -122,110 +134,181 @@ internal data class WinRTInspectableInfoSnapshot(
 
 @OptIn(ExperimentalAtomicApi::class)
 @PublishedApi
-internal class WinRTInspectableComObject(
-    interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
-    hiddenInterfaceDefinitions: List<WinRTInspectableInterfaceDefinition> = emptyList(),
-    defaultInterfaceId: Guid? = null,
-    private val runtimeClassName: String? = null,
-    private val trustLevel: Int = 0,
-    managedValue: Any? = null,
-    weakManagedValue: Boolean = false,
-    borrowReady: Boolean = weakManagedValue,
-    private val queryInterfaceFallback: ((Guid) -> RawAddress?)? = null,
-    initialQueryInterfaceForwardTarget: ComObjectReference? = null,
-    private var cleanupAction: (() -> Unit)? = null,
-    shapeCacheKey: WinRTCcwDefinition? = null,
-) : ManagedReferenceHost, AutoCloseable {
-    private val ccwShape = shapeCacheKey?.let(::cachedShape)
-        ?: ManagedCcwShape.create(interfaceDefinitions, hiddenInterfaceDefinitions, defaultInterfaceId)
-    // Like CsWinRT 3's cached WindowsRuntimeVtableInfo, the shape owns immutable
-    // layout metadata; each host only needs its allocation and lifetime state.
+internal class WinRTInspectableComObject private constructor(
+    private val ccwShape: ManagedCcwShape,
+    private val runtimeClassName: String?,
+    managedValue: Any?,
+    weakManagedValue: Boolean,
+    deferManagedWeakReference: Boolean,
+    borrowReady: Boolean,
+    externalInterfaces: ExternalInterfaceState?,
+    private var cleanupAction: ((Any?) -> Unit)?,
+    initialNativeReference: Boolean,
+    initialInboundPublication: Boolean,
+    internal val hostOwnedMemory: OwnedNativeAllocation,
+    initializeReferenceCounter: Boolean = true,
+) : ManagedComInboundBinding(
+    value = managedValue,
+    weak = weakManagedValue,
+    deferWeakReference = deferManagedWeakReference,
+    initialNativeReference = initialNativeReference,
+    initialInboundPublication = initialInboundPublication,
+    interfaceObjectBaseWord = hostOwnedMemory.pointer.value,
+    interfaceObjectSizeBytes = ccwShape.interfaceObjectMemorySizeBytes,
+    borrowReady = borrowReady,
+    referenceCounterStorage = RawAddress(hostOwnedMemory.pointer.value + ccwShape.interfaceObjectMemorySizeBytes),
+    referenceCounterStorageView = hostOwnedMemory,
+    referenceCounterStorageOffsetBytes = ccwShape.interfaceObjectMemorySizeBytes,
+    initializeReferenceCounter = initializeReferenceCounter,
+), ManagedReferenceHost, WinRTDelegateHandleStorage, AutoCloseable {
+    // ComputeVtables owns the immutable shape. One dispatch instance owns the target,
+    // COM/tracker state and ABI storage; all interface records refer to that same GC root.
+    @PublishedApi
+    internal override val host: WinRTInspectableComObject get() = this
+    override val delegateHost: WinRTInspectableComObject get() = this
+    internal override val platformHandle: RawAddress
     private val referencesAreAgile get() = ccwShape.referencesAreAgile
     internal val primaryInterfaceId get() = ccwShape.primaryInterfaceId
     private val referenceCounterStorageOffsetBytes get() = ccwShape.interfaceObjectMemorySizeBytes
-    private val queryInterfaceTableStorageOffsetBytes
-        get() = referenceCounterStorageOffsetBytes + Long.SIZE_BYTES
-    private val hostOwnedMemory = PlatformAbi.allocateBytesOwned(
-        sizeBytes = queryInterfaceTableStorageOffsetBytes +
-            ccwShape.queryInterfaceTableShape.instanceStorageSizeBytes,
-        alignmentBytes = NativeAbiLayout.ADDRESS.byteAlignment,
-    )
+    internal fun numericPayloadAddress(): RawAddress =
+        RawAddress(interfaceObjectMemory.value + referenceCounterStorageOffsetBytes + Long.SIZE_BYTES)
+
     private val interfaceObjectMemory get() = hostOwnedMemory.pointer
     private val canonicalObjectMemory = interfaceObjectPointer(ccwShape.primaryInterfaceIndex)
-    private val inboundBinding = ManagedComInboundBinding(
-        host = this,
-        value = managedValue,
-        weak = weakManagedValue,
-        canonicalObjectMemory = canonicalObjectMemory,
-    )
+
     @PublishedApi
-    internal val state = ManagedComHostState(
-        rootReference = inboundBinding,
-        cleanup = ::cleanup,
-        borrowReady = borrowReady,
-        referenceCounterStorage = RawAddress(hostOwnedMemory.pointer.value + referenceCounterStorageOffsetBytes),
-        referenceCounterStorageView = hostOwnedMemory.memory,
-        referenceCounterStorageOffsetBytes = referenceCounterStorageOffsetBytes,
-    )
-    internal val managedValue: Any?
-        get() = inboundBinding.get()
-    private var externalPointerAliases: MutableSet<Long>? = null
+    internal val state: ManagedComHostState get() = this
+
+    internal val managedValue: Any? get() = get()
     @kotlin.concurrent.Volatile
     private var lastStaticCallLease: WinRTProjectionMarshaler? = null
+    // CsWinRT's WindowsRuntimeObject owns custom QI/inner-object forwarding;
+    // ordinary delegate CCWs use only their prepared interface entries. Keep
+    // those optional instance resources out of every ordinary host allocation.
+    private val externalInterfaceState = atomic(externalInterfaces)
+    private var cleanupState: Any? = null
+    private var cleanupStateAction: ((Any, Any?) -> Unit)? = null
     @kotlin.concurrent.Volatile
-    private var queryInterfaceForwardTarget = initialQueryInterfaceForwardTarget
-    private var weakQueryInterfaceForwardTarget: PlatformManagedWeakReference<ComObjectReference>? = null
-    private var queryInterfaceTablePublisher: ManagedComQueryInterfaceTablePublisher? = null
+    private var nativeCaptureFactory: WinRTNativeCaptureFactory? = null
+
+    internal val hasPendingNativeCapture: Boolean get() = nativeCaptureFactory != null
+
+    internal fun initializeNativeCapture(factory: WinRTNativeCaptureFactory, bits: Long) {
+        PlatformAbi.writeInt64(numericPayloadAddress(), bits)
+        nativeCaptureFactory = factory
+    }
+
+    @PublishedApi
+    internal fun materializeNativeCapture(): Any? {
+        if (nativeCaptureFactory == null) return peek()
+        if (!tryBeginInboundCachePublication()) return null
+        try {
+            return withObjectReferenceLock(this) {
+                peek() ?: nativeCaptureFactory?.let { factory ->
+                    // The publication lease protects the payload against final Release
+                    // and recycling. The lock publishes a single managed identity.
+                    val target = factory.materialize(PlatformAbi.readInt64(numericPayloadAddress()))
+                    (target as WinRTManagedDelegateStorage).cachedDelegateCcw = this
+                    setRecycledDelegateTarget(target)
+                    nativeCaptureFactory = null
+                    target
+                }
+            }
+        } finally {
+            endInboundCachePublication()
+        }
+    }
 
     init {
-        initializeManagedComQueryInterfaceTable(
-            storage = hostOwnedMemory.memory,
-            storageOffsetBytes = queryInterfaceTableStorageOffsetBytes,
-            shape = ccwShape.queryInterfaceTableShape,
-            interfaceObjectMemory = hostOwnedMemory.memory,
-            interfaceObjectMemoryOffsetBytes = 0L,
-            interfaceObjectCount = ccwShape.interfaceCount,
-            interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
-            forwardTarget = directQueryInterfaceForwardTarget(),
-        )
+        platformHandle = platformCreateManagedComInboundBindingHandle(this, canonicalObjectMemory)
+    }
+
+    private fun attachRecords(reserveNumericPayload: Boolean, publishInboundBinding: Boolean, forwardTarget: RawAddress) {
         val bulkAttachment = useBulkManagedComInterfaceAttachment
-        var index = 0
-        while (index < ccwShape.interfaceCount) {
-            val objectMemoryOffsetBytes = index * managedComInterfaceObjectSizeBytes
-            hostOwnedMemory.memory.writePointer(
-                objectMemoryOffsetBytes,
-                RawAddress(ccwShape.vtablePointerValues[index]),
+        val storage = hostOwnedMemory
+        val queryInterfaceTableStorageOffsetBytes = ccwShape.queryTableOffset(reserveNumericPayload)
+        val fixedLayout = externalInterfaceState.value == null
+        val rejectUnlistedIids = fixedLayout && !FeatureSwitches.traceCcw
+        val reused = if (fixedLayout) {
+            tryReuseManagedComHostLayout(
+                storage, ccwShape.queryInterfaceTableShape, queryInterfaceTableStorageOffsetBytes, rejectUnlistedIids,
             )
-            if (!bulkAttachment) {
-                val objectMemory = interfaceObjectPointer(index)
-                inboundBinding.attach(
-                    objectMemory = objectMemory,
-                    objectMemoryView = hostOwnedMemory.memory,
-                    objectMemoryOffsetBytes = objectMemoryOffsetBytes,
+        } else {
+            invalidateManagedComHostLayout(storage)
+            false
+        }
+        if (!reused) {
+            initializeManagedComQueryInterfaceTable(
+                storage = storage,
+                storageOffsetBytes = queryInterfaceTableStorageOffsetBytes,
+                shape = ccwShape.queryInterfaceTableShape,
+                interfaceObjectMemory = storage,
+                interfaceObjectMemoryOffsetBytes = 0L,
+                interfaceObjectCount = ccwShape.interfaceCount,
+                interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
+                forwardTarget = forwardTarget,
+                attachToInterfaces = !bulkAttachment,
+                // ComputeVtables is authoritative without custom QI. Installing a forwarder publishes
+                // a new table that can fall back; a reader always finishes against its own snapshot.
+                rejectUnlistedIids = rejectUnlistedIids,
+            )
+            val bindingPointer = platformHandle
+            val counterPointer = RawAddress(storage.pointer.value + referenceCounterStorageOffsetBytes)
+            val tablePointer = RawAddress(storage.pointer.value + queryInterfaceTableStorageOffsetBytes)
+            val sharedVtables = if (bulkAttachment) {
+                ccwShape.queryInterfaceTableShape.sharedInterfaceVtablesPointer
+            } else {
+                RawAddress.Null
+            }
+            if (!PlatformAbi.isNull(sharedVtables)) {
+                initializeManagedComInterfaceRecords(
+                    storage, sharedVtables, ccwShape.interfaceCount, bindingPointer, counterPointer, tablePointer,
                 )
-                state.attachReferenceCounter(
-                    objectMemory = objectMemory,
-                    objectMemoryView = hostOwnedMemory.memory,
-                    objectMemoryOffsetBytes = objectMemoryOffsetBytes,
+            } else {
+                var index = 0
+                while (index < ccwShape.interfaceCount) {
+                    val objectMemoryOffsetBytes = index * managedComInterfaceObjectSizeBytes
+                    storage.writePointer(
+                        objectMemoryOffsetBytes,
+                        RawAddress(ccwShape.vtablePointerValues[index]),
+                    )
+                    if (bulkAttachment) {
+                        storage.writePointer(
+                            objectMemoryOffsetBytes + managedComInboundBindingSlot * Long.SIZE_BYTES, bindingPointer,
+                        )
+                        storage.writePointer(
+                            objectMemoryOffsetBytes + managedComReferenceCounterSlot * Long.SIZE_BYTES, counterPointer,
+                        )
+                        storage.writePointer(
+                            objectMemoryOffsetBytes + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES, tablePointer,
+                        )
+                    } else {
+                        val objectMemory = interfaceObjectPointer(index)
+                        attach(
+                            objectMemory = objectMemory,
+                            objectMemoryView = storage,
+                            objectMemoryOffsetBytes = objectMemoryOffsetBytes,
+                        )
+                        state.attachReferenceCounter(
+                            objectMemory = objectMemory,
+                            objectMemoryView = storage,
+                            objectMemoryOffsetBytes = objectMemoryOffsetBytes,
+                        )
+                    }
+                    index += 1
+                }
+            }
+            if (fixedLayout) {
+                rememberManagedComHostLayout(
+                    storage, ccwShape.queryInterfaceTableShape, queryInterfaceTableStorageOffsetBytes, rejectUnlistedIids,
                 )
             }
-            index += 1
         }
-        // ComWrappersSupport.net5.cs.ComputeVtables caches per-type entries while the CLR owns
-        // each CCW instance record. Fill our private records before any pointer can be published;
-        // the binding and counter keep their existing per-host ownership.
-        if (bulkAttachment) {
-            inboundBinding.attachInterfaces(
-                objectMemoryView = hostOwnedMemory.memory,
-                interfaceObjectCount = ccwShape.interfaceCount,
-                interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
-            )
-            state.attachReferenceCounterToInterfaces(
-                objectMemoryView = hostOwnedMemory.memory,
-                interfaceObjectCount = ccwShape.interfaceCount,
-                interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
-            )
-        }
+        // Like ComWrappers construction, the first native owner already keeps
+        // this fully initialized CCW alive. Publish only after every ABI record
+        // is ready, before the constructor exposes that owner's pointer. State
+        // starts in the published state so final release also clears this entry.
+        if (publishInboundBinding) managedComInboundHotEntry.store(this)
     }
 
     override fun close() {
@@ -254,36 +337,52 @@ internal class WinRTInspectableComObject(
         } else {
             tryAcquireExternalInterfacePointer(interfaceId)
         }
+        return projectOwnedInterface(pointer, interfaceId, localPointerValue != 0L, ::ComObjectReference)
+    }
+
+    /** Transfers an already owned reference to this host into the requested local interface wrapper. */
+    internal fun createReferenceFromOwnedPrimary(interfaceId: Guid): ComObjectReference {
+        val localPointerValue = interfacePointerValueOrZero(interfaceId)
+        if (localPointerValue != 0L) {
+            return projectOwnedInterface(RawAddress(localPointerValue), interfaceId, true, ::ComObjectReference)
+        }
         return try {
-            ComObjectReference(
-                ComPtr.create(
-                    raw = pointer.asRawComPtr(),
-                    interfaceId = interfaceId,
-                    trackContext = !referencesAreAgile,
-                    managedCcwReleaseIdentity =
-                        if (localPointerValue != 0L) canonicalObjectMemory else RawAddress.Null,
-                ),
-            )
-        } catch (failure: Throwable) {
-            if (localPointerValue != 0L) {
-                releaseKnownLocalReference()
-            } else {
-                WinRTPlatformApi.releaseRaw(pointer)
-            }
-            throw failure
+            tryCreateReference(interfaceId)
+                ?: throw WinRTObjectDisposedException("Managed COM host is already closed.")
+        } finally {
+            releaseKnownLocalReference()
         }
     }
 
-    override fun acquireReference(interfaceId: Guid): RawAddress =
-        tryAcquireReference(interfaceId)
-            ?: throw WinRTObjectDisposedException("Managed COM host is already closed.")
+    /** Transfers the initial native reference directly to a projection of this host's primary interface. */
+    internal inline fun <T> projectOwnedPrimary(project: (ComPtr) -> T): T =
+        projectOwnedInterface(canonicalObjectMemory, primaryInterfaceId, true, project)
 
-    internal fun acquireReferenceForKnownManagedValue(
+    private inline fun <T> projectOwnedInterface(
+        pointer: RawAddress,
         interfaceId: Guid,
-        managedValue: Any,
-    ): RawAddress =
-        tryAcquireReference(interfaceId, managedValue)
-            ?: throw WinRTObjectDisposedException("Managed COM host is already closed.")
+        local: Boolean,
+        project: (ComPtr) -> T,
+    ): T {
+        val owner = ComPtr.createForOwnedAbi(
+            raw = pointer.asRawComPtr(),
+            interfaceId = interfaceId,
+            trackContext = !referencesAreAgile,
+            managedCcwReleaseIdentity = if (local) canonicalObjectMemory else RawAddress.Null,
+        )
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) { project(owner) }
+    }
+
+    override fun acquireReference(interfaceId: Guid): RawAddress = acquireReference(interfaceId, null)
+
+    internal fun acquireReference(
+        interfaceId: Guid,
+        knownManagedValue: Any?,
+    ): RawAddress {
+        val pointer = tryAcquireReference(interfaceId, knownManagedValue)
+        if (pointer == RawAddress.Null) throw WinRTObjectDisposedException("Managed COM host is already closed.")
+        return pointer
+    }
 
     internal fun retainReferenceForKnownManagedValue(managedValue: Any) {
         if (addReferenceCount(managedValue) == 0) {
@@ -294,10 +393,34 @@ internal class WinRTInspectableComObject(
     internal fun tryAcquireReference(
         interfaceId: Guid,
         knownManagedValue: Any? = null,
-    ): RawAddress? = tryAcquireInterfacePointer(interfaceId, knownManagedValue)
+    ): RawAddress {
+        val local = interfacePointerValueOrZero(interfaceId)
+        if (local == 0L) return tryAcquireExternalInterfacePointer(interfaceId)
+        return if (addReferenceCount(knownManagedValue) == 0) RawAddress.Null else RawAddress(local)
+    }
+
+    // The prepared definition selects the primary slot before a host is created.
+    // A typed owner already knows that contract and need not repeat IID lookup.
+    internal fun tryAcquirePrimaryReference(knownManagedValue: Any?): RawAddress =
+        if (addReferenceCount(knownManagedValue) == 0) RawAddress.Null else canonicalObjectMemory
+
+    // The delegate handle transfers its reserved first owner exactly once.
+    internal fun initialPrimaryReference(): RawAddress = canonicalObjectMemory
+
+    internal fun initialInspectableReference(): RawAddress = interfaceObjectPointer(ccwShape.inspectableInterfaceIndex)
+
+    // Callers must own a definition that guarantees IInspectable support, as
+    // delegate factories do. Its slot was resolved with the immutable shape.
+    internal fun tryAcquireInspectableReference(knownManagedValue: Any?): RawAddress =
+        if (addReferenceCount(knownManagedValue) == 0) RawAddress.Null else interfaceObjectPointer(ccwShape.inspectableInterfaceIndex)
 
     internal fun borrowCachedInterfacePointer(interfaceId: Guid): RawAddress =
         interfacePointer(interfaceId)
+
+    // A local sibling can use the primary owner's call lease in every apartment
+    // only when this prepared CCW layout exposes IAgileObject.
+    internal fun borrowAgileInterfacePointer(interfaceId: Guid): RawAddress =
+        if (referencesAreAgile) tryBorrowCachedInterfacePointer(interfaceId) else RawAddress.Null
 
     internal fun tryBorrowCachedInterfacePointer(interfaceId: Guid): RawAddress =
         RawAddress(interfacePointerValueOrZero(interfaceId))
@@ -359,7 +482,7 @@ internal class WinRTInspectableComObject(
             )
 
     internal fun tryCreateDetachedReference(interfaceId: Guid): RawAddress? =
-        tryAcquireReference(interfaceId)
+        tryAcquireReference(interfaceId).takeUnless { it == RawAddress.Null }
 
     fun createPrimaryReference(): ComObjectReference = createReference(primaryInterfaceId)
 
@@ -373,26 +496,30 @@ internal class WinRTInspectableComObject(
         if (existing != null && existing.host !== this) {
             return
         }
-        val aliases = externalPointerAliases ?: mutableSetOf<Long>().also { externalPointerAliases = it }
+        val external = getOrCreateExternalInterfaceState()
+        val aliases = external.pointerAliases ?: mutableSetOf<Long>().also { external.pointerAliases = it }
         if (!aliases.add(key)) {
             return
         }
-        externalAliasRegistry[key] = inboundBinding
+        externalAliasRegistry[key] = this
         incrementExternalPointerAliasCount()
     }
 
     internal fun setQueryInterfaceForwardTarget(reference: ComObjectReference?, weak: Boolean = false) {
         // The resource owner retains the inner. The CCW must not retain its RCW's
         // managed tracker graph through a forwarding wrapper.
-        queryInterfaceForwardTarget = reference.takeUnless { weak }
-        weakQueryInterfaceForwardTarget = reference?.takeIf { weak }?.let(::PlatformManagedWeakReference)
-        val publisher = queryInterfaceTablePublisher
+        val external = getOrCreateExternalInterfaceState()
+        external.forwardTarget = reference.takeUnless { weak }
+        external.weakForwardTarget = reference?.takeIf { weak }?.let(::PlatformManagedWeakReference)
+        val publisher = external.tablePublisher
             ?: ManagedComQueryInterfaceTablePublisher(
                 shape = ccwShape.queryInterfaceTableShape,
                 interfaceObjectMemory = interfaceObjectMemory,
                 interfaceObjectCount = ccwShape.interfaceCount,
                 interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
-            ).also { queryInterfaceTablePublisher = it }
+            ).also { external.tablePublisher = it }
+        // Published forwarding tables replace the fixed pointers in the ABI records.
+        invalidateManagedComHostLayout(hostOwnedMemory)
         publisher.publish(directQueryInterfaceForwardTarget())
     }
 
@@ -403,7 +530,7 @@ internal class WinRTInspectableComObject(
         )
 
     override fun releaseManagedReference() {
-        releaseReference()
+        releaseReferenceWithTrace()
     }
 
     private fun interfacePointer(interfaceId: Guid): RawAddress {
@@ -417,28 +544,12 @@ internal class WinRTInspectableComObject(
         return RawAddress(pointerValue)
     }
 
-    private fun interfacePointerOrNull(interfaceId: Guid): RawAddress? {
-        val pointerValue = interfacePointerValueOrZero(interfaceId)
-        return if (pointerValue == 0L) null else RawAddress(pointerValue)
-    }
-
     // CsWinRT's cached interface entries own IID/vtable metadata; only the local tear-off address
     // depends on this host. Keep it a word until a caller actually needs the nullable ABI carrier.
     @Suppress("NOTHING_TO_INLINE")
     private inline fun interfacePointerValueOrZero(interfaceId: Guid): Long {
         val index = ccwShape.interfaceIndex(interfaceId)
         return if (index >= 0) interfaceObjectPointer(index).value else 0L
-    }
-
-    private fun tryAcquireInterfacePointer(
-        interfaceId: Guid,
-        knownManagedValue: Any?,
-    ): RawAddress? {
-        val hostPointer = interfacePointerOrNull(interfaceId)
-        if (hostPointer != null) {
-            return if (addReferenceCount(knownManagedValue) == 0) null else hostPointer
-        }
-        return tryAcquireExternalInterfacePointer(interfaceId)
     }
 
     private fun tryAcquireExternalInterfacePointer(interfaceId: Guid): RawAddress {
@@ -460,30 +571,47 @@ internal class WinRTInspectableComObject(
     }
 
     private fun queryExternalInterface(interfaceId: Guid): NativePointerResult {
-        queryInterfaceFallback
+        val external = externalInterfaceState.value
+            ?: return NativePointerResult(KnownHResults.E_NOINTERFACE.value, PlatformAbi.nullPointer)
+        external.fallback
             ?.invoke(interfaceId)
             ?.takeUnless(PlatformAbi::isNull)
             ?.let { pointer ->
                 registerExternalPointerAlias(pointer)
                 return NativePointerResult(KnownHResults.S_OK.value, pointer)
             }
-        val forwardTarget = queryInterfaceForwardReference()
+        val forwardTarget = external.forwardReference()
             ?: return NativePointerResult(KnownHResults.E_NOINTERFACE.value, PlatformAbi.nullPointer)
         return forwardTarget.comPtr.withCallPointer { pointer ->
             WinRTPlatformApi.queryInterfaceRaw(pointer.asRawAddress(), interfaceId)
         }
     }
 
-    private fun queryInterfaceForwardReference(): ComObjectReference? =
-        (queryInterfaceForwardTarget ?: weakQueryInterfaceForwardTarget?.get())?.takeUnless { it.isDisposed }
+    private fun directQueryInterfaceForwardTarget(): RawAddress =
+        externalInterfaceState.value?.directForwardTarget() ?: RawAddress.Null
 
-    private fun directQueryInterfaceForwardTarget(): RawAddress {
-        if (queryInterfaceFallback != null) {
-            return PlatformAbi.nullPointer
-        }
-        return queryInterfaceForwardReference()
-            ?.let { reference -> reference.pointer.asRawAddress() }
-            ?: PlatformAbi.nullPointer
+    private fun getOrCreateExternalInterfaceState(): ExternalInterfaceState {
+        externalInterfaceState.value?.let { return it }
+        val created = ExternalInterfaceState(null, null)
+        return if (externalInterfaceState.compareAndSet(null, created)) created
+        else requireNotNull(externalInterfaceState.value)
+    }
+
+    private class ExternalInterfaceState(
+        val fallback: ((Guid) -> RawAddress?)?,
+        initialForwardTarget: ComObjectReference?,
+    ) {
+        @kotlin.concurrent.Volatile
+        var forwardTarget = initialForwardTarget
+        var weakForwardTarget: PlatformManagedWeakReference<ComObjectReference>? = null
+        var tablePublisher: ManagedComQueryInterfaceTablePublisher? = null
+        var pointerAliases: MutableSet<Long>? = null
+
+        fun directForwardTarget(): RawAddress =
+            if (fallback != null) RawAddress.Null else forwardReference()?.pointer?.asRawAddress() ?: RawAddress.Null
+
+        fun forwardReference(): ComObjectReference? =
+            (forwardTarget ?: weakForwardTarget?.get())?.takeUnless { it.isDisposed }
     }
 
     @Suppress("NOTHING_TO_INLINE")
@@ -495,12 +623,12 @@ internal class WinRTInspectableComObject(
         resultPointer: RawAddress,
     ): Int {
         trace { "QI request=$requestedInterfaceId runtimeClassName=$runtimeClassName primary=$primaryInterfaceId" }
-        val targetPointer = interfacePointerOrNull(requestedInterfaceId)
-        if (targetPointer != null) {
+        val local = interfacePointerValueOrZero(requestedInterfaceId)
+        if (local != 0L) {
             val hResult = if (addReferenceCount() == 0) KnownHResults.E_POINTER else KnownHResults.S_OK
             PlatformAbi.writePointer(
                 resultPointer,
-                targetPointer.takeIf { hResult == KnownHResults.S_OK } ?: PlatformAbi.nullPointer,
+                if (hResult == KnownHResults.S_OK) RawAddress(local) else RawAddress.Null,
             )
             return hResult.value
         }
@@ -558,7 +686,7 @@ internal class WinRTInspectableComObject(
         )
     }
 
-    private fun interfacePointerValueByAbiWords(
+    internal fun interfacePointerValueByAbiWords(
         requestedInterfaceLowBits: Long,
         requestedInterfaceHighBits: Long,
     ): Long {
@@ -566,10 +694,10 @@ internal class WinRTInspectableComObject(
             requestedInterfaceLowBits,
             requestedInterfaceHighBits,
         )
-        return index.takeIf { it >= 0 }?.let(::interfaceObjectPointer)?.value ?: 0L
+        return if (index >= 0) interfaceObjectPointer(index).value else 0L
     }
 
-    private fun addReference(): Int {
+    private fun addBorrowedReferenceWithTrace(): Int {
         val count = state.addBorrowedReference()
         trace { "AddRef runtimeClassName=$runtimeClassName count=$count" }
         return count
@@ -581,26 +709,52 @@ internal class WinRTInspectableComObject(
         return count
     }
 
-    private fun releaseReference(): Int {
+    private fun releaseReferenceWithTrace(): Int {
         val count = state.releaseReference()
         trace { "Release runtimeClassName=$runtimeClassName count=$count" }
         return count
     }
 
     internal fun releaseKnownLocalReference() {
-        releaseReference()
+        releaseReferenceWithTrace()
+    }
+
+    // A generated call keeps its exact acquired host across reentrant cache changes.
+    internal fun releaseCallReference() {
+        try {
+            val count = state.releaseReference(allowScopedReuse = true)
+            trace { "Release runtimeClassName=$runtimeClassName count=$count" }
+        } catch (error: Throwable) {
+            // Match IUnknown.Release callback error translation when cleanup hooks fail.
+            platformSetErrorInfo(error)
+        }
+    }
+
+    // Selected by the compiler together with acquireNativeCaptureCallReference.
+    // A managed observation permanently switches the publication gate to fallback.
+    internal fun releaseNativeCaptureCallReference() {
+        try {
+            val count = if (state.tryCloseUnpublishedNativeCapture()) {
+                if (!tryRecycleUnpublishedNativeCapture(this)) {
+                    disposeClosedHost(wasPublished = false, allowScopedReuse = false)
+                }
+                0
+            } else {
+                state.releaseReference(allowScopedReuse = true)
+            }
+            trace { "Release runtimeClassName=$runtimeClassName count=$count" }
+        } catch (error: Throwable) {
+            // Match IUnknown.Release callback error translation when cleanup hooks fail.
+            platformSetErrorInfo(error)
+        }
     }
 
     private fun tryProbeReferenceCount(): UInt? {
         if (addReferenceCount() == 0) {
             return null
         }
-        return releaseReference().toUInt()
+        return releaseReferenceWithTrace().toUInt()
     }
-
-    private fun addTrackerReference(): Int = state.addTrackerReference()
-
-    private fun releaseTrackerReference(): Int = state.releaseTrackerReference()
 
     private fun getIids(
         countOut: RawAddress,
@@ -625,12 +779,6 @@ internal class WinRTInspectableComObject(
     private fun getRuntimeClassName(resultOut: RawAddress): Int {
         trace { "GetRuntimeClassName runtimeClassName=$runtimeClassName" }
         PlatformAbi.writePointer(resultOut, HString.create(runtimeClassName.orEmpty()).handle)
-        return KnownHResults.S_OK.value
-    }
-
-    private fun getTrustLevel(resultOut: RawAddress): Int {
-        trace { "GetTrustLevel trustLevel=$trustLevel" }
-        PlatformAbi.writeInt32(resultOut, trustLevel)
         return KnownHResults.S_OK.value
     }
 
@@ -673,29 +821,129 @@ internal class WinRTInspectableComObject(
         platformHResultFromThrowable(error).value
     }
 
-    private fun methodDefinition(
-        interfaceId: Guid,
-        methodIndex: Int,
-    ): WinRTInspectableMethodDefinition =
-        ccwShape.allInterfaceDefinitions[
-            ccwShape.interfaceIndexById.getValue(interfaceId)
-        ].methods[methodIndex]
+    private fun interfaceDefinition(interfaceOffset: Long): WinRTInspectableInterfaceDefinition {
+        // The actual receiver identifies both its IID and its handlers, even with a shared vtable.
+        val interfaceIndex = (interfaceOffset / managedComInterfaceObjectSizeBytes).toInt()
+        return ccwShape.recordDefinitions[interfaceIndex]
+    }
 
     // Store optional lifetime hooks on the ABI host itself. A delegate without a
     // hook needs no separate cleanup state or bound-method object. Hooks must not
     // capture the managed target: COM/tracker ownership lives in the inbound binding.
-    internal fun addCleanupAction(action: () -> Unit) {
+    internal fun addCleanupAction(action: (Any?) -> Unit) {
+        if (nativeCaptureFactory != null) materializeNativeCapture()
         val previous = cleanupAction
         cleanupAction = if (previous == null) action else {
-            {
-                previous()
-                action()
+            { managedValue ->
+                previous(managedValue)
+                action(managedValue)
             }
         }
     }
 
-    private fun cleanup() {
-        externalPointerAliases?.forEach { key ->
+    /** A single owner can use a shared callback instead of allocating a closure. */
+    internal fun setCleanupState(state: Any, action: (Any, Any?) -> Unit) {
+        check(cleanupState == null) { "Managed COM cleanup state is already registered." }
+        if (nativeCaptureFactory != null) materializeNativeCapture()
+        cleanupState = state
+        cleanupStateAction = action
+    }
+
+    // Generated delegate cleanup is fixed by its prepared factory. Reuse the
+    // existing cleanup-state slot for its immutable publication generation;
+    // custom cleanup continues to carry a non-null action.
+    internal val generatedDelegateCacheGeneration: Any?
+        get() = if (cleanupStateAction == null) cleanupState else null
+
+    internal fun setGeneratedDelegateCacheGeneration(generation: Any) {
+        check(cleanupState == null) { "Managed COM cleanup state is already registered." }
+        cleanupState = generation
+    }
+
+    private fun clearGeneratedDelegateCache(value: Any?) {
+        (value as? WinRTManagedDelegateStorage)?.clearCachedDelegateCcw(this)
+    }
+
+    internal fun retireScopedDelegateTarget(): Boolean {
+        // Only generated delegates have no externally reachable owning handle.
+        // Do not reuse a host with custom cleanup, forwarding or weak state.
+        if (!weak || weakReference != null || cleanupState == null ||
+            cleanupStateAction != null ||
+            cleanupAction != null || lastStaticCallLease != null || externalInterfaceState.value != null
+        ) return false
+        clearGeneratedDelegateCache(peek())
+        nativeCaptureFactory = null
+        cleanupState = null
+        cleanupStateAction = null
+        setRecycledDelegateTarget(null)
+        return true
+    }
+
+    // Only after the compiler-selected owner closes an unobserved capture.
+    // Any materialization, weak/tracker observation or custom hook publishes
+    // the binding first and therefore cannot reach this retirement. No managed
+    // target or tracker root was installed; retain only the empty bridge storage.
+    internal fun retireUnpublishedNativeCapture() {
+        // A generated static materializer is already rooted by its type. Keep
+        // that binding while this closed bridge is idle; no captured value or
+        // user object is retained. Dynamic factories must release their closure.
+        val factory = nativeCaptureFactory
+        if (factory == null || !factory.staticMaterializer) nativeCaptureFactory = null
+        cleanupState = null
+    }
+
+    internal fun matchesRecycledDelegateShape(definition: WinRTCcwDefinition): Boolean =
+        ccwShape === definition.preparedShape.load()
+
+    internal fun reuseScopedDelegateTarget(
+        value: Any?,
+        captureFactory: WinRTNativeCaptureFactory? = null,
+        captureBits: Long = 0L,
+    ) {
+        ccwShape.queryInterfaceTableShape.shareNativeEntries()
+        // Only unobserved static capture retirement leaves this marker installed.
+        // Matching it proves both managed roots are still empty. Any managed
+        // observation clears the marker or takes the full retirement path.
+        val retainedCapture = captureFactory != null && nativeCaptureFactory === captureFactory
+        if (!retainedCapture) setRecycledDelegateTarget(value)
+        prepareRecycledNativeReference()
+        // Preserve immutable-layout promotion and diagnostic-policy changes.
+        // A stale cache reader cannot acquire this host until publication opens.
+        attachRecords(
+            reserveNumericPayload = captureFactory != null,
+            publishInboundBinding = false,
+            forwardTarget = RawAddress.Null,
+        )
+        if (retainedCapture) {
+            PlatformAbi.writeInt64(numericPayloadAddress(), captureBits)
+        } else if (captureFactory != null) initializeNativeCapture(captureFactory, captureBits)
+        // Static payload Invoke never reads the managed binding. Only a cold
+        // managed observer needs to publish it through the normal lookup lease.
+        val publishBinding = captureFactory == null
+        publishRecycledNativeReference(publishBinding)
+        if (publishBinding) managedComInboundHotEntry.store(this)
+    }
+
+    internal fun detachRecycledDelegateHost() {
+        nativeCaptureFactory = null
+        disposeReferenceCounterStorage(ownsStorage = false)
+        disposeInboundBinding()
+    }
+
+    internal fun cleanup() {
+        val action = cleanupAction
+        val state = cleanupState
+        val stateAction = cleanupStateAction
+        // Reuse the CCW's existing weak target for identity-cache cleanup. Resolve it
+        // before disposing the binding, but run hooks after all ABI storage is released.
+        val managedValue = if (action != null || state != null) peek() else null
+        nativeCaptureFactory = null
+        // A final Release has already closed publication. Retire the generated
+        // cache before external releases or user cleanup can marshal this target
+        // again; a reentrant publisher must never wait for this cleanup to return.
+        if (state != null && stateAction == null) clearGeneratedDelegateCache(managedValue)
+        val external = externalInterfaceState.value
+        external?.pointerAliases?.forEach { key ->
             try {
                 if (externalAliasRegistry[key]?.host === this) {
                     externalAliasRegistry.remove(key)
@@ -704,46 +952,45 @@ internal class WinRTInspectableComObject(
                 decrementExternalPointerAliasCount()
             }
         }
-        externalPointerAliases?.clear()
-        var index = 0
-        while (index < ccwShape.interfaceCount) {
-            val objectMemoryOffsetBytes = index * managedComInterfaceObjectSizeBytes
-            val objectMemory = interfaceObjectPointer(index)
-            inboundBinding.detach(
-                objectMemory = objectMemory,
-                objectMemoryView = hostOwnedMemory.memory,
-                objectMemoryOffsetBytes = objectMemoryOffsetBytes,
-            )
-            index += 1
-        }
-        queryInterfaceTablePublisher?.close()
-        inboundBinding.close()
+        external?.pointerAliases?.clear()
+        // Final COM/tracker release has already closed inbound publication. The
+        // binding is removed below and the storage is returned to its allocator; clearing
+        // each private binding slot first cannot make a released COM pointer valid.
+        external?.tablePublisher?.close()
+        disposeInboundBinding()
         hostOwnedMemory.close()
-        val action = cleanupAction
         cleanupAction = null
-        action?.invoke()
+        cleanupState = null
+        cleanupStateAction = null
+        try {
+            action?.invoke(managedValue)
+        } finally {
+            if (state != null) stateAction?.invoke(state, managedValue)
+        }
     }
 
     /**
      * Immutable exposed-interface metadata. It deliberately contains no method handler or managed
      * value; those remain owned by each CCW host and are resolved at callback time.
      */
-    private class ManagedCcwShape(
+    internal class ManagedCcwShape(
         val referencesAreAgile: Boolean,
         val primaryInterfaceId: Guid,
         val primaryInterfaceIndex: Int,
         val inspectableInterfaceIndex: Int,
         val visibleInterfaceIds: List<Guid>,
-        val allInterfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
+        val recordDefinitions: List<WinRTInspectableInterfaceDefinition>,
         val interfaceIndexById: Map<Guid, Int>,
-        val interfaceIdLowBits: LongArray,
-        val interfaceIdHighBits: LongArray,
         val interfaceObjectMemorySizeBytes: Long,
         val vtablePointerValues: LongArray,
         val queryInterfaceTableShape: ManagedComQueryInterfaceTableShape,
     ) {
-        val interfaceCount: Int
-            get() = allInterfaceDefinitions.size
+        // CsWinRT WindowsRuntimeVtableInfo.Count is fixed with the type's entries.
+        // Do not repeat List.size dispatch in every instance's initialization loop.
+        val interfaceCount: Int = vtablePointerValues.size
+
+        fun queryTableOffset(reserveNumericPayload: Boolean): Long =
+            interfaceObjectMemorySizeBytes + Long.SIZE_BYTES + (if (reserveNumericPayload) Long.SIZE_BYTES else 0)
 
         fun interfaceIndex(interfaceId: Guid): Int =
             when (interfaceId) {
@@ -756,18 +1003,11 @@ internal class WinRTInspectableComObject(
             lowBits: Long,
             highBits: Long,
         ): Int {
-            if (lowBits == IID.IUnknown.abiLowBits && highBits == IID.IUnknown.abiHighBits) {
-                return primaryInterfaceIndex
-            }
-            if (lowBits == IID.IInspectable.abiLowBits && highBits == IID.IInspectable.abiHighBits) {
-                return inspectableInterfaceIndex
-            }
-            var index = 0
-            while (index < interfaceCount) {
-                if (interfaceIdLowBits[index] == lowBits && interfaceIdHighBits[index] == highBits) {
-                    return index
+            val entries = queryInterfaceTableShape
+            for (index in entries.interfaceIdLowBits.indices) {
+                if (entries.interfaceIdLowBits[index] == lowBits && entries.interfaceIdHighBits[index] == highBits) {
+                    return (entries.targetOffsetsBytes[index] / managedComInterfaceObjectSizeBytes).toInt()
                 }
-                index += 1
             }
             return -1
         }
@@ -790,21 +1030,35 @@ internal class WinRTInspectableComObject(
                     it.baseKind == WinRTComInterfaceBaseKind.IInspectable
                 }?.interfaceId
                 val visibleInterfaceIds = visibleById.keys.toList()
-                val allInterfaceDefinitions = allById.values.toList()
-                val interfaceIndexById = buildMap(allInterfaceDefinitions.size) {
-                    allInterfaceDefinitions.forEachIndexed { index, definition ->
-                        put(definition.interfaceId, index)
-                    }
-                }
                 val primaryInterfaceId = defaultInterfaceId
                     ?.takeIf(visibleById::containsKey)
                     ?: primaryInspectableInterfaceId
                     ?: interfaceDefinitions.firstOrNull()?.interfaceId
                     ?: error("Inspectable COM object must expose at least one interface.")
+                val inspectableImplementation = primaryInspectableInterfaceId?.takeIf { iid ->
+                    iid != IID.IInspectable && allById.getValue(iid).baseKind == WinRTComInterfaceBaseKind.IInspectable
+                }
+                // C++/WinRT returns the canonical unknown for IAgileObject and an existing
+                // inspectable vtable for IInspectable. Omit records only for those exact ABIs.
+                val recordDefinitions = allById.values.filterNot { definition ->
+                    definition.interfaceId != primaryInterfaceId && definition.methods.isEmpty() && when (definition.interfaceId) {
+                        IID.IUnknown, IID.IAgileObject -> definition.baseKind == WinRTComInterfaceBaseKind.IUnknown
+                        IID.IInspectable -> definition.baseKind == WinRTComInterfaceBaseKind.IInspectable && inspectableImplementation != null
+                        else -> false
+                    }
+                }
+                val interfaceIndexById = buildMap(allById.size + 2) {
+                    recordDefinitions.forEachIndexed { index, definition -> put(definition.interfaceId, index) }
+                    val primary = getValue(primaryInterfaceId)
+                    put(IID.IUnknown, primary)
+                    if (IID.IAgileObject in allById && IID.IAgileObject !in this) put(IID.IAgileObject, primary)
+                    if (IID.IInspectable !in this) {
+                        val target = if (IID.IInspectable in allById) inspectableImplementation else primaryInspectableInterfaceId
+                        if (target != null) put(IID.IInspectable, getValue(target))
+                    }
+                }
                 val primaryInterfaceIndex = interfaceIndexById.getValue(primaryInterfaceId)
-                val inspectableInterfaceIndex = interfaceIndexById[IID.IInspectable]
-                    ?: primaryInspectableInterfaceId?.let(interfaceIndexById::get)
-                    ?: -1
+                val inspectableInterfaceIndex = interfaceIndexById[IID.IInspectable] ?: -1
                 val queryInterfaceIds = buildList(allById.size + 2) {
                     fun addIfMissing(interfaceId: Guid) {
                         if (interfaceId !in this) {
@@ -823,16 +1077,12 @@ internal class WinRTInspectableComObject(
                 queryInterfaceIds.forEachIndexed { index, interfaceId ->
                     queryInterfaceLowBits[index] = interfaceId.abiLowBits
                     queryInterfaceHighBits[index] = interfaceId.abiHighBits
-                    val targetIndex = when (interfaceId) {
-                        IID.IUnknown -> primaryInterfaceIndex
-                        IID.IInspectable -> inspectableInterfaceIndex
-                        else -> interfaceIndexById[interfaceId] ?: -1
-                    }
-                    check(targetIndex >= 0) {
-                        "Managed COM QI table entry '$interfaceId' has no interface target."
-                    }
+                    val targetIndex = interfaceIndexById.getValue(interfaceId)
                     queryInterfaceTargetOffsets[index] =
                         targetIndex.toLong() * managedComInterfaceObjectSizeBytes
+                }
+                val vtablePointerValues = LongArray(recordDefinitions.size) { index ->
+                    SharedInspectableVtables.getOrCreate(recordDefinitions[index]).value
                 }
                 return ManagedCcwShape(
                     referencesAreAgile = interfaceIndexById.containsKey(IID.IAgileObject),
@@ -840,23 +1090,16 @@ internal class WinRTInspectableComObject(
                     primaryInterfaceIndex = primaryInterfaceIndex,
                     inspectableInterfaceIndex = inspectableInterfaceIndex,
                     visibleInterfaceIds = visibleInterfaceIds,
-                    allInterfaceDefinitions = allInterfaceDefinitions,
+                    recordDefinitions = recordDefinitions,
                     interfaceIndexById = interfaceIndexById,
-                    interfaceIdLowBits = LongArray(allInterfaceDefinitions.size) { index ->
-                        allInterfaceDefinitions[index].interfaceId.abiLowBits
-                    },
-                    interfaceIdHighBits = LongArray(allInterfaceDefinitions.size) { index ->
-                        allInterfaceDefinitions[index].interfaceId.abiHighBits
-                    },
                     interfaceObjectMemorySizeBytes =
-                        allInterfaceDefinitions.size.toLong() * managedComInterfaceObjectSizeBytes,
-                    vtablePointerValues = LongArray(allInterfaceDefinitions.size) { index ->
-                        SharedInspectableVtables.getOrCreate(allInterfaceDefinitions[index]).value
-                    },
+                        recordDefinitions.size.toLong() * managedComInterfaceObjectSizeBytes,
+                    vtablePointerValues = vtablePointerValues,
                     queryInterfaceTableShape = ManagedComQueryInterfaceTableShape(
                         interfaceIdLowBits = queryInterfaceLowBits,
                         interfaceIdHighBits = queryInterfaceHighBits,
                         targetOffsetsBytes = queryInterfaceTargetOffsets,
+                        interfaceVtablePointers = if (useBulkManagedComInterfaceAttachment) vtablePointerValues else null,
                     ),
                 )
             }
@@ -864,15 +1107,96 @@ internal class WinRTInspectableComObject(
     }
 
     companion object {
-        private const val managedComInterfaceObjectPointerCount = 4
-        // The supported JVM/Native ABI uses 64-bit pointer words, including this CCW record.
-        // Keep its stride constant so address arithmetic needs no managed companion access.
-        private const val managedComInterfaceObjectSizeBytes: Long =
-            managedComInterfaceObjectPointerCount.toLong() * Long.SIZE_BYTES
+        // Adopt the existing count and ABI identity. A temporary native owner
+        // keeps the target live until the platform commits the binding and
+        // lends the native target handle for the lifetime of this storage.
+        internal fun adoptCompactManagedOwner(
+            shape: ManagedCcwShape,
+            runtimeClassName: String?,
+            target: Any,
+            weakReference: PlatformManagedComInboundWeakReference,
+            baselineReleased: Boolean,
+            storage: OwnedNativeAllocation,
+        ): WinRTInspectableComObject = WinRTInspectableComObject(
+            shape, runtimeClassName, target, true, true, true, null, null,
+            baselineReleased, true, storage, initializeReferenceCounter = false,
+        ).also { host ->
+            host.weakReference = weakReference
+            host.setRecycledDelegateTarget(target)
+        }
+
+        // C++/WinRT keeps a pure value capture entirely native. A cold Kotlin
+        // observer adopts the live block without overwriting concurrent COM owners.
+        // The platform publishes binding slots only after this constructor succeeds.
+        internal fun adoptNativeCapture(
+            factory: WinRTNativeCaptureFactory,
+            definition: WinRTCcwDefinition,
+            shape: ManagedCcwShape,
+            generation: Any,
+            storage: OwnedNativeAllocation,
+        ): WinRTInspectableComObject = WinRTInspectableComObject(
+            shape, factory.runtimeClassName(definition), null, definition.supportsWeakManagedValue,
+            true, definition.supportsWeakManagedValue, null, null, true, true, storage,
+            initializeReferenceCounter = false,
+        ).also { host ->
+            host.nativeCaptureFactory = factory
+            host.setGeneratedDelegateCacheGeneration(generation)
+        }
+
+        @PublishedApi
+        internal operator fun invoke(
+            interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
+            hiddenInterfaceDefinitions: List<WinRTInspectableInterfaceDefinition> = emptyList(),
+            defaultInterfaceId: Guid? = null,
+            runtimeClassName: String? = null,
+            managedValue: Any? = null,
+            weakManagedValue: Boolean = false,
+            deferManagedWeakReference: Boolean = false,
+            borrowReady: Boolean = weakManagedValue,
+            queryInterfaceFallback: ((Guid) -> RawAddress?)? = null,
+            initialQueryInterfaceForwardTarget: ComObjectReference? = null,
+            cleanupAction: ((Any?) -> Unit)? = null,
+            shapeCacheKey: WinRTCcwDefinition? = null,
+            initialNativeReference: Boolean = false,
+            reserveNumericPayload: Boolean = false,
+            publishInitialInboundBinding: Boolean = true,
+        ): WinRTInspectableComObject {
+            val shape = shapeCacheKey?.let(::cachedShape)
+                ?: ManagedCcwShape.create(interfaceDefinitions, hiddenInterfaceDefinitions, defaultInterfaceId)
+            val external = if (queryInterfaceFallback != null || initialQueryInterfaceForwardTarget != null) {
+                ExternalInterfaceState(queryInterfaceFallback, initialQueryInterfaceForwardTarget)
+            } else null
+            // Cross-apartment forwarder resolution can fail. Resolve it before acquiring native storage or a GC root.
+            val forwardTarget = external?.directForwardTarget() ?: RawAddress.Null
+            val storage = allocateManagedComHostMemory(
+                shape.queryTableOffset(reserveNumericPayload) + shape.queryInterfaceTableShape.instanceStorageSizeBytes,
+            )
+            var unpublished: WinRTInspectableComObject? = null
+            try {
+                val host = WinRTInspectableComObject(
+                    shape, runtimeClassName, managedValue, weakManagedValue, deferManagedWeakReference, borrowReady,
+                    external, cleanupAction, initialNativeReference,
+                    initialNativeReference && publishInitialInboundBinding, storage,
+                )
+                unpublished = host
+                host.attachRecords(reserveNumericPayload, initialNativeReference && publishInitialInboundBinding, forwardTarget)
+                return host
+            } catch (failure: Throwable) {
+                invalidateManagedComHostLayout(storage)
+                // Until all records are published, the factory owns the block and any attached binding.
+                try {
+                    unpublished?.disposeInboundBinding()
+                } finally {
+                    storage.close()
+                }
+                throw failure
+            }
+        }
+
         private val externalAliasRegistry = ConcurrentCacheMap<Long, ManagedComInboundBinding>()
         private val externalPointerAliasCount = AtomicInt(0)
 
-        private fun cachedShape(definition: WinRTCcwDefinition): ManagedCcwShape {
+        internal fun cachedShape(definition: WinRTCcwDefinition): ManagedCcwShape {
             @Suppress("UNCHECKED_CAST")
             (definition.preparedShape.load() as ManagedCcwShape?)?.let {
                 it.queryInterfaceTableShape.shareNativeEntries()
@@ -895,7 +1219,7 @@ internal class WinRTInspectableComObject(
         }
 
         internal fun findManagedValue(pointer: RawAddress): Any? =
-            findRegisteredInboundBinding(pointer)?.get()
+            platformReadRegisteredManagedValue(pointer.value) { findRegisteredExternalAliasBinding(pointer)?.get() }
 
         internal fun findInspectableInfo(pointer: RawAddress): WinRTInspectableInfoSnapshot? =
             findRegisteredInboundBinding(pointer)?.host?.let { host ->
@@ -907,9 +1231,6 @@ internal class WinRTInspectableComObject(
 
         internal fun tryProbeReferenceCount(pointer: RawAddress): UInt? =
             findRegisteredInboundBinding(pointer)?.host?.tryProbeReferenceCount()
-
-        internal fun trackerReferenceCount(pointer: RawAddress): Int =
-            findRegisteredInboundBinding(pointer)?.host?.state?.currentTrackerReferenceCount() ?: 0
 
         internal fun inspectableBox(
             value: Any?,
@@ -967,6 +1288,36 @@ internal class WinRTInspectableComObject(
         private fun findHost(pointer: RawAddress): WinRTInspectableComObject? =
             findCallbackInboundBinding(pointer)?.host
 
+        private fun rawWordToCallbackValue(kind: ComAbiValueKind, word: Long): Any =
+            when (kind) {
+                ComAbiValueKind.Pointer -> RawAddress(word)
+                ComAbiValueKind.Int8 -> word.toByte()
+                ComAbiValueKind.Int16 -> word.toShort()
+                ComAbiValueKind.Int32 -> word.toInt()
+                ComAbiValueKind.Int64 -> word
+                ComAbiValueKind.Float -> Float.fromBits(word.toInt())
+                ComAbiValueKind.Double -> Double.fromBits(word)
+                is ComAbiValueKind.Struct -> error("Struct callbacks use the compatibility callback path.")
+            }
+
+        internal fun invokeRawMethod(
+            methodIndex: Int, thisWord: Long, arg0: Long, arg1: Long, arg2: Long, arg3: Long, arg4: Long, arg5: Long,
+        ): Int {
+            val binding = findCallbackInboundBinding(RawAddress(thisWord)) ?: return KnownHResults.E_POINTER.value
+            val definition = binding.host.interfaceDefinition(thisWord - binding.interfaceObjectBaseWord)
+            val method = definition.methods[methodIndex]
+            method.managedRawWordHandler?.let { return it.invoke(binding.get(), arg0, arg1, arg2, arg3, arg4, arg5) }
+            method.rawWordHandler?.let { return it.invoke(arg0, arg1, arg2, arg3, arg4, arg5, 0L) }
+            return binding.host.invokeMethod(
+                interfaceId = definition.interfaceId,
+                methodIndex = methodIndex,
+                method = method,
+                rawArguments = method.signature.explicitParameterKinds.mapIndexed { index, kind ->
+                    rawWordToCallbackValue(kind, rawComCallbackWord(index, arg0, arg1, arg2, arg3, arg4, arg5))
+                },
+            )
+        }
+
         internal fun invokeQueryInterfaceCallback(
             thisPointer: RawAddress,
             interfaceIdPointer: RawAddress,
@@ -997,7 +1348,7 @@ internal class WinRTInspectableComObject(
 
         internal fun invokeAddRefCallback(thisPointer: RawAddress): Int =
             try {
-                findHost(thisPointer)?.addReference() ?: 0
+                findHost(thisPointer)?.addBorrowedReferenceWithTrace() ?: 0
             } catch (error: Throwable) {
                 platformSetErrorInfo(error)
                 0
@@ -1005,7 +1356,7 @@ internal class WinRTInspectableComObject(
 
         internal fun invokeReleaseCallback(thisPointer: RawAddress): Int =
             try {
-                findHost(thisPointer)?.releaseReference() ?: 0
+                findHost(thisPointer)?.releaseReferenceWithTrace() ?: 0
             } catch (error: Throwable) {
                 platformSetErrorInfo(error)
                 0
@@ -1033,11 +1384,16 @@ internal class WinRTInspectableComObject(
                 findHost(RawAddress(thisWord))?.getRuntimeClassName(RawAddress(resultWord))
                     ?: KnownHResults.E_POINTER.value
             }
-        private val getTrustLevelCallback =
-            rawWordCallbackOf(IInspectableVftbl.GetTrustLevel) { thisWord, resultWord, _, _, _, _, _ ->
-                findHost(RawAddress(thisWord))?.getTrustLevel(RawAddress(resultWord))
-                    ?: KnownHResults.E_POINTER.value
+        // Configuration is cached for the process. Select tracing once with the
+        // shared vtable; the fixed BaseTrust ABI needs no managed callback otherwise.
+        private val getTrustLevelCallback = if (FeatureSwitches.traceCcw) {
+            rawWordCallbackOf(IInspectableVftbl.GetTrustLevel) { _, resultWord, _, _, _, _, _ ->
+                if (FeatureSwitches.traceCcw) println("winrt-ccw: GetTrustLevel trustLevel=0")
+                PlatformAbi.writeInt32(RawAddress(resultWord), 0)
+                KnownHResults.S_OK.value
             }
+        } else null
+        private val getTrustLevelPointer = getTrustLevelCallback?.pointer ?: platformManagedComBaseTrustEntry()
 
         fun getOrCreate(definition: WinRTInspectableInterfaceDefinition): RawAddress =
             vtables.computeIfAbsent(SharedVtableKey.from(definition)) { key ->
@@ -1048,14 +1404,13 @@ internal class WinRTInspectableComObject(
                 if (key.baseKind == WinRTComInterfaceBaseKind.IInspectable) {
                     PlatformAbi.writePointerAt(vtable, IInspectableVftblSlots.GetIids, getIidsCallback.pointer)
                     PlatformAbi.writePointerAt(vtable, IInspectableVftblSlots.GetRuntimeClassName, getRuntimeClassNameCallback.pointer)
-                    PlatformAbi.writePointerAt(vtable, IInspectableVftblSlots.GetTrustLevel, getTrustLevelCallback.pointer)
+                    PlatformAbi.writePointerAt(vtable, IInspectableVftblSlots.GetTrustLevel, getTrustLevelPointer)
                 }
                 key.methodSignatures.forEachIndexed { index, signature ->
-                    val methodKey = SharedMethodCallbackKey(key.interfaceId, index, signature)
                     PlatformAbi.writePointerAt(
                         vtable,
                         key.firstCustomSlot + index,
-                        key.methodEntryPoints[index] ?: methodCallback(methodKey).pointer,
+                        key.methodEntryPoints[index] ?: methodEntry(index, signature),
                     )
                 }
                 vtable.also { pointer -> vtablePointers.add(pointer.value) }
@@ -1063,39 +1418,27 @@ internal class WinRTInspectableComObject(
 
         fun contains(pointer: RawAddress): Boolean = pointer.value in vtablePointers
 
+        private fun methodEntry(index: Int, signature: ComMethodSignature): RawAddress {
+            val entry = platformManagedComPointerMethodEntry(index, signature)
+            return if (!PlatformAbi.isNull(entry)) entry else methodCallback(SharedMethodCallbackKey(index, signature)).pointer
+        }
+
         private fun methodCallback(key: SharedMethodCallbackKey): NativeCallbackHandle =
             methodCallbacks.computeIfAbsent(key) {
                 if (key.signature.supportsRawWordCallback()) {
                     rawWordCallbackOf(key.signature) { thisWord, arg0, arg1, arg2, arg3, arg4, arg5 ->
-                        val binding = findCallbackInboundBinding(RawAddress(thisWord))
-                            ?: return@rawWordCallbackOf KnownHResults.E_POINTER.value
-                        val method = binding.host.methodDefinition(key.interfaceId, key.methodIndex)
-                        val managedHandler = method.managedRawWordHandler
-                        if (managedHandler != null) {
-                            return@rawWordCallbackOf managedHandler.invoke(
-                                binding.get(), arg0, arg1, arg2, arg3, arg4, arg5,
-                            )
-                        }
-                        method.rawWordHandler?.let { handler ->
-                            handler.invoke(arg0, arg1, arg2, arg3, arg4, arg5, 0L)
-                        } ?: binding.host.invokeMethod(
-                            interfaceId = key.interfaceId,
-                            methodIndex = key.methodIndex,
-                            method = method,
-                            rawArguments = key.signature.explicitParameterKinds.mapIndexed { index, kind ->
-                                rawWordToCallbackValue(kind, rawWordAt(index, arg0, arg1, arg2, arg3, arg4, arg5))
-                            },
-                        )
+                        invokeRawMethod(key.methodIndex, thisWord, arg0, arg1, arg2, arg3, arg4, arg5)
                     }
                 } else {
                     callbackOf(key.signature) { args ->
-                        val binding = findCallbackInboundBinding(args[0] as RawAddress)
-                            ?: return@callbackOf KnownHResults.E_POINTER.value
-                        val method = binding.host.methodDefinition(key.interfaceId, key.methodIndex)
+                        val receiver = args[0] as RawAddress
+                        val binding = findCallbackInboundBinding(receiver) ?: return@callbackOf KnownHResults.E_POINTER.value
+                        val offset = receiver.value - binding.interfaceObjectBaseWord
+                        val definition = binding.host.interfaceDefinition(offset)
                         binding.host.invokeMethod(
-                            interfaceId = key.interfaceId,
+                            interfaceId = definition.interfaceId,
                             methodIndex = key.methodIndex,
-                            method = method,
+                            method = definition.methods[key.methodIndex],
                             rawArguments = args.drop(1),
                         )
                     }
@@ -1112,42 +1455,9 @@ internal class WinRTInspectableComObject(
             callback: (List<Any?>) -> Int,
         ): NativeCallbackHandle = ComAbiInteropBridge.createComMethodCallback(signature, callback)
 
-        private fun ComMethodSignature.supportsRawWordCallback(): Boolean =
-            explicitParameterKinds.size <= 6 && explicitParameterKinds.none { it is ComAbiValueKind.Struct }
-
-        private fun rawWordAt(
-            index: Int,
-            arg0: Long,
-            arg1: Long,
-            arg2: Long,
-            arg3: Long,
-            arg4: Long,
-            arg5: Long,
-        ): Long = when (index) {
-            0 -> arg0
-            1 -> arg1
-            2 -> arg2
-            3 -> arg3
-            4 -> arg4
-            5 -> arg5
-            else -> error("Raw-word COM callback index $index exceeds the supported arity.")
-        }
-
-        private fun rawWordToCallbackValue(kind: ComAbiValueKind, word: Long): Any =
-            when (kind) {
-                ComAbiValueKind.Pointer -> RawAddress(word)
-                ComAbiValueKind.Int8 -> word.toByte()
-                ComAbiValueKind.Int16 -> word.toShort()
-                ComAbiValueKind.Int32 -> word.toInt()
-                ComAbiValueKind.Int64 -> word
-                ComAbiValueKind.Float -> Float.fromBits(word.toInt())
-                ComAbiValueKind.Double -> Double.fromBits(word)
-                is ComAbiValueKind.Struct -> error("Struct callbacks use the compatibility callback path.")
-            }
     }
 
     private data class SharedVtableKey(
-        val interfaceId: Guid,
         val baseKind: WinRTComInterfaceBaseKind,
         val methodSignatures: List<ComMethodSignature>,
         val methodEntryPoints: List<RawAddress?>,
@@ -1161,7 +1471,6 @@ internal class WinRTInspectableComObject(
         companion object {
             fun from(definition: WinRTInspectableInterfaceDefinition): SharedVtableKey =
                 SharedVtableKey(
-                    interfaceId = definition.interfaceId,
                     baseKind = definition.baseKind,
                     methodSignatures = definition.methods.map { method -> method.signature },
                     methodEntryPoints = definition.methods.map { method -> method.abiEntryPoint },
@@ -1170,7 +1479,6 @@ internal class WinRTInspectableComObject(
     }
 
     private data class SharedMethodCallbackKey(
-        val interfaceId: Guid,
         val methodIndex: Int,
         val signature: ComMethodSignature,
     )
@@ -1181,4 +1489,22 @@ internal class WinRTInspectableComObject(
 internal fun winRTProjectionInboundFailure(error: Throwable): Int {
     platformSetErrorInfo(error)
     return platformHResultFromThrowable(error).value
+}
+
+internal fun rawComCallbackWord(
+    index: Int,
+    arg0: Long,
+    arg1: Long,
+    arg2: Long,
+    arg3: Long,
+    arg4: Long,
+    arg5: Long,
+): Long = when (index) {
+    0 -> arg0
+    1 -> arg1
+    2 -> arg2
+    3 -> arg3
+    4 -> arg4
+    5 -> arg5
+    else -> error("Raw-word COM callback index $index exceeds the supported arity.")
 }

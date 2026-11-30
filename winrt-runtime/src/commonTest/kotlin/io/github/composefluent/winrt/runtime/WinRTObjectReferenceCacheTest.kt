@@ -63,6 +63,16 @@ class WinRTObjectReferenceCacheTest {
     }
 
     @Test
+    fun racing_publication_of_the_same_primary_reference_keeps_it_open() {
+        // A Fast ABI hierarchy resolver may return nativeObject to both readers.
+        val primary = TestReference()
+        val slot = AtomicReference<TestReference?>(primary)
+        assertSame(primary, publishWinRTObjectReference(slot, primary))
+        assertSame(primary, publishGeneratedWinRTObjectReference(primary, { primary }, { error("already published") }))
+        assertEquals(0, primary.closeCount)
+    }
+
+    @Test
     fun generated_value_publication_reuses_winner() {
         var cached: Any? = null
         val winner = Any()

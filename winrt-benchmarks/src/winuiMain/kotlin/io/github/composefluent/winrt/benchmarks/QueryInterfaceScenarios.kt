@@ -113,6 +113,31 @@ private class QueryInterfacePerf {
     }
 }
 
+private class ExistingObjectIdentityPerf {
+    private lateinit var firstSource: ClassWithMultipleInterfaces
+    private lateinit var secondSource: ClassWithMultipleInterfaces
+    private lateinit var expectedFirst: Any
+    private lateinit var expectedSecond: Any
+
+    fun setup() {
+        firstSource = ClassWithMultipleInterfaces()
+        secondSource = ClassWithMultipleInterfaces()
+        firstSource.defaultObjectProperty = ClassWithMultipleInterfaces()
+        secondSource.defaultObjectProperty = ClassWithMultipleInterfaces()
+        expectedFirst = requireNotNull(firstSource.defaultObjectProperty)
+        expectedSecond = requireNotNull(secondSource.defaultObjectProperty)
+        check(expectedFirst !== expectedSecond)
+    }
+
+    fun readAlternating(): Int {
+        // Keep both canonical wrappers alive, but alternate identities so a
+        // single most-recent cache entry cannot hide ordinary mapped lookups.
+        val first = firstSource.defaultObjectProperty
+        val second = secondSource.defaultObjectProperty
+        return (if (first === expectedFirst) 1 else 0) + (if (second === expectedSecond) 1 else 0)
+    }
+}
+
 internal fun queryInterfaceScenarios(): List<BenchmarkScenario> =
     listOf(
         intScenario("QueryDefaultInterface") { it.queryDefaultInterface() },
@@ -142,6 +167,14 @@ internal fun queryInterfaceScenarios(): List<BenchmarkScenario> =
         intScenario("StaticPropertyCall") { it.staticPropertyCall() },
         voidScenario("QueryInterfaceOnManagedObject") { it.queryInterfaceOnManagedObject() },
         voidScenario("QueryNativeInterfaceOnComposedObject") { it.queryNativeInterfaceOnComposedObject() },
+        referenceValueScenario(
+            name = "ProjectionStressPerf.ReadAlternatingExistingObjects",
+            create = ::ExistingObjectIdentityPerf,
+            setup = ExistingObjectIdentityPerf::setup,
+            invoke = ExistingObjectIdentityPerf::readAlternating,
+            checksum = Int::toLong,
+            expectedSingleChecksum = 2L,
+        ),
     )
 
 private inline fun intScenario(

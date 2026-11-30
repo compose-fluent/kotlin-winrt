@@ -19,6 +19,71 @@ import windows.foundation.IClosableProjection
 
 class ProjectionRegistryTest {
     @Test
+    fun borrowed_type_name_input_survives_reentry_and_reports_hresult() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = guidOf("d24d9e7e-95b9-4488-b793-6b391a36f125")
+        val names = mutableListOf<Pair<String, Int>>()
+        var hr = KnownHResults.S_OK
+        lateinit var invoke: (KClass<*>?) -> Unit
+        val setter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            val input = args.single() as RawAddress
+            fun snapshot() = NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(input)) to
+                PlatformAbi.readInt32(PlatformAbi.slice(input, 8L, 4L))
+            names += snapshot()
+            if (names.size == 1) {
+                invoke(String::class)
+                names += snapshot()
+            }
+            hr.value
+        }
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, listOf(setter))),
+        ).use { host ->
+            host.createReference(iid).use { reference ->
+                invoke = { type ->
+                    reference.comPtr.withCallPointer { pointer ->
+                        WinRTSystemProjectionMarshalers.putBorrowedTypeName(pointer, 6, type)
+                    }
+                }
+                invoke(Int::class)
+                invoke(null)
+                hr = KnownHResults.E_FAIL
+                assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { invoke(Int::class) }.hResult)
+                assertEquals(listOf("Int32" to 0, "String" to 1, "Int32" to 0, "" to 0, "Int32" to 0), names)
+            }
+        }
+    }
+
+    @Test
+    fun owned_type_name_getter_projects_its_output_and_propagates_a_failed_hresult() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = guidOf("49a13a6b-cd8e-4310-a041-7fa8871f4a16")
+        var result: kotlin.reflect.KClass<*>? = String::class
+        var hr = KnownHResults.S_OK
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            WinRTSystemProjectionMarshalers.copyTypeNameTo(result, args.single() as RawAddress)
+            hr.value
+        }
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter))),
+        ).use { host ->
+            host.createReference(iid).use { reference ->
+                fun read() = reference.comPtr.withCallPointer { pointer ->
+                    WinRTSystemProjectionMarshalers.getOwnedTypeName(pointer, 6)
+                }
+                assertEquals(String::class, read())
+                result = null
+                assertNull(read())
+                result = Int::class
+                hr = KnownHResults.E_FAIL
+                assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+                hr = KnownHResults.S_OK
+                assertEquals(Int::class, read())
+            }
+        }
+    }
+
+    @Test
     fun built_in_runtime_factories_register_once_and_rebuild_after_test_reset() {
         val closableType = WinRTTypeHandle("Windows.Foundation.IClosable", IID.IDisposable)
         try {

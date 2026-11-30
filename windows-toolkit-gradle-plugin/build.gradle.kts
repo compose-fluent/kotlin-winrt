@@ -52,6 +52,16 @@ val embeddedTools by configurations.creating {
         attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
     }
 }
+val mingwPackageTestRuntime by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    attributes {
+        attribute(Usage.USAGE_ATTRIBUTE, objects.named("kotlin-api"))
+        attribute(Category.CATEGORY_ATTRIBUTE, objects.named(Category.LIBRARY))
+        attribute(KotlinPlatformType.attribute, KotlinPlatformType.native)
+        attribute(Attribute.of("org.jetbrains.kotlin.native.target", String::class.java), "mingw_x64")
+    }
+}
 val toolProjects = listOf(
     projects.ideModel,
     projects.winrtAuthoring, projects.winrtRuntime, projects.winrtRuntime.contracts,
@@ -65,6 +75,7 @@ listOf("compileClasspath", "testCompileClasspath", "testRuntimeClasspath").forEa
 
 dependencies {
     compileOnly(gradleApi())
+    mingwPackageTestRuntime(projects.winrtRuntime)
     toolProjects.forEach { tool ->
         compileOnly(tool)
         embeddedTools(tool)
@@ -194,7 +205,12 @@ tasks.register<Test>("compilerCompatibilityTest") {
     }
 }
 
-tasks.named<Test>("test") { exclude("**/KotlinCompilerCompatibilityTest.class") }
+tasks.named<Test>("test") {
+    exclude("**/KotlinCompilerCompatibilityTest.class")
+    val packageRuntime = mingwPackageTestRuntime
+    inputs.files(packageRuntime).withPropertyName("mingwPackageTestRuntime").withNormalizer(ClasspathNormalizer::class)
+    doFirst { systemProperty("winrt.test.mingwRuntime", packageRuntime.asPath) }
+}
 tasks.named("check") { dependsOn("compilerCompatibilityTest") }
 tasks.named<Jar>("jar") { manifest.attributes("Implementation-Version" to project.version.toString()) }
 

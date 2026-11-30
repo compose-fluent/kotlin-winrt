@@ -25,7 +25,7 @@ object TypeNameSupport {
     private val registeredReferenceArrayTypesLock = PlatformLock()
     private val projectionTypeNameToBaseTypeNameMappingsLock = PlatformLock()
     private val projectionTypeNameToBaseTypeNameMappings = mutableListOf<Map<String, String>>()
-    private val typeNameCache = ConcurrentCacheMap<String, TypeLookupResult>()
+    internal val typeNameCache = TypeNameLookupCache(::resolveTypeByName)
     private val baseRcwTypeCache = ConcurrentCacheMap<String, TypeLookupResult>()
 
     fun registerProjectionAssembly(
@@ -38,12 +38,12 @@ object TypeNameSupport {
         type: KClass<*>,
         runtimeClassName: String? = inferRuntimeClassName(type),
     ) {
-        typeNameCache.clear()
-        baseRcwTypeCache.clear()
         if (runtimeClassName != null) {
             registeredProjectionTypes[runtimeClassName] = type
             WinRTTypeRegistry.registerAlias(type, runtimeClassName)
         }
+        typeNameCache.clear()
+        baseRcwTypeCache.clear()
     }
 
     fun registerProjectionTypes(
@@ -98,7 +98,6 @@ object TypeNameSupport {
         elementType: KClass<*>,
         arrayType: KClass<*>,
     ) {
-        typeNameCache.clear()
         registeredReferenceArrayTypes[elementType] = arrayType
         registeredReferenceArrayTypesLock.withLock {
             if (arrayType == erasedReferenceArrayType) {
@@ -114,6 +113,7 @@ object TypeNameSupport {
                 }
             }
         }
+        typeNameCache.clear()
         invalidateTypeProjectionNameCache()
     }
 
@@ -145,12 +145,9 @@ object TypeNameSupport {
     internal fun findKClassByNameCached(
         runtimeClassName: String,
     ): KClass<*>? =
-        when (val cached = typeNameCache.computeIfAbsent(runtimeClassName) { requestedName ->
-            resolveTypeByName(requestedName)?.let(TypeLookupResult::Found) ?: TypeLookupResult.Missing
-        }) {
-            is TypeLookupResult.Found -> cached.type
-            TypeLookupResult.Missing -> null
-        }
+        typeNameCache.get(runtimeClassName)
+
+    internal fun findKClassByAbiName(name: RawAddress): KClass<*>? = typeNameCache.getAbiName(name)
 
     fun getNameForType(
         type: KClass<*>?,

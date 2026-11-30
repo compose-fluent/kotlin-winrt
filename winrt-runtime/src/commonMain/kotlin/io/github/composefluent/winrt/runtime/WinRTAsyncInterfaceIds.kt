@@ -62,7 +62,7 @@ enum class WinRTAsyncStatus(val abiValue: Int) {
 
     companion object {
         fun fromAbi(value: Int): WinRTAsyncStatus =
-            entries.firstOrNull { it.abiValue == value }
+            entries.getOrNull(value)
                 ?: throw WinRTIllegalArgumentException(
                     "Unknown WinRT async status value: $value",
                     KnownHResults.E_INVALIDARG,

@@ -84,6 +84,7 @@ abstract class KotlinWindowsToolkitPlugin : Plugin<Project> {
             }
         }
         val extension = project.extensions.create("windows", WindowsExtension::class.java, project)
+        configureMingwDesktopLinkOptions(project, extension)
         val windowsSdkRegistryRoots = windowsSdkRegistryRootsProvider(project)
         extension.windowsSdkVersion.convention(project.providers.of(WindowsSdkVersionValueSource::class.java) {
             it.parameters.registryRoots.set(windowsSdkRegistryRoots)
@@ -3670,6 +3671,12 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             target.binaries.configureEach { binary ->
                 val implementations = nativeDemandConfiguration(project, binary.compilation)
                 val mainOutput = binary.compilation.output.classesDirs
+                // Test/custom compilations retain associated business code at the final link.
+                // Reference projections remain compiler contracts, never implementation inputs.
+                val localBusinessCompilations =
+                    (binary.compilation.allAssociatedCompilations + binary.compilation)
+                        .filter { it != projection && it != projectionReference }
+                val localBusinessOutputs = project.files(localBusinessCompilations.map { it.output.classesDirs })
                 val localReference = projectionReference.compileTaskProvider.flatMap { it.outputFile }
                 val demand = project.tasks.register("${binary.name}WinRTDemandImplementation", BuildWinRTNativeDemandTask::class.java) { task ->
                     val reuse = project.gradle.sharedServices.registerIfAbsent(
@@ -3688,8 +3695,10 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                         it.extension == "winrt-recipe" || it.name.endsWith(".winrt-uses")
                     })
                     if (hasProjection) task.demandArtifacts.from(project.tasks.named("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java).flatMap { it.outputFile })
-                    task.localUses.from(project.files(nativeAuthoringOutputDirectory(project, binary.compilation.compileTaskProvider.name)
-                        .map { it.file("kotlin-winrt/native-projection-uses.tsv") }).builtBy(binary.compilation.compileTaskProvider))
+                    localBusinessCompilations.forEach { compilation ->
+                        task.localUses.from(project.files(nativeAuthoringOutputDirectory(project, compilation.compileTaskProvider.name)
+                            .map { it.file("kotlin-winrt/native-projection-uses.tsv") }).builtBy(compilation.compileTaskProvider))
+                    }
                     task.referenceLibraries.from(binary.compilation.compileDependencyFiles)
                     if (hasProjection) task.referenceLibraries.from(project.files(localReference).builtBy(projectionReference.compileTaskProvider))
                     task.compilerClasspath.from(compilerHome.map { File(it, "konan/lib/kotlin-native-compiler-embeddable.jar") },
@@ -3708,7 +3717,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                 binary.linkTaskProvider.configure { task ->
                     task.libraries.setFrom(implementations.filter {
                         it != localReference.get() && it.exists() && (it.isDirectory || it.extension == "klib")
-                    }, mainOutput,
+                    }, localBusinessOutputs,
                         demand.map { it.outputDirectory.get().asFileTree.matching { pattern -> pattern.include("*.klib") } })
                     task.dependsOn(demand)
                 }

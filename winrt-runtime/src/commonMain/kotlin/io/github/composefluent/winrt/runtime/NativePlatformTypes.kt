@@ -10,7 +10,10 @@ value class RawAddress(
     fun asRawComPtr(): RawComPtr = RawComPtr(value)
 
     companion object {
-        val Null: RawAddress = RawAddress(0L)
+        // ABI null is a zero bit pattern, like CsWinRT's native pointers. A stored
+        // value makes Kotlin/Native guard *every* RawAddress construction with
+        // class initialization; a computed constant needs no initialized state.
+        val Null: RawAddress get() = RawAddress(0L)
     }
 }
 
@@ -22,7 +25,8 @@ value class RawComPtr(
     fun asRawAddress(): RawAddress = RawAddress(value)
 
     companion object {
-        val Null: RawComPtr = RawComPtr(0L)
+        // Keep pointer construction independent of companion initialization.
+        val Null: RawComPtr get() = RawComPtr(0L)
     }
 }
 

@@ -5,7 +5,7 @@ namespace KotlinWinRT.Benchmarks.CsWinRT;
 
 internal static class Program
 {
-    private const int SchemaVersion = 3;
+    private const int SchemaVersion = 4;
     private const double TargetBatchNanoseconds = 5_000_000;
     private const int MaxCalibratedIterations = 100_000;
     private const int MaxCalibrationSteps = 8;
@@ -80,8 +80,13 @@ internal static class Program
         var results = new List<BenchmarkResult>(selected.Length);
         foreach (BenchmarkScenarioDefinition definition in selected)
         {
-            using PreparedBenchmarkScenario scenario = definition.Prepare();
-            results.Add(RunScenario(scenario, options, runtime));
+            BenchmarkResult result = RunPreparedScenario(definition, options, runtime);
+            if (result.Memory is { } memory)
+            {
+                ReferenceScenarios.ClearResultSink();
+                result = result with { Memory = memory with { HeapAfterScenarioCloseBytes = CollectedHeap() } };
+            }
+            results.Add(result);
         }
 
         var serializerOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
@@ -107,6 +112,13 @@ internal static class Program
         Console.Write(contents);
     }
 
+    private static BenchmarkResult RunPreparedScenario(
+        BenchmarkScenarioDefinition definition, BenchmarkOptions options, string runtime)
+    {
+        using PreparedBenchmarkScenario scenario = definition.Prepare();
+        return RunScenario(scenario, options, runtime);
+    }
+
     private static BenchmarkResult RunScenario(
         PreparedBenchmarkScenario scenario,
         BenchmarkOptions options,
@@ -121,9 +133,13 @@ internal static class Program
                 $"{expectedSingleChecksum}, got {validationChecksum}.");
         }
 
-        int iterations = CalibrateIterations(scenario, expectedSingleChecksum, options.Iterations);
-        WarmupResult warmup = WarmUp(scenario, expectedSingleChecksum, iterations, options.WarmupRounds);
-        iterations = CalibrateIterations(scenario, expectedSingleChecksum, iterations);
+        CalibrationResult initialCalibration = options.FixedWork ? new(options.Iterations, 0)
+            : CalibrateIterations(scenario, expectedSingleChecksum, options.Iterations);
+        WarmupResult warmup = WarmUp(scenario, expectedSingleChecksum, initialCalibration.Iterations,
+            options.WarmupRounds, options.FixedWork);
+        CalibrationResult finalCalibration = options.FixedWork ? initialCalibration
+            : CalibrateIterations(scenario, expectedSingleChecksum, initialCalibration.Iterations);
+        int iterations = finalCalibration.Iterations;
         long expectedChecksum = checked(expectedSingleChecksum * iterations);
 
         var samples = new double[options.MeasurementRounds];
@@ -152,6 +168,10 @@ internal static class Program
             options.MeasurementRounds,
             options.Iterations,
             iterations,
+            options.FixedWork,
+            1,
+            initialCalibration.Operations + finalCalibration.Operations,
+            (long)options.MeasurementRounds * iterations,
             sortedSamples[0],
             Median(sortedSamples),
             NearestRankPercentile(sortedSamples, 0.95),
@@ -162,14 +182,15 @@ internal static class Program
 
     // Companion to the reference [MemoryDiagnoser], outside timed samples. The allocation
     // counter covers this thread's managed heap, not worker threads or native COM allocations.
-    private static object MeasureMemory(PreparedBenchmarkScenario scenario, int iterations, long expected)
+    private static long CollectedHeap()
     {
-        static long CollectedHeap()
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-            return GC.GetTotalMemory(forceFullCollection: true);
-        }
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        return GC.GetTotalMemory(forceFullCollection: true);
+    }
+
+    private static BenchmarkMemoryResult MeasureMemory(PreparedBenchmarkScenario scenario, int iterations, long expected)
+    {
         ReferenceScenarios.ClearResultSink();
         long heapBefore = CollectedHeap();
         _ = GC.GetAllocatedBytesForCurrentThread();
@@ -179,18 +200,17 @@ internal static class Program
         if (checksum != expected) throw new InvalidOperationException("Memory diagnostic checksum mismatch.");
         ReferenceScenarios.ClearResultSink();
         long heapAfter = CollectedHeap();
-        return new { operations = iterations, allocatedBytes = allocated,
-            allocationScope = "current-thread-managed-only", heapBeforeBytes = heapBefore,
-            heapAfterBytes = heapAfter, retainedHeapDeltaBytes = heapAfter - heapBefore };
+        return new BenchmarkMemoryResult(iterations, allocated, "current-thread-managed-only", heapBefore, heapAfter);
     }
 
     private static WarmupResult WarmUp(
         PreparedBenchmarkScenario scenario,
         long expectedSingleChecksum,
         int iterations,
-        int minimumRounds)
+        int minimumRounds,
+        bool fixedWork)
     {
-        var warmup = new AdaptiveWarmup(minimumRounds);
+        var warmup = new BenchmarkWarmup(minimumRounds, fixedWork);
         long expectedChecksum = checked(expectedSingleChecksum * iterations);
         while (warmup.ShouldContinue)
         {
@@ -208,17 +228,21 @@ internal static class Program
         return new WarmupResult(warmup.Rounds, warmup.Operations);
     }
 
-    private static int CalibrateIterations(
+    private readonly record struct CalibrationResult(int Iterations, long Operations);
+
+    private static CalibrationResult CalibrateIterations(
         PreparedBenchmarkScenario scenario,
         long expectedSingleChecksum,
         int minimumIterations)
     {
         int iterations = Math.Min(minimumIterations, MaxCalibratedIterations);
+        long operations = 0;
         for (int step = 0; step < MaxCalibrationSteps; step++)
         {
             long start = Stopwatch.GetTimestamp();
             long checksum = scenario.RunBatch(iterations);
             double elapsedNanoseconds = Math.Max(Stopwatch.GetElapsedTime(start).TotalNanoseconds, 1.0);
+            operations += iterations;
             long expectedChecksum = checked(expectedSingleChecksum * iterations);
             if (checksum != expectedChecksum)
             {
@@ -228,7 +252,7 @@ internal static class Program
             }
             if (elapsedNanoseconds >= TargetBatchNanoseconds || iterations == MaxCalibratedIterations)
             {
-                return iterations;
+                return new(iterations, operations);
             }
 
             long scale = Math.Clamp(
@@ -237,7 +261,7 @@ internal static class Program
                 1_000);
             iterations = checked((int)Math.Min((long)iterations * scale, MaxCalibratedIterations));
         }
-        return iterations;
+        return new(iterations, operations);
     }
 
     private static double Median(double[] sortedValues)
@@ -263,6 +287,7 @@ internal static class Program
         var filter = new HashSet<string>(StringComparer.Ordinal);
         bool listScenarios = false;
         bool memory = false;
+        bool fixedWork = false;
 
         string NextValue(ref int index, string option)
         {
@@ -309,12 +334,15 @@ internal static class Program
                 case "--memory":
                     memory = true;
                     break;
+                case "--fixed-work":
+                    fixedWork = true;
+                    break;
                 default:
                     throw new InvalidOperationException($"Unknown benchmark option '{option}'.");
             }
         }
 
-        return new BenchmarkOptions(warmupRounds, measurementRounds, iterations, outputPath, filter, listScenarios, memory);
+        return new BenchmarkOptions(warmupRounds, measurementRounds, iterations, outputPath, filter, listScenarios, memory, fixedWork);
     }
 
     private static int ParseNonNegativeInt(string value, string option) =>
@@ -334,7 +362,8 @@ internal static class Program
         string? OutputPath,
         HashSet<string> Filter,
         bool ListScenarios,
-        bool Memory);
+        bool Memory,
+        bool FixedWork);
 
     private sealed record BenchmarkResult(
         int SchemaVersion,
@@ -347,28 +376,39 @@ internal static class Program
         int MeasurementRounds,
         int MinimumIterations,
         int Iterations,
+        bool FixedWork,
+        long ValidationOperations,
+        long CalibrationOperations,
+        long MeasurementOperations,
         double MinNsPerOp,
         double MedianNsPerOp,
         double P95NsPerOp,
         long Checksum,
         double[] SamplesNsPerOp,
-        object? Memory);
+        BenchmarkMemoryResult? Memory);
+
+    private sealed record BenchmarkMemoryResult(
+        int Operations, long AllocatedBytes, string AllocationScope, long HeapBeforeBytes,
+        long HeapAfterBytes, long? HeapAfterScenarioCloseBytes = null)
+    {
+        public long RetainedHeapDeltaBytes => HeapAfterBytes - HeapBeforeBytes;
+    }
 
     private readonly record struct WarmupResult(int Rounds, long Operations);
 
-    private sealed class AdaptiveWarmup
+    private sealed class BenchmarkWarmup
     {
         private readonly int minimumRounds;
         private int? finalRound;
 
-        internal AdaptiveWarmup(int minimumRounds)
+        internal BenchmarkWarmup(int minimumRounds, bool fixedWork)
         {
             if (minimumRounds < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(minimumRounds));
             }
             this.minimumRounds = minimumRounds;
-            finalRound = minimumRounds == 0 ? 0 : null;
+            finalRound = fixedWork || minimumRounds == 0 ? minimumRounds : null;
         }
 
         internal int Rounds { get; private set; }

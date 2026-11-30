@@ -192,7 +192,9 @@ internal class WinRTProjectionCallSitePlanner(
             abiType = abiType,
             usage = usage,
         ).takeIf { recipe ->
-        recipe.kind in DIRECT_INBOUND_RECIPE_KINDS && recipe.abiCarriers.size == 1
+        recipe.abiCarriers.size == 1 &&
+            (recipe.kind in DIRECT_INBOUND_RECIPE_KINDS ||
+                usage == RecipeUsage.BORROWED_OUTPUT && recipe.isDirectInboundRawAddress)
     }
 
     private fun recipeFor(
@@ -451,22 +453,24 @@ internal class WinRTProjectionCallSitePlanner(
         }
         val owner = metadata.fqNameWhenAvailable?.asString() ?: return null
         val signature = AbiTypeKind.PROJECTION.typeSignature(projectedName)
-        val defaultInterfaceTypeHandle = if (
+        val typeHandle = when {
+            referenceAccess == WinRTProjectionCallSiteReferenceAccess.UNKNOWN_REFERENCE &&
+                projectedClassifier?.owner?.isDeclaredWinRTInterface() == true &&
+                projectedClassifier.owner.typeParameters.isEmpty() ->
+                metadata.metadataPropertyGetter("TYPE_HANDLE")?.takeIf {
+                    it.returnType.classFqName?.asString() == "io.github.composefluent.winrt.runtime.WinRTTypeHandle"
+                }?.symbol
             pluginContext.platform?.isNative() == true &&
                 referenceAccess == WinRTProjectionCallSiteReferenceAccess.INSPECTABLE_REFERENCE &&
-                metadata.metadataPropertyGetter("DEFAULT_INTERFACE_IID") != null
-        ) {
-            // Reuse the factory-output proof; specialized codecs were selected earlier. JVM keeps
-            // its existing output path because tagging regressed custom-object marshaling benchmarks.
-            knownInspectableOutputRecipe(type, projectedBaseName).projectedTypeHandleSymbol
-        } else {
-            null
+                metadata.metadataPropertyGetter("DEFAULT_INTERFACE_IID") != null ->
+                knownInspectableOutputRecipe(type, projectedBaseName).projectedTypeHandleSymbol
+            else -> null
         }
         val storage = referenceRecipe(
             access = referenceAccess,
             signature = signature,
             nullable = type.isNullable(),
-            projectedTypeHandleSymbol = defaultInterfaceTypeHandle,
+            projectedTypeHandleSymbol = typeHandle,
         )
         return WinRTProjectionCallSiteRecipe(
             kind = WinRTProjectionCallSiteRecipeKind.PROJECTION,
@@ -822,6 +826,12 @@ internal class WinRTProjectionCallSitePlanner(
         val disposeAbi = exactCodec(abiTypeName, projectedName, AbiCodecRole.DISPOSE_ABI) { codec ->
             codec.parameterTypes == listOf(WINRT_RAW_ADDRESS_FQ_NAME.asString())
         }
+        val ownedGetter = if (usage.isOutputDecode()) {
+            exactCodec(abiTypeName, projectedName, AbiCodecRole.INVOKE_OWNED_GETTER) { codec ->
+                codec.parameterTypes == listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int") &&
+                    codec.returnType == projectedName
+            }
+        } else null
         val storage = WinRTProjectionCallSiteRecipe(
             kind = WinRTProjectionCallSiteRecipeKind.STRUCT,
             abiCarriers = listOf(carrier),
@@ -836,7 +846,7 @@ internal class WinRTProjectionCallSitePlanner(
                 copyToAbi = copyToAbi,
                 disposeAbi = disposeAbi,
                 fromAbiCarrier = fromAbiCarrier,
-            ),
+            ).copy(ownedGetterSymbol = ownedGetter?.symbol),
             typeSignature = signature,
         )
         // CsWinRT Type.Pinnable is an input-only factory over the existing struct ABI.
@@ -848,6 +858,10 @@ internal class WinRTProjectionCallSitePlanner(
         val create = exactCodec(abiTypeName, projectedName, AbiCodecRole.CREATE_MARSHALER) { codec ->
             codec.parameterTypes == listOf(projectedName)
         } ?: return storage
+        val setter = exactCodec(abiTypeName, projectedName, AbiCodecRole.INVOKE_BORROWED_SETTER) { codec ->
+            codec.parameterTypes == listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int", projectedName) &&
+                codec.returnType == "kotlin.Unit"
+        }
         val (carrierProperty, extraCarrierProperties) = create.factoryCarrierProperties()
         return WinRTProjectionCallSiteRecipe(
             kind = WinRTProjectionCallSiteRecipeKind.PROJECTION,
@@ -859,7 +873,7 @@ internal class WinRTProjectionCallSitePlanner(
                 createMarshaler = create,
                 carrierProperty = carrierProperty,
                 extraCarrierProperties = extraCarrierProperties,
-            ),
+            ).copy(borrowedSetterSymbol = setter?.symbol),
             children = listOf(storage),
             typeSignature = signature,
         )
@@ -895,6 +909,12 @@ internal class WinRTProjectionCallSitePlanner(
         val copyFrom = exactCodec(abiTypeName, projectedName, AbiCodecRole.COPY_FROM_ABI) { codec ->
             codec.parameterTypes.size == 2 && codec.parameterTypes[1] == projectedName
         }
+        val referenceValue = if (usage.isOutputDecode() && fromAbi?.consumesOwnedAbi == true && type.isNullable()) {
+            exactCodec(abiTypeName, projectedName, AbiCodecRole.FROM_REFERENCE_VALUE) { codec ->
+                codec.parameterTypes == listOf("kotlin.Long") &&
+                    codec.returnType == projectedName.removeSuffix("?") && !codec.consumesOwnedAbi
+            }
+        } else null
         require(usage.isOutputDecode() && fromAbi != null ||
             !usage.isOutputDecode() && (toAbi != null || create != null)
         ) {
@@ -929,6 +949,7 @@ internal class WinRTProjectionCallSitePlanner(
                 fromAbi = fromAbi,
                 createMarshaler = create,
                 copyFromAbi = copyFrom,
+                fromReferenceValue = referenceValue,
                 carrierProperty = carrierProperty,
                 extraCarrierProperties = extraCarrierProperties,
             ),
@@ -1074,6 +1095,7 @@ internal class WinRTProjectionCallSitePlanner(
         fromAbiCarrier: CodecFacts? = null,
         createMarshaler: CodecFacts? = null,
         copyFromAbi: CodecFacts? = null,
+        fromReferenceValue: CodecFacts? = null,
         carrierProperty: String = "",
         extraCarrierProperties: List<String> = emptyList(),
     ): WinRTProjectionCallSiteCallables {
@@ -1093,11 +1115,13 @@ internal class WinRTProjectionCallSitePlanner(
             ownerFqName = codecs.first().ownerFqName,
             toAbiSymbol = toAbi?.symbol,
             fromAbiSymbol = fromAbi?.symbol,
+            fromReferenceValueSymbol = fromReferenceValue?.symbol,
             copyToAbiSymbol = copyToAbi?.symbol,
             copyFromAbiSymbol = copyFromAbi?.symbol,
             disposeAbiSymbol = disposeAbi?.symbol,
             fromAbiCarrierSymbol = fromAbiCarrier?.symbol,
             createMarshalerSymbol = createMarshaler?.symbol,
+            scopedNativeInspectable = createMarshaler?.scopedNativeInspectable == true,
             toAbi = toAbi?.functionName.orEmpty(),
             fromAbi = fromAbi?.functionName.orEmpty(),
             copyToAbi = copyToAbi?.functionName.orEmpty(),
@@ -1467,6 +1491,8 @@ internal class WinRTProjectionCallSitePlanner(
             symbol = function.symbol,
             role = annotation.enumArgument("role", AbiCodecRole.TO_ABI),
             consumesOwnedAbi = annotation.booleanArgument("consumesOwnedAbi"),
+            scopedNativeInspectable = annotation.symbol.owner.parameters.any { it.name.asString() == "scopedNativeInspectable" } &&
+                annotation.booleanArgument("scopedNativeInspectable"),
             ownerFqName = fqName.parent().asString(),
             functionName = function.name.asString(),
             parameterTypes = parameters.map { parameter ->
@@ -1608,12 +1634,16 @@ private enum class AbiCodecRole {
     COPY_TO_ABI,
     COPY_FROM_ABI,
     DISPOSE_ABI,
+    FROM_REFERENCE_VALUE,
+    INVOKE_OWNED_GETTER,
+    INVOKE_BORROWED_SETTER,
 }
 
 private data class CodecFacts(
     val symbol: org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol,
     val role: AbiCodecRole,
     val consumesOwnedAbi: Boolean,
+    val scopedNativeInspectable: Boolean,
     val ownerFqName: String,
     val functionName: String,
     val parameterTypes: List<String>,
@@ -1628,7 +1658,7 @@ private data class CodecFacts(
             returnType == other.returnType
 
     fun hasSameContractAs(other: CodecFacts): Boolean =
-        role == other.role && consumesOwnedAbi == other.consumesOwnedAbi
+        role == other.role && consumesOwnedAbi == other.consumesOwnedAbi && scopedNativeInspectable == other.scopedNativeInspectable
 }
 
 private fun WinRTProjectionCallSiteParameterDirection.loweringDirection(): WinRTProjectionCallSiteSlotDirection =

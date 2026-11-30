@@ -59,6 +59,65 @@ private fun consumeWithGroup(
 
 class ConsumingResultWithInputTest {
     @Test
+    fun consuming_result_survives_nested_calls_and_unwritten_failure_after_success() {
+        // CsWinRT keeps the ABI output local to each call and transfers it once to
+        // the marshaler. Native's register result must retain that contract across
+        // a callback which makes another call before the outer ABI method returns.
+        var reenter: (() -> Unit)? = null
+        var failWithoutOutput = false
+        val method = WinRTInspectableMethodDefinition(ComMethodSignature.of(
+            ComAbiValueKind.Pointer, ComAbiValueKind.Pointer,
+        )) { args ->
+            if (failWithoutOutput) {
+                KnownHResults.E_FAIL.value
+            } else {
+                val pointer = args[0] as RawAddress
+                if (!PlatformAbi.isNull(pointer)) WinRTPlatformApi.addRefRaw(pointer)
+                PlatformAbi.writePointer(args[1] as RawAddress, pointer)
+                val nestedCall = reenter
+                reenter = null
+                nestedCall?.invoke()
+                KnownHResults.S_OK.value
+            }
+        }
+        WinRTInspectableComObject.inspectableBox(Any()).use { firstHost ->
+            WinRTInspectableComObject.inspectableBox(Any()).use { secondHost ->
+                firstHost.createPrimaryReference().use { first ->
+                    secondHost.createPrimaryReference().use { second ->
+                        val firstPointer = first.pointer.asRawAddress()
+                        val secondPointer = second.pointer.asRawAddress()
+                        val firstCount = firstHost.state.currentReferenceCount()
+                        val secondCount = secondHost.state.currentReferenceCount()
+                        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(
+                            IID.IInspectable, listOf(method),
+                        ))).use { host ->
+                            host.createPrimaryReference().use { receiver ->
+                                ConsumedInputResultCodec.decodes = 0
+                                reenter = {
+                                    assertEquals(PlatformAbi.pointerKey(secondPointer),
+                                        consumeAndReturn(receiver, 6, second).pointerKey)
+                                }
+                                assertEquals(PlatformAbi.pointerKey(firstPointer),
+                                    consumeAndReturn(receiver, 6, first).pointerKey)
+                                assertEquals(2, ConsumedInputResultCodec.decodes)
+                                assertEquals(0L, consumeAndReturn(receiver, 6, null).pointerKey)
+                                failWithoutOutput = true
+                                val failure = assertFailsWith<WinRTRuntimeException> {
+                                    consumeAndReturn(receiver, 6, first)
+                                }
+                                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                                assertEquals(3, ConsumedInputResultCodec.decodes)
+                                assertEquals(firstCount, firstHost.state.currentReferenceCount())
+                                assertEquals(secondCount, secondHost.state.currentReferenceCount())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun consuming_outs_transfer_before_decode_and_caller_assembly_can_fail() {
         // CsWinRT separates FromAbi ownership from subsequent managed result assembly.
         val iid = Guid("f6422dc0-d6fa-42a3-a368-9f6c9caf72d1")

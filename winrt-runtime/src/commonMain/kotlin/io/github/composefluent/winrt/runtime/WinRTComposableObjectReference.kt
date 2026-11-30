@@ -26,7 +26,8 @@ class WinRTComposableObjectReference internal constructor(
         interfaceId: Guid,
         identityVerifiedManagedValue: Any,
     ): WinRTProjectionMarshaler? {
-        val abi = outerHost.tryAcquireReference(interfaceId, identityVerifiedManagedValue) ?: return null
+        val abi = outerHost.tryAcquireReference(interfaceId, identityVerifiedManagedValue)
+        if (abi == RawAddress.Null) return null
         return WinRTProjectionMarshaler.managed(abi, outerHost)
     }
 
