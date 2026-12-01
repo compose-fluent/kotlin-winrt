@@ -91,7 +91,8 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
         }
         val dependencySchemas = writeDependencyAuthoredMetadataRecords(records,
             sourceOutput.toPath().resolve("dependency-schemas"))
-        sourceOutput.resolve("references.txt").writeText((inputReferenceFiles.files.map { it.absolutePath } +
+        val referencesFile = sourceOutput.resolve("references.txt")
+        referencesFile.writeText((inputReferenceFiles.files.map { it.absolutePath } +
             dependencySchemas.map { it.toFile().absolutePath }).distinct().sorted().joinToString("\n", postfix = "\n"))
         exec.javaexec { spec ->
             spec.classpath = scannerClasspath
@@ -120,9 +121,7 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
                     .sortedBy { it.absolutePath }.forEach {
                     add("--source-root"); add(it.absolutePath)
                 }
-                (inputReferenceFiles.files + dependencySchemas.map { it.toFile() }).sortedBy { it.absolutePath }.forEach {
-                    add("--reference"); add(it.absolutePath)
-                }
+                add("--reference-list"); add(referencesFile.absolutePath)
             })
         }
         check(Files.isRegularFile(output)) { "Kotlin XAML application header was not produced: $output" }

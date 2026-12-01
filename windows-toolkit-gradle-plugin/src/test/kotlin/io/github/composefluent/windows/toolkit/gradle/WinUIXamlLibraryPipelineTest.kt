@@ -1,5 +1,6 @@
 package io.github.composefluent.windows.toolkit.gradle
 
+import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
 import java.nio.file.Files
 import java.nio.file.Path
 import org.gradle.testkit.runner.GradleRunner
@@ -42,6 +43,30 @@ class WinUIXamlLibraryPipelineTest {
         assertTrue(result.output, result.task(":compileKotlin") == null)
         assertTrue(result.output, result.task(":generateWinRTProjections") == null)
         assertTrue(result.output, result.task(":generateWinRTXamlApplicationHeader") == null)
+    }
+
+    @Test
+    fun header_accepts_references_beyond_the_windows_command_line_limit() {
+        val referenceDirectory = "WinMD references \u5f15\u7528"
+        val root = writeLibrary("kotlin-winrt-xaml-reference-limit-", """
+            tasks.named('generateWinRTXamlApplicationHeader') {
+                referenceFiles.from(fileTree('$referenceDirectory') { include '*.winmd' })
+            }
+        """.trimIndent(), plainJvm = true)
+        val references = List(250) { index ->
+            val name = "Sample.Windows.Foundation.Metadata.ReferenceContractFromTheWindowsSdkAndWindowsAppSdk$index"
+            val path = root.resolve("$referenceDirectory/$name.winmd")
+            WinRTPortableExecutableMetadataWriter.writeEmptyWinmd(name, path)
+            path.toString()
+        }
+        assertTrue(references.sumOf(String::length) > 32_767)
+
+        val result = run(root, "generateWinRTXamlApplicationHeader", "--configuration-cache")
+
+        assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTXamlApplicationHeader")?.outcome)
+        val header = root.resolve("build/generated/kotlin-winrt/xaml/application")
+        assertTrue(Files.isRegularFile(header.resolve("KotlinXaml.winmd")))
+        assertEquals(references.sorted(), Files.readAllLines(header.resolve("src/references.txt")))
     }
 
     @Test
