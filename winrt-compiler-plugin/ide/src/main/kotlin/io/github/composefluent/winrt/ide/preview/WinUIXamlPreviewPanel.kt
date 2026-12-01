@@ -789,6 +789,9 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 if (!treeOnly) PreviewAction("Close inspector", "close") { showInspector = false }
             }
             val node = view?.nodes?.firstOrNull { it.path == selectedPath }
+            if (!static && launchModule != null && node != null) state.pid?.let { pid ->
+                key(launchModule.projectDirectory, pid, node.path) { WinAppInspector(project, launchModule, pid, node.name) }
+            }
             Text(if (selectedPaths.size > 1) "${selectedPaths.size} selected · last selected is the alignment anchor" else node?.let { it.name.ifEmpty { it.typeName.substringAfterLast('.') } } ?: "Select an element")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Link("Go to XAML", enabled = node != null, onClick = { openSource(selectedPath) })
