@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import com.squareup.kotlinpoet.ClassName
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 import org.junit.Assert.assertFalse
@@ -35,7 +36,21 @@ class KotlinCollectionDelegateOwnershipTest {
         val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
         val expected = WinRTCollectionInterfaceIds.vectorView(WinRTTypeSignature.string())
         assertTrue(renderer.closedVectorViewInterfaceId(string).toString().contains(expected.toString()))
-        assertTrue(renderer.closedVectorViewInterfaceId(string.copy(guidSignature = null)) == null)
+        assertTrue(renderer.closedVectorViewInterfaceId(string.copy(guidSignature = null)).toString().contains(expected.toString()))
+        val unknown = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.ProjectedInterface, "Sample.IUnknownSignature")
+        assertTrue(renderer.closedVectorViewInterfaceId(unknown) == null)
+    }
+
+    @Test
+    fun substituting_an_enclosing_generic_preserves_the_shared_closed_vector_reader() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ModulePlatformAbi"))
+        val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
+        val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
+        val view = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.MappedVectorView,
+            "Windows.Foundation.Collections.IVectorView<String>", typeArguments = listOf(string))
+        val substituted = view.substituteGenericTypeArguments(listOf(string))
+        val direct = renderer.buildCallSiteRecipe(view).outputCodecs.values.single().body
+        assertTrue(renderer.buildCallSiteRecipe(substituted).outputCodecs.values.single().body == direct)
     }
 
     @Test
