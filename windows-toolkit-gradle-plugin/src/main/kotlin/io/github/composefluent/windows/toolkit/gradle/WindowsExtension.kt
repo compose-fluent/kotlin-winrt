@@ -347,6 +347,8 @@ abstract class WinAppOptions @Inject constructor(
         .convention(defaultWinAppExecutableBaseName(project))
     /** Win32 .ico file embedded in the JVM launcher or Kotlin/Native executable. */
     val launcherIcon: RegularFileProperty = objects.fileProperty()
+    val visualAssetSource: RegularFileProperty = objects.fileProperty()
+    val lightVisualAssetSource: RegularFileProperty = objects.fileProperty()
     val sparseTrustedLaunch: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
     val console: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
     val generateProjectPri: Property<Boolean> = objects.property(Boolean::class.java).convention(true)
@@ -423,6 +425,8 @@ abstract class WinAppOptions @Inject constructor(
         mainClass.convention(defaults.mainClass)
         executableBaseName.convention(defaults.executableBaseName)
         launcherIcon.convention(defaults.launcherIcon)
+        visualAssetSource.convention(defaults.visualAssetSource)
+        lightVisualAssetSource.convention(defaults.lightVisualAssetSource)
         sparseTrustedLaunch.convention(defaults.sparseTrustedLaunch)
         console.convention(defaults.console)
         generateProjectPri.convention(defaults.generateProjectPri)

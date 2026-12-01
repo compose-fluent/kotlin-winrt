@@ -1329,6 +1329,19 @@ private fun configureWinAppTasks(
             task.dependsOn(mingwApplicationEntryTask)
         }
     })
+    val visualAssets = project.tasks.register(taskName("generateWinAppVisualAssets"), GenerateWinAppVisualAssetsTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Renders package images and a launcher icon from the application's artwork."
+        task.sourceImage.set(options.visualAssetSource)
+        task.lightImage.set(options.lightVisualAssetSource)
+        task.manifests.from(options.appxManifestFiles, defaultAppxManifestFiles)
+        configureWinAppSdkTools(task.winAppCli, lock = null)
+        val base = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/visual-assets/${it.id.toSafeDirectoryName()}" })
+        task.outputDirectory.set(base.map { it.dir("payload") })
+        task.launcherIconFile.set(base.map { it.file("launcher.ico") })
+    }
+    val generatedVisualAssets = options.visualAssetSource.flatMap { visualAssets.flatMap { it.outputDirectory } }
+    val effectiveLauncherIcon = options.launcherIcon.orElse(options.visualAssetSource.flatMap { visualAssets.flatMap { it.launcherIconFile } })
     fun registerApplicationPackageStage(
         baseName: String,
         format: WinAppPackagingFormat? = null,
@@ -1440,6 +1453,8 @@ private fun configureWinAppTasks(
             task.defaultAppxResourceRoots.set(
                 appxResourceRoots.map { roots -> roots.map(Path::toString) },
             )
+            task.defaultAppxResourceRoots.addAll(generatedVisualAssets.map { listOf(it.asFile.absolutePath) }.orElse(emptyList()))
+            task.defaultAppxResourceFiles.from(generatedVisualAssets.map { it.asFileTree }.orElse(project.files().asFileTree))
             task.defaultAppxResourceFiles.from(defaultAppxResourceFiles)
             task.appxResourceArchives.from(dependencyAppxResourceArchives)
             task.projectPriTargetPaths.set(options.projectPriTargetPaths)
@@ -1485,8 +1500,8 @@ private fun configureWinAppTasks(
         Action<CompileWinAppIconTask> { task ->
             task.group = "windows-package"
             task.description = "Compiles the launcher ICO into Win32 resources for JVM and Native executables."
-            task.launcherIcon.set(options.launcherIcon)
-            configureWinAppSdkTools(task.winAppSdkTools, options.launcherIcon.flatMap { sdkLock })
+            task.launcherIcon.set(effectiveLauncherIcon)
+            configureWinAppSdkTools(task.winAppSdkTools, effectiveLauncherIcon.flatMap { sdkLock })
             task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
             task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
             task.outputFile.set(project.layout.buildDirectory.file(
@@ -1520,7 +1535,7 @@ private fun configureWinAppTasks(
             // Packaging modes must not invalidate this shared executable.
             task.packageType.set(WindowsPackageType.Packaged.name)
             task.windowsAppSdkDeployment.set(WindowsAppSdkDeployment.None)
-            task.launcherIconResource.set(options.launcherIcon.flatMap {
+            task.launcherIconResource.set(effectiveLauncherIcon.flatMap {
                 launcherIconTask.flatMap { icon -> icon.outputFile }
             })
             task.outputDirectory.set(
