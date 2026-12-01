@@ -10,6 +10,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppxManifestPackageSupportTest {
+    @Test
+    fun sparse_manifest_preserves_the_source_identity_and_raises_the_os_floor_only_for_trusted_launch() {
+        val root = Files.createTempDirectory("sparse-manifest-")
+        val source = root.resolve("application.xml")
+        val text = """
+            <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+              <Identity Name="Example" Publisher="CN=Publisher" Version="1.2.3.4" ProcessorArchitecture="x64"/>
+              <Properties><Logo>Assets/Store.png</Logo></Properties>
+              <Dependencies><TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.28000.0"/></Dependencies>
+              <Applications><Application Id="CustomId" Executable="host.exe"/></Applications>
+            </Package>
+        """.trimIndent()
+        Files.writeString(source, text)
+        for (trusted in listOf(false, true)) {
+            val manifest = root.resolve("$trusted.xml")
+            AppxManifestPackageSupport.writeSparseManifest(source, manifest, "host.exe", trusted)
+            val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }
+                .newDocumentBuilder().parse(manifest.toFile())
+            fun element(name: String) = doc.getElementsByTagNameNS("*", name).item(0) as org.w3c.dom.Element
+            assertEquals("CustomId", element("Application").getAttribute("Id"))
+            assertEquals("1.2.3.4", element("Identity").getAttribute("Version"))
+            assertEquals("true", element("AllowExternalContent").textContent)
+            assertEquals("10.0.28000.0", element("TargetDeviceFamily").getAttribute("MaxVersionTested"))
+            assertEquals(if (trusted) "10.0.26100.0" else "10.0.19041.0", element("TargetDeviceFamily").getAttribute("MinVersion"))
+            assertEquals(if (trusted) 1 else 0, doc.getElementsByTagNameNS("*", "TrustedLaunch").length)
+            if (trusted) assertEquals("on", element("Content").getAttribute("Enforcement"))
+        }
+        assertEquals(text, Files.readString(source))
+    }
+
+    @Test
+    fun winapp_visual_asset_renderer_checks_nested_tile_and_splash_paths_before_writing() {
+        val manifest = Files.createTempFile("manifest-assets-", ".xml")
+        for (path in listOf("Assets/tile.png", "../outside.png", "C:outside.png")) {
+            Files.writeString(manifest, """
+                <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+                         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10">
+                  <Applications><Application><uap:VisualElements>
+                    <uap:DefaultTile SmallTile="$path"/><uap:SplashScreen Image="Assets/splash.png"/>
+                  </uap:VisualElements></Application></Applications>
+                </Package>
+            """.trimIndent())
+            val result = runCatching { ProjectPriManifestSupport.requireSafeVisualAssetPaths(manifest) }
+            assertEquals(path, path == "Assets/tile.png", result.isSuccess)
+        }
+    }
+
     @Test fun designer_capture_capability_is_idempotent_and_precedes_device_capabilities() {
         // Windows package schema requires uap6:Capability before device capabilities.
         for (existing in listOf("", "<Capabilities><DeviceCapability Name=\"webcam\"/></Capabilities>")) {

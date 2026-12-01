@@ -31,6 +31,43 @@ internal object AppxManifestPackageSupport {
     private const val ACTIVATABLE_CLASS_NAME = "ActivatableClass"
     private const val PACKAGE_DEPENDENCY_CATEGORY = "windows.activatableClass.inProcessServer"
 
+    /** Keep the variant's identity, extensions, resources and application ID in its sparse package. */
+    fun writeSparseManifest(source: Path, target: Path, executable: String, trustedLaunch: Boolean) {
+        val document = requireNotNull(readXml(source)) { "Cannot read package manifest: $source" }
+        val root = document.documentElement
+        val application = root.childElements("Applications").single().childElements("Application").singleOrNull()
+        require(application != null && application.getAttribute("Executable").equals(executable, ignoreCase = true)) {
+            "Sparse publishing requires a single desktop application with Executable='$executable' in $source."
+        }
+        val properties = root.childElements("Properties").single()
+        fun namespace(prefix: String, uri: String) {
+            root.setAttributeNS(XMLConstants.XMLNS_ATTRIBUTE_NS_URI, "xmlns:$prefix", uri)
+            val names = root.getAttribute("IgnorableNamespaces").split(Regex("\\s+")).filter(String::isNotBlank)
+            root.setAttribute("IgnorableNamespaces", (names + prefix).distinct().joinToString(" "))
+        }
+        fun Element.ensure(uri: String, name: String): Element =
+            childElements(name.substringAfter(':')).firstOrNull { it.namespaceURI == uri }
+                ?: document.createElementNS(uri, name).also(::appendChild)
+        val uap10 = "http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+        namespace("uap10", uap10)
+        properties.ensure(uap10, "uap10:AllowExternalContent").textContent = "true"
+        val trusted = "http://schemas.microsoft.com/appx/manifest/trustedlaunch/windows10"
+        require(trustedLaunch || properties.childElements("TrustedLaunch").none { it.textContent.trim() == "true" }) {
+            "Enable sparseTrustedLaunch to generate the catalog required by this manifest."
+        }
+        if (trustedLaunch) {
+            namespace("trustedlaunch", trusted)
+            properties.ensure(trusted, "trustedlaunch:TrustedLaunch").textContent = "true"
+            properties.ensure(uap10, "uap10:PackageIntegrity").ensure(uap10, "uap10:Content").setAttribute("Enforcement", "on")
+            root.childElements("Dependencies").single().childElements("TargetDeviceFamily").forEach { family ->
+                for (attribute in listOf("MinVersion", "MaxVersionTested")) {
+                    if (compareVersions(family.getAttribute(attribute), "10.0.26100.0") < 0) family.setAttribute(attribute, "10.0.26100.0")
+                }
+            }
+        }
+        writeXml(target, document)
+    }
+
     /** UWP is an activation and trust model, not a synonym for an AppX package. */
     fun applyApplicationModel(manifest: Path, model: WindowsApplicationModel) {
         if (model != WindowsApplicationModel.UWP) return

@@ -1999,6 +1999,42 @@ private fun configureWinAppTasks(
         )
     }
     val defaultPackageTasks = registerPackagedTasks(null, stageApplicationPackageTask, applicationPackageDirectory)
+    val sparseOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/sparse/${it.id.toSafeDirectoryName()}" })
+    val sparse = project.tasks.register(taskName("assembleWinAppSparse"), AssembleWinAppSparseTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Assembles an external desktop runtime and its identity-only MSIX."
+        task.applicationLayout.set(resolvedWindowsAppSdkDeployment.flatMap { deployment ->
+            val format = if (deployment == WindowsAppSdkDeployment.SelfContained) WinAppPackagingFormat.UnpackagedSelfContained
+                else WinAppPackagingFormat.UnpackagedFrameworkDependent
+            formatStages.getValue(format).flatMap { it.outputDirectory }
+        })
+        task.applicationModel.set(options.applicationModel)
+        task.executableName.set(executableBaseName.map { "$it.exe" })
+        task.trustedLaunch.set(options.sparseTrustedLaunch)
+        configureWinAppSdkTools(task.winAppCli)
+        task.externalDirectory.set(sparseOutput.map { it.dir("external") })
+        task.identityPackage.set(sparseOutput.map { it.file("identity.msix") })
+    }
+    val signedSparse = project.tasks.register(taskName("signWinAppSparse"), SignWinAppPackageTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Signs this variant's external-location identity package."
+        task.inputPackageFile.set(sparse.flatMap { it.identityPackage })
+        task.outputFile.set(sparseOutput.map { it.file("identity-signed.msix") })
+        task.trustedLaunch.set(sparse.flatMap { it.trustedLaunch })
+        task.configureSigning(options)
+        configureWinAppSdkTools(task.winAppSdkTools)
+        task.windowsSdkVersion.set(extension.windowsSdkVersion.orElse(""))
+        task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
+        task.runtimeIdentifier.set(selectedVariant.map { it.runtimeIdentifier })
+        task.onlyIf { task.signPackage.get() }
+    }
+    project.tasks.register(taskName("verifyWinAppSparseSignature"), VerifyWinAppSignatureTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Verifies the external-location identity package's Windows signature and expected signer."
+        task.packageFile.set(signedSparse.flatMap { it.outputFile })
+        task.expectedSigner.convention(options.signingCertificateThumbprint)
+        configureWinAppSdkTools(task.winAppCli)
+    }
     val packageApplicationTask = defaultPackageTasks.getValue("packageWinApp")
     val verifyPackageTask = defaultPackageTasks.getValue("verifyWinAppPackage")
     val signPackageTask = defaultPackageTasks.getValue("signWinAppPackage")
