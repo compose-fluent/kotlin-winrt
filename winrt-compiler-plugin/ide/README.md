@@ -394,6 +394,8 @@ creation when the module exports that compilation.
 
 ## Resources and package manifest
 
+In the manifest designer's **Visual Assets** page, select **WinApp CLI · manifest images and launcher ICO**. Choose source artwork and optionally a light-theme image, including SVG. **Generate with WinApp** renders into a temporary directory and applies the images to the project as one undoable edit. Enable **Replace existing generated assets** to update existing files.
+
 The Compose **Resources** tab switches between source sets and actual staged
 application variants. It recompiles the packaging owner's `AppxResourceLayout`,
 package-path checks and manifest validation source, so file override selection
@@ -478,6 +480,8 @@ priority. This includes `SystemColorWindowColor` and `SystemColorWindowTextColor
 misspelled keys still produce the normal unresolved-resource diagnostic.
 
 ## Preview and Visual Tree
+
+For a live WinUI 3 session, select a control in the inspector and expand **WinApp DevTools**. Use its XAML name, AutomationId or DevTools handle. **Diagnose binding** shows WinApp's binding report when a managed agent is available. For Kotlin/JVM and Native hosts it reads the live property value and its value source. **Open runtime XAML declaration** opens a declaration when WinApp confirms the file and coordinates on disk. The inspector can resolve packaged XAML against the module's Gradle source roots. Launch with DevTools enabled to capture early source information. **Save comment** persists an element-anchored comment and **Project comments** reads the project's saved reviews. [DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools-advanced.md)
 
 The **Preview** tool-window tab and XAML **Code / Split / Preview** editor modes are enabled.
 **Visual Tree** connects
@@ -822,16 +826,20 @@ provides reconnect, disconnect, stop and rebuild/restart actions. Disconnect kee
 the application running; stopping verifies the lifetime of the process launched
 by this session. A disconnected build can be cancelled in its Gradle Run window.
 
-Both unpackaged JVM hosts and framework-dependent packaged JVM development runs
-are supported. Packaged launches use `runWinAppPackage...`, preserving package
-identity through WinApp CLI registration and activation. The broker does not inherit
-the IDE's environment, so a reserved startup argument carries the fresh session
-directory. The native JVM host consumes it before VM creation and does not pass it
-to application `main`. No token or development configuration is staged in the
-package. The imported launch points to the registered AppX layout's executable,
-which remains subject to the same process and lifetime checks. WinApp 0.6's
-self-contained folder-run limitation remains explicit. Desktop JVM and mingwX64
-launches share the development protocol.
+Desktop JVM profiles and mingwX64 debug profiles support both unpackaged launches and
+framework-dependent packaged development runs. Packaged launches use
+`runWinAppPackage...`, preserving package identity through WinApp CLI registration
+and activation. A reserved startup argument carries the session directory across
+package activation. The JVM host and the Native runner consume it before application
+entry. Session credentials stay in the development session directory. The imported
+launch points to the registered AppX layout's executable, which remains subject
+to the same process and lifetime checks.
+
+For WinUI 3, set `devTools.set(WinAppDevToolsMode.On)` in `windows.application` or
+in a named variant to open the DevTools overlay on IDE Run. Use
+`WinAppDevToolsMode.Headless` for CLI inspection. DevTools can inspect the same
+visual tree while the Hot Reload tab applies source XAML edits. See the
+[WinApp CLI 0.8.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools.md).
 
 The IDE workspace saves the confirmed launch's module, task, session directory,
 process ID and start time, without its authentication token. After reopening a
