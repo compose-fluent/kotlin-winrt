@@ -84,6 +84,7 @@ abstract class KotlinWindowsToolkitPlugin : Plugin<Project> {
             }
         }
         val extension = project.extensions.create("windows", WindowsExtension::class.java, project)
+        configureWinAppCommands(project, extension)
         configureMingwDesktopLinkOptions(project, extension)
         val windowsSdkRegistryRoots = windowsSdkRegistryRootsProvider(project)
         extension.windowsSdkVersion.convention(project.providers.of(WindowsSdkVersionValueSource::class.java) {
@@ -969,6 +970,16 @@ private fun configureWinAppTasks(
         "restoreWinAppDependencies",
         RestoreWinAppDependenciesTask::class.java,
     )
+    val winAppCliCacheDirectory = project.layout.dir(project.provider {
+        project.gradle.gradleUserHomeDir.resolve("caches/kotlin-winrt/winapp-cli")
+    })
+    val sdkLock = restoreWinAppDependenciesTask.flatMap { it.winmdLockFile }
+    fun configureWinAppSdkTools(tools: WinAppSdkTools, lock: Provider<RegularFile>? = sdkLock) {
+        tools.executable.set(extension.winAppCliExecutable)
+        if (lock != null) tools.restoreLockFiles.from(lock)
+        tools.cliCacheDirectory.set(winAppCliCacheDirectory)
+        tools.offline.set(project.gradle.startParameter.isOffline)
+    }
     val resolvedWindowsAppSdkDeployment = project.provider {
         val packageSpecs = allNuGetPackageSpecs(extension.packageReferences) +
             dependencyIdentityFiles.files.flatMap(::readNuGetPackages)
@@ -1158,6 +1169,8 @@ private fun configureWinAppTasks(
             task.includeJvmAuthoringArtifacts.set(hasMingwReleaseExecutable.map { hasNativeExecutable -> !hasNativeExecutable })
             task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
             task.generateProjectPri.set(options.generateProjectPri)
+            task.makePriExecutable.set(options.makePriExecutable)
+            configureWinAppSdkTools(task.winAppSdkTools)
             task.projectPriIndexName.set(project.provider { options.projectPriIndexName.orNull.orEmpty() })
             task.projectPriFallbackIndexName.set(project.name)
             task.projectPriInitialPath.set(options.projectPriInitialPath)
@@ -1432,6 +1445,7 @@ private fun configureWinAppTasks(
             task.projectPriTargetPaths.set(options.projectPriTargetPaths)
             task.projectPriExcludedFromBuildPaths.set(options.projectPriExcludedFromBuildPaths)
             task.makePriExecutable.set(options.makePriExecutable)
+            configureWinAppSdkTools(task.winAppSdkTools)
             task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
             task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
             task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
@@ -1472,6 +1486,7 @@ private fun configureWinAppTasks(
             task.group = "windows-package"
             task.description = "Compiles the launcher ICO into Win32 resources for JVM and Native executables."
             task.launcherIcon.set(options.launcherIcon)
+            configureWinAppSdkTools(task.winAppSdkTools, options.launcherIcon.flatMap { sdkLock })
             task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
             task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
             task.outputFile.set(project.layout.buildDirectory.file(
@@ -1912,24 +1927,19 @@ private fun configureWinAppTasks(
             SignWinAppPackageTask::class.java,
             Action<SignWinAppPackageTask> { task ->
                 task.group = "windows-package"
-                task.description = "Signs the WinApp AppX/MSIX package with signtool."
+                task.description = "Signs the WinApp AppX/MSIX package."
                 task.inputPackageFile.set(packageApplicationTask.flatMap { it.outputFile })
                 task.outputFile.set(
                     if (format == null) options.signedPackageOutputFile.orElse(
                         project.layout.buildDirectory.file(artifactName.map { "kotlin-winrt/packages/$it-signed.msix" }),
                     ) else project.layout.buildDirectory.file(artifactName.map { "kotlin-winrt/packages/$it-signed.msix" }),
                 )
-                task.signPackage.set(options.signPackage)
+                task.configureSigning(options)
                 task.packageType.set(packageType.map { it.name })
-                task.signToolExecutable.set(options.signToolExecutable)
+                configureWinAppSdkTools(task.winAppSdkTools)
                 task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
                 task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
                 task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
-                task.signingCertificateThumbprint.set(options.signingCertificateThumbprint)
-                task.signingCertificateFile.set(options.signingCertificateFile)
-                task.signingCertificatePassword.set(options.signingCertificatePassword)
-                task.signingTimestampUrl.set(options.signingTimestampUrl)
-                task.signingHashAlgorithm.set(options.signingHashAlgorithm)
                 task.onlyIf {
                     task.packageType.get() == WindowsPackageType.Packaged.name &&
                         task.signPackage.get()
@@ -1938,6 +1948,12 @@ private fun configureWinAppTasks(
                 task.dependsOn(verifyPackageTask)
             },
         )
+        project.tasks.register(taskName("verifyWinAppPackageSignature"), VerifyWinAppSignatureTask::class.java) { task ->
+            task.group = "windows-package"
+            task.packageFile.set(signPackageTask.flatMap { it.outputFile })
+            task.expectedSigner.convention(options.signingCertificateThumbprint)
+            configureWinAppSdkTools(task.winAppCli)
+        }
         val installPackageTask = project.tasks.register(
             taskName("installWinAppPackage"),
             InstallWinAppPackageTask::class.java,
@@ -2481,8 +2497,11 @@ private fun configureWinRTGeneration(
                 extension.application.variants.toList()
             }
             applications.any { application ->
-                application.packageType.get() == WindowsPackageType.Packaged &&
+                val needsMakeAppx = application.packageType.get() == WindowsPackageType.Packaged &&
                     application.generatePackage.get() && application.makeAppxExecutable.get().isBlank()
+                val needsMakePri = application.generateProjectPri.get() && application.makePriExecutable.get().isBlank()
+                val needsSignTool = application.signPackage.get() && application.signToolExecutable.get().isBlank()
+                needsMakeAppx || (extension.restoreNuGetPackages.get() && (needsMakePri || needsSignTool))
             }
         }
     }

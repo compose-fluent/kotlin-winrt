@@ -40,6 +40,20 @@ class WinAppCliSupportTest {
     }
 
     @Test
+    fun batch_override_uses_native_cli_for_literal_shell_characters() {
+        val archive = winAppPackage("tools/win-x64/winapp.exe" to byteArrayOf(1))
+        val cli = support(
+            cacheDirectory = Files.createTempDirectory("winrt-batch-cli-"),
+            packageBytes = archive,
+            packageSha512 = sha512(archive),
+            configuredExecutable = "winapp.cmd",
+            runner = { executable, _, _, _ -> WinAppCliInvocation(executable, 0, "0.6.0") },
+        )
+        assertEquals(WinAppCliSource.System, cli.resolve(listOf("ui", "inspect")).source)
+        assertEquals(WinAppCliSource.Managed, cli.resolve(listOf("ui", "inspect", "R&D")).source)
+    }
+
+    @Test
     fun incompatible_system_cli_falls_back_to_verified_managed_package() {
         val packageBytes = winAppPackage(
             "tools/win-x64/winapp.exe" to "managed-executable".toByteArray(),
@@ -87,7 +101,7 @@ class WinAppCliSupportTest {
                 WinAppCliInvocation(executable, 0, "$version\n")
             }
         }
-        support(root, packageBytes, packageSha512, downloads, runner).resolve()
+        support(root, packageBytes, packageSha512, downloads, runner = runner).resolve()
 
         val offline = WinAppCliSupport(
             configuredExecutable = "winapp",
@@ -130,6 +144,7 @@ class WinAppCliSupportTest {
         packageBytes: ByteArray,
         packageSha512: String,
         packageDownloads: AtomicInteger = AtomicInteger(),
+        configuredExecutable: String = "winapp",
         runner: (
             executable: String,
             arguments: List<String>,
@@ -137,7 +152,7 @@ class WinAppCliSupportTest {
             environment: Map<String, String>,
         ) -> WinAppCliInvocation,
     ): WinAppCliSupport = WinAppCliSupport(
-        configuredExecutable = "winapp",
+        configuredExecutable = configuredExecutable,
         cliVersion = "0.6.0",
         packageSha512 = packageSha512,
         cliCacheDirectory = cacheDirectory,

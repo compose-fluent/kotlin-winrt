@@ -25,7 +25,7 @@ class RestoreWinAppDependenciesTaskTest {
         directory.resolve("fake-winapp.cmd").writeText("""
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             if not exist .winapp mkdir .winapp
@@ -121,7 +121,7 @@ class RestoreWinAppDependenciesTaskTest {
         Files.writeString(fakeCli, """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             if not exist .winapp mkdir .winapp
@@ -222,7 +222,7 @@ class RestoreWinAppDependenciesTaskTest {
             """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             echo forced restore failure
@@ -288,7 +288,7 @@ class RestoreWinAppDependenciesTaskTest {
             """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             if /I "%~1"=="restore" (

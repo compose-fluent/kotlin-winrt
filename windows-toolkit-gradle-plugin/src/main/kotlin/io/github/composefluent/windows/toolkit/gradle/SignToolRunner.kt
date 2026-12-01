@@ -6,18 +6,16 @@ import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 
 internal object SignToolRunner {
-    fun sign(
-        signTool: Path,
+    fun arguments(
         packageFile: Path,
         certificateThumbprint: String,
         certificateFile: Path?,
         certificatePassword: String,
         timestampUrl: String,
         hashAlgorithm: String,
-        logger: Logger,
-    ): Boolean {
+    ): List<String> {
         val algorithm = hashAlgorithm.ifBlank { "SHA256" }
-        val arguments = buildList {
+        return buildList {
             add("sign")
             add("/fd")
             add(algorithm)
@@ -44,6 +42,9 @@ internal object SignToolRunner {
             }
             add(packageFile.toString())
         }
+    }
+
+    fun sign(signTool: Path, packageFile: Path, arguments: List<String>, logger: Logger): Boolean {
         val processBuilder = ProcessBuilder(listOf(signTool.toString()) + arguments)
             .redirectErrorStream(true)
         packageFile.parent?.let { processBuilder.directory(it.toFile()) }

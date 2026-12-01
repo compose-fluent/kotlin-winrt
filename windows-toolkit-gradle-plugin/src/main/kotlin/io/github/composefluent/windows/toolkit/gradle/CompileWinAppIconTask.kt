@@ -10,6 +10,7 @@ import org.gradle.api.provider.ValueSource
 import org.gradle.api.provider.ValueSourceParameters
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
@@ -37,6 +38,8 @@ abstract class CompileWinAppIconTask : DefaultTask() {
 
     @get:Input
     abstract val windowsSdkRegistryRoots: ListProperty<String>
+
+    @get:Nested abstract val winAppSdkTools: WinAppSdkTools
 
     @get:InputFile
     @get:Optional
@@ -70,6 +73,14 @@ abstract class CompileWinAppIconTask : DefaultTask() {
         Files.copy(icon, work.resolve("launcher.ico"), StandardCopyOption.REPLACE_EXISTING)
         val source = work.resolve("launcher.rc")
         Files.writeString(source, "1 ICON \"launcher.ico\"\n")
+        val sdk = winAppSdkTools.resolve("rc", logger)
+        if (sdk != null) {
+            sdk.run(listOf("tool", "rc", "/nologo", "/I", work.toString(), "/fo", output.toString(), source.toString()),
+                "compile the launcher icon")
+            check(Files.isRegularFile(output)) { "WinApp RC did not produce $output." }
+            return
+        }
+        require(resourceCompiler.isPresent) { "Launcher icon compilation requires Windows SDK BuildTools or an installed Windows SDK." }
         val result = runWindowsNativeProcess(
             listOf(resourceCompiler.get().absolutePath, "/nologo", "/fo", output.toString(), source.toString()),
             System.getenv(),
@@ -94,9 +105,8 @@ abstract class WindowsResourceCompilerValueSource : ValueSource<File, WindowsRes
         val sdk = findWindowsSdk(
             parameters.windowsSdkVersion.get(),
             parameters.windowsSdkRegistryRoots.get().orNullIfEmpty(),
-        ) ?: error("Launcher icon compilation requires an installed Windows SDK.")
+        ) ?: return null
         val host = windowsSdkArchitecture("win-${System.getProperty("os.arch").lowercase().replace("aarch64", "arm64")}")
         return sdk.tool("rc.exe", host)?.toFile()
-            ?: error("Windows SDK ${sdk.version} has no $host rc.exe resource compiler at ${sdk.binRoot}.")
     }
 }

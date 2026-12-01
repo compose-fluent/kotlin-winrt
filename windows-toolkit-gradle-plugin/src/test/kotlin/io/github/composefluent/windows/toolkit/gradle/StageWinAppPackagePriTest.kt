@@ -36,8 +36,9 @@ class StageWinAppPackagePriTest {
         Files.createDirectories(componentOutput)
         assertTrue(
             ProjectPriGenerator.generateApplicationPri(
-                makePri, componentOutput, componentRoot, root.resolve("component-config"),
-                "Contoso.Component", qualifiers, componentItems, project.logger,
+                MakePriRunner.usingExecutable(makePri, project.logger),
+                componentOutput, componentRoot, root.resolve("component-config"),
+                "Contoso.Component", qualifiers, componentItems,
             ),
         )
         val runtimeRoot = root.resolve("runtime-assets")

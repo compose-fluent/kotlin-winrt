@@ -308,7 +308,7 @@ class WindowsToolkitPluginTest {
         writeGradleFile(projectDir.resolve("winapp.cmd"), """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             >>"$logFile" echo KOTLIN_WINRT_WORKER_ENV_PROBE=%KOTLIN_WINRT_WORKER_ENV_PROBE%
@@ -4598,12 +4598,17 @@ class WindowsToolkitPluginTest {
         val verifyTask = project.tasks
             .named("verifyWinAppPackageJvmMain", VerifyWinAppPackageTask::class.java)
             .get()
+        val signingTask = project.tasks
+            .named("signWinAppPackageJvmMain", SignWinAppPackageTask::class.java)
+            .get()
 
         assertTrue(configurationTask.includeToolingPackages.get())
         assertTrue(restoreTask.includeToolingPackages.get())
         assertEquals("C:/tools/winapp.cmd", restoreTask.winAppCliExecutable.get())
         assertEquals("C:/tools/winapp.cmd", packageTask.winAppCliExecutable.get())
         assertEquals("C:/tools/winapp.cmd", verifyTask.winAppCliExecutable.get())
+        assertEquals("C:/tools/winapp.cmd", stagePackageTask.winAppSdkTools.executable.get())
+        assertEquals("C:/tools/winapp.cmd", signingTask.winAppSdkTools.executable.get())
         assertFalse(
             project.tasks.named("stageWindowsPackageRuntimeAssetsJvmMain", StageWindowsPackageRuntimeAssetsTask::class.java)
                 .get()
@@ -14468,7 +14473,7 @@ private fun writeFakeWinApp(path: Path, log: Path): Path {
         """
         @echo off
         if /I "%~1"=="--version" (
-          echo 0.6.0
+          echo ${WinAppCliDefaults.VERSION}
           exit /b 0
         )
         set operation=
@@ -14983,7 +14988,7 @@ private fun writeWinAppRestoreFixture(cacheRoot: Path): Path {
         Files.writeString(cli, """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             mkdir .winapp\bin 2>nul

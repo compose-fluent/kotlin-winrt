@@ -154,6 +154,7 @@ abstract class PackageWinAppTask : DefaultTask() {
                 add("--manifest")
                 add(manifest.toString())
                 add("--skip-pri")
+                add("--no-sign")
                 if (selfContained.get()) {
                     add("--self-contained")
                 }
@@ -161,9 +162,11 @@ abstract class PackageWinAppTask : DefaultTask() {
             }
         }
         try {
+            val workspace = winAppWorkspace.orNull?.asFile?.toPath() ?: packageRoot
             winAppCli().run(
                 arguments = arguments,
-                workingDirectory = winAppWorkspace.orNull?.asFile?.toPath() ?: packageRoot,
+                workingDirectory = workspace,
+                environment = winAppWorkspaceEnvironment(workspace),
                 description = "package the staged application at $packageRoot",
             )
         } catch (error: Exception) {

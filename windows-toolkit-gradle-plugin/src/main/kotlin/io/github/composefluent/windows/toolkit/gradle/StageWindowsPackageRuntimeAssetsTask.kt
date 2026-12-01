@@ -23,6 +23,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.CacheableTask
@@ -175,6 +176,9 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
 
     @get:Input
     abstract val makePriExecutable: Property<String>
+
+    @get:Nested
+    abstract val winAppSdkTools: WinAppSdkTools
 
     @get:Input
     abstract val windowsSdkVersion: Property<String>
@@ -767,7 +771,10 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
                 .sorted()
                 .toList()
         }
-        val makePri = discoverMakePriExecutable() ?: run {
+        val makePri = MakePriRunner.resolve(
+            winAppSdkTools, makePriExecutable.get(), windowsSdkVersion.get(),
+            runtimeIdentifier.get(), windowsSdkRegistryRoots.get(), logger,
+        ) ?: run {
             logger.warn("Skipping application PRI generation because makepri.exe was not found.")
             return
         }
@@ -809,21 +816,11 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
                 projectPriDefaultQualifiers.get(),
             ),
             copiedProjectPriItems,
-            logger,
         )
     }
 
     private fun projectPriIndexName(): String =
         ProjectPriManifestSupport.indexName(projectPriIndexName.get(), projectPriFallbackIndexName.get(), appxManifestFiles.files)
-
-    private fun discoverMakePriExecutable(): Path? {
-        return ProjectPriToolResolver.makePriExecutable(
-            configuredExecutable = makePriExecutable.get(),
-            windowsSdkVersion = windowsSdkVersion.get(),
-            runtimeIdentifier = runtimeIdentifier.get(),
-            registryRoots = windowsSdkRegistryRoots.get().orNullIfEmpty(),
-        )
-    }
 
     private fun stageAuthoringHostRuntimeConfigs(
         sources: Collection<java.io.File>,

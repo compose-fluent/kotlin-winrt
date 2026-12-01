@@ -24,10 +24,13 @@ internal fun configureWinUIXamlSdkPreview(
     runtimeIdentifier: String,
 ) {
     val framework = extension.xaml.framework
+    val includePriTools = framework.map { it == XamlFramework.WinUI }
     val previewRuntimeIdentifier = framework.map { if (it == XamlFramework.UWP) "win-x64" else runtimeIdentifier }
     val applicationRestore = project.tasks.named("restoreWinAppDependencies", RestoreWinAppDependenciesTask::class.java)
     val configuration = project.tasks.register("generateWinRTXamlSdkPreviewConfiguration", GenerateWinAppConfigurationTask::class.java) { task ->
         task.nugetPackages.set(sdkPackages)
+        task.includeToolingPackages.set(includePriTools)
+        task.windowsSdkToolsVersion.set(extension.windowsSdkToolsVersion)
         task.outputFile.set(project.layout.buildDirectory.file("kotlin-winrt/xaml-sdk-preview/restore/winapp.yaml"))
     }
     val restore = project.tasks.register("restoreWinRTXamlSdkPreviewDependencies", RestoreWinAppDependenciesTask::class.java) { task ->
@@ -36,6 +39,7 @@ internal fun configureWinUIXamlSdkPreview(
         task.winAppDirectory.set(project.layout.buildDirectory.dir("kotlin-winrt/xaml-sdk-preview/restore/.winapp"))
         task.winmdLockFile.set(task.winAppDirectory.file("winmds.lock.json"))
         task.nugetPackages.set(sdkPackages)
+        task.includeToolingPackages.set(includePriTools)
         task.restoreBaseDirectory.set(settings.restoreBaseDirectory)
         task.nugetConfigFile.set(settings.nugetConfigFile)
         task.nugetConfigHierarchyFiles.from(settings.nugetConfigHierarchyFiles)
@@ -92,7 +96,11 @@ internal fun configureWinUIXamlSdkPreview(
         // Self-contained WinUI resolves its own ms-appx theme resources through
         // the host's merged index, just as the desktop sample's SDK PRI inputs.
         // Merge SDK PRIs only; no project resource enumeration or XAMLC output.
-        task.generateProjectPri.set(framework.map { it == XamlFramework.WinUI })
+        task.generateProjectPri.set(includePriTools)
+        task.winAppSdkTools.executable.set(extension.winAppCliExecutable)
+        task.winAppSdkTools.restoreLockFiles.from(restore.flatMap { it.winmdLockFile })
+        task.winAppSdkTools.cliCacheDirectory.set(applicationRestore.flatMap { it.winAppCliCacheDirectory })
+        task.winAppSdkTools.offline.set(project.gradle.startParameter.isOffline)
         task.projectPriIndexName.set("KotlinWinUIXamlPreview")
         task.enableDefaultProjectPriResources.set(false)
         task.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
