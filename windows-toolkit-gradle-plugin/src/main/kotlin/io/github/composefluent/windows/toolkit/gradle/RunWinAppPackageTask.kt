@@ -95,6 +95,71 @@ abstract class RunWinAppPackageTask @Inject constructor(
     abstract val debugOutput: Property<Boolean>
 
     @get:Input
+    @get:Option(option = "unique-identity", description = "Give this development layout its own package identity.")
+    abstract val uniqueIdentity: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "clean", description = "Clear this development package's application data before launch.")
+    abstract val clean: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "unregister-on-exit", description = "Unregister the development package when the application exits.")
+    abstract val unregisterOnExit: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "symbols", description = "Resolve native symbols during --debug-output capture.")
+    abstract val symbols: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "json", description = "Request the WinApp CLI JSON launch result.")
+    abstract val json: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "with-alias", description = "Launch through the package's execution alias.")
+    abstract val withAlias: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "without-alias", description = "Launch through package activation.")
+    abstract val withoutAlias: Property<Boolean>
+
+    @get:Input
+    @get:Option(option = "on", description = "Execution target (local or sandbox).")
+    abstract val executionTarget: Property<String>
+
+    @get:Input
+    @get:Optional
+    @get:Option(option = "expect-sandbox", description = "Use the specified running Windows Sandbox instance.")
+    abstract val expectedSandbox: Property<String>
+
+    @get:Input
+    @get:Optional
+    @get:Option(option = "profile-directory", description = "Record WinUI performance to an empty directory.")
+    abstract val profileDirectory: Property<String>
+
+    @get:Input
+    @get:Optional
+    @get:Option(option = "profile-mode", description = "WinUI recording mode (attach or elevated).")
+    abstract val profileMode: Property<String>
+
+    @get:Input
+    @get:Optional
+    @get:Option(option = "profile-duration-sec", description = "Limit the WinUI performance recording duration in seconds.")
+    abstract val profileDurationSeconds: Property<Int>
+
+    @get:Input
+    @get:Optional
+    @get:Option(option = "profile-max-size-mib", description = "Limit the raw WinUI performance trace size in MiB.")
+    abstract val profileMaxSizeMiB: Property<Int>
+
+    @get:Input
+    abstract val devTools: Property<WinAppDevToolsMode>
+
+    @Option(option = "devtools", description = "Enable WinApp DevTools for the launch: on, headless, or off.")
+    fun selectDevTools(value: String) {
+        devTools.set(parseWinAppDevToolsMode(value))
+    }
+
+    @get:Input
     @get:Option(option = "no-launch", description = "Register the development package without launching it.")
     abstract val noLaunch: Property<Boolean>
 
@@ -118,6 +183,7 @@ abstract class RunWinAppPackageTask @Inject constructor(
 
     @get:Input
     @get:Optional
+    @get:Option(option = "hot-reload-directory", description = "Absolute directory for the Kotlin XAML Hot Reload session.")
     abstract val developmentSessionDirectory: Property<String>
 
     @get:Internal
@@ -142,6 +208,8 @@ abstract class RunWinAppPackageTask @Inject constructor(
     abstract val hostExecutable: org.gradle.api.file.RegularFileProperty
     @get:Internal abstract val previewHostExecutable: org.gradle.api.file.RegularFileProperty
 
+    private val projectDirectory = project.layout.projectDirectory.asFile
+
     init {
         applicationModel.convention(WindowsApplicationModel.Desktop)
         powerShellExecutable.convention("powershell.exe")
@@ -154,6 +222,15 @@ abstract class RunWinAppPackageTask @Inject constructor(
         detach.convention(project.providers.environmentVariable("KOTLIN_WINRT_RELEASE_BUILD_LOCK")
             .map { it == "1" }.orElse(false))
         debugOutput.convention(false)
+        uniqueIdentity.convention(false)
+        clean.convention(false)
+        unregisterOnExit.convention(false)
+        symbols.convention(false)
+        json.convention(false)
+        withAlias.convention(false)
+        withoutAlias.convention(false)
+        executionTarget.convention("local")
+        devTools.convention(WinAppDevToolsMode.Off)
         // Android Studio replaces BuildLauncher.forTasks after Gradle's task-option
         // setup. Carry registration intent through the session environment too.
         noLaunch.convention(project.providers.environmentVariable("KOTLIN_WINRT_REGISTER_ONLY")
@@ -215,7 +292,7 @@ abstract class RunWinAppPackageTask @Inject constructor(
                     "before running a packaged application.",
             )
         }
-        // WinApp 0.6 folder-mode run always adds framework dependencies; it has no --self-contained option.
+        // WinApp CLI's packaged folder run uses framework dependencies.
         if (selfContained.get()) {
             throw GradleException(
                 "WinApp CLI packaged development runs do not support self-contained Windows App SDK deployment. " +
@@ -224,12 +301,47 @@ abstract class RunWinAppPackageTask @Inject constructor(
                     "or install and activate the self-contained MSIX.",
             )
         }
+        val desktop = applicationModel.get() == WindowsApplicationModel.Desktop
+        val target = executionTarget.get().lowercase()
+        require(target in setOf("local", "sandbox")) { "Choose local or sandbox for --on." }
+        val sandbox = target == "sandbox"
+        val profile = profileDirectory.orNull?.let { directory ->
+            require(directory.isNotBlank()) { "--profile-directory requires a recording directory." }
+            projectDirectory.resolve(directory).toPath().normalize()
+        }
+        val nativeDebug = nativeDebugDirectory.orNull?.takeIf { nativeCompilerHome.orNull?.isNotBlank() == true && !noLaunch.get() }
+        val inspectorMode = devTools.get().takeUnless { noLaunch.get() || designPreview.get() }
+            ?: WinAppDevToolsMode.Off
+        require(desktop || inspectorMode == WinAppDevToolsMode.Off &&
+            !sandbox && !uniqueIdentity.get() && !clean.get() && !unregisterOnExit.get() &&
+            !symbols.get() && !json.get() && !withAlias.get() && !withoutAlias.get() && profile == null) {
+            "These WinApp CLI launch options require a desktop packaged application."
+        }
+        require(!expectedSandbox.isPresent || sandbox) { "--expect-sandbox requires --on=sandbox." }
+        require(!sandbox || !designPreview.get() && nativeDebug == null && inspectorMode == WinAppDevToolsMode.Off && profile == null) {
+            "Packaged folder runs in Sandbox support UI Automation. Use a local launch for XAML preview, DevTools, Native IDE debugging, or profiling."
+        }
+        require(profile != null || !profileMode.isPresent && !profileDurationSeconds.isPresent && !profileMaxSizeMiB.isPresent) {
+            "Set --profile-directory before selecting the recording mode, duration, or size."
+        }
+        require(profile == null || !noLaunch.get() && !designPreview.get() && nativeDebug == null && inspectorMode == WinAppDevToolsMode.Off) {
+            "Use --profile-directory with an application launch and --devtools=off."
+        }
+        require(!unregisterOnExit.get() || !noLaunch.get() && nativeDebug == null && !detach.get()) {
+            "--unregister-on-exit requires a launch that waits for the application to exit."
+        }
+        require(!symbols.get() || debugOutput.get() && !noLaunch.get() && nativeDebug == null) {
+            "--symbols requires --debug-output on a WinApp launch."
+        }
+        require(!withAlias.get() && !withoutAlias.get() || !noLaunch.get() && nativeDebug == null) {
+            "Execution alias options require a WinApp launch."
+        }
         var input = packageDirectory.get().asFile.toPath().toAbsolutePath().normalize()
         val output = deploymentDirectory.get().asFile.toPath().toAbsolutePath().normalize()
         if (output.startsWith(input) || input.startsWith(output)) {
             throw GradleException("Packaged run deployment directory must be separate from its build input: $output and $input.")
         }
-        if (applicationModel.get() == WindowsApplicationModel.Desktop && nativeCompilerHome.orNull.isNullOrBlank() && supportsXamlHotReload.get()) {
+        if (desktop && !sandbox && nativeCompilerHome.orNull.isNullOrBlank() && supportsXamlHotReload.get()) {
             val developmentInput = temporaryDir.toPath().resolve("development-input")
             GradleFileOperations.cleanDirectory(developmentInput)
             Files.walk(input).use { files -> files.forEach { source ->
@@ -318,20 +430,11 @@ abstract class RunWinAppPackageTask @Inject constructor(
             }
             return
         }
-        val cli = WinAppCliSupport(
-            configuredExecutable = winAppCliExecutable.get(),
-            cliVersion = winAppCliVersion.get(),
-            packageSha512 = winAppCliPackageSha512.get(),
-            cliCacheDirectory = winAppCliCacheDirectory.get().asFile.toPath(),
-            offline = offline.get(),
-            logger = logger,
-        ).resolve()
         val applicationArguments = winAppDevelopmentArguments(if (designPreview.get()) {
             check(supportsXamlPreview.get()) { "The XAML preview host requires a supported WinUI development launch." }
             WinUIXamlHotReloadProtocol.PREVIEW_ARGUMENT + " " + WinUIXamlHotReloadProtocol.PREVIEW_THEME_ARGUMENT + designPreviewTheme.get()
         } else args.get(),
-            developmentSessionDirectory.orNull.takeIf { supportsXamlHotReload.get() && !noLaunch.get() })
-        val nativeDebug = nativeDebugDirectory.orNull?.takeIf { nativeCompilerHome.orNull?.isNotBlank() == true && !noLaunch.get() }
+            developmentSessionDirectory.orNull.takeIf { !sandbox && supportsXamlHotReload.get() && !noLaunch.get() })
         require(nativeDebug == null || !debugOutput.get()) {
             "Choose either Native IDE debugging or --debug-output; Windows permits one debugger per process."
         }
@@ -342,22 +445,56 @@ abstract class RunWinAppPackageTask @Inject constructor(
             add(manifest.toString())
             add("--output-appx-directory")
             add(output.toString())
+            if (uniqueIdentity.get()) add("--unique-identity")
+            if (clean.get()) add("--clean")
+            if (json.get()) add("--json")
+            if (withAlias.get()) add("--with-alias")
+            if (withoutAlias.get()) add("--without-alias")
+            if (sandbox) {
+                addAll(listOf("--on", target))
+                expectedSandbox.orNull?.let { addAll(listOf("--expect-sandbox", it)) }
+            }
             // Native debugging registers with WinApp, then owns the suspended
             // launch below. WinApp rejects launch options with --no-launch.
             if (!noLaunch.get() && nativeDebug == null) {
                 if (detach.get()) add("--detach")
                 if (debugOutput.get()) add("--debug-output")
+                if (symbols.get()) add("--symbols")
+                if (unregisterOnExit.get()) add("--unregister-on-exit")
+                if (profile != null) {
+                    addAll(listOf("--profile", profile.toString()))
+                    profileMode.orNull?.let { addAll(listOf("--profile-mode", it)) }
+                    profileDurationSeconds.orNull?.let { addAll(listOf("--profile-duration-sec", it.toString())) }
+                    profileMaxSizeMiB.orNull?.let { addAll(listOf("--profile-max-size-mib", it.toString())) }
+                }
+                if (inspectorMode != WinAppDevToolsMode.Off) {
+                    add("--devtools")
+                    add(inspectorMode.name.lowercase())
+                }
             }
             if (noLaunch.get() || nativeDebug != null) add("--no-launch")
             if (!noLaunch.get() && nativeDebug == null && applicationArguments.isNotEmpty()) {
                 add(winAppRunArgumentsOption(applicationArguments))
             }
         }
+        val cli = WinAppCliSupport(
+            configuredExecutable = winAppCliExecutable.get(),
+            cliVersion = winAppCliVersion.get(),
+            packageSha512 = winAppCliPackageSha512.get(),
+            cliCacheDirectory = winAppCliCacheDirectory.get().asFile.toPath(),
+            offline = offline.get(),
+            logger = logger,
+        ).resolve(arguments)
         logger.lifecycle("Running packaged WinApp ${applicationVariant.get()}")
+        if (inspectorMode != WinAppDevToolsMode.Off && nativeDebug == null) {
+            logger.lifecycle("WinApp DevTools CLI: ${cli.command}")
+        }
         // Gradle owns the CLI process so output is streamed and cancellation reaches the runner.
+        val workspace = winAppWorkspace.get().asFile
         execOperations.exec { spec ->
             spec.commandLine(winAppCliCommandLine(cli.command, arguments))
-            spec.workingDir = winAppWorkspace.get().asFile
+            spec.workingDir = workspace
+            spec.environment(winAppWorkspaceEnvironment(workspace.toPath()))
             spec.environment.remove(WinUIXamlHotReloadProtocol.SESSION_DIRECTORY)
         }
         if (nativeCompilerHome.orNull?.isNotBlank() == true && previewBuildInputs.files.isNotEmpty()) {

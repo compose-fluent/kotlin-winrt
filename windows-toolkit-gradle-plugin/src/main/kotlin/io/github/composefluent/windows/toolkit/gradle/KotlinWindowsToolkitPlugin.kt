@@ -980,6 +980,12 @@ private fun configureWinAppTasks(
         tools.cliCacheDirectory.set(winAppCliCacheDirectory)
         tools.offline.set(project.gradle.startParameter.isOffline)
     }
+    fun configureWinAppHostDevTools(task: RunWinAppHostTask) {
+        task.devTools.convention(options.devTools)
+        task.winAppCliExecutable.set(extension.winAppCliExecutable)
+        task.winAppCliCacheDirectory.set(winAppCliCacheDirectory)
+        task.winAppCliOffline.set(project.gradle.startParameter.isOffline)
+    }
     val resolvedWindowsAppSdkDeployment = project.provider {
         val packageSpecs = allNuGetPackageSpecs(extension.packageReferences) +
             dependencyIdentityFiles.files.flatMap(::readNuGetPackages)
@@ -1655,6 +1661,7 @@ private fun configureWinAppTasks(
         Action {},
     )
     runApplicationHostTask.configure { task ->
+        configureWinAppHostDevTools(task)
         task.onlyIf { selectedVariant.get().kind == WinAppVariantKind.Jvm }
         task.supportsXamlHotReload.set(options.packageType.zip(selectedVariant) { packageType, variant ->
             packageType == WindowsPackageType.None && variant.kind == WinAppVariantKind.Jvm
@@ -1667,6 +1674,7 @@ private fun configureWinAppTasks(
                 applicationHostTask,
                 registration.action,
             ).configure { task ->
+                configureWinAppHostDevTools(task)
                 task.supportsXamlHotReload.set(options.packageType.zip(selectedVariant) { packageType, variant ->
                     packageType == WindowsPackageType.None && variant.kind == WinAppVariantKind.Jvm
                 })
@@ -1731,6 +1739,7 @@ private fun configureWinAppTasks(
     project.tasks.register(taskName("runWinAppNative"), RunWinAppHostTask::class.java) { task ->
         task.group = "windows-package"
         task.description = "Runs the staged Kotlin/Native application with XAML development session support."
+        configureWinAppHostDevTools(task)
         task.supportsXamlPreview.set(nativeProjectPreview.zip(selectedVariant) { enabled, variant -> enabled && variant.supportsXamlDevelopment })
         task.nativeCompilerHome.set(nativeCompilerHome)
         task.onlyIf { selectedVariant.get().kind == WinAppVariantKind.MingwX64 }
@@ -1766,6 +1775,8 @@ private fun configureWinAppTasks(
         Action<RunWinAppPackageTask> { task ->
             task.group = "windows-package"
             task.description = "Registers and runs this variant as a packaged development application through WinApp CLI."
+            task.devTools.convention(options.devTools)
+            task.uniqueIdentity.convention(options.uniqueDevelopmentIdentity)
             task.applicationModel.set(options.applicationModel)
             task.powerShellExecutable.set(options.installPowerShellExecutable)
             task.dependencyPackageFiles.from(options.dependencyPackageFiles)

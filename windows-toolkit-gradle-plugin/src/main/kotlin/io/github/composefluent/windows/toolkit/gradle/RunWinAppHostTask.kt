@@ -2,11 +2,14 @@
 
 package io.github.composefluent.windows.toolkit.gradle
 
+import io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol
 import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
+import org.gradle.api.provider.Property
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
@@ -16,14 +19,22 @@ import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.api.tasks.options.Option
 import org.gradle.work.DisableCachingByDefault
 import org.gradle.process.ExecOperations
+import java.io.File
 import java.io.FileOutputStream
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import io.github.composefluent.winrt.ide.model.WinRTPreparedLaunch
 import javax.inject.Inject
 
@@ -32,11 +43,22 @@ abstract class RunWinAppHostTask @Inject constructor(
     private val execOperations: ExecOperations,
     private val fileSystem: org.gradle.api.file.FileSystemOperations,
 ) : DefaultTask() {
+    @get:Internal
+    val deployedExecutable = project.layout.file(
+        deploymentDirectory.zip(restartSlot) { directory, slot ->
+            WinRTPreparedLaunch.deployment(directory.asFile.toPath(), slot).toFile()
+        }.zip(hostExecutable) { directory, executable -> directory.resolve(executable.asFile.name) },
+    ).orElse(hostExecutable)
+
     init {
         restartSlot.convention(project.providers.environmentVariable(WinRTPreparedLaunch.SLOT_ENVIRONMENT).orElse(""))
         args.convention(emptyList())
         jvmArgs.convention(emptyList())
         environmentVariables.convention(emptyMap())
+        devTools.convention(WinAppDevToolsMode.Off)
+        winAppCliExecutable.convention("winapp")
+        winAppCliOffline.convention(false)
+        devToolsSourceRoot.convention(project.layout.projectDirectory)
         supportsXamlHotReload.convention(false)
         supportsXamlPreview.convention(supportsXamlHotReload)
         sdkPreview.convention(false)
@@ -62,7 +84,7 @@ abstract class RunWinAppHostTask @Inject constructor(
     @get:Input
     abstract val args: ListProperty<String>
 
-    @org.gradle.api.tasks.options.Option(option = "args", description = "Application arguments")
+    @Option(option = "args", description = "Application arguments")
     fun applicationArgs(value: String) {
         args.set(org.apache.tools.ant.types.Commandline.translateCommandline(value).toList())
     }
@@ -72,6 +94,36 @@ abstract class RunWinAppHostTask @Inject constructor(
 
     @get:Input
     abstract val environmentVariables: MapProperty<String, String>
+
+    @get:Input
+    abstract val devTools: Property<WinAppDevToolsMode>
+
+    @Option(option = "devtools", description = "Attach WinApp DevTools to the host: on, headless, or off.")
+    fun selectDevTools(value: String) {
+        devTools.set(parseWinAppDevToolsMode(value))
+    }
+
+    @get:Input @get:Optional
+    @get:Option(option = "profile-directory", description = "Record WinUI performance for the launched PID to an empty directory.")
+    abstract val profileDirectory: Property<String>
+
+    @get:Input @get:Optional
+    @get:Option(option = "profile-duration-sec", description = "Recording duration in seconds (1–300).")
+    abstract val profileDurationSeconds: Property<Int>
+
+    @get:Input @get:Optional
+    @get:Option(option = "profile-max-size-mib", description = "Maximum trace size in MiB (1–1024).")
+    abstract val profileMaxSizeMiB: Property<Int>
+
+    @get:Input abstract val winAppCliExecutable: Property<String>
+    @get:Input abstract val winAppCliOffline: Property<Boolean>
+    @get:Internal abstract val winAppCliCacheDirectory: DirectoryProperty
+    @get:Internal abstract val devToolsSourceRoot: DirectoryProperty
+
+    @get:Input
+    @get:Optional
+    @get:Option(option = "hot-reload-directory", description = "Absolute directory for the Kotlin XAML Hot Reload session.")
+    abstract val developmentSessionDirectory: Property<String>
 
     /** Configuration fact exported to the IDE; the runtime still requires an explicit development session. */
     @get:Internal
@@ -97,14 +149,12 @@ abstract class RunWinAppHostTask @Inject constructor(
     @get:Internal abstract val deploymentDirectory: DirectoryProperty
     @get:Internal abstract val previewBuildInputs: org.gradle.api.file.ConfigurableFileCollection
     @get:Internal abstract val developmentBuildTask: org.gradle.api.provider.Property<String>
-    @get:Internal val deployedExecutable: org.gradle.api.provider.Provider<org.gradle.api.file.RegularFile>
-        get() = project.layout.file(deploymentDirectory.zip(hostExecutable) { directory, executable ->
-            WinRTPreparedLaunch.deployment(directory.asFile.toPath(), restartSlot.get()).resolve(executable.asFile.name).toFile()
-        }).orElse(hostExecutable)
     @get:Internal abstract val previewHostExecutable: RegularFileProperty
-    @get:Input abstract val detach: org.gradle.api.provider.Property<Boolean>
     @get:Input
-    @get:org.gradle.api.tasks.options.Option(option = "no-launch", description = "Prepare the isolated development payload without launching it")
+    @get:Option(option = "detach", description = "Launch the application and return without waiting for it to exit.")
+    abstract val detach: Property<Boolean>
+    @get:Input
+    @get:Option(option = "no-launch", description = "Prepare the isolated development payload without launching it")
     abstract val noLaunch: org.gradle.api.provider.Property<Boolean>
 
     @get:Optional
@@ -139,13 +189,28 @@ abstract class RunWinAppHostTask @Inject constructor(
             WinRTPreparedLaunch(deployedExecutable.get().asFile.absolutePath, applicationArguments(), environment)
                 .write(runtimeDirectory().toPath().resolve(WinRTPreparedLaunch.FILE_NAME))
         }
+        val inspectorMode = devTools.get()
+        val nativeDebug = !nativeCompilerHome.orNull.isNullOrBlank() && !nativeDebugDirectory.orNull.isNullOrBlank()
+        val recording = profileDirectory.orNull?.let {
+            require(it.isNotBlank()) { "Specify a directory for the recording." }
+            devToolsSourceRoot.get().asFile.toPath().resolve(it).normalize()
+        }
+        require(recording != null || !profileDurationSeconds.isPresent && !profileMaxSizeMiB.isPresent) {
+            "Set --profile-directory before selecting a recording duration or size."
+        }
+        require(recording == null || !noLaunch.get() && !designPreview.get() && !nativeDebug && inspectorMode == WinAppDevToolsMode.Off) {
+            "A performance recording requires an application launch with --devtools=off."
+        }
+        require(profileDurationSeconds.orNull?.let { it in 1..300 } != false) { "Recording duration must be 1–300 seconds." }
+        require(profileMaxSizeMiB.orNull?.let { it in 1..1024 } != false) { "Trace size must be 1–1024 MiB." }
         if (noLaunch.get()) return
+        if (recording != null || inspectorMode != WinAppDevToolsMode.Off && !designPreview.get() && !nativeDebug) {
+            launchWithWinApp(inspectorMode, recording)
+            return
+        }
         if (detach.get() && nativeDebugDirectory.orNull.isNullOrBlank()) {
             val log = outputLog.orNull?.asFile ?: temporaryDir.resolve("application.log")
-            log.parentFile.mkdirs()
-            ProcessBuilder(listOf(deployedExecutable.get().asFile.absolutePath) + applicationArguments())
-                .directory(runtimeDirectory()).redirectErrorStream(true).redirectOutput(log)
-                .apply { configureEnvironment(environment()) }.start().outputStream.close()
+            startHost(log).outputStream.close()
             logger.lifecycle("Development application started; output: ${log.absolutePath}")
             return
         }
@@ -171,7 +236,7 @@ abstract class RunWinAppHostTask @Inject constructor(
         val applicationArguments = args.get().toMutableList()
         if (designPreview.get()) {
             check(supportsXamlPreview.get()) { "The XAML preview host requires a supported WinUI development launch." }
-            applicationArguments += io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ARGUMENT
+            applicationArguments += WinUIXamlHotReloadProtocol.PREVIEW_ARGUMENT
         }
         return applicationArguments
     }
@@ -179,10 +244,98 @@ abstract class RunWinAppHostTask @Inject constructor(
     private fun configureEnvironment(environment: MutableMap<String, String>) {
         val configured = environmentVariables.get()
         environment.putAll(configured)
+        if (devTools.get() != WinAppDevToolsMode.Off) {
+            // XAML records source locations while it creates controls, before the CLI can attach.
+            environment["ENABLE_XAML_DIAGNOSTICS_SOURCE_INFO"] = "1"
+            environment["WINAPP_DEVTOOLS_SOURCE_ROOT"] = devToolsSourceRoot.get().asFile.absolutePath
+        }
+        if (supportsXamlHotReload.get() && !noLaunch.get()) {
+            developmentSessionDirectory.orNull?.takeIf(String::isNotBlank)?.let { directory ->
+                environment[WinUIXamlHotReloadProtocol.SESSION_DIRECTORY] = normalizeWinAppHotReloadDirectory(directory)
+            }
+        }
         if (deploymentDirectory.isPresent) environment["KOTLIN_WINRT_RUNTIME_ASSETS_ROOT"] = runtimeDirectory().absolutePath
         val options = jvmArgs.get()
         if (options.isNotEmpty()) environment["KOTLIN_WINRT_JVM_OPTIONS"] = options.joinToString(";")
         else if (!configured.containsKey("KOTLIN_WINRT_JVM_OPTIONS")) environment.remove("KOTLIN_WINRT_JVM_OPTIONS")
+    }
+
+    private fun startHost(log: File?): Process =
+        ProcessBuilder(listOf(deployedExecutable.get().asFile.absolutePath) + applicationArguments())
+            .directory(runtimeDirectory()).redirectErrorStream(true)
+            .apply {
+                configureEnvironment(environment())
+                if (log != null) {
+                    log.parentFile.mkdirs()
+                    redirectOutput(log)
+                }
+            }.start()
+
+    private fun launchWithWinApp(mode: WinAppDevToolsMode, recording: java.nio.file.Path?) {
+        val cli = WinAppCliSupport(
+            configuredExecutable = winAppCliExecutable.get(),
+            cliVersion = WinAppCliDefaults.VERSION,
+            packageSha512 = WinAppCliDefaults.PACKAGE_SHA512,
+            cliCacheDirectory = winAppCliCacheDirectory.get().asFile.toPath(),
+            offline = winAppCliOffline.get(),
+            logger = logger,
+        )
+        val resolved = cli.resolve()
+        val log = outputLog.orNull?.asFile ?: if (detach.get()) temporaryDir.resolve("application.log") else null
+        val process = startHost(log)
+        try {
+            process.outputStream.close()
+            if (log != null) logger.lifecycle("Development application output: ${log.absolutePath}")
+            val outputReader = if (log == null) Thread.ofVirtual().start {
+                process.inputStream.bufferedReader().useLines { lines -> lines.forEach { logger.lifecycle(it) } }
+            } else null
+            val sourceRoot = devToolsSourceRoot.get().asFile.toPath()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(45)
+            val pid = process.pid()
+            while (process.isAlive) {
+                val candidates = cli.run(
+                    arguments = listOf("devtools", "list", "--include-available", "--json"),
+                    workingDirectory = sourceRoot,
+                    description = "find the launched WinUI application",
+                    logOutput = false,
+                ).output
+                if (Json.parseToJsonElement(candidates).jsonObject.getValue("apps").jsonArray.any {
+                    it.jsonObject["processId"]?.jsonPrimitive?.longOrNull == pid
+                }) break
+                if (System.nanoTime() >= deadline) {
+                    throw GradleException("DevTools did not find a WinUI 3 application in PID $pid.")
+                }
+                process.waitFor(300, TimeUnit.MILLISECONDS)
+            }
+            if (!process.isAlive) {
+                throw GradleException("The application exited with code ${process.exitValue()} before DevTools could attach.")
+            }
+            if (recording != null) {
+                val arguments = buildList {
+                    addAll(listOf("perf", "start", "--app", pid.toString(), "--output", recording.toString(), "--json"))
+                    profileDurationSeconds.orNull?.let { addAll(listOf("--duration-sec", it.toString())) }
+                    profileMaxSizeMiB.orNull?.let { addAll(listOf("--max-size-mib", it.toString())) }
+                }
+                val capture = cli.run(arguments, workingDirectory = sourceRoot, description = "record WinUI PID $pid")
+                logger.lifecycle(capture.output.trim())
+            } else {
+                val attachArguments = listOf("devtools", "attach", "--pid", pid.toString(), "--source-root", sourceRoot.toString())
+                cli.run(
+                    arguments = if (mode == WinAppDevToolsMode.On) attachArguments + "--overlay" else attachArguments,
+                    workingDirectory = sourceRoot,
+                    description = "attach DevTools to PID $pid",
+                )
+                logger.lifecycle("WinApp DevTools attached to PID $pid. CLI: ${resolved.command}")
+            }
+            if (!detach.get()) {
+                val exitCode = process.waitFor()
+                outputReader?.join(TimeUnit.SECONDS.toMillis(1))
+                if (exitCode != 0) throw GradleException("The application exited with code $exitCode.")
+            }
+        } catch (error: Exception) {
+            process.destroyForcibly()
+            throw error
+        }
     }
 
     private fun execHost(configureOutput: org.gradle.process.ExecSpec.() -> Unit = {}) {

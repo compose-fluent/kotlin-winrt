@@ -416,6 +416,11 @@ abstract class WinAppOptions @Inject constructor(
     val windowsAppSdkDeployment: Property<WindowsAppSdkDeployment> =
         objects.property(WindowsAppSdkDeployment::class.java)
             .convention(WindowsAppSdkDeployment.Auto)
+    /** Opt in to the WinApp CLI inspector for normal desktop development launches. */
+    val devTools: Property<WinAppDevToolsMode> =
+        objects.property(WinAppDevToolsMode::class.java).convention(WinAppDevToolsMode.Off)
+    /** Give each staged development layout a package identity derived from its path. */
+    val uniqueDevelopmentIdentity: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
 
     internal fun inheritFrom(defaults: WinAppOptions) {
         applicationModel.convention(defaults.applicationModel)
@@ -469,6 +474,8 @@ abstract class WinAppOptions @Inject constructor(
         jvmRuntimeModules.convention(defaults.jvmRuntimeModules)
         jvmToolchainVersion.convention(defaults.jvmToolchainVersion)
         windowsAppSdkDeployment.convention(defaults.windowsAppSdkDeployment)
+        devTools.convention(defaults.devTools)
+        uniqueDevelopmentIdentity.convention(defaults.uniqueDevelopmentIdentity)
     }
 
     internal fun bindRunTasks(registrar: (WinAppRunTaskRegistration) -> Unit) {
@@ -620,6 +627,12 @@ internal data class WinAppRunTaskRegistration(
     val name: String,
     val action: Action<in RunWinAppHostTask>,
 )
+
+enum class WinAppDevToolsMode {
+    Off,
+    On,
+    Headless,
+}
 
 enum class WindowsPackageType {
     Packaged,
