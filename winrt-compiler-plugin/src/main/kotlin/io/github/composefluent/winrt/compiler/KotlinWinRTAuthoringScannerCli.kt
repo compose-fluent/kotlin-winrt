@@ -770,6 +770,12 @@ object KotlinWinRTAuthoringScannerCli {
                         }
                         "--xaml-assembly-name" -> { xamlAssemblyName = argumentValue(args, index); index += 2 }
                         "--reference" -> { references.add(Path.of(argumentValue(args, index))); index += 2 }
+                        "--reference-list" -> {
+                            Files.readAllLines(Path.of(argumentValue(args, index)))
+                                .filter(String::isNotBlank)
+                                .mapTo(references, Path::of)
+                            index += 2
+                        }
                         "--xaml-header-sources" -> { xamlHeaderSources = Path.of(argumentValue(args, index)); index += 2 }
                         "--xaml-application-items" -> { xamlApplicationItems = Path.of(argumentValue(args, index)); index += 2 }
                         else -> error("Unknown kotlin-winrt authoring scanner argument: ${args[index]}")

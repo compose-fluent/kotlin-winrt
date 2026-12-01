@@ -57,13 +57,15 @@ class KotlinWinRTAuthoringScannerCliTest {
                 }, outputFile = sdk)
             val output = root.resolve("KotlinXaml.winmd")
             val items = root.resolve("applications.txt")
+            val references = root.resolve("references.txt")
+            references.writeText("$sdk\n")
             val args = arrayOf("--xaml-header", "--xaml-framework", framework,
                 "--metadata-index", index.toString(), "--source-root", root.toString(),
-                "--output", output.toString(), "--xaml-application-items", items.toString(), "--reference", sdk.toString())
-            KotlinWinRTAuthoringScannerCli.main(args)
+                "--output", output.toString(), "--xaml-application-items", items.toString())
+            KotlinWinRTAuthoringScannerCli.main(args + arrayOf("--reference-list", references.toString()))
             assertEquals(listOf(root.resolve("CustomApplication.xaml").toString()), Files.readAllLines(items))
             Files.delete(root.resolve("CustomApplication.xaml"))
-            KotlinWinRTAuthoringScannerCli.main(args)
+            KotlinWinRTAuthoringScannerCli.main(args + arrayOf("--reference", sdk.toString()))
             assertEquals("", items.readText())
         }
     }
