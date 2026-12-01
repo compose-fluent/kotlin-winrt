@@ -12,8 +12,8 @@ data class RuntimeClassId(val value: String)
  * Threading classification of a known runtime class from WinMD MarshalingBehavior.
  * Mirrors CsWinRT 3 CreateObjectReferenceMarshalingType. Use Unknown for arbitrary
  * interface pointers; an interface IID alone does not establish the object's agility.
- * Generated IActivationFactory activation supplies this hint. Parameterized factories
- * and other ABI return paths currently retain dynamic classification.
+ * Generated activation and statically typed sealed-class returns supply this hint.
+ * Arbitrary interface pointers and unknown runtime classes retain dynamic classification.
  */
 enum class WinRTObjectReferenceMarshalingType {
     Unknown,

@@ -221,7 +221,7 @@ class ComCallLifetimeTest {
         assertEquals(1, releases)
     }
 
-    private fun support(afterRelease: () -> Unit) = RawComObjectReferenceSupport(
+    private fun support(afterRelease: () -> Unit) = RawComObjectReferenceSupport.create(
         pointer = RawComPtr(1),
         interfaceIdLowBits = IID.IUnknown.abiLowBits,
         interfaceIdHighBits = IID.IUnknown.abiHighBits,

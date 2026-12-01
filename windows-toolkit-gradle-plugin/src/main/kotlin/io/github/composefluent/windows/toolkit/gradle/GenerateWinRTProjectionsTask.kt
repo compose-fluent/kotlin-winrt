@@ -53,18 +53,15 @@ import org.gradle.workers.WorkAction
 import org.gradle.workers.WorkParameters
 import org.gradle.workers.WorkerExecutor
 import java.io.File
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.CodeSource
-import java.util.Base64
 import javax.inject.Inject
 import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.name
 import kotlin.streams.asSequence
 
-private const val PREPARED_METADATA_MANIFEST_HEADER = "kotlin-winrt-prepared-metadata-v1"
 private const val PREPARED_METADATA_MANIFEST_RELATIVE_PATH = "kotlin-winrt-metadata/resolved-sources.tsv"
 
 @CacheableTask
@@ -650,7 +647,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         )
     }
 
-    private fun metadataSources(): List<WinRTMetadataSource> {
+    private fun metadataSources(manifestDirectory: Path): List<WinRTMetadataSource> {
         val registryRoots = parameters.windowsSdkRegistryRoots.orNull
             ?.orNullIfEmpty()
             ?.map(Path::of)
@@ -662,9 +659,12 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             .sorted()
         val sdkSource = declaredWindowsSdkSources()
         val dependencyRecords = parameters.dependencyIdentityFiles.files.flatMap(::readDependencyAuthoredMetadataRecords)
+        // Gradle restores the manifest and these extracted files as one task output.
+        val dependencyDirectory = manifestDirectory.resolve("dependency-authored-metadata")
+        GradleFileOperations.cleanDirectory(dependencyDirectory)
         val dependencyAuthoredMetadataSources = writeDependencyAuthoredMetadataRecords(
             records = dependencyRecords,
-            outputRoot = parameters.workDirectory.get().asFile.toPath().resolve("dependency-authored-metadata"),
+            outputRoot = dependencyDirectory,
         )
             .map(WinRTMetadataSource::path)
         return resolveWinAppProjectionSources(explicitSources, packageSpecs, parameters.winAppRestoreLockFiles.files) +
@@ -684,51 +684,15 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             ?.let(::readPreparedMetadataCache)
             ?.let { return it }
 
-        val cache = WinRTMetadataSourceResolver.resolve(metadataSources())
         // A standalone SDK generation has no metadata-preparation producer.
         // Preserve its resolved inputs too, for design-time consumers to use
         // exactly this SDK selection without resolving a second metadata graph.
         val manifest = parameters.outputDirectory.get().asFile.toPath()
-            .resolve(PREPARED_METADATA_MANIFEST_RELATIVE_PATH)
+            .resolve(PREPARED_METADATA_MANIFEST_RELATIVE_PATH).toAbsolutePath().normalize()
+        val cache = WinRTMetadataSourceResolver.resolve(metadataSources(manifest.parent))
         writePreparedMetadataCache(manifest, cache)
         return cache
     }
-
-    private fun writePreparedMetadataCache(path: Path, cache: WinRTMetadataCache) {
-        Files.createDirectories(path.parent)
-        val lines = buildList {
-            add(PREPARED_METADATA_MANIFEST_HEADER)
-            cache.resolvedFiles
-                .sortedBy { resolved -> resolved.file.toString().lowercase() }
-                .forEach { resolved ->
-                    add(
-                        listOf(
-                            "file",
-                            resolved.sourceKind.name,
-                            encodePreparedMetadataValue(resolved.sourceDescription),
-                            encodePreparedMetadataValue(resolved.file.toAbsolutePath().normalize().toString()),
-                        ).joinToString("\t"),
-                    )
-                }
-            cache.windowsSdkSelections
-                .sortedBy { selection -> selection.version }
-                .forEach { selection ->
-                    val contracts = selection.contracts
-                        .sortedWith(compareBy({ it.name }, { it.version }))
-                        .joinToString(";") { contract ->
-                            "${encodePreparedMetadataValue(contract.name)}=${encodePreparedMetadataValue(contract.version)}"
-                        }
-                    add(
-                        listOf("sdk", selection.version, contracts).joinToString("\t"),
-                    )
-                }
-        }
-        GradleFileOperations.writeStringIfChanged(path, lines.joinToString(separator = "\n", postfix = "\n"))
-    }
-
-    private fun encodePreparedMetadataValue(value: String): String =
-        Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(StandardCharsets.UTF_8))
-
 
     private fun containsKotlinSource(root: Path): Boolean {
         if (Files.isRegularFile(root)) {

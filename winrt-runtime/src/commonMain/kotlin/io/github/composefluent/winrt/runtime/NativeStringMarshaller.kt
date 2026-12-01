@@ -26,6 +26,9 @@ object NativeStringMarshaller {
 
     fun fromAbi(handle: RawAddress): String = PlatformAbi.readHString(handle)
 
+    /** Transfers an owned HSTRING to an ABI field or result; the recipient must dispose it. */
+    fun toOwnedAbi(value: String): RawAddress = createOwnedHString(value)
+
     fun fromManaged(value: String?): HString? =
         value?.let(HString::create)
 }

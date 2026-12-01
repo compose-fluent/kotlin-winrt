@@ -17,6 +17,18 @@ internal class EventSourceHandlerSnapshot<T : Any>(
     internal val manyHandlers: List<T>? = null,
 )
 
+// Older inlined callers read manyHandlers as a List. Store both immutable
+// targets in that list itself so a pair does not require a backing array.
+private class EventHandlerPair<T>(private val first: T, private val second: T) : AbstractList<T>(), RandomAccess {
+    override val size: Int get() = 2
+
+    override fun get(index: Int): T = when (index) {
+        0 -> first
+        1 -> second
+        else -> throw IndexOutOfBoundsException("Index $index in an event handler pair")
+    }
+}
+
 /**
  * Kotlin event-state owner corresponding to CsWinRT 3's InteropServices/Events/EventSourceState<T>.
  *
@@ -24,30 +36,58 @@ internal class EventSourceHandlerSnapshot<T : Any>(
  * `MulticastDelegate` abstraction, so this owner keeps an ordered immutable handler list
  * and lets subclasses expose an event-invoke delegate that iterates over snapshots.
  */
-abstract class EventSourceState<T : Any> protected constructor(
+abstract class EventSourceState<T : Any> private constructor(
     thisPtr: RawAddress,
-    private val index: Int,
+    index: Int,
+    delegateOwnsCacheCleanup: Boolean,
 ) : AutoCloseable {
+    protected constructor(thisPtr: RawAddress, index: Int) : this(thisPtr, index, false)
+
+    /**
+     * The exported delegate implements its own state and returns itself from [createEventInvoke].
+     * Its final COM release owns cache removal, including when only the weak key survives.
+     */
+    abstract class Callback<T : Any> protected constructor(thisPtr: RawAddress, index: Int) :
+        EventSourceState<T>(thisPtr, index, true)
+
     private val lock = PlatformLock()
-    private val objectPointerKey = PlatformAbi.pointerKey(thisPtr)
-    // CsWinRT 3 EventSourceState<T> is managed-only and caches a System.WeakReference.
-    // Its state never needs WinRT weak-reference resolution or an associated native lock.
-    private val cacheEntry = PlatformManagedWeakReference<Any>(this)
-    private val cacheCleanupRegistration = finalizationHook.create(CacheCleanup(objectPointerKey, index, cacheEntry)::run)
+    // The cache and the delegate's final Release identify the same registration.
+    // Neither holds the state alive after the last handler is released.
+    private val cacheEntry = CacheReference(PlatformAbi.pointerKey(thisPtr), index, this)
+    private val cacheCleanupRegistration = if (delegateOwnsCacheCleanup) null else finalizationHook.create(cacheEntry::removeFromCache)
     private var disposed = false
-    // Mutations hold lock, just as CsWinRT serializes updates to its multicast
-    // delegate. Publish the immutable snapshot directly; readers need no atomic wrapper.
+    // Publish the single target directly. Multicast dispatch and older inlined callers
+    // use an immutable snapshot so callbacks can change subscriptions during traversal.
     @PublishedApi
     @kotlin.concurrent.Volatile
-    internal var handlerSnapshot: EventSourceHandlerSnapshot<T>? = null
+    internal var handlerStorage: Any? = null
         private set
-    private var eventInvokePointer: RawAddress = PlatformAbi.nullPointer
+
+    /** Older projection binaries inline a read of this property and then inspect its fields. */
+    @PublishedApi
+    @Suppress("UNCHECKED_CAST")
+    internal val handlerSnapshot: EventSourceHandlerSnapshot<T>?
+        get() {
+            val current = handlerStorage ?: return null
+            if (current is EventSourceHandlerSnapshot<*>) return current as EventSourceHandlerSnapshot<T>
+            return lock.withLock {
+                val latest = handlerStorage ?: return@withLock null
+                if (latest is EventSourceHandlerSnapshot<*>) latest as EventSourceHandlerSnapshot<T>
+                else EventSourceHandlerSnapshot(singleHandler = latest as T).also { handlerStorage = it }
+            }
+        }
+
+    private var eventInvokeHost: ManagedComHostState? = null
     private var managedReferenceCount = 1u
     private var shutdownRegistration: AutoCloseable? = null
 
-    internal var token: EventRegistrationToken = EventRegistrationToken()
+    internal var token: EventRegistrationToken = emptyToken
     internal var eventInvokeHandle: WinRTDelegateHandle? = null
-    internal val eventInvoke: T by lazy(LazyThreadSafetyMode.NONE, ::createEventInvoke)
+    // CsWinRT stores the invoke delegate directly. Defer its factory until after derived
+    // initialization, without allocating a Lazy instance and a bound initializer per state.
+    private var cachedEventInvoke: T? = null
+    internal val eventInvoke: T
+        get() = cachedEventInvoke ?: createEventInvoke().also { cachedEventInvoke = it }
 
     protected abstract fun createEventInvoke(): T
 
@@ -66,83 +106,79 @@ abstract class EventSourceState<T : Any> protected constructor(
      * Traverses one immutable event snapshot. The inline body is intentionally shared by
      * generated intrinsic and runtime-owned call sites so their hot dispatch shape stays equal.
      */
+    @Suppress("UNCHECKED_CAST")
     protected inline fun forEachHandler(action: (T) -> Unit) {
-        val snapshot = handlerSnapshot ?: return
-        val singleHandler = snapshot.singleHandler
-        if (singleHandler != null) {
-            action(singleHandler)
+        val current = handlerStorage ?: return
+        if (current !is EventSourceHandlerSnapshot<*>) {
+            action(current as T)
             return
         }
-
-        val manyHandlers = snapshot.manyHandlers ?: return
-        val count = manyHandlers.size
-        var handlerIndex = 0
-        while (handlerIndex < count) {
-            action(manyHandlers[handlerIndex])
-            handlerIndex += 1
+        val snapshot = current as EventSourceHandlerSnapshot<T>
+        val single = snapshot.singleHandler
+        if (single != null) {
+            action(single)
+            return
         }
+        val many = snapshot.manyHandlers ?: return
+        var index = 0
+        val count = many.size
+        while (index < count) action(many[index++])
     }
 
+    // T is unconstrained beyond Any, including a snapshot object passed as a handler.
+    private fun storeSingle(handler: T): Any =
+        if (handler is EventSourceHandlerSnapshot<*>) EventSourceHandlerSnapshot(singleHandler = handler) else handler
+
+    @Suppress("UNCHECKED_CAST")
     internal fun addHandler(handler: T) {
         lock.withLock {
-            val current = handlerSnapshot
-            val next =
-                current?.singleHandler?.let { singleHandler ->
-                    EventSourceHandlerSnapshot(manyHandlers = listOf(singleHandler, handler))
-                } ?: current?.manyHandlers?.let { manyHandlers ->
-                    EventSourceHandlerSnapshot(manyHandlers = manyHandlers + handler)
-                } ?: EventSourceHandlerSnapshot(singleHandler = handler)
-            handlerSnapshot = next
-        }
-    }
-
-    internal fun removeHandler(handler: T): Boolean {
-        var removed = false
-        lock.withLock {
-            val current = handlerSnapshot ?: return@withLock
-            val singleHandler = current.singleHandler
-            if (singleHandler != null) {
-                if (singleHandler == handler) {
-                    handlerSnapshot = null
-                    removed = true
+            val current = handlerStorage
+            handlerStorage = when (current) {
+                null -> storeSingle(handler)
+                is EventSourceHandlerSnapshot<*> -> {
+                    val snapshot = current as EventSourceHandlerSnapshot<T>
+                    val many = snapshot.manyHandlers
+                    EventSourceHandlerSnapshot(manyHandlers = if (many != null) many + handler else EventHandlerPair(checkNotNull(snapshot.singleHandler), handler))
                 }
-            } else {
-                val manyHandlers = current.manyHandlers
-                if (manyHandlers != null) {
-                    val index = manyHandlers.indexOfLast { it == handler }
-                    if (index >= 0) {
-                        if (manyHandlers.size == 2) {
-                            val remaining = if (index == 0) manyHandlers[1] else manyHandlers[0]
-                            handlerSnapshot = EventSourceHandlerSnapshot(singleHandler = remaining)
-                        } else {
-                            handlerSnapshot = EventSourceHandlerSnapshot(
-                                manyHandlers = buildList(manyHandlers.size - 1) {
-                                    manyHandlers.forEachIndexed { handlerIndex, value ->
-                                        if (handlerIndex != index) {
-                                            add(value)
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                        removed = true
-                    }
-                }
+                else -> EventSourceHandlerSnapshot(manyHandlers = EventHandlerPair(current as T, handler))
             }
         }
-        return removed
     }
 
-    internal fun hasHandlers(): Boolean {
-        val snapshot = handlerSnapshot ?: return false
-        return snapshot.singleHandler != null || snapshot.manyHandlers?.isNotEmpty() == true
+    @Suppress("UNCHECKED_CAST")
+    internal fun removeHandler(handler: T): Boolean = lock.withLock {
+        val current = handlerStorage ?: return@withLock false
+        val snapshot = current as? EventSourceHandlerSnapshot<T>
+        val many = snapshot?.manyHandlers
+        if (many == null) {
+            if ((snapshot?.singleHandler ?: current) != handler) return@withLock false
+            handlerStorage = null
+        } else {
+            var index = many.lastIndex
+            while (index >= 0 && many[index] != handler) index--
+            if (index < 0) return@withLock false
+            handlerStorage = if (many.size == 2) {
+                storeSingle(many[1 - index])
+            } else {
+                EventSourceHandlerSnapshot(manyHandlers = buildList(many.size - 1) {
+                    many.forEachIndexed { i, value -> if (i != index) add(value) }
+                })
+            }
+        }
+        true
     }
 
-    internal fun getWeakReferenceForCache(): PlatformManagedWeakReference<Any> = cacheEntry
+    internal fun hasHandlers(): Boolean = handlerStorage != null
+
+    internal fun getWeakReferenceForCache(): CacheReference = cacheEntry
+
+    internal fun installDelegateCleanup(handle: WinRTDelegateHandle) {
+        handle.addCleanupAction(cacheEntry)
+    }
 
     internal fun initializeReferenceTracking(pointer: RawAddress) {
         lock.withLock {
-            eventInvokePointer = pointer
+            eventInvokeHost = eventInvokeHandle?.observedCompactHost ?: WinRTInspectableComObject.findRegisteredInboundBinding(pointer)?.host
         }
     }
 
@@ -176,60 +212,57 @@ abstract class EventSourceState<T : Any> protected constructor(
     }
 
     internal fun hasComReferences(): Boolean {
-        val reference =
-            lock.withLock {
-                eventInvokePointer to managedReferenceCount
-            }
-        if (PlatformAbi.isNull(reference.first)) {
-            return false
-        }
-
-        // CsWinRT EventSourceState.HasComReferences checks both independent counts.
-        // Resolve the managed host instead of dereferencing a possibly stale native delegate pointer.
-        val countAfterRelease = WinRTInspectableComObject.tryProbeReferenceCount(reference.first) ?: return false
-        return countAfterRelease > reference.second ||
-            WinRTInspectableComObject.trackerReferenceCount(reference.first) > 0
+        var managedCount = 0u
+        val host = lock.withLock {
+            managedCount = managedReferenceCount
+            eventInvokeHost
+        } ?: return false
+        // The registration already knows its host. Reading its two counts preserves
+        // tracker-only subscriptions and remains valid after the ABI address is retired.
+        return host.currentReferenceCount().toUInt() > managedCount || host.currentTrackerReferenceCount() > 0
     }
 
     override fun close() {
-        var alreadyDisposed = false
-        val resourcesToClose =
-            lock.withLock {
-                if (disposed) {
-                    alreadyDisposed = true
-                    return@withLock null
-                }
-                disposed = true
-                handlerSnapshot = null
-                EventSourceCache.remove(objectPointerKey, index, cacheEntry)
-                cacheCleanupRegistration.close()
-                eventInvokePointer = PlatformAbi.nullPointer
-                val handle = eventInvokeHandle.also {
-                    eventInvokeHandle = null
-                }
-                val registration = shutdownRegistration.also {
-                    shutdownRegistration = null
-                }
-                handle to registration
-            }
-        if (alreadyDisposed) {
-            return
+        var handle: WinRTDelegateHandle? = null
+        val registration = lock.withLock {
+            if (disposed) return
+            disposed = true
+            handlerStorage = null
+            if (cacheCleanupRegistration == null) cacheEntry.removeFromCache() else cacheCleanupRegistration.close()
+            eventInvokeHost = null
+            handle = eventInvokeHandle
+            eventInvokeHandle = null
+            shutdownRegistration.also { shutdownRegistration = null }
         }
-        resourcesToClose?.second?.close()
-        resourcesToClose?.first?.close()
+        registration?.close()
+        handle?.close()
     }
 
-    private data class CacheCleanup(
+    internal class CacheReference(
         private val objectPointerKey: Long,
         private val index: Int,
-        private val cacheEntry: PlatformManagedWeakReference<Any>,
-    ) {
-        fun run() {
-            EventSourceCache.remove(objectPointerKey, index, cacheEntry)
+        state: EventSourceState<*>,
+    ) : (Any?) -> Unit {
+        private val target = ManagedWeakTarget.of(state)
+
+        fun get(): EventSourceState<*>? = target.get()
+
+        fun removeFromCache() {
+            EventSourceCache.remove(objectPointerKey, index, this)
+        }
+
+        override fun invoke(target: Any?) {
+            val state = if (target is EventSourceState<*> && target.cacheEntry === this) {
+                target
+            } else {
+                get()
+            }
+            if (state != null) state.close() else removeFromCache()
         }
     }
 
     companion object {
+        private val emptyToken = EventRegistrationToken()
         private val finalizationHook = FinalizationHook()
     }
 }

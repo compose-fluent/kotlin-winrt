@@ -4,6 +4,7 @@ internal class ManagedComQueryInterfaceTableShape(
     internal val interfaceIdLowBits: LongArray,
     internal val interfaceIdHighBits: LongArray,
     internal val targetOffsetsBytes: LongArray,
+    private val interfaceVtablePointers: LongArray? = null,
 ) {
     init {
         require(interfaceIdLowBits.size == interfaceIdHighBits.size)
@@ -23,17 +24,30 @@ internal class ManagedComQueryInterfaceTableShape(
     // Some runtime definitions capture an instance and are never reused. Unlike generated
     // CsWinRT static entries, our native table needs an allocation; defer it until shape reuse
     // is observed. Existing inline tables remain valid when later hosts use shared entries.
-    fun shareNativeEntries() {
-        if (sharedEntries != null) return
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun shareNativeEntries() {
+        if (sharedEntries == null) initializeSharedNativeEntries()
+    }
+
+    // Reused generated shapes need only the published pointer check above. Keep
+    // first-use allocation and its GC roots out of that Native hot path.
+    private fun initializeSharedNativeEntries() {
         creationLock.withLock {
             if (sharedEntries != null) return@withLock
             val allocation = PlatformAbi.allocateBytesOwned(
-                (entryCount.toLong() * managedComQueryInterfaceTableEntryWordCount * Long.SIZE_BYTES).coerceAtLeast(1L),
+                (entryStorageSizeBytes + (interfaceVtablePointers?.size ?: 0).toLong() * Long.SIZE_BYTES)
+                    .coerceAtLeast(1L),
                 Long.SIZE_BYTES.toLong(),
             )
             try {
                 writeEntryWords(this) { index, value ->
-                    allocation.memory.writeInt64(index.toLong() * Long.SIZE_BYTES, value)
+                    allocation.writeInt64(index.toLong() * Long.SIZE_BYTES, value)
+                }
+                // ComputeVtables fixes both IID entries and vtable addresses per type.
+                // Append the Native initialization data to the same owned allocation;
+                // neither another allocation nor array pinning is needed per host.
+                interfaceVtablePointers?.forEachIndexed { index, value ->
+                    allocation.writeInt64(entryStorageSizeBytes + index.toLong() * Long.SIZE_BYTES, value)
                 }
                 cleanup = finalizationHook.create(allocation::close)
                 sharedEntries = allocation
@@ -50,6 +64,16 @@ internal class ManagedComQueryInterfaceTableShape(
             return entries.pointer
         }
 
+    private val entryStorageSizeBytes: Long
+        get() = entryCount.toLong() * managedComQueryInterfaceTableEntryWordCount * Long.SIZE_BYTES
+
+    val sharedInterfaceVtablesPointer: RawAddress
+        get() {
+            if (interfaceVtablePointers == null) return RawAddress.Null
+            val entries = sharedEntries ?: return RawAddress.Null
+            return RawAddress(entries.pointer.value + entryStorageSizeBytes)
+        }
+
     val instanceStorageSizeBytes: Long
         get() = (managedComQueryInterfaceTableHeaderWordCount.toLong() +
             if (sharedEntries == null) entryCount.toLong() * managedComQueryInterfaceTableEntryWordCount else 0L) * Long.SIZE_BYTES
@@ -60,7 +84,9 @@ internal class ManagedComQueryInterfaceTableShape(
     }
 }
 
+// Low 32 bits: number of IID entries. The next byte marks a definitive miss in this immutable table.
 internal const val managedComQueryInterfaceTableEntryCountWord = 0
+internal const val managedComQueryInterfaceTableRejectUnlistedOffset = Int.SIZE_BYTES
 internal const val managedComQueryInterfaceTableForwardTargetWord = 1
 internal const val managedComQueryInterfaceTableEntriesWord = 2
 internal const val managedComQueryInterfaceTableObjectBaseWord = 3
@@ -89,14 +115,16 @@ internal fun initializeManagedComQueryInterfaceTable(
  * address path while allowing JVM to write through the segment returned by Arena.allocate.
  */
 internal fun initializeManagedComQueryInterfaceTable(
-    storage: NativeMemoryView,
+    storage: OwnedNativeAllocation,
     storageOffsetBytes: Long,
     shape: ManagedComQueryInterfaceTableShape,
-    interfaceObjectMemory: NativeMemoryView,
+    interfaceObjectMemory: OwnedNativeAllocation,
     interfaceObjectMemoryOffsetBytes: Long,
     interfaceObjectCount: Int,
     interfaceObjectStrideBytes: Long,
     forwardTarget: RawAddress,
+    attachToInterfaces: Boolean = true,
+    rejectUnlistedIids: Boolean = false,
 ) {
     writeManagedComQueryInterfaceTable(
         storage = storage,
@@ -105,15 +133,18 @@ internal fun initializeManagedComQueryInterfaceTable(
         interfaceObjectMemory = interfaceObjectMemory,
         interfaceObjectMemoryOffsetBytes = interfaceObjectMemoryOffsetBytes,
         forwardTarget = forwardTarget,
+        rejectUnlistedIids = rejectUnlistedIids,
     )
-    attachManagedComQueryInterfaceTable(
-        storage = storage,
-        storageOffsetBytes = storageOffsetBytes,
-        interfaceObjectMemory = interfaceObjectMemory,
-        interfaceObjectMemoryOffsetBytes = interfaceObjectMemoryOffsetBytes,
-        interfaceObjectCount = interfaceObjectCount,
-        interfaceObjectStrideBytes = interfaceObjectStrideBytes,
-    )
+    if (attachToInterfaces) {
+        attachManagedComQueryInterfaceTable(
+            storage = storage,
+            storageOffsetBytes = storageOffsetBytes,
+            interfaceObjectMemory = interfaceObjectMemory,
+            interfaceObjectMemoryOffsetBytes = interfaceObjectMemoryOffsetBytes,
+            interfaceObjectCount = interfaceObjectCount,
+            interfaceObjectStrideBytes = interfaceObjectStrideBytes,
+        )
+    }
 }
 
 internal class ManagedComQueryInterfaceTablePublisher(
@@ -179,18 +210,20 @@ private fun attachManagedComQueryInterfaceTable(
 }
 
 private fun writeManagedComQueryInterfaceTable(
-    storage: NativeMemoryView,
+    storage: OwnedNativeAllocation,
     storageOffsetBytes: Long,
     shape: ManagedComQueryInterfaceTableShape,
-    interfaceObjectMemory: NativeMemoryView,
+    interfaceObjectMemory: OwnedNativeAllocation,
     interfaceObjectMemoryOffsetBytes: Long,
     forwardTarget: RawAddress,
+    rejectUnlistedIids: Boolean,
 ) {
     writeTableWords(
         RawAddress(storage.pointer.value + storageOffsetBytes),
         shape,
         RawAddress(interfaceObjectMemory.pointer.value + interfaceObjectMemoryOffsetBytes),
         forwardTarget,
+        rejectUnlistedIids,
     ) { index, value ->
         writeTableWord(storage, storageOffsetBytes, index, value)
     }
@@ -201,13 +234,15 @@ private inline fun writeTableWords(
     shape: ManagedComQueryInterfaceTableShape,
     interfaceObjectMemory: RawAddress,
     forwardTarget: RawAddress,
+    rejectUnlistedIids: Boolean = false,
     writeWord: (Int, Long) -> Unit,
 ) {
     val shared = shape.sharedEntriesPointer
     val entries = if (PlatformAbi.isNull(shared)) {
         RawAddress(storage.value + managedComQueryInterfaceTableHeaderWordCount * Long.SIZE_BYTES)
     } else shared
-    writeWord(managedComQueryInterfaceTableEntryCountWord, shape.entryCount.toLong())
+    val count = shape.entryCount.toLong()
+    writeWord(managedComQueryInterfaceTableEntryCountWord, if (rejectUnlistedIids) count or (1L shl Int.SIZE_BITS) else count)
     writeWord(managedComQueryInterfaceTableForwardTargetWord, forwardTarget.value)
     writeWord(managedComQueryInterfaceTableEntriesWord, entries.value)
     writeWord(managedComQueryInterfaceTableObjectBaseWord, interfaceObjectMemory.value)
@@ -230,9 +265,9 @@ private inline fun writeEntryWords(shape: ManagedComQueryInterfaceTableShape, wr
 }
 
 private fun attachManagedComQueryInterfaceTable(
-    storage: NativeMemoryView,
+    storage: OwnedNativeAllocation,
     storageOffsetBytes: Long,
-    interfaceObjectMemory: NativeMemoryView,
+    interfaceObjectMemory: OwnedNativeAllocation,
     interfaceObjectMemoryOffsetBytes: Long,
     interfaceObjectCount: Int,
     interfaceObjectStrideBytes: Long,
@@ -262,7 +297,7 @@ private fun writeTableWord(
 }
 
 private fun writeTableWord(
-    storage: NativeMemoryView,
+    storage: OwnedNativeAllocation,
     storageOffsetBytes: Long,
     wordIndex: Int,
     value: Long,

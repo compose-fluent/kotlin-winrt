@@ -5,10 +5,169 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ReferenceTrackerInteropTest {
+    @Test
+    fun a_returned_delegate_reports_tracker_obligations_after_promotion() {
+        RuntimeScope.initializeMultithreaded().use {
+            FakeReferenceTrackerHost.create().use { tracker ->
+                IInspectableReference(tracker.objectPointer.asRawComPtr(), IID.IInspectable).use { forward ->
+                    val type = WinRTTypeHandle("Test.TrackedDelegate", Guid("a5a0e334-e5b1-4874-9f4d-5a7966bcb724"))
+                    WinRTInspectableComObject(
+                        listOf(WinRTInspectableInterfaceDefinition(type.interfaceId, emptyList())),
+                        hiddenInterfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList())),
+                        defaultInterfaceId = type.interfaceId,
+                    ).use { local ->
+                        local.setQueryInterfaceForwardTarget(forward)
+                        val raw = checkNotNull(local.tryCreateDetachedReference(type.interfaceId))
+                        constructGeneratedDelegate(raw.asRawComPtr(), type.interfaceId) { owner ->
+                            object : WinRTGeneratedDelegateReference(owner) { override val primaryTypeHandle get() = type }
+                        }.use { reference ->
+                            assertTrue(reference.tryInitializeReferenceTracker())
+                            assertTrue(reference.hasReferenceTracker)
+                            assertFalse(PlatformAbi.isNull(reference.referenceTrackerHandle))
+                            assertFalse(reference.canFinalizeOwnedPointer)
+                        }
+                        tracker.releaseDisconnectedReferenceSources()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun a_transferred_agile_interface_keeps_its_call_address_after_attaching_a_tracker() {
+        RuntimeScope.initializeMultithreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val raw = host.objectPointer.asRawComPtr()
+                val owner = createProjectedResultOwner(raw, IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile)
+                owner.use {
+                    owner.withCallPointer { active ->
+                        assertEquals(raw, active)
+                        assertTrue(owner.tryInitializeReferenceTracker())
+                        assertTrue(owner.hasReferenceTracker)
+                        assertFalse(PlatformAbi.isNull(owner.referenceTrackerHandle))
+                        assertFalse(owner.preventReleaseOnDispose)
+                        assertFalse(owner.isAggregated)
+                        assertTrue(owner.isCallableInCurrentContext)
+                        assertEquals(raw, owner.resolvePointer())
+                        owner.close()
+                        assertEquals(raw, owner.pointerForActiveCall())
+                        assertEquals(0, host.objectReleaseCalls)
+                    }
+                }
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(1, host.objectReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun collecting_an_agile_local_interface_releases_its_promoted_tracker() {
+        RuntimeScope.initializeMultithreaded().use {
+            FakeReferenceTrackerHost.create().use { tracker ->
+                IInspectableReference(tracker.objectPointer.asRawComPtr(), IID.IInspectable).use { forward ->
+                    val primary = Guid("e993b3c0-d7fa-4647-92d2-98ba54d512f6")
+                    val local = WinRTInspectableComObject(
+                        listOf(WinRTInspectableInterfaceDefinition(primary, emptyList())),
+                        hiddenInterfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList())),
+                        defaultInterfaceId = primary,
+                        initialNativeReference = true,
+                    )
+                    local.setQueryInterfaceForwardTarget(forward)
+                    val witness = local.acquireReference(primary)
+                    try {
+                        val owner = abandonTrackedLocalInterface(local, primary)
+                        assertEquals(1, tracker.trackerConnectCalls)
+                        for (attempt in 0 until 20) {
+                            PlatformFinalization.drain()
+                            tracker.releaseDisconnectedReferenceSources()
+                            if (owner.get() == null && tracker.trackerDisconnectCalls == 1) break
+                        }
+                        assertNull(owner.get())
+                        assertEquals(1, tracker.trackerDisconnectCalls)
+                        assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(witness))
+                    } finally {
+                        assertEquals(0u, WinRTPlatformApi.releaseRaw(witness))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun abandonTrackedLocalInterface(
+        local: WinRTInspectableComObject,
+        primary: Guid,
+    ): PlatformManagedWeakReference<ComPtr> {
+        val owner = local.createReferenceFromOwnedPrimary(primary).comPtr
+        assertTrue(owner.support.canRegisterPointerCleaner)
+        assertTrue(owner.tryInitializeReferenceTracker())
+        assertFalse(owner.support.canRegisterPointerCleaner)
+        return PlatformManagedWeakReference(owner)
+    }
+
+    @Test
+    fun initially_agile_owner_promotes_cleanup_before_tracker_attachment() {
+        // C++/WinRT pointer ownership needs more state only after tracking is attached.
+        // Native's pointer-only Cleaner must then retain the existing tracker cleanup.
+        FakeReferenceTrackerHost.create().use { host ->
+            val abandoned = abandonInitiallyAgileTrackerOwner(host)
+            repeat(20) {
+                PlatformFinalization.drain()
+                host.releaseDisconnectedReferenceSources()
+                if (abandoned.get() == null && host.objectReleaseCalls == 1) return@use
+            }
+            assertNull(abandoned.get())
+            assertEquals(1, host.objectReleaseCalls)
+        }
+    }
+
+    private fun abandonInitiallyAgileTrackerOwner(
+        host: FakeReferenceTrackerHost,
+    ): PlatformManagedWeakReference<ComPtr> {
+        val reference = ComPtr.create(
+            host.objectPointer.asRawComPtr(), IID.IInspectable, knownFreeThreaded = true,
+        )
+        assertTrue(reference.support.canFinalizeOwnedPointer)
+        assertTrue(reference.tryInitializeReferenceTracker())
+        assertFalse(reference.support.canFinalizeOwnedPointer)
+        return PlatformManagedWeakReference(reference)
+    }
+
+    @Test
+    fun retaining_the_tracker_source_does_not_retain_the_owner_or_its_cleaner() {
+        // The GC's dependent-handle source can outlive the RCW during tracker walks.
+        FakeReferenceTrackerHost.create().use { host ->
+            val (owner, source) = abandonOwnerHoldingItsSource(host)
+            try {
+                repeat(20) {
+                    PlatformFinalization.drain()
+                    host.releaseDisconnectedReferenceSources()
+                    if (owner.get() == null && host.objectReleaseCalls == 1) return@use
+                }
+                assertNull(owner.get())
+                assertEquals(1, host.objectReleaseCalls)
+            } finally {
+                winRTKeepAlive(source)
+            }
+        }
+    }
+
+    private fun abandonOwnerHoldingItsSource(
+        host: FakeReferenceTrackerHost,
+    ): Pair<PlatformManagedWeakReference<ComPtr>, ReferenceTrackerSource> {
+        val owner = ComPtr.create(host.objectPointer.asRawComPtr(), IID.IInspectable, knownFreeThreaded = true)
+        val weakSource = owner.getOrCreateTrackerSourceReference()
+        PlatformFinalization.drain()
+        val source = checkNotNull(weakSource.get())
+        assertTrue(owner.tryInitializeReferenceTracker())
+        assertSame(weakSource, owner.getOrCreateTrackerSourceReference())
+        return PlatformManagedWeakReference(owner) to source
+    }
+
     @Test
     fun failed_optional_tracker_query_does_not_attach_or_release_a_tracker() {
         // CsWinRT 3 WindowsRuntimeObjectReference.Initialization treats any failed
@@ -42,7 +201,7 @@ class ReferenceTrackerInteropTest {
                             assertEquals(1, host.managerTrackingCompletedCalls)
                             cleanupCalls++
                         }
-                        val borrowed = RawComObjectReferenceSupport(
+                        val borrowed = RawComObjectReferenceSupport.create(
                             pointer = host.objectPointer.asRawComPtr(),
                             interfaceIdLowBits = IID.IInspectable.abiLowBits,
                             interfaceIdHighBits = IID.IInspectable.abiHighBits,
@@ -53,7 +212,15 @@ class ReferenceTrackerInteropTest {
                         )
                         lifetime.close()
                         host.failFindTrackerTargetsCompleted = failCompletion
-                        host.onReferenceTrackingStarted = { closeComPtrSupportFromFinalizer(borrowed) }
+                        var queuedReleaseCompleted = false
+                        DeferredContextActions.enqueue(PlatformAbi.pointerKey(Context.getContextToken())) {
+                            queuedReleaseCompleted = true
+                        }
+                        host.onReferenceTrackingStarted = {
+                            Context.tryCapture { captured, _ -> captured.releaseCapture() }
+                            assertFalse(queuedReleaseCompleted)
+                            closeComPtrSupportFromFinalizer(borrowed)
+                        }
                         try {
                             val result = ComVtableInvoker.invokeArgs(
                                 host.referenceTrackerHostPointer.asRawComPtr(),
@@ -64,6 +231,7 @@ class ReferenceTrackerInteropTest {
                             else assertEquals(KnownHResults.S_OK.value, result)
                             assertEquals(1, host.objectReleaseCalls)
                             assertEquals(1, cleanupCalls)
+                            assertTrue(queuedReleaseCompleted)
                         } finally {
                             closeComPtrSupport(borrowed)
                             host.onReferenceTrackingStarted = null
@@ -280,10 +448,15 @@ class ReferenceTrackerInteropTest {
             assertTrue(queried.hasReferenceTracker)
             assertEquals(0, host.objectAddRefCalls)
             assertEquals(4, host.trackerAddRefFromSourceCalls)
+            assertEquals(1, host.trackerConnectCalls)
 
             queried.close()
-            reference.close()
+            assertEquals(0, host.trackerDisconnectCalls)
+            assertEquals(2, host.trackerReleaseFromSourceCalls)
+            assertTrue(reference.hasReferenceTracker)
 
+            reference.close()
+            assertEquals(1, host.trackerDisconnectCalls)
             host.releaseDisconnectedReferenceSources()
             assertEquals(4, host.trackerReleaseFromSourceCalls)
         }

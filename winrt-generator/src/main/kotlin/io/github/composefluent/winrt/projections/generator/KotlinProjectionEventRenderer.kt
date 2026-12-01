@@ -208,7 +208,8 @@ internal fun KotlinProjectionRenderer.buildBoundEventFunctions(
     )
 }
 
-internal fun KotlinProjectionRenderer.renderEventProperty(
+internal fun KotlinProjectionRenderer.addEventProperty(
+    owner: TypeSpec.Builder,
     event: WinRTEventDefinition,
     eventInvokeDescriptor: WinRTEventInvokeDescriptor?,
     abstract: Boolean,
@@ -219,76 +220,63 @@ internal fun KotlinProjectionRenderer.renderEventProperty(
     eventSourceObjectReference: CodeBlock? = null,
     eventSourceAddSlot: CodeBlock? = null,
     fallbackToAddRemove: Boolean = true,
-): PropertySpec {
+) {
     val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
-    val builder = PropertySpec.builder(
-        event.name.replaceFirstChar(Char::lowercase),
-        WINRT_EVENT_CLASS_NAME.parameterizedBy(typeName),
-    )
+    val eventType = WINRT_EVENT_CLASS_NAME.parameterizedBy(typeName)
+    val property = PropertySpec.builder(event.name.replaceFirstChar(Char::lowercase), eventType)
     if (abstract) {
-        return builder.addModifiers(KModifier.ABSTRACT).build()
+        owner.addProperty(property.addModifiers(KModifier.ABSTRACT).build())
+        return
     }
-    builder.addModifiers(modifiers)
-    if (eventSourceOwnerTypeName != null && eventSourceObjectReference != null && eventSourceAddSlot != null) {
-        return builder
-            .delegate(
-                CodeBlock.builder()
-                    .add("lazy(%T.PUBLICATION) {\n", LAZY_THREAD_SAFETY_MODE_CLASS_NAME)
-                    .indent()
-                    .addStatement(
-                        "val __eventSource = %T.%L(%L, %L) as? %T",
-                        ClassName(
-                            WINRT_EVENT_PROJECTION_HELPERS_CLASS_NAME.packageName,
-                            eventSourceOwnerHelperName(
-                                ownerType = eventSourceOwnerTypeName,
-                                eventType = eventSourceEventTypeName
-                                    ?: eventInvokeDescriptor?.delegateTypeName
-                                    ?: event.delegateTypeName,
-                                supportOwnerIdentity = supportOwnerIdentity,
-                            ),
-                        ),
-                        eventSourceCreateFunctionName(
-                            eventType = eventSourceEventTypeName ?: eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName,
-                            ownerType = eventSourceOwnerTypeName,
-                        ),
-                        eventSourceObjectReference,
-                        eventSourceAddSlot,
-                        WINRT_EVENT_SOURCE_CLASS_NAME.parameterizedBy(typeName),
-                    )
-                    .apply {
-                        if (fallbackToAddRemove) {
-                            addStatement(
-                                "__eventSource?.let { %T(it) } ?: %T(::add%L, ::remove%L)",
-                                WINRT_EVENT_CLASS_NAME,
-                                WINRT_EVENT_CLASS_NAME,
-                                event.name,
-                                event.name,
-                            )
-                        } else {
-                            addStatement(
-                                "__eventSource?.let { %T(it) } ?: error(%S)",
-                                WINRT_EVENT_CLASS_NAME,
-                                "Event source ${event.name} is not registered.",
-                            )
-                        }
-                    }
-                    .unindent()
-                    .add("}")
-                    .build(),
+    val createValue = if (eventSourceOwnerTypeName != null && eventSourceObjectReference != null && eventSourceAddSlot != null) {
+        CodeBlock.builder()
+            .addStatement(
+                "val __eventSource = %T.%L(%L, %L) as? %T",
+                ClassName(
+                    WINRT_EVENT_PROJECTION_HELPERS_CLASS_NAME.packageName,
+                    eventSourceOwnerHelperName(
+                        ownerType = eventSourceOwnerTypeName,
+                        eventType = eventSourceEventTypeName
+                            ?: eventInvokeDescriptor?.delegateTypeName
+                            ?: event.delegateTypeName,
+                        supportOwnerIdentity = supportOwnerIdentity,
+                    ),
+                ),
+                eventSourceCreateFunctionName(
+                    eventType = eventSourceEventTypeName ?: eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName,
+                    ownerType = eventSourceOwnerTypeName,
+                ),
+                eventSourceObjectReference,
+                eventSourceAddSlot,
+                WINRT_EVENT_SOURCE_CLASS_NAME.parameterizedBy(typeName),
             )
+            .apply {
+                if (fallbackToAddRemove) {
+                    addStatement(
+                        "__eventSource?.let { %T.fromEventSource(it) } ?: %T(::add%L, ::remove%L)",
+                        WINRT_EVENT_CLASS_NAME,
+                        WINRT_EVENT_CLASS_NAME,
+                        event.name,
+                        event.name,
+                    )
+                } else {
+                    addStatement(
+                        "__eventSource?.let { %T.fromEventSource(it) } ?: error(%S)",
+                        WINRT_EVENT_CLASS_NAME,
+                        "Event source ${event.name} is not registered.",
+                    )
+                }
+            }
             .build()
+    } else {
+        CodeBlock.of("%T(::add%L, ::remove%L)\n", WINRT_EVENT_CLASS_NAME, event.name, event.name)
     }
-    return builder
-        .delegate(
-            CodeBlock.of(
-                "lazy(%T.PUBLICATION) { %T(::add%L, ::remove%L) }",
-                LAZY_THREAD_SAFETY_MODE_CLASS_NAME,
-                WINRT_EVENT_CLASS_NAME,
-                event.name,
-                event.name,
-            ),
-        )
-        .build()
+    owner.addManagedValueCacheProperty(
+        name = "__winrtEvent${event.name}",
+        type = eventType,
+        createValue = createValue,
+        property = property.addModifiers(modifiers),
+    )
 }
 
 internal fun KotlinProjectionRenderer.renderEventFunctions(
@@ -330,6 +318,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
     staticMethods: List<WinRTMethodDefinition>,
     staticProperties: List<WinRTPropertyDefinition>,
     staticEvents: List<WinRTEventDefinition>,
+    normalizeSealedWrapperInputs: Boolean = true,
 ): TypeSpec =
     TypeSpec.companionObjectBuilder("Metadata")
         .apply {
@@ -343,7 +332,7 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
                 .filter { retainsStaticMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
             val projectedStaticEvents = mergedStaticEvents(plan, staticEvents)
                 .filter { retainsStaticMember(plan, it.name.replaceFirstChar(Char::lowercase), "add${it.name}", "remove${it.name}") }
-            appendMetadataCompanionMembers(this, plan)
+            appendMetadataCompanionMembers(this, plan, normalizeSealedWrapperInputs)
             projectedStaticMethods.forEach { addFunction(renderBoundStaticMethod(plan, it) ?: renderStubMethod(it)) }
             projectedStaticProperties.forEach {
                 addProperty(renderBoundStaticProperty(plan, it) ?: renderStubProperty(plan.type.qualifiedName, it, typesByQualifiedName = plan.typesByQualifiedName))
@@ -353,16 +342,15 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
                 val addBinding = plan.staticMemberBindings.firstOrNull {
                     it.bindingName == "STATIC_${event.name.uppercase()}_ADD_SLOT"
                 }
-                addProperty(
-                    renderEventProperty(
-                        event = event,
-                        eventInvokeDescriptor = eventInvokeDescriptor,
-                        abstract = false,
-                        eventSourceOwnerTypeName = addBinding?.ownerInterfaceQualifiedName,
-                        eventSourceObjectReference = addBinding?.let { CodeBlock.of("StaticInterfaces.%L()", it.ownerAccessorName) },
-                        eventSourceAddSlot = addBinding?.slotCodeBlock(),
-                        fallbackToAddRemove = addBinding == null,
-                    ),
+                addEventProperty(
+                    owner = this,
+                    event = event,
+                    eventInvokeDescriptor = eventInvokeDescriptor,
+                    abstract = false,
+                    eventSourceOwnerTypeName = addBinding?.ownerInterfaceQualifiedName,
+                    eventSourceObjectReference = addBinding?.let { CodeBlock.of("StaticInterfaces.%L()", it.ownerAccessorName) },
+                    eventSourceAddSlot = addBinding?.slotCodeBlock(),
+                    fallbackToAddRemove = addBinding == null,
                 )
                 (
                     addBinding?.let { renderStaticEventSourceFunctions(event, eventInvokeDescriptor) }
@@ -1076,6 +1064,7 @@ private fun composableFactoryCachePropertyName(factory: KotlinProjectionComposab
 internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
     builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
+    normalizeSealedWrapperInputs: Boolean = true,
 ) {
     val projectedClassName = ClassName(plan.packageName, plan.type.name)
     builder.addProperty(
@@ -1156,6 +1145,11 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                 .build(),
         )
     }
+    val sealedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
+    fun wrapperInput(name: String) = if (sealedFactory && normalizeSealedWrapperInputs) plan.wrapperInput(name) else CodeBlock.of("%L", name)
+    val knownSealedMarshaling = plan.type.isSealedType && plan.activationMarshalingType != WinRTObjectReferenceMarshalingType.Unknown
+    fun sealedPolicy() = if (knownSealedMarshaling) CodeBlock.of("MARSHALING_TYPE")
+        else CodeBlock.of("%T.Unknown", WinRTObjectReferenceMarshalingType::class)
     if (plan.declarationKind == KotlinProjectionDeclarationKind.Class &&
         KotlinProjectionSpecializationKind.StaticClass !in plan.specializationKinds &&
         KotlinProjectionSpecializationKind.AttributeClass !in plan.specializationKinds &&
@@ -1167,6 +1161,40 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                 .initializer("%T(TYPE_NAME, DEFAULT_INTERFACE_IID)", WINRT_TYPE_HANDLE_CLASS_NAME)
                 .build(),
         )
+        if (knownSealedMarshaling) {
+            // CsWinRT's sealed ComWrappers callback carries the class's known
+            // IID and marshaling policy into object-reference initialization.
+            builder.addProperty(
+                PropertySpec.builder("MARSHALING_TYPE", WinRTObjectReferenceMarshalingType::class)
+                    .addAnnotation(PublishedApi::class)
+                    .addModifiers(KModifier.INTERNAL)
+                    .initializer("%T.%L", WinRTObjectReferenceMarshalingType::class, plan.activationMarshalingType.name)
+                    .build(),
+            )
+        }
+        if (sealedFactory || knownSealedMarshaling) {
+            // Keep reference construction on the cache-miss path, as in the
+            // CsWinRT sealed CreateObject callback. ABI callers need only the
+            // raw pointer; they need not carry factory temporaries in their GC frame.
+            builder.addFunction(
+                FunSpec.builder("wrapOwned")
+                    .addAnnotation(PublishedApi::class)
+                    .addModifiers(KModifier.INTERNAL)
+                    .addParameter("pointer", RAW_ADDRESS_CLASS_NAME)
+                    .returns(projectedClassName)
+                    .apply {
+                        if (sealedFactory) {
+                            addStatement(
+                                "return %T.wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, %L, %T::class) { reference -> %T(reference, false) }",
+                                COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, projectedClassName,
+                            )
+                        } else {
+                            addStatement("return wrap(%T(pointer.asRawComPtr(), DEFAULT_INTERFACE_IID, MARSHALING_TYPE))", IINSPECTABLE_REFERENCE_CLASS_NAME)
+                        }
+                    }
+                    .build(),
+            )
+        }
     }
     if (plan.declarationKind == KotlinProjectionDeclarationKind.Class &&
         KotlinProjectionSpecializationKind.StaticClass !in plan.specializationKinds &&
@@ -1177,11 +1205,19 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     "%T.ensureInitialized()\n",
                     WINRT_PROJECTION_SUPPORT_INTRINSIC_CLASS_NAME,
                 )
-                .add(
-                    "%T.registerRuntimeClassFactory(TYPE_NAME) { instance -> %T(instance, kotlin.Unit) }\n",
-                    COM_WRAPPERS_SUPPORT_CLASS_NAME,
-                    projectedClassName,
-                )
+                .apply {
+                    if (sealedFactory) {
+                        add(
+                            "%T.registerSealedRuntimeClassFactory(TYPE_HANDLE, %L) { instance, registerIdentity -> %T(%L, registerIdentity) }\n",
+                            COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, wrapperInput("instance"),
+                        )
+                    } else {
+                        add(
+                            "%T.registerRuntimeClassFactory(TYPE_NAME) { instance -> %T(instance, kotlin.Unit) }\n",
+                            COM_WRAPPERS_SUPPORT_CLASS_NAME, projectedClassName,
+                        )
+                    }
+                }
                 .add(
                     "%T.registerCustomAbiTypeMapping(%T::class, %T::class, TYPE_NAME, isRuntimeClass = true)\n",
                     PROJECTIONS_CLASS_NAME,
@@ -1234,10 +1270,17 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                 .addParameter("instance", IINSPECTABLE_REFERENCE_CLASS_NAME)
                 .returns(projectedClassName)
                 .addCode(
-                    "return %T.wrapRuntimeClass(instance, %T::class) { reference -> %T(reference, kotlin.Unit) }\n",
+                    "return %T.%L(instance, %T::class) { reference -> %T(%L, %L) }\n",
                     COM_WRAPPERS_SUPPORT_CLASS_NAME,
+                    when {
+                        sealedFactory -> "wrapGeneratedSealedRuntimeClass"
+                        plan.type.isSealedType -> "wrapSealedRuntimeClass"
+                        else -> "wrapRuntimeClass"
+                    },
                     projectedClassName,
                     projectedClassName,
+                    wrapperInput("reference"),
+                    if (sealedFactory) "false" else "kotlin.Unit",
                 )
                 .build(),
         )

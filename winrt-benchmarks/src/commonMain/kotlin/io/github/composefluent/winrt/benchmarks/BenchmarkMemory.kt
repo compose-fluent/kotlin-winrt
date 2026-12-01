@@ -10,10 +10,12 @@ internal data class BenchmarkMemoryResult(
     val allocationScope: String,
     val heapBeforeBytes: Long,
     val heapAfterBytes: Long,
+    val heapAfterScenarioCloseBytes: Long? = null,
 ) {
     fun toJson(): String = "{\"operations\":$operations,\"allocatedBytes\":$allocatedBytes," +
         "\"allocationScope\":\"$allocationScope\",\"heapBeforeBytes\":$heapBeforeBytes," +
-        "\"heapAfterBytes\":$heapAfterBytes,\"retainedHeapDeltaBytes\":${heapAfterBytes - heapBeforeBytes}}"
+        "\"heapAfterBytes\":$heapAfterBytes,\"retainedHeapDeltaBytes\":${heapAfterBytes - heapBeforeBytes}," +
+        "\"heapAfterScenarioCloseBytes\":$heapAfterScenarioCloseBytes}"
 }
 
 internal expect fun benchmarkCollectedHeapBytes(): Long

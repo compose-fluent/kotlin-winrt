@@ -1,6 +1,8 @@
 package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
+import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
+import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
 import io.github.composefluent.winrt.metadata.xamlComponentResourceDictionaryTypes
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
@@ -844,18 +846,19 @@ class KotlinProjectionSupportRenderer private constructor(
         val typesByQualifiedName = model.namespaces
             .flatMap(WinRTNamespace::types)
             .associateBy(WinRTTypeDefinition::qualifiedName)
-        val sharedInboundCallSites = eventSourceEntries
+        val eventInboundCallSites = eventSourceEntries
             .filter(WinRTEventHelperSubclassDescriptor::usesSharedEventHandlerSource)
             .distinctBy(WinRTEventHelperSubclassDescriptor::eventTypeName)
             .sortedBy(WinRTEventHelperSubclassDescriptor::eventTypeName)
             .mapNotNull { descriptor ->
-                sharedEventHandlerInboundCallSite(
+                val invokeShape = concreteEventInvokeShape(descriptor, typesByQualifiedName) ?: return@mapNotNull null
+                eventInboundCallSite(
                     descriptor = descriptor,
-                    typesByQualifiedName = typesByQualifiedName,
+                    invokeShape = invokeShape,
                     supportOwnerIdentity = supportOwnerIdentity,
                 )
             }
-            .associateBy(SharedEventHandlerInboundCallSite::eventTypeName)
+            .associateByTo(mutableMapOf(), EventInboundCallSite::eventTypeName)
         val helperTypes = buildList {
             eventSourceEntries
             .filterNot { it.usesSharedEventHandlerSource }
@@ -865,7 +868,9 @@ class KotlinProjectionSupportRenderer private constructor(
                 val delegatePlan = plansByType[rawEventType] ?: return@forEach
                 val invokeShape = concreteEventInvokeShape(descriptor, typesByQualifiedName) ?: return@forEach
                 if (invokeShape.isSupportedProjectedDelegateShape() && invokeShape.supportsEventSourceCallbackWrapping(plansByType)) {
-                    add(eventSourceSubclassType(descriptor, delegatePlan, invokeShape, plansByType, supportOwnerIdentity))
+                    val callSite = eventInboundCallSite(descriptor, invokeShape, supportOwnerIdentity)
+                    if (callSite != null) eventInboundCallSites[descriptor.eventTypeName] = callSite
+                    add(eventSourceSubclassType(descriptor, delegatePlan, invokeShape, plansByType, supportOwnerIdentity, callSite))
                 }
             }
             eventSourceEntries
@@ -878,16 +883,16 @@ class KotlinProjectionSupportRenderer private constructor(
                     typesByQualifiedName = typesByQualifiedName,
                     plansByType = plansByType,
                     supportOwnerIdentity = supportOwnerIdentity,
-                    sharedInboundCallSites = sharedInboundCallSites,
+                    eventInboundCallSites = eventInboundCallSites,
                 )?.let(::add)
             }
         }
         val helperTypeChunks = helperTypes
             .sortedBy { type -> type.name }
             .chunked(eventProjectionHelperTypesPerFile)
-        val inboundCallSiteChunks = sharedInboundCallSites.values
-            .sortedBy(SharedEventHandlerInboundCallSite::functionName)
-            .map(SharedEventHandlerInboundCallSite::function)
+        val inboundCallSiteChunks = eventInboundCallSites.values
+            .sortedBy(EventInboundCallSite::functionName)
+            .map(EventInboundCallSite::function)
             .chunked(eventProjectionHelperTypesPerFile)
         return (0 until maxOf(helperTypeChunks.size, inboundCallSiteChunks.size))
             .map { index ->
@@ -2430,6 +2435,13 @@ class KotlinProjectionSupportRenderer private constructor(
             .replace('.', '_')
             .replace('`', '_')
 
+    private inline fun renderCcwFile(file: FileSpec.Builder, renderMembers: () -> Unit): KotlinProjectionFile =
+        typeRenderer.withFileIids(file.name) {
+            renderMembers()
+            typeRenderer.fileIids?.properties?.values?.forEach(file::addProperty)
+            supportFile("${file.name}.kt", file.build())
+        }
+
     internal fun renderProjectedInterfaceCcwFactories(
         entries: List<KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
@@ -2442,23 +2454,24 @@ class KotlinProjectionSupportRenderer private constructor(
         val fileBuilder = supportFileSpec(className.simpleName)
             .addImport("io.github.composefluent.winrt.runtime", "abiLayout")
             .addImport("io.github.composefluent.winrt.runtime", "RawAddress")
-        entries.sortedBy { plan -> plan.type.qualifiedName }.forEach { plan ->
-            projectedInterfaceInboundCallSiteFunctions(plan, semanticHelpers).forEach(fileBuilder::addFunction)
+        return renderCcwFile(fileBuilder) {
+            entries.sortedBy { plan -> plan.type.qualifiedName }.forEach { plan ->
+                projectedInterfaceInboundCallSiteFunctions(plan, semanticHelpers).forEach(fileBuilder::addFunction)
+                fileBuilder.addType(
+                    projectedInterfaceCcwDefinitionHolder(plan, semanticHelpers, supportOwnerIdentity),
+                )
+            }
             fileBuilder.addType(
-                projectedInterfaceCcwDefinitionHolder(plan, semanticHelpers, supportOwnerIdentity),
+                TypeSpec.objectBuilder(className.simpleName)
+                    .addModifiers(KModifier.INTERNAL)
+                    .apply {
+                        entries.sortedBy { plan -> plan.type.qualifiedName }.forEach { plan ->
+                            addFunction(projectedInterfaceCcwRegisterFunction(plan, supportOwnerIdentity))
+                        }
+                    }
+                    .build(),
             )
         }
-        fileBuilder.addType(
-            TypeSpec.objectBuilder(className.simpleName)
-                .addModifiers(KModifier.INTERNAL)
-                .apply {
-                    entries.sortedBy { plan -> plan.type.qualifiedName }.forEach { plan ->
-                        addFunction(projectedInterfaceCcwRegisterFunction(plan, supportOwnerIdentity))
-                    }
-                }
-                .build(),
-        )
-        return supportFile("${className.simpleName}.kt", fileBuilder.build())
     }
 
     private fun projectedInterfaceCcwDefinitionHolder(
@@ -2526,10 +2539,62 @@ class KotlinProjectionSupportRenderer private constructor(
         semanticHelpers: WinRTMetadataSemanticHelpers,
     ): List<FunSpec> = plan.instanceMemberBindings
         .mapNotNull { binding ->
-            directInboundCallSitePlan(binding, plan.type.namespace, semanticHelpers)?.let { callSitePlan ->
-                inboundCallSiteFunction(plan, plan, binding, callSitePlan, semanticHelpers)
-            }
+            inboundCallSiteFunctionForBinding(plan, plan, binding, semanticHelpers)
         }
+
+    private fun inboundCallSiteFunctionForBinding(
+        runtimeClassPlan: KotlinTypeProjectionPlan,
+        interfacePlan: KotlinTypeProjectionPlan,
+        binding: KotlinProjectionInstanceMemberBinding,
+        semanticHelpers: WinRTMetadataSemanticHelpers,
+    ): FunSpec? {
+        val event = authoringCcwEventForBinding(interfacePlan.type, binding)
+        if (event != null) return inboundEventCallSiteFunction(runtimeClassPlan, interfacePlan, binding, event)
+        val plan = directInboundCallSitePlan(binding, interfacePlan.type.namespace, semanticHelpers) ?: return null
+        return inboundCallSiteFunction(runtimeClassPlan, interfacePlan, binding, plan, semanticHelpers)
+    }
+
+    // C++/WinRT produce<T>::add_Event/remove_Event use their known pointer/token ABI directly.
+    // Keep delegate decoding in the existing generator helper; the compiler owns the one HRESULT
+    // boundary and result initialization. No rawArgs list or full managed callback host is needed.
+    private fun inboundEventCallSiteFunction(
+        runtimeClassPlan: KotlinTypeProjectionPlan,
+        interfacePlan: KotlinTypeProjectionPlan,
+        binding: KotlinProjectionInstanceMemberBinding,
+        event: WinRTEventDefinition,
+    ): FunSpec {
+        val parameter = requireNotNull(binding.parameterBindings.singleOrNull()) {
+            "Event accessor " + interfacePlan.type.qualifiedName + "." + binding.bindingName + " requires one parameter."
+        }
+        require(parameter.category == WinRTMetadataParameterCategory.In)
+        val add = binding.bindingName.endsWith("_ADD_SLOT")
+        val function = FunSpec.builder(inboundCallSiteFunctionName(runtimeClassPlan, interfacePlan, binding))
+            .addModifiers(KModifier.PRIVATE)
+            .addAnnotation(AnnotationSpec.builder(WINRT_PROJECTION_INBOUND_CALL_SITE_CLASS_NAME)
+                .addMember("returnAbiType = %S", if (add) "kotlin.Long" else "kotlin.Unit")
+                .build())
+            .addParameter("value", projectionClassNameForQualifiedName(runtimeClassPlan.type.qualifiedName))
+        if (add) {
+            require(parameter.typeBinding.kind == KotlinProjectionAbiValueKind.Delegate)
+            function.addParameter(ParameterSpec.builder("handlerPointer", RAW_ADDRESS_CLASS_NAME)
+                .addAnnotation(AnnotationSpec.builder(WINRT_PROJECTION_PARAMETER_CLASS_NAME)
+                    .addMember("abiType = %S", RAW_ADDRESS_CLASS_NAME.canonicalName).build())
+                .build())
+                .returns(Long::class)
+                .addCode("val handler = %L\n", authoringCcwDecodeDelegateArgumentCode(
+                    parameter.typeBinding, CodeBlock.of("handlerPointer")))
+                .addCode("return value.add%L(handler).value.also { TODO(%S) }\n", event.name,
+                    "Lowered while compiling the generated WinRT inbound CallSite")
+        } else {
+            function.addParameter(ParameterSpec.builder("token", Long::class)
+                .addAnnotation(AnnotationSpec.builder(WINRT_PROJECTION_PARAMETER_CLASS_NAME)
+                    .addMember("abiType = %S", "kotlin.Long").build())
+                .build())
+                .addCode("value.remove%L(%T(token))\n", event.name, EVENT_REGISTRATION_TOKEN_CLASS_NAME)
+                .addCode("TODO(%S)\n", "Lowered while compiling the generated WinRT inbound CallSite")
+        }
+        return function.build()
+    }
 
     private fun inboundCallSiteFunction(
         runtimeClassPlan: KotlinTypeProjectionPlan,
@@ -2646,51 +2711,43 @@ class KotlinProjectionSupportRenderer private constructor(
         val fileBuilder = authoringSupportFileSpec("WinRTAuthoringCcwFactories")
             .addImport("io.github.composefluent.winrt.runtime", "abiLayout")
             .addImport("io.github.composefluent.winrt.runtime", "RawAddress")
-        val plansByQualifiedName = plans.associateBy { it.type.qualifiedName }
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
-            plan.type.implementedInterfaces
-                .map { implementation -> implementation.interfaceName.substringBefore('<') }
-                .distinct()
-                .sorted()
-                .filterNot(::isRuntimeAppendedAuthoringInterfaceName)
-                .map { interfaceName ->
-                    plansByQualifiedName[interfaceName]
-                        ?: throw IllegalArgumentException(
-                            "Support renderer requires authored runtime class ${plan.type.qualifiedName} CCW interface $interfaceName to have a projection plan before rendering inbound CallSites.",
-                        )
-                }
-                .forEach { interfacePlan ->
-                    interfacePlan.instanceMemberBindings.forEach { binding ->
-                        directInboundCallSitePlan(binding, interfacePlan.type.namespace, semanticHelpers)?.let { callSitePlan ->
-                            fileBuilder.addFunction(
-                                inboundCallSiteFunction(
-                                    plan,
-                                    interfacePlan,
-                                    binding,
-                                    callSitePlan,
-                                    semanticHelpers,
-                                ),
+        return renderCcwFile(fileBuilder) {
+            val plansByQualifiedName = plans.associateBy { it.type.qualifiedName }
+            entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+                plan.type.implementedInterfaces
+                    .map { implementation -> implementation.interfaceName.substringBefore('<') }
+                    .distinct()
+                    .sorted()
+                    .filterNot(::isRuntimeAppendedAuthoringInterfaceName)
+                    .map { interfaceName ->
+                        plansByQualifiedName[interfaceName]
+                            ?: throw IllegalArgumentException(
+                                "Support renderer requires authored runtime class ${plan.type.qualifiedName} CCW interface $interfaceName to have a projection plan before rendering inbound CallSites.",
                             )
+                    }
+                    .forEach { interfacePlan ->
+                        interfacePlan.instanceMemberBindings.forEach { binding ->
+                            inboundCallSiteFunctionForBinding(plan, interfacePlan, binding, semanticHelpers)
+                                ?.let(fileBuilder::addFunction)
                         }
                     }
+                fileBuilder.addFunction(authoringCcwQueryInterfaceFunction(plan))
+                fileBuilder.addType(
+                    authoringCcwDefinitionHolder(
+                        plan,
+                        plansByQualifiedName,
+                        semanticHelpers,
+                        supportOwnerIdentity,
+                    ),
+                )
             }
-            fileBuilder.addFunction(authoringCcwQueryInterfaceFunction(plan))
             fileBuilder.addType(
-                authoringCcwDefinitionHolder(
-                    plan,
-                    plansByQualifiedName,
-                    semanticHelpers,
-                    supportOwnerIdentity,
-                ),
+                TypeSpec.objectBuilder("WinRTAuthoringCcwFactories")
+                    .addModifiers(KModifier.INTERNAL)
+                    .addFunction(authoringCcwFactoryRegisterFunction(entries, supportOwnerIdentity))
+                    .build(),
             )
         }
-        fileBuilder.addType(
-            TypeSpec.objectBuilder("WinRTAuthoringCcwFactories")
-                .addModifiers(KModifier.INTERNAL)
-                .addFunction(authoringCcwFactoryRegisterFunction(entries, supportOwnerIdentity))
-                .build(),
-        )
-        return supportFile("WinRTAuthoringCcwFactories.kt", fileBuilder.build())
     }
 
     private fun authoringCcwDefinitionHolder(
@@ -2861,19 +2918,19 @@ class KotlinProjectionSupportRenderer private constructor(
             code.add("%T(\n", WINRT_INSPECTABLE_METHOD_DEFINITION_CLASS_NAME)
             code.indent()
             code.add("signature = %L,\n", authoringCcwMethodSignatureCode(binding))
-            val inboundCallSitePlan = directInboundCallSitePlan(
+            val event = authoringCcwEventForBinding(interfacePlan.type, binding)
+            val inboundCallSitePlan = if (event != null) null else directInboundCallSitePlan(
                 binding,
                 interfacePlan.type.namespace,
                 semanticHelpers,
             )
-            if (useInboundCallSites && inboundCallSitePlan != null) {
+            if (useInboundCallSites && (event != null || inboundCallSitePlan != null)) {
                 code.add(
                     "abiEntryPoint = %M(::%L),\n",
                     WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME,
                     inboundCallSiteFunctionName(runtimeClassPlan, interfacePlan, binding),
                 )
             } else {
-                val event = authoringCcwEventForBinding(interfacePlan.type, binding)
                 code.add("managedHandler = { managedValue, rawArgs ->\n")
                 code.indent()
                 code.add(
@@ -3527,15 +3584,15 @@ class KotlinProjectionSupportRenderer private constructor(
     private fun authoringCcwDecodeDelegateArgumentCode(
         binding: KotlinProjectionAbiTypeBinding,
         index: Int,
+    ): CodeBlock = authoringCcwDecodeDelegateArgumentCode(
+        binding, CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME),
+    )
+
+    private fun authoringCcwDecodeDelegateArgumentCode(
+        binding: KotlinProjectionAbiTypeBinding,
+        pointerExpression: CodeBlock,
     ): CodeBlock {
-        val decoded = typeRenderer.delegateFromBorrowedAbiCode(
-            binding = binding,
-            pointerExpression = CodeBlock.of(
-                "rawArgs[%L] as %T",
-                index,
-                RAW_ADDRESS_CLASS_NAME,
-            ),
-        )
+        val decoded = typeRenderer.delegateFromBorrowedAbiCode(binding, pointerExpression)
         return if (binding.isNullableAbiTypeName) {
             decoded
         } else {
@@ -3723,6 +3780,10 @@ class KotlinProjectionSupportRenderer private constructor(
         val binding = parameter.typeBinding
         val elementBinding = binding.typeArguments.singleOrNull()
             ?: return CodeBlock.of("error(%S)", "Authored array parameter ${parameter.name} is missing an element binding.")
+        if (elementBinding.kind == KotlinProjectionAbiValueKind.UInt8) {
+            return CodeBlock.of("%T.readUInt8Array(rawArgs[%L] as Int, rawArgs[%L] as %T)",
+                WINRT_ABI_ARRAY_CLASS_NAME, rawIndex, rawIndex + 1, RAW_ADDRESS_CLASS_NAME)
+        }
         typeRenderer.nonBlittableArrayElementMarshalerExpression(elementBinding)?.let { elementMarshaler ->
             return CodeBlock.of(
                 "run {\n·val __arrayLength = rawArgs[%L] as Int\n·val __arrayData = rawArgs[%L] as %T\n·val __arrayMarshaler = %L\n·(__arrayMarshaler.fromAbiArray(__arrayLength, __arrayData)?.toTypedArray() ?: emptyArray()) as %T\n}",
@@ -4469,8 +4530,26 @@ ${invocation.toString().prependIndent("                        ")}
         invokeShape: KotlinProjectionDelegateInvokeShape,
         plansByType: Map<String, KotlinTypeProjectionPlan>,
         supportOwnerIdentity: String?,
+        inboundCallSite: EventInboundCallSite?,
     ): TypeSpec {
         val delegateType = typeRenderer.resolveTypeName(descriptor.projectedEventTypeName)
+        // concreteEventInvokeShape excluded open instantiations. Keep the ABI recipe on the
+        // generated type so a dormant source does not initialize the descriptor.
+        val marshaler = TypeSpec.objectBuilder("Marshaler")
+            .addModifiers(KModifier.PRIVATE)
+            .addProperty(
+                PropertySpec.builder("descriptor", WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME)
+                    .initializer(
+                        "%T(interfaceId = %T(%S), parameterKinds = %L, returnKind = %L)",
+                        WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME,
+                        GUID_CLASS_NAME,
+                        (descriptor.interfaceId ?: invokeShape.interfaceId).toString(),
+                        eventSourceDelegateValueKindList(invokeShape.parameterBindings.map { it.typeBinding }),
+                        delegateValueKindName(invokeShape.returnBinding),
+                    )
+                    .build(),
+            )
+            .build()
         return TypeSpec.classBuilder(descriptor.sourceClassName)
             .addModifiers(KModifier.INTERNAL)
             .addTypeVariables(eventSourceTypeVariables(descriptor))
@@ -4483,26 +4562,32 @@ ${invocation.toString().prependIndent("                        ")}
             .superclass(ClassName("io.github.composefluent.winrt.runtime", "EventSource").parameterizedBy(delegateType))
             .addSuperclassConstructorParameter("objectReference")
             .addSuperclassConstructorParameter("vtableIndexForAddHandler")
+            .addType(marshaler)
             .addFunction(
                 FunSpec.builder("createMarshaler")
                     .addModifiers(KModifier.OVERRIDE)
                     .addParameter("handler", delegateType)
                     .returns(ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateHandle"))
-                    .addCode(eventSourceCreateMarshalerCode(descriptor, invokeShape, plansByType, supportOwnerIdentity))
+                    .addCode(
+                        if (inboundCallSite == null) eventSourceCreateMarshalerCode(invokeShape, plansByType, supportOwnerIdentity)
+                        else CodeBlock.of(
+                            "return %T.createEventSourceDelegate(Marshaler.descriptor, handler, %M(::%L))\n",
+                            WINRT_DELEGATE_BRIDGE_CLASS_NAME, WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME, inboundCallSite.functionName,
+                        ),
+                    )
                     .build(),
             )
             .addFunction(
                 FunSpec.builder("createEventSourceState")
                     .addModifiers(KModifier.OVERRIDE)
                     .returns(ClassName("io.github.composefluent.winrt.runtime", "EventSourceState").parameterizedBy(delegateType))
-                    .addCode(eventSourceStateCode(delegatePlan, invokeShape, delegateType))
+                    .addCode(eventSourceStateCode(delegatePlan, invokeShape, delegateType, inboundCallSite))
                     .build(),
             )
             .build()
     }
 
     private fun eventSourceCreateMarshalerCode(
-        descriptor: WinRTEventHelperSubclassDescriptor,
         invokeShape: KotlinProjectionDelegateInvokeShape,
         plansByType: Map<String, KotlinTypeProjectionPlan>,
         supportOwnerIdentity: String?,
@@ -4521,20 +4606,13 @@ ${invocation.toString().prependIndent("                        ")}
                 ),
             )
         }
-        val interfaceId = descriptor.interfaceId ?: invokeShape.interfaceId
         return CodeBlock.builder()
             .add("if (handler is io.github.composefluent.winrt.runtime.WinRTProjectedDelegate) {\n")
             .indent()
             .add("return io.github.composefluent.winrt.runtime.WinRTDelegateBridge.createProjectedDelegateHandle(handler)\n")
             .unindent()
             .add("}\n")
-            .add("return io.github.composefluent.winrt.runtime.WinRTDelegateBridge.createDelegate(\n")
-            .indent()
-            .add("iid = io.github.composefluent.winrt.runtime.Guid(%S),\n", interfaceId.toString())
-            .add("parameterKinds = %L,\n", eventSourceDelegateValueKindList(invokeShape.parameterBindings.map { it.typeBinding }))
-            .add("returnKind = %L,\n", delegateValueKindName(invokeShape.returnBinding))
-            .unindent()
-            .add(") { __args ->\n")
+            .add("return io.github.composefluent.winrt.runtime.WinRTDelegateBridge.createDelegate(Marshaler.descriptor) { __args ->\n")
             .indent()
             .add("handler.invoke(%L)\n", callbackArguments.build())
             .unindent()
@@ -4582,16 +4660,31 @@ ${invocation.toString().prependIndent("                        ")}
         delegatePlan: KotlinTypeProjectionPlan,
         invokeShape: KotlinProjectionDelegateInvokeShape,
         delegateType: TypeName,
+        inboundCallSite: EventInboundCallSite?,
     ): CodeBlock {
         val lambdaParameterNames = invokeShape.parameterBindings.joinToString(", ") { it.name }
         val invokeArguments = lambdaParameterNames
         val lambdaParameterList = CodeBlock.builder().apply {
             invokeShape.parameterBindings.forEachIndexed { index, binding ->
                 if (index > 0) add(", ")
-                add("%L: %T", binding.name, typeRenderer.resolveValueTypeName(binding.typeBinding))
+                val type = inboundCallSite?.function?.parameters?.get(index + 1)?.type
+                    ?: typeRenderer.resolveValueTypeName(binding.typeBinding)
+                add("%N: %T", binding.name, type)
             }
         }.build()
         val lambdaBody = eventSourceStateLambdaBody(invokeShape, invokeArguments)
+        // The generated delegate and the Foundation typed delegate are SAM interfaces.
+        // Their prepared host accepts the state itself as its ABI callback target.
+        if (inboundCallSite != null && (mappedTypeByAbiName(delegatePlan.type.qualifiedName) == null ||
+                winRTEventHandlerKindForTypeName(delegatePlan.type.qualifiedName) == WinRTEventHandlerKind.TypedEventHandler)) {
+            return CodeBlock.of(
+                "return object : %T.Callback<%T>(%T(nativeObjectReference.pointer.value), eventIndex), %T {\n" +
+                    "    override fun createEventInvoke(): %T = this\n" +
+                    "    override fun invoke(%L) {\n%L\n    }\n}\n",
+                ClassName("io.github.composefluent.winrt.runtime", "EventSourceState"),
+                delegateType, RAW_ADDRESS_CLASS_NAME, delegateType, delegateType, lambdaParameterList, lambdaBody,
+            )
+        }
         val lambdaHeader = if (lambdaParameterNames.isBlank()) "" else "$lambdaParameterNames ->\n"
         val typedLambdaHeader = if (lambdaParameterNames.isBlank()) "" else CodeBlock.of("%L ->\n", lambdaParameterList)
         val lambdaCode = if (delegateType.toString().startsWith("kotlin.Function") || mappedTypeByAbiName(delegatePlan.type.qualifiedName) != null) {
@@ -4625,14 +4718,14 @@ ${invocation.toString().prependIndent("                        ")}
             )
         }
 
-    private fun sharedEventHandlerInboundCallSite(
+    private fun eventInboundCallSite(
         descriptor: WinRTEventHelperSubclassDescriptor,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
+        invokeShape: KotlinProjectionDelegateInvokeShape,
         supportOwnerIdentity: String?,
-    ): SharedEventHandlerInboundCallSite? {
-        val invokeShape = concreteEventInvokeShape(descriptor, typesByQualifiedName) ?: return null
+    ): EventInboundCallSite? {
         if (invokeShape.returnBinding.kind != KotlinProjectionAbiValueKind.Unit ||
-            invokeShape.parameterBindings.size != 2
+            invokeShape.parameterBindings.size != 2 ||
+            invokeShape.parameterBindings.any { it.category != WinRTMetadataParameterCategory.In }
         ) {
             return null
         }
@@ -4671,7 +4764,7 @@ ${invocation.toString().prependIndent("                        ")}
                 "Lowered while compiling the generated WinRT event CallSite",
             )
             .build()
-        return SharedEventHandlerInboundCallSite(
+        return EventInboundCallSite(
             eventTypeName = descriptor.eventTypeName,
             functionName = functionName,
             function = function,
@@ -4683,7 +4776,7 @@ ${invocation.toString().prependIndent("                        ")}
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
         plansByType: Map<String, KotlinTypeProjectionPlan>,
         supportOwnerIdentity: String?,
-        sharedInboundCallSites: Map<String, SharedEventHandlerInboundCallSite>,
+        eventInboundCallSites: Map<String, EventInboundCallSite>,
     ): TypeSpec? {
         val firstEntry = ownerEntries.first()
         val builder = TypeSpec.objectBuilder(
@@ -4743,7 +4836,7 @@ ${invocation.toString().prependIndent("                        ")}
                 descriptor = descriptor,
                 typesByQualifiedName = typesByQualifiedName,
                 plansByType = plansByType,
-                sharedInboundCallSite = sharedInboundCallSites[descriptor.eventTypeName],
+                sharedInboundCallSite = eventInboundCallSites[descriptor.eventTypeName],
                 sharedInterfaceIdPropertyName = sharedInterfaceIdPropertyName,
                 sharedDelegateDescriptorPropertyName = sharedDelegateDescriptorPropertyName,
             ) ?: return@forEach
@@ -4764,7 +4857,7 @@ ${invocation.toString().prependIndent("                        ")}
         descriptor: WinRTEventHelperSubclassDescriptor,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
         plansByType: Map<String, KotlinTypeProjectionPlan>,
-        sharedInboundCallSite: SharedEventHandlerInboundCallSite? = null,
+        sharedInboundCallSite: EventInboundCallSite? = null,
         sharedInterfaceIdPropertyName: String? = null,
         sharedDelegateDescriptorPropertyName: String? = null,
     ): CodeBlock? {
@@ -4787,7 +4880,7 @@ ${invocation.toString().prependIndent("                        ")}
     private fun directSharedEventHandlerSourceCreateCode(
         descriptor: WinRTEventHelperSubclassDescriptor,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        inboundCallSite: SharedEventHandlerInboundCallSite?,
+        inboundCallSite: EventInboundCallSite?,
         interfaceIdPropertyName: String? = null,
         delegateDescriptorPropertyName: String? = null,
     ): CodeBlock? {
@@ -4806,13 +4899,18 @@ ${invocation.toString().prependIndent("                        ")}
         val argumentType = typeRenderer.resolveValueTypeName(argumentBinding)
         return CodeBlock.builder()
             .add(
-                "%T<%T>(objectReference = objectReference, interfaceId = %L, argsKind = %L, " +
-                    "vtableIndexForAddHandler = vtableIndexForAddHandler",
+                "%T<%T>(objectReference = objectReference",
                 ClassName("io.github.composefluent.winrt.runtime", "EventHandlerEventSource"),
                 argumentType,
-                interfaceIdExpression,
-                argumentKind,
             )
+            .apply {
+                // A closed descriptor and generated entry point select the non-null
+                // constructor. Keep entry resolution at this call: JVM scopes can close.
+                if (inboundCallSite == null || delegateDescriptorPropertyName == null) {
+                    add(", interfaceId = %L", interfaceIdExpression)
+                }
+            }
+            .add(", argsKind = %L, vtableIndexForAddHandler = vtableIndexForAddHandler", argumentKind)
             .apply {
                 delegateDescriptorPropertyName?.let { propertyName ->
                     add(", delegateDescriptor = %L", propertyName)
@@ -5306,7 +5404,7 @@ ${invocation.toString().prependIndent("                        ")}
     }
 }
 
-private data class SharedEventHandlerInboundCallSite(
+private data class EventInboundCallSite(
     val eventTypeName: String,
     val functionName: String,
     val function: FunSpec,

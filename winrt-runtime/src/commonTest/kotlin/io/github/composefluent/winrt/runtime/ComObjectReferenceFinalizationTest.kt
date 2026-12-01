@@ -5,6 +5,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class ComObjectReferenceFinalizationTest {
@@ -182,6 +183,59 @@ class ComObjectReferenceFinalizationTest {
                 parent.close()
             }
             assertEquals(0, host.ownedReferenceBalance)
+        }
+    }
+
+    // CsWinRT Runtime2 WindowsRuntimeObjectReferenceValue owns a caller-scoped reference.
+    // The generated input codec has an unconditional finally; the public factory retains Cleaner recovery.
+    @Test
+    fun generated_object_input_keeps_its_query_reference_after_parent_close() {
+        FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
+            val parent = host.createReference()
+            try {
+                val releaseBaseline = host.releaseCalls
+                WinRTObjectMarshaller.createInputMarshaler(ProjectedInspectableObject(parent)).use {
+                    assertEquals(2, host.ownedReferenceBalance)
+                    assertEquals(releaseBaseline, host.releaseCalls)
+                    parent.close()
+                    assertEquals(1, host.ownedReferenceBalance)
+                    assertEquals(releaseBaseline + 1, host.releaseCalls)
+                }
+                assertEquals(0, host.ownedReferenceBalance)
+                assertEquals(releaseBaseline + 2, host.releaseCalls)
+            } finally {
+                parent.close()
+            }
+        }
+    }
+
+    @Test
+    fun generated_object_input_releases_its_query_reference_when_the_call_throws() {
+        FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
+            host.createReference().use { parent ->
+                val releaseBaseline = host.releaseCalls
+                assertFailsWith<IllegalStateException> {
+                    WinRTObjectMarshaller.createInputMarshaler(ProjectedInspectableObject(parent)).use {
+                        assertEquals(2, host.ownedReferenceBalance)
+                        error("ABI call failed")
+                    }
+                }
+                assertEquals(1, host.ownedReferenceBalance)
+                assertEquals(releaseBaseline + 1, host.releaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun generated_object_input_preserves_owned_reference_fallback_for_unclassified_parent() {
+        FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
+            host.createReference(trackContext = false).use { parent ->
+                assertEquals(PlatformAbi.nullPointer, parent.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable))
+                WinRTObjectMarshaller.createInputMarshaler(ProjectedInspectableObject(parent)).use {
+                    assertEquals(2, host.ownedReferenceBalance)
+                }
+                assertEquals(1, host.ownedReferenceBalance)
+            }
         }
     }
 

@@ -13,15 +13,18 @@ class ObjectReferenceSynchronizationTest {
         // Kotlin's explicit-close graph extends the CsWinRT RCW ownership graph:
         // registration either transfers ownership before close, or closes its rejected result.
         val owners = Array(100) { reference() }
+        val states = arrayOfNulls<WinRTObjectState<ComObjectReference>>(owners.size)
         val children = Array(3) { Array(owners.size) { reference() } }
         val ready = Array(owners.size) { AtomicInt(0) }
         try {
-            runReferenceContentionWorkers(4) { worker ->
+            runReferenceContentionWorkers(5) { worker ->
                 owners.forEachIndexed { i, owner ->
                     ready[i].fetchAndAdd(1)
-                    while (ready[i].load() != 4) referenceContentionYield()
-                    if (worker == 0) owner.close() else {
-                        try {
+                    while (ready[i].load() != 5) referenceContentionYield()
+                    when (worker) {
+                        0 -> owner.close()
+                        4 -> states[i] = owner.projectedObjectState
+                        else -> try {
                             owner.ownInterfaceReference(children[worker - 1][i])
                         } catch (_: WinRTObjectDisposedException) {
                             // Closing won the race; the rejected child must already be closed.
@@ -29,6 +32,7 @@ class ObjectReferenceSynchronizationTest {
                     }
                 }
             }
+            owners.forEachIndexed { i, owner -> assertSame(states[i], owner.projectedObjectState) }
             assertTrue(owners.all { it.isDisposed })
             assertTrue(children.all { group -> group.all { it.isDisposed } })
         } finally {

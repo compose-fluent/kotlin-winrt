@@ -209,7 +209,4 @@ private fun RawAddress.asBootstrapShutdown(): CPointer<CFunction<() -> Unit>> =
     value.toCPointer<CFunction<() -> Unit>>()
         ?: error("MddBootstrapShutdown resolved to a null function pointer.")
 
-private fun COpaquePointer?.asRawAddress(): RawAddress =
-    RawAddress(this?.rawValue?.toLong() ?: 0L)
-
 private const val runtimeAssetsRootEnvironmentVariableName = "KOTLIN_WINRT_RUNTIME_ASSETS_ROOT"

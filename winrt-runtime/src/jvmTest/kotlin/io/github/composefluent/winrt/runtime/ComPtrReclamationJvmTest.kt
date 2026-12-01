@@ -68,7 +68,7 @@ class ComPtrReclamationJvmTest {
         return Pair(registration, WeakReference(support))
     }
 
-    private fun support(release: () -> Unit) = RawComObjectReferenceSupport(
+    private fun support(release: () -> Unit) = RawComObjectReferenceSupport.create(
         RawComPtr(1), IID.IUnknown.abiLowBits, IID.IUnknown.abiHighBits, IID.IUnknown,
         preventReleaseOnDispose = true, trackContext = false, afterRelease = release,
     )

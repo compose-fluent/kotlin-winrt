@@ -1,11 +1,18 @@
 package io.github.composefluent.winrt.runtime
 
-class Guid private constructor(
+// The projection compiler supplies both ABI words and the verified canonical
+// spelling for metadata constants. Dynamic text uses the validating constructor.
+class Guid @PublishedApi internal constructor(
     val abiLowBits: Long,
     val abiHighBits: Long,
     private val canonicalValue: String?,
 ) {
     constructor(value: String) : this(parseGuid(value))
+
+    // Only ABI words enter this path. Expose construction to the inline reader so
+    // Native can keep a non-escaping GUID off the heap.
+    @PublishedApi
+    internal constructor(abiLowBits: Long, abiHighBits: Long) : this(abiLowBits, abiHighBits, null)
 
     private constructor(parsed: ParsedGuid) : this(
         abiLowBits = parsed.abiLowBits,
@@ -56,15 +63,13 @@ class Guid private constructor(
 
         /**
          * Rehydrates a GUID that was already read in its native ABI layout.
-         *
-         * The ABI callback path uses this only for uncommon lookup misses and
-         * fallback QI.  Keeping the constructor here avoids a temporary byte
-         * array when the caller already has the two native words.
+         * The two words are in little-endian WinRT memory order.
          */
-        fun fromAbiWords(
+        @Suppress("NOTHING_TO_INLINE")
+        inline fun fromAbiWords(
             abiLowBits: Long,
             abiHighBits: Long,
-        ): Guid = Guid(abiLowBits, abiHighBits, canonicalValue = null)
+        ): Guid = Guid(abiLowBits, abiHighBits)
 
         fun fromNetworkBytes(bytes: ByteArray): Guid {
             require(bytes.size == BYTE_SIZE) { "GUID bytes must be exactly $BYTE_SIZE bytes long." }
@@ -116,36 +121,67 @@ private data class ParsedGuid(
 )
 
 private fun parseGuid(value: String): ParsedGuid {
-    val canonicalValue = value.uppercase()
-    require(guidRegex.matches(canonicalValue)) { "Invalid GUID: $value" }
+    val canonicalValue = canonicalGuidText(value)
+    // CsWinRT passes GUID text to System.Guid. For our canonical D representation,
+    // validate the separators once and validate the hex digits while decoding the ABI bytes.
+    if (canonicalValue.length != 36 || canonicalValue[8] != '-' || canonicalValue[13] != '-' ||
+        canonicalValue[18] != '-' || canonicalValue[23] != '-'
+    ) throw IllegalArgumentException("Invalid GUID: $value")
+    fun byteAt(index: Int): Byte {
+        val high = hexDigit(canonicalValue[index])
+        val low = hexDigit(canonicalValue[index + 1])
+        if ((high or low) < 0) throw IllegalArgumentException("Invalid GUID: $value")
+        return ((high shl 4) or low).toByte()
+    }
     return ParsedGuid(
         abiLowBits = packAbiWord(
-            canonicalValue.parseHexByte(6),
-            canonicalValue.parseHexByte(4),
-            canonicalValue.parseHexByte(2),
-            canonicalValue.parseHexByte(0),
-            canonicalValue.parseHexByte(11),
-            canonicalValue.parseHexByte(9),
-            canonicalValue.parseHexByte(16),
-            canonicalValue.parseHexByte(14),
+            byteAt(6),
+            byteAt(4),
+            byteAt(2),
+            byteAt(0),
+            byteAt(11),
+            byteAt(9),
+            byteAt(16),
+            byteAt(14),
         ),
         abiHighBits = packAbiWord(
-            canonicalValue.parseHexByte(19),
-            canonicalValue.parseHexByte(21),
-            canonicalValue.parseHexByte(24),
-            canonicalValue.parseHexByte(26),
-            canonicalValue.parseHexByte(28),
-            canonicalValue.parseHexByte(30),
-            canonicalValue.parseHexByte(32),
-            canonicalValue.parseHexByte(34),
+            byteAt(19),
+            byteAt(21),
+            byteAt(24),
+            byteAt(26),
+            byteAt(28),
+            byteAt(30),
+            byteAt(32),
+            byteAt(34),
         ),
         canonicalValue = canonicalValue,
     )
 }
 
-private fun String.parseHexByte(firstCharacterIndex: Int): Byte =
-    ((this[firstCharacterIndex].digitToInt(16) shl 4) or
-        this[firstCharacterIndex + 1].digitToInt(16)).toByte()
+// GUID digits are ASCII. Keep the full case mapping only for non-ASCII input:
+// it can change the length before D-format validation (for example U+FB00 -> FF).
+private fun canonicalGuidText(value: String): String {
+    for (index in value.indices) {
+        val char = value[index]
+        if (char.code > 0x7F) return value.uppercase()
+        if (char in 'a'..'f') {
+            val chars = value.toCharArray()
+            for (i in index until chars.size) {
+                val digit = chars[i]
+                if (digit.code > 0x7F) return value.uppercase()
+                if (digit in 'a'..'f') chars[i] = digit - ('a' - 'A')
+            }
+            return chars.concatToString()
+        }
+    }
+    return value
+}
+
+private fun hexDigit(char: Char): Int = when (char) {
+    in '0'..'9' -> char - '0'
+    in 'A'..'F' -> char - 'A' + 10
+    else -> -1
+}
 
 private fun packAbiWord(
     byte0: Byte,
@@ -226,8 +262,6 @@ private fun StringBuilder.appendHexByte(value: Byte) {
 }
 
 private const val HEX_DIGITS = "0123456789ABCDEF"
-
-private val guidRegex = Regex("""[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}""")
 
 fun guidOf(value: String): Guid = Guid(value)
 

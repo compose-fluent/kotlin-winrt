@@ -90,22 +90,43 @@ data class NativeStructField(
     val sizeBytes: Long,
 )
 
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readFloatField(source: RawAddress, offsetBytes: Long): Float =
+    PlatformAbi.readFloat(PlatformAbi.slice(source, offsetBytes, Float.SIZE_BYTES.toLong()))
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun writeFloatField(destination: RawAddress, offsetBytes: Long, value: Float) {
+    PlatformAbi.writeFloat(PlatformAbi.slice(destination, offsetBytes, Float.SIZE_BYTES.toLong()), value)
+}
+
 class NativeStructLayout private constructor(
     val fields: List<NativeStructField>,
     val sizeBytes: Long,
     val alignmentBytes: Long,
 ) {
-    private val fieldByName: Map<String, NativeStructField> = fields.associateBy(NativeStructField::name)
+    @kotlin.concurrent.Volatile
+    private var fieldsByName: Map<String, NativeStructField>? = null
 
-    fun field(name: String): NativeStructField =
-        fieldByName[name] ?: error("Unknown native struct field '$name'.")
-
-    fun slice(source: RawAddress, fieldName: String): RawAddress {
-        val field = field(fieldName)
-        return PlatformAbi.slice(source, field.offsetBytes, field.sizeBytes)
+    fun field(name: String): NativeStructField {
+        val index = fieldsByName ?: fields.associateBy(NativeStructField::name).also { fieldsByName = it }
+        return index[name] ?: error("Unknown native struct field '$name'.")
     }
 
+    fun slice(source: RawAddress, fieldName: String): RawAddress = field(fieldName).slice(source)
+
+    /** A generated adapter knows the field ordinal even when a nested layout supplies its size. */
+    fun slice(source: RawAddress, fieldIndex: Int): RawAddress = fields[fieldIndex].slice(source)
+
+    private fun NativeStructField.slice(source: RawAddress): RawAddress =
+        PlatformAbi.slice(source, offsetBytes, sizeBytes)
+
     companion object {
+        /** A generated adapter uses the same WinMD offsets for allocation, field access and cleanup. */
+        fun fromMetadata(sizeBytes: Long, alignmentBytes: Long, vararg fields: NativeStructField): NativeStructLayout =
+            NativeStructLayout(fields.toList(), sizeBytes, alignmentBytes)
+
         fun sequential(vararg members: NativeStructMemberSpec): NativeStructLayout {
             var offsetBytes = 0L
             var maxAlignmentBytes = 1L

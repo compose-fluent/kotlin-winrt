@@ -1,3 +1,5 @@
+@file:Suppress("NOTHING_TO_INLINE", "OVERRIDE_BY_INLINE")
+
 package windows.foundation
 
 import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
@@ -58,25 +60,25 @@ data class EventRegistrationToken(
                 NativeScalarFieldSpec("value", NativeStructScalarKind.INT64),
             )
 
-        override fun read(source: RawAddress): EventRegistrationToken =
+        override inline fun read(source: RawAddress): EventRegistrationToken =
             EventRegistrationToken(
-                value = PlatformAbi.readInt64(layout.slice(source, "value")),
+                value = PlatformAbi.readInt64(source),
             )
 
-        override fun write(
+        override inline fun write(
             value: EventRegistrationToken,
             destination: RawAddress,
         ) {
-            PlatformAbi.writeInt64(layout.slice(destination, "value"), value.value)
+            PlatformAbi.writeInt64(destination, value.value)
         }
 
-        fun fromAbi(source: RawAddress): EventRegistrationToken = read(source)
+        inline fun fromAbi(source: RawAddress): EventRegistrationToken = read(source)
 
         fun fromAbiValue(value: Long): EventRegistrationToken = EventRegistrationToken(value)
 
         fun toAbi(value: EventRegistrationToken): Long = value.value
 
-        fun copyTo(
+        inline fun copyTo(
             value: EventRegistrationToken,
             destination: RawAddress,
         ) {

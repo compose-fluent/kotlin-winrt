@@ -15,6 +15,7 @@ import microsoft.ui.xaml.interop.INotifyCollectionChanged
 import microsoft.ui.xaml.interop.NotifyCollectionChangedAction
 import microsoft.ui.xaml.interop.NotifyCollectionChangedEventArgs
 import microsoft.ui.xaml.interop.NotifyCollectionChangedEventHandler
+import windows.foundation.EventHandler
 import windows.foundation.EventRegistrationToken
 import windows.foundation.IStringable
 
@@ -114,16 +115,44 @@ private fun notifyCollectionChangedEventArgsTypeHandle(): WinRTTypeHandle =
 private fun dataErrorsChangedEventArgsTypeHandle(): WinRTTypeHandle =
     WinRTTypeHandle(muxDataErrorsChangedEventArgsTypeName, dataErrorsChangedEventArgsInterfaceId)
 
-private val commandEventHandlerIid =
-    ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, WinRTTypeSignature.object_())
-private fun dataErrorsChangedHandlerIid(): Guid =
-    ParameterizedInterfaceId.createFromParameterizedInterface(
-        IID.EventHandler,
-        WinRTTypeSignature.runtimeClass(
-            muxDataErrorsChangedEventArgsTypeName,
-            WinRTTypeSignature.guid(dataErrorsChangedEventArgsInterfaceId),
-        ),
-    )
+// The two borrowed ABI pointers are common to all XAML event delegates. WinMD fixes
+// the argument projection and delegate IID for each source, including WUX/MUX.
+private class XamlEventDelegate<T>(val interfaceId: Guid) {
+    private val descriptor = WinRTDelegateDescriptor(interfaceId, parameters)
+
+    // JVM inbound stubs belong to the projection loader. Resolve the entry for each new source.
+    fun source(reference: ComObjectReference, addSlot: Int, entryPoint: RawAddress): EventHandlerEventSource<T> =
+        EventHandlerEventSource(reference, WinRTDelegateValueKind.OBJECT, addSlot, descriptor, entryPoint)
+
+    private companion object {
+        val parameters = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)
+    }
+}
+
+private object XamlEventDelegates {
+    val command by winRTProjectionLazy {
+        XamlEventDelegate<Any?>(
+            ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, WinRTTypeSignature.object_()),
+        )
+    }
+    val dataErrors by winRTProjectionLazy {
+        val args = WinRTTypeSignature.runtimeClass(muxDataErrorsChangedEventArgsTypeName, WinRTTypeSignature.guid(dataErrorsChangedEventArgsInterfaceId))
+        XamlEventDelegate<DataErrorsChangedEventArgs?>(
+            ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, args),
+        )
+    }
+    private fun property(iid: Guid) =
+        XamlEventDelegate<PropertyChangedEventArgs?>(iid)
+    private fun collection(iid: Guid) =
+        XamlEventDelegate<NotifyCollectionChangedEventArgs?>(iid)
+    private val wuxProperty by winRTProjectionLazy { property(IID.WUX_PropertyChangedEventHandler) }
+    private val muxProperty by winRTProjectionLazy { property(IID.MUX_PropertyChangedEventHandler) }
+    private val wuxCollection by winRTProjectionLazy { collection(IID.WUX_NotifyCollectionChangedEventHandler) }
+    private val muxCollection by winRTProjectionLazy { collection(IID.MUX_NotifyCollectionChangedEventHandler) }
+
+    fun property(wux: Boolean) = if (wux) wuxProperty else muxProperty
+    fun collection(wux: Boolean) = if (wux) wuxCollection else muxCollection
+}
 
 internal object XamlSystemProjectionRuntimeHooks {
     fun ensureRegistered() {
@@ -138,12 +167,27 @@ internal object XamlSystemProjectionRuntimeHooks {
     internal fun augmentInspectableDefinition(
         definition: WinRTCcwDefinition,
     ): WinRTCcwDefinition {
-        if (!FeatureSwitches.enableDefaultCustomTypeMappings || !shouldExposeXamlMetadataProvider(definition)) {
+        if (!FeatureSwitches.enableDefaultCustomTypeMappings) return definition
+        return augmentWithMetadataProviderIfNeeded(definition)
+    }
+
+    private fun augmentWithMetadataProviderIfNeeded(definition: WinRTCcwDefinition): WinRTCcwDefinition {
+        if (!shouldExposeXamlMetadataProvider(definition)) {
             return definition
         }
         return definition.copy(
             interfaceDefinitions = definition.interfaceDefinitions + metadataProviderInterfaceDefinition(),
         )
+    }
+
+    internal fun augmentFixedInspectableDefinition(definition: WinRTCcwDefinition): WinRTCcwDefinition {
+        if (!FeatureSwitches.enableDefaultCustomTypeMappings) return definition
+        val abi = XamlProjectionConfiguration.abi
+        val prepared = definition.preparedAugmentation
+        if (prepared?.xamlAbiRequiringNoAugmentation === abi) return definition
+        val augmented = augmentWithMetadataProviderIfNeeded(definition)
+        if (augmented === definition && prepared != null) prepared.xamlAbiRequiringNoAugmentation = abi
+        return augmented
     }
 
     internal fun defaultCustomPropertyProviderInterfaceDefinition(
@@ -821,7 +865,9 @@ private class ICommandObject(
         get() = commandTypeHandle()
 
     private val canExecuteChangedSource by lazy(LazyThreadSafetyMode.NONE) {
-        CommandCanExecuteChangedEventSource(nativeObject)
+        XamlEventDelegates.command.source(
+            nativeObject, addSlot = 6, entryPoint = winRTProjectionInboundEntryPoint(::invokeCommandChanged),
+        )
     }
 
     override fun canExecute(parameter: Any?): Boolean = invokeCanExecute(nativeObject, parameter)
@@ -846,7 +892,9 @@ private class INotifyPropertyChangedObject(
         get() = propertyChangedNotifierTypeHandle()
 
     private val propertyChangedSource by lazy(LazyThreadSafetyMode.NONE) {
-        PropertyChangedEventSource(nativeObject)
+        XamlEventDelegates.property(nativeObject.interfaceId == IID.WUX_INotifyPropertyChanged).source(
+            nativeObject, addSlot = 6, entryPoint = winRTProjectionInboundEntryPoint(::invokePropertyChanged),
+        )
     }
 
     override fun addPropertyChanged(handler: PropertyChangedEventHandler) {
@@ -865,7 +913,9 @@ private class INotifyCollectionChangedObject(
         get() = collectionChangedNotifierTypeHandle()
 
     private val collectionChangedSource by lazy(LazyThreadSafetyMode.NONE) {
-        CollectionChangedEventSource(nativeObject)
+        XamlEventDelegates.collection(nativeObject.interfaceId == IID.WUX_INotifyCollectionChanged).source(
+            nativeObject, addSlot = 6, entryPoint = winRTProjectionInboundEntryPoint(::invokeCollectionChanged),
+        )
     }
 
     override fun addCollectionChanged(handler: NotifyCollectionChangedEventHandler) {
@@ -884,7 +934,9 @@ private class INotifyDataErrorInfoObject(
         get() = dataErrorInfoTypeHandle()
 
     private val errorsChangedSource by lazy(LazyThreadSafetyMode.NONE) {
-        DataErrorsChangedEventSource(nativeObject)
+        XamlEventDelegates.dataErrors.source(
+            nativeObject, addSlot = 7, entryPoint = winRTProjectionInboundEntryPoint(::invokeDataErrorsChanged),
+        )
     }
 
     override val hasErrors: Boolean
@@ -1091,114 +1143,48 @@ private class IStringableObject(
         invokeHStringGetter(nativeObject, slot = 6)
 }
 
-private class CommandCanExecuteChangedEventSource(
-    objectReference: ComObjectReference,
-) : EventSource<CanExecuteChangedEventHandler>(objectReference, vtableIndexForAddHandler = 6) {
-    override fun createMarshaler(handler: CanExecuteChangedEventHandler): WinRTDelegateHandle =
-        WinRTDelegateBridge.createUnitDelegate(
-            iid = commandEventHandlerIid,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ) { args ->
-            handler(
-                decodeDelegateObject(args[0]),
-                decodeDelegateObject(args[1]),
-            )
-        }
-
-    override fun createEventSourceState(): EventSourceState<CanExecuteChangedEventHandler> =
-        object : EventSourceState<CanExecuteChangedEventHandler>(nativeObjectReference.pointer.asRawAddress(), eventIndex) {
-            override fun createEventInvoke(): CanExecuteChangedEventHandler =
-                { sender, args ->
-                    forEachHandler { handler -> handler(sender, args) }
-                }
-        }
+@WinRTProjectionInboundCallSite(returnAbiType = "kotlin.Unit")
+private fun invokeCommandChanged(
+    target: CanExecuteChangedEventHandler,
+    @WinRTProjectionParameter sender: RawAddress,
+    @WinRTProjectionParameter args: RawAddress,
+) {
+    target(decodeXamlEventObject(sender), decodeXamlEventObject(args))
+    TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
-private class PropertyChangedEventSource(
-    objectReference: ComObjectReference,
-) : EventSource<PropertyChangedEventHandler>(objectReference, vtableIndexForAddHandler = 6) {
-    private val delegateIid =
-        if (objectReference.interfaceId == IID.WUX_INotifyPropertyChanged) {
-            IID.WUX_PropertyChangedEventHandler
-        } else {
-            IID.MUX_PropertyChangedEventHandler
-        }
-
-    override fun createMarshaler(handler: PropertyChangedEventHandler): WinRTDelegateHandle =
-        WinRTDelegateBridge.createUnitDelegate(
-            iid = delegateIid,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ) { args ->
-            handler(
-                decodeDelegateObject(args[0]),
-                decodePropertyChangedEventArgsArgument(args[1]),
-            )
-        }
-
-    override fun createEventSourceState(): EventSourceState<PropertyChangedEventHandler> =
-        object : EventSourceState<PropertyChangedEventHandler>(nativeObjectReference.pointer.asRawAddress(), eventIndex) {
-            override fun createEventInvoke(): PropertyChangedEventHandler =
-                { sender, args ->
-                    forEachHandler { handler -> handler(sender, args) }
-                }
-        }
+@WinRTProjectionInboundCallSite(returnAbiType = "kotlin.Unit")
+private fun invokePropertyChanged(
+    target: PropertyChangedEventHandler,
+    @WinRTProjectionParameter sender: RawAddress,
+    @WinRTProjectionParameter args: RawAddress,
+) {
+    target(decodeXamlEventObject(sender), readBorrowedXamlEventArgs(args, ::readPropertyChangedEventArgs))
+    TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
-private class CollectionChangedEventSource(
-    objectReference: ComObjectReference,
-) : EventSource<NotifyCollectionChangedEventHandler>(objectReference, vtableIndexForAddHandler = 6) {
-    private val delegateIid =
-        if (objectReference.interfaceId == IID.WUX_INotifyCollectionChanged) {
-            IID.WUX_NotifyCollectionChangedEventHandler
-        } else {
-            IID.MUX_NotifyCollectionChangedEventHandler
-        }
-
-    override fun createMarshaler(handler: NotifyCollectionChangedEventHandler): WinRTDelegateHandle =
-        WinRTDelegateBridge.createUnitDelegate(
-            iid = delegateIid,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ) { args ->
-            handler(
-                decodeDelegateObject(args[0]),
-                decodeNotifyCollectionChangedEventArgsArgument(args[1]),
-            )
-        }
-
-    override fun createEventSourceState(): EventSourceState<NotifyCollectionChangedEventHandler> =
-        object : EventSourceState<NotifyCollectionChangedEventHandler>(nativeObjectReference.pointer.asRawAddress(), eventIndex) {
-            override fun createEventInvoke(): NotifyCollectionChangedEventHandler =
-                { sender, args ->
-                    forEachHandler { handler -> handler(sender, args) }
-                }
-        }
+@WinRTProjectionInboundCallSite(returnAbiType = "kotlin.Unit")
+private fun invokeCollectionChanged(
+    target: NotifyCollectionChangedEventHandler,
+    @WinRTProjectionParameter sender: RawAddress,
+    @WinRTProjectionParameter args: RawAddress,
+) {
+    target(decodeXamlEventObject(sender), readBorrowedXamlEventArgs(args, ::readNotifyCollectionChangedEventArgs))
+    TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
-private class DataErrorsChangedEventSource(
-    objectReference: ComObjectReference,
-) : EventSource<DataErrorsChangedEventHandler>(objectReference, vtableIndexForAddHandler = 7) {
-    override fun createMarshaler(handler: DataErrorsChangedEventHandler): WinRTDelegateHandle =
-        WinRTDelegateBridge.createUnitDelegate(
-            iid = dataErrorsChangedHandlerIid(),
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ) { args ->
-            handler(
-                decodeDelegateObject(args[0]),
-                decodeDataErrorsChangedEventArgsArgument(args[1]),
-            )
-        }
-
-    override fun createEventSourceState(): EventSourceState<DataErrorsChangedEventHandler> =
-        object : EventSourceState<DataErrorsChangedEventHandler>(nativeObjectReference.pointer.asRawAddress(), eventIndex) {
-            override fun createEventInvoke(): DataErrorsChangedEventHandler =
-                { sender, args ->
-                    forEachHandler { handler -> handler(sender, args) }
-                }
-        }
+@WinRTProjectionInboundCallSite(returnAbiType = "kotlin.Unit")
+private fun invokeDataErrorsChanged(
+    target: DataErrorsChangedEventHandler,
+    @WinRTProjectionParameter sender: RawAddress,
+    @WinRTProjectionParameter args: RawAddress,
+) {
+    target(decodeXamlEventObject(sender), readBorrowedXamlEventArgs(args, ::readDataErrorsChangedEventArgs))
+    TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
 private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<CanExecuteChangedEventHandler>("CanExecuteChangedEventHandler")
+    val tokenTable = EventRegistrationTokenTable.create<NativeCommandChangedHandler>("CanExecuteChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
@@ -1220,7 +1206,7 @@ private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
                             try {
                                 command.removeCanExecuteChanged(handler)
                             } finally {
-                                (handler as? AutoCloseable)?.close()
+                                handler.close()
                             }
                         }
                         KnownHResults.S_OK.value
@@ -1246,7 +1232,7 @@ private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
 }
 
 private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyChanged): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<PropertyChangedEventHandler>("PropertyChangedEventHandler")
+    val tokenTable = EventRegistrationTokenTable.create<NativePropertyChangedHandler>("PropertyChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
@@ -1269,7 +1255,7 @@ private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyCha
 }
 
 private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectionChanged): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NotifyCollectionChangedEventHandler>("NotifyCollectionChangedEventHandler")
+    val tokenTable = EventRegistrationTokenTable.create<NativeCollectionChangedHandler>("NotifyCollectionChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
@@ -1292,7 +1278,7 @@ private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectio
 }
 
 private fun createDataErrorInfoDefinition(dataErrorInfo: INotifyDataErrorInfo): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<DataErrorsChangedEventHandler>("DataErrorsChangedEventHandler")
+    val tokenTable = EventRegistrationTokenTable.create<NativeDataErrorsChangedHandler>("DataErrorsChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
@@ -1566,44 +1552,35 @@ private fun createNotifyCollectionChangedEventArgsInterfaceDefinition(
         ),
     )
 
+// The token table and the notifier must receive the same callable owner. Converting a
+// Function2 to EventHandler at each call site would give them separate SAM adapters.
 private abstract class NativeAbiEventHandler<T>(
     handlerPointer: RawAddress,
-    descriptor: WinRTDelegateDescriptor,
-) : EventHandlerCallback<T>, AutoCloseable {
-    private val reference =
-        WinRTDelegateReference.fromAbi(cloneEventHandlerPointer(handlerPointer), descriptor)
-            ?: throw WinRTIllegalStateException(
-                "Event handler pointer was null.",
-                KnownHResults.E_POINTER,
-            )
-
-    override fun close() {
-        reference.close()
-    }
-
+    interfaceId: Guid,
+) : WinRTBorrowedDelegateReference(
+    if (PlatformAbi.isNull(handlerPointer)) {
+        throw WinRTIllegalStateException("Event handler pointer was null.", KnownHResults.E_POINTER)
+    } else handlerPointer,
+    interfaceId,
+), EventHandler<T> {
     protected fun invokeWithAbi(
         sender: Any?,
         argsPointer: RawAddress,
     ) {
         withObjectArgument(sender) { senderPointer ->
-            reference.invokeAbi(listOf(senderPointer, argsPointer)).requireSuccess("WinRT event delegate invoke")
+            val hr = comPtr.withCallPointer { pointer ->
+                ComVtableInvoker.invokeArgs(pointer, WinRTDelegateVftblSlots.Invoke, senderPointer, argsPointer)
+            }
+            HResult(hr).requireSuccess("WinRT event delegate invoke")
         }
     }
 }
-
-private fun cloneEventHandlerPointer(handlerPointer: RawAddress): RawAddress =
-    IUnknownReference(handlerPointer.asRawComPtr(), preventReleaseOnDispose = true).use { handler ->
-        handler.acquireOwnedPointer().asRawAddress()
-    }
 
 private class NativeCommandChangedHandler(
     handlerPointer: RawAddress,
 ) : NativeAbiEventHandler<Any?>(
         handlerPointer,
-        WinRTDelegateDescriptor(
-            interfaceId = commandEventHandlerIid,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ),
+        XamlEventDelegates.command.interfaceId,
     ) {
     override fun invoke(
         sender: Any?,
@@ -1620,10 +1597,7 @@ private class NativePropertyChangedHandler(
     useWuxDelegate: Boolean = false,
 ) : NativeAbiEventHandler<PropertyChangedEventArgs?>(
         handlerPointer,
-        WinRTDelegateDescriptor(
-            interfaceId = if (useWuxDelegate) IID.WUX_PropertyChangedEventHandler else IID.MUX_PropertyChangedEventHandler,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ),
+        XamlEventDelegates.property(useWuxDelegate).interfaceId,
     ) {
     private val eventArgsInterfaceId =
         if (useWuxDelegate) {
@@ -1647,10 +1621,7 @@ private class NativeCollectionChangedHandler(
     useWuxDelegate: Boolean = false,
 ) : NativeAbiEventHandler<NotifyCollectionChangedEventArgs?>(
         handlerPointer,
-        WinRTDelegateDescriptor(
-            interfaceId = if (useWuxDelegate) IID.WUX_NotifyCollectionChangedEventHandler else IID.MUX_NotifyCollectionChangedEventHandler,
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ),
+        XamlEventDelegates.collection(useWuxDelegate).interfaceId,
     ) {
     private val eventArgsInterfaceId =
         if (useWuxDelegate) {
@@ -1673,10 +1644,7 @@ private class NativeDataErrorsChangedHandler(
     handlerPointer: RawAddress,
 ) : NativeAbiEventHandler<DataErrorsChangedEventArgs?>(
         handlerPointer,
-        WinRTDelegateDescriptor(
-            interfaceId = dataErrorsChangedHandlerIid(),
-            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT),
-        ),
+        XamlEventDelegates.dataErrors.interfaceId,
     ) {
     override fun invoke(
         sender: Any?,
@@ -1689,7 +1657,7 @@ private class NativeDataErrorsChangedHandler(
 }
 
 private fun createPropertyChangedAddMethod(
-    tokenTable: EventRegistrationTokenTable<PropertyChangedEventHandler>,
+    tokenTable: EventRegistrationTokenTable<NativePropertyChangedHandler>,
     notifier: INotifyPropertyChanged,
     useWuxDelegate: Boolean,
 ): WinRTInspectableMethodDefinition =
@@ -1704,7 +1672,7 @@ private fun createPropertyChangedAddMethod(
     }
 
 private fun createPropertyChangedRemoveMethod(
-    tokenTable: EventRegistrationTokenTable<PropertyChangedEventHandler>,
+    tokenTable: EventRegistrationTokenTable<NativePropertyChangedHandler>,
     notifier: INotifyPropertyChanged,
 ): WinRTInspectableMethodDefinition =
     WinRTInspectableMethodDefinition(
@@ -1714,14 +1682,14 @@ private fun createPropertyChangedRemoveMethod(
             try {
                 notifier.removePropertyChanged(handler)
             } finally {
-                (handler as? AutoCloseable)?.close()
+                handler.close()
             }
         }
         KnownHResults.S_OK.value
     }
 
 private fun createCollectionChangedAddMethod(
-    tokenTable: EventRegistrationTokenTable<NotifyCollectionChangedEventHandler>,
+    tokenTable: EventRegistrationTokenTable<NativeCollectionChangedHandler>,
     notifier: INotifyCollectionChanged,
     useWuxDelegate: Boolean,
 ): WinRTInspectableMethodDefinition =
@@ -1736,7 +1704,7 @@ private fun createCollectionChangedAddMethod(
     }
 
 private fun createCollectionChangedRemoveMethod(
-    tokenTable: EventRegistrationTokenTable<NotifyCollectionChangedEventHandler>,
+    tokenTable: EventRegistrationTokenTable<NativeCollectionChangedHandler>,
     notifier: INotifyCollectionChanged,
 ): WinRTInspectableMethodDefinition =
     WinRTInspectableMethodDefinition(
@@ -1746,14 +1714,14 @@ private fun createCollectionChangedRemoveMethod(
             try {
                 notifier.removeCollectionChanged(handler)
             } finally {
-                (handler as? AutoCloseable)?.close()
+                handler.close()
             }
         }
         KnownHResults.S_OK.value
     }
 
 private fun createDataErrorsChangedAddMethod(
-    tokenTable: EventRegistrationTokenTable<DataErrorsChangedEventHandler>,
+    tokenTable: EventRegistrationTokenTable<NativeDataErrorsChangedHandler>,
     dataErrorInfo: INotifyDataErrorInfo,
 ): WinRTInspectableMethodDefinition =
     WinRTInspectableMethodDefinition(
@@ -1767,7 +1735,7 @@ private fun createDataErrorsChangedAddMethod(
     }
 
 private fun createDataErrorsChangedRemoveMethod(
-    tokenTable: EventRegistrationTokenTable<DataErrorsChangedEventHandler>,
+    tokenTable: EventRegistrationTokenTable<NativeDataErrorsChangedHandler>,
     dataErrorInfo: INotifyDataErrorInfo,
 ): WinRTInspectableMethodDefinition =
     WinRTInspectableMethodDefinition(
@@ -1777,14 +1745,14 @@ private fun createDataErrorsChangedRemoveMethod(
             try {
                 dataErrorInfo.removeErrorsChanged(handler)
             } finally {
-                (handler as? AutoCloseable)?.close()
+                handler.close()
             }
         }
         KnownHResults.S_OK.value
     }
 
 private fun propertyPointer(property: ICustomProperty?): RawAddress =
-    property?.let { ComWrappersSupport.createCCWForObject(it, IID.ICustomProperty).useAndGetRef() }
+    property?.let { ComWrappersSupport.acquireOwnedCcwForObject(it, IID.ICustomProperty) }
         ?: PlatformAbi.nullPointer
 
 private fun explicitOrBindableCustomPropertyProvider(source: Any): ICustomPropertyProvider? =
@@ -1845,38 +1813,36 @@ private fun invokeBooleanGetter(
         reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, slot, resultOut) }
     }
 
-private fun invokeHStringGetter(
-    reference: ComObjectReference,
-    slot: Int,
-): String =
-    RawAbiResultSupport.hStringResult { resultOut ->
-        reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, slot, resultOut) }
-    }.use(HString::toKString)
+private fun invokeHStringGetter(reference: ComObjectReference, slot: Int): String =
+    reference.comPtr.withCallPointer { invokeHStringGetter(it, slot) }
 
-private fun invokeInt32Getter(
-    reference: ComObjectReference,
-    slot: Int,
-): Int =
-    RawAbiResultSupport.int32Result { resultOut ->
-        reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, slot, resultOut) }
-    }
+private fun invokeHStringGetter(pointer: RawComPtr, slot: Int): String =
+    RawAbiResultSupport.hStringResult { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }.use(HString::toKString)
+
+private fun invokeInt32Getter(pointer: RawComPtr, slot: Int): Int =
+    RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }
 
 private fun readPropertyChangedEventArgs(reference: ComObjectReference): PropertyChangedEventArgs =
-    PropertyChangedEventArgs(
-        propertyName = invokeHStringGetter(reference, slot = 6),
-    )
+    reference.comPtr.withCallPointer(::readPropertyChangedEventArgs)
+
+private fun readPropertyChangedEventArgs(pointer: RawComPtr): PropertyChangedEventArgs =
+    PropertyChangedEventArgs(invokeHStringGetter(pointer, slot = 6))
 
 private fun readDataErrorsChangedEventArgs(reference: ComObjectReference): DataErrorsChangedEventArgs =
-    DataErrorsChangedEventArgs(
-        propertyName = invokeHStringGetter(reference, slot = 6),
-    )
+    reference.comPtr.withCallPointer(::readDataErrorsChangedEventArgs)
 
-private fun readNotifyCollectionChangedEventArgs(reference: ComObjectReference): NotifyCollectionChangedEventArgs {
-    val action = NotifyCollectionChangedAction.entries[invokeInt32Getter(reference, slot = 6)]
+private fun readDataErrorsChangedEventArgs(pointer: RawComPtr): DataErrorsChangedEventArgs =
+    DataErrorsChangedEventArgs(invokeHStringGetter(pointer, slot = 6))
+
+private fun readNotifyCollectionChangedEventArgs(reference: ComObjectReference): NotifyCollectionChangedEventArgs =
+    reference.comPtr.withCallPointer(::readNotifyCollectionChangedEventArgs)
+
+private fun readNotifyCollectionChangedEventArgs(pointer: RawComPtr): NotifyCollectionChangedEventArgs {
+    val action = NotifyCollectionChangedAction.entries[invokeInt32Getter(pointer, slot = 6)]
     val newItems =
         RawObjectAbiSupport.nullableObjectResult(
             invoke = { resultOut ->
-                reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, 7, resultOut) }
+                ComVtableInvoker.invokeArgs(pointer, 7, resultOut)
             },
             wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
         )?.use { listReference ->
@@ -1885,14 +1851,14 @@ private fun readNotifyCollectionChangedEventArgs(reference: ComObjectReference):
     val oldItems =
         RawObjectAbiSupport.nullableObjectResult(
             invoke = { resultOut ->
-                reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, 8, resultOut) }
+                ComVtableInvoker.invokeArgs(pointer, 8, resultOut)
             },
             wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
         )?.use { listReference ->
             WinRTBindableVectorProjection.fromAbi(listReference.pointer.asRawAddress())?.use { it.toList() }
         }
-    val newStartingIndex = invokeInt32Getter(reference, slot = 9)
-    val oldStartingIndex = invokeInt32Getter(reference, slot = 10)
+    val newStartingIndex = invokeInt32Getter(pointer, slot = 9)
+    val oldStartingIndex = invokeInt32Getter(pointer, slot = 10)
     return NotifyCollectionChangedEventArgs(
         action = action,
         newItems = newItems,
@@ -1902,8 +1868,8 @@ private fun readNotifyCollectionChangedEventArgs(reference: ComObjectReference):
     )
 }
 
-private fun decodeDelegateObject(argument: Any?): Any? =
-    when (argument) {
+private fun decodeXamlEventObject(pointer: RawAddress): Any? =
+    when (val argument = WinRTObjectMarshaller.fromAbi(pointer)) {
         null -> null
         is IUnknownReference -> WinRTBindableObjectMarshaller.fromOwnedReference(argument)
         is ComObjectReference -> WinRTBindableObjectMarshaller.fromOwnedReference(IUnknownReference(argument.acquireOwnedPointer(), argument.interfaceId))
@@ -1933,41 +1899,12 @@ private fun decodePropertyChangedEventArgsArgument(argument: Any?): PropertyChan
         else -> error("Unsupported PropertyChangedEventArgs ABI value: ${argument::class.typeDisplayName()}")
     }
 
-private fun decodeNotifyCollectionChangedEventArgsArgument(argument: Any?): NotifyCollectionChangedEventArgs? =
-    when (argument) {
-        null -> null
-        is NotifyCollectionChangedEventArgs -> argument
-        is IUnknownReference ->
-            argument.use { reference ->
-                reference.queryInterface(IID.MUX_INotifyCollectionChangedEventArgs).getOrNull()?.use(::readNotifyCollectionChangedEventArgs)
-                    ?: reference.queryInterface(IID.WUX_INotifyCollectionChangedEventArgs).getOrNull()?.use(::readNotifyCollectionChangedEventArgs)
-            }
-
-        is ComObjectReference ->
-            argument.use { reference ->
-                reference.queryInterface(IID.MUX_INotifyCollectionChangedEventArgs).getOrNull()?.use(::readNotifyCollectionChangedEventArgs)
-                    ?: reference.queryInterface(IID.WUX_INotifyCollectionChangedEventArgs).getOrNull()?.use(::readNotifyCollectionChangedEventArgs)
-            }
-
-        else -> error("Unsupported NotifyCollectionChangedEventArgs ABI value: ${argument::class.typeDisplayName()}")
-    }
-
-private fun decodeDataErrorsChangedEventArgsArgument(argument: Any?): DataErrorsChangedEventArgs? =
-    when (argument) {
-        null -> null
-        is DataErrorsChangedEventArgs -> argument
-        is IUnknownReference ->
-            argument.use { reference ->
-                reference.queryInterface(dataErrorsChangedEventArgsInterfaceId).getOrNull()?.use(::readDataErrorsChangedEventArgs)
-            }
-
-        is ComObjectReference ->
-            argument.use { reference ->
-                reference.queryInterface(dataErrorsChangedEventArgsInterfaceId).getOrNull()?.use(::readDataErrorsChangedEventArgs)
-            }
-
-        else -> error("Unsupported DataErrorsChangedEventArgs ABI value: ${argument::class.typeDisplayName()}")
-    }
+// A Kotlin-produced argument keeps its managed identity. A foreign delegate supplies
+// the runtime class's default interface, borrowed for the duration of Invoke.
+private inline fun <reified T : Any> readBorrowedXamlEventArgs(pointer: RawAddress, read: (RawComPtr) -> T): T? {
+    if (pointer == RawAddress.Null) return null
+    return WinRTInspectableComObject.findManagedValue(pointer) as? T ?: read(pointer.asRawComPtr())
+}
 
 private fun decodeBorrowedInspectable(pointer: RawAddress): Any? =
     WinRTBindableObjectMarshaller.fromBorrowedAbi(pointer)

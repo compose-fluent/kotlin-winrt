@@ -1,20 +1,13 @@
 package io.github.composefluent.winrt.runtime
 
 internal object WinRTDelegateAbiMarshaller {
-    fun functionSignature(descriptor: WinRTDelegateDescriptor): ComMethodSignature {
-        val parameterKinds = descriptor.parameterKinds.flatMapIndexed { index, kind ->
-            abiKindsForParameter(kind, descriptor.parameterStructAdapter(index))
-        }
-        val trailingKinds = if (descriptor.returnKind == WinRTDelegateValueKind.UNIT) {
-            emptyList()
-        } else {
-            listOf(ComAbiValueKind.Pointer)
-        }
-        return ComMethodSignature(
-            explicitParameterKinds = parameterKinds + trailingKinds,
-            resultKind = ComAbiValueKind.Int32,
-        )
-    }
+    fun functionSignature(descriptor: WinRTDelegateDescriptor): ComMethodSignature =
+        ComMethodSignature(buildList {
+            descriptor.parameterKinds.forEachIndexed { index, kind ->
+                addAll(abiKindsForParameter(kind, descriptor.parameterStructAdapter(index)))
+            }
+            if (descriptor.returnKind != WinRTDelegateValueKind.UNIT) add(ComAbiValueKind.Pointer)
+        })
 
     fun decodeArguments(
         parameterKinds: List<WinRTDelegateValueKind>,
@@ -31,8 +24,22 @@ internal object WinRTDelegateAbiMarshaller {
         descriptor: WinRTDelegateDescriptor,
         abiArguments: List<Any?>,
     ): List<Any?> {
-        require(expectedAbiArgumentCount(descriptor.parameterKinds) == abiArguments.size) {
-            "ABI argument count ${abiArguments.size} must match delegate ABI parameter count ${expectedAbiArgumentCount(descriptor.parameterKinds)}."
+        val resultSlots = if (descriptor.returnKind == WinRTDelegateValueKind.UNIT) 0 else 1
+        return decodeDeclaredArguments(descriptor, abiArguments, descriptor.functionSignature.explicitParameterKinds.size - resultSlots)
+    }
+
+    // The final word of a returning Invoke is its out pointer. The closed descriptor
+    // supplies both the full arity and the input layout, including two-word arrays.
+    fun decodeInvocationArguments(descriptor: WinRTDelegateDescriptor, rawArguments: List<Any?>): List<Any?> =
+        decodeDeclaredArguments(descriptor, rawArguments, descriptor.functionSignature.explicitParameterKinds.size)
+
+    private fun decodeDeclaredArguments(
+        descriptor: WinRTDelegateDescriptor,
+        abiArguments: List<Any?>,
+        expectedSize: Int,
+    ): List<Any?> {
+        require(abiArguments.size == expectedSize) {
+            "ABI argument count ${abiArguments.size} must match delegate ABI parameter count $expectedSize."
         }
 
         return decodeArgumentList(
@@ -80,41 +87,58 @@ internal object WinRTDelegateAbiMarshaller {
             adapter = adapter,
         )
 
-    fun encodeArguments(
-        parameterKinds: List<WinRTDelegateValueKind>,
-        abiArguments: List<Any?>,
-    ): List<Any?> {
-        require(parameterKinds.size == abiArguments.size) {
-            "ABI argument count ${abiArguments.size} must match delegate parameter count ${parameterKinds.size}."
-        }
-
-        return encodeArgumentList(parameterKinds, abiArguments, mutableListOf()) { _, _ -> null }
-    }
-
-    fun encodeArgumentsLease(
-        parameterKinds: List<WinRTDelegateValueKind>,
-        abiArguments: List<Any?>,
-    ): EncodedDelegateArguments {
-        require(parameterKinds.size == abiArguments.size) {
-            "ABI argument count ${abiArguments.size} must match delegate parameter count ${parameterKinds.size}."
-        }
-
-        val cleanup = mutableListOf<() -> Unit>()
-        val values = encodeArgumentList(parameterKinds, abiArguments, cleanup) { _, _ -> null }
-        return EncodedDelegateArguments(values, cleanup)
-    }
-
     fun encodeArgumentsLease(
         descriptor: WinRTDelegateDescriptor,
-        abiArguments: List<Any?>,
+        arguments: List<Any?>,
     ): EncodedDelegateArguments {
-        require(descriptor.parameterKinds.size == abiArguments.size) {
-            "ABI argument count ${abiArguments.size} must match delegate parameter count ${descriptor.parameterKinds.size}."
+        require(descriptor.parameterKinds.size == arguments.size) {
+            "ABI argument count ${arguments.size} must match delegate parameter count ${descriptor.parameterKinds.size}."
         }
+        val cleanup = ArrayList<AutoCloseable>(arguments.size)
+        return ComWrappersSupport.withProjectionFailureCleanup({ closeDelegateArguments(cleanup) }) {
+            val values = ArrayList<Any?>(descriptor.functionSignature.explicitParameterKinds.size)
+            forEachEncodedArgument(descriptor, arguments, cleanup) { values.add(it) }
+            EncodedDelegateArguments(values, cleanup)
+        }
+    }
 
-        val cleanup = mutableListOf<() -> Unit>()
-        val values = encodeArgumentList(descriptor.parameterKinds, abiArguments, cleanup) { index, _ -> descriptor.parameterStructAdapter(index) }
-        return EncodedDelegateArguments(values, cleanup)
+    // C++/WinRT writes each prepared parameter directly into its ABI call.
+    // Only signatures that can create temporaries need an owning cleanup frame.
+    inline fun <R> withArgumentWords(
+        descriptor: WinRTDelegateDescriptor,
+        arguments: List<Any?>,
+        hasResultSlot: Boolean,
+        crossinline call: (LongArray) -> R,
+    ): R {
+        val result = if (descriptor.mayOwnArguments) {
+            val owned = ArrayList<AutoCloseable>(arguments.size)
+            AutoCloseable { closeDelegateArguments(owned) }.use {
+                call(encodeArgumentWords(descriptor, arguments, hasResultSlot, owned))
+            }
+        } else {
+            call(encodeArgumentWords(descriptor, arguments, hasResultSlot, null))
+        }
+        // A raw argument can borrow a pointer from a managed interface wrapper.
+        winRTKeepAlive(arguments)
+        return result
+    }
+
+    private fun encodeArgumentWords(
+        descriptor: WinRTDelegateDescriptor,
+        arguments: List<Any?>,
+        hasResultSlot: Boolean,
+        cleanup: MutableList<AutoCloseable>?,
+    ): LongArray {
+        val kinds = descriptor.functionSignature.explicitParameterKinds
+        val words = LongArray(kinds.size)
+        var index = 0
+        forEachEncodedArgument(descriptor, arguments, cleanup) { value ->
+            words[index] = ComAbiWord.fromDynamic(kinds[index], value)
+            index++
+        }
+        val arity = if (hasResultSlot) index + 1 else index
+        require(arity == words.size) { "ABI argument count $arity must match COM signature arity ${words.size}." }
+        return words
     }
 
     fun allocateReturnOut(
@@ -185,18 +209,6 @@ internal object WinRTDelegateAbiMarshaller {
                 }
             }
 
-            WinRTDelegateValueKind.BOOLEAN -> PlatformAbi.readInt8(resultOut).toInt() != 0
-            WinRTDelegateValueKind.INT8 -> PlatformAbi.readInt8(resultOut)
-            WinRTDelegateValueKind.UINT8 -> PlatformAbi.readInt8(resultOut).toUByte()
-            WinRTDelegateValueKind.INT16 -> PlatformAbi.readInt16(resultOut)
-            WinRTDelegateValueKind.UINT16 -> PlatformAbi.readInt16(resultOut).toUShort()
-            WinRTDelegateValueKind.INT32 -> PlatformAbi.readInt32(resultOut)
-            WinRTDelegateValueKind.UINT32 -> PlatformAbi.readInt32(resultOut).toUInt()
-            WinRTDelegateValueKind.INT64 -> PlatformAbi.readInt64(resultOut)
-            WinRTDelegateValueKind.UINT64 -> PlatformAbi.readInt64(resultOut).toULong()
-            WinRTDelegateValueKind.FLOAT -> PlatformAbi.readFloat(resultOut)
-            WinRTDelegateValueKind.DOUBLE -> PlatformAbi.readDouble(resultOut)
-            WinRTDelegateValueKind.CHAR16 -> PlatformAbi.readInt16(resultOut).toInt().toChar()
             WinRTDelegateValueKind.GUID -> PlatformAbi.readGuid(resultOut)
             WinRTDelegateValueKind.STRUCT -> error("STRUCT return decode requires a NativeStructAdapter.")
             WinRTDelegateValueKind.UINT8_ARRAY -> error("UINT8_ARRAY return decode requires array length metadata.")
@@ -208,6 +220,7 @@ internal object WinRTDelegateAbiMarshaller {
                     HString.fromHandle(handle, owner = true).use { it.toKString() }
                 }
             }
+            else -> checkNotNull(kind.scalarReader).read(resultOut)
         }
 
     fun allocateReturnOut(
@@ -297,13 +310,10 @@ internal object WinRTDelegateAbiMarshaller {
             WinRTDelegateValueKind.HSTRING -> decodeHString(abiValue)
         }
 
-    private fun encodeArgument(kind: WinRTDelegateValueKind, abiValue: Any?): Any? =
-        encodeArgument(kind, abiValue, cleanup = null, adapter = null)
-
     private fun encodeArgument(
         kind: WinRTDelegateValueKind,
         abiValue: Any?,
-        cleanup: MutableList<() -> Unit>?,
+        cleanup: MutableList<AutoCloseable>?,
         adapter: NativeStructAdapter<*>?,
     ): Any? =
         when (kind) {
@@ -466,7 +476,7 @@ internal object WinRTDelegateAbiMarshaller {
 
     private fun encodeObject(
         abiValue: Any?,
-        cleanup: MutableList<() -> Unit>? = null,
+        cleanup: MutableList<AutoCloseable>? = null,
     ): RawAddress {
         if (cleanup == null) {
             return when (abiValue) {
@@ -478,7 +488,7 @@ internal object WinRTDelegateAbiMarshaller {
         }
 
         val marshaler = WinRTObjectMarshaller.createMarshaler(abiValue)
-        cleanup += marshaler::close
+        cleanup += marshaler
         return marshaler.abi
     }
 
@@ -590,7 +600,7 @@ internal object WinRTDelegateAbiMarshaller {
 
     private fun encodeGuidArgument(
         abiValue: Any?,
-        cleanup: MutableList<() -> Unit>?,
+        cleanup: MutableList<AutoCloseable>?,
     ): RawAddress = when (abiValue) {
         is RawAddress -> abiValue
         else -> {
@@ -598,16 +608,16 @@ internal object WinRTDelegateAbiMarshaller {
                 "Unsupported outbound ABI GUID argument: ${abiValue?.let { it::class.qualifiedName } ?: "null"}"
             }
             val scope = PlatformAbi.confinedScope()
+            cleanup += scope
             val destination = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE.toLong())
             PlatformAbi.writeGuid(destination, encodeGuid(abiValue))
-            cleanup += { scope.close() }
             destination
         }
     }
 
     private fun encodeStructArgument(
         abiValue: Any?,
-        cleanup: MutableList<() -> Unit>?,
+        cleanup: MutableList<AutoCloseable>?,
         adapter: NativeStructAdapter<*>?,
     ): RawAddress = when (abiValue) {
         is RawAddress -> abiValue
@@ -617,19 +627,20 @@ internal object WinRTDelegateAbiMarshaller {
                 "Unsupported outbound ABI struct argument: ${abiValue?.let { it::class.qualifiedName } ?: "null"}"
             }
             val scope = PlatformAbi.confinedScope()
+            cleanup += scope
             val destination = PlatformAbi.allocateBytes(scope, structAdapter.layout.sizeBytes)
-            structAdapter.writeProjected(abiValue, destination)
-            cleanup += {
-                structAdapter.disposeAbi(destination)
-                scope.close()
+            val initialized = AutoCloseable {
+                try { structAdapter.disposeAbi(destination) } finally { scope.close() }
             }
+            structAdapter.writeProjected(abiValue, destination)
+            cleanup[cleanup.lastIndex] = initialized
             destination
         }
     }
 
     private fun encodeHStringArgument(
         abiValue: Any?,
-        cleanup: MutableList<() -> Unit>? = null,
+        cleanup: MutableList<AutoCloseable>? = null,
     ): RawAddress = when (abiValue) {
         null -> PlatformAbi.nullPointer
         is RawAddress -> abiValue
@@ -640,7 +651,7 @@ internal object WinRTDelegateAbiMarshaller {
                 "Unsupported outbound ABI HSTRING argument: ${abiValue::class.qualifiedName}"
             }
             HString.create(abiValue).also { hstring ->
-                cleanup += { hstring.close() }
+                cleanup += hstring
             }.handle
         }
         else -> error("Unsupported outbound ABI HSTRING argument: ${abiValue::class.qualifiedName}")
@@ -715,6 +726,7 @@ internal object WinRTDelegateAbiMarshaller {
         typeHandleAt: (Int) -> WinRTTypeHandle? = { null },
         adapterAt: (Int, WinRTDelegateValueKind) -> NativeStructAdapter<*>?,
     ): List<Any?> {
+        if (parameterKinds.isEmpty()) return emptyList()
         val decoded = ArrayList<Any?>(parameterKinds.size)
         var abiIndex = 0
         parameterKinds.forEachIndexed { parameterIndex, kind ->
@@ -744,42 +756,66 @@ internal object WinRTDelegateAbiMarshaller {
         return decoded
     }
 
-    private inline fun encodeArgumentList(
-        parameterKinds: List<WinRTDelegateValueKind>,
-        abiArguments: List<Any?>,
-        cleanup: MutableList<() -> Unit>,
-        adapterAt: (Int, WinRTDelegateValueKind) -> NativeStructAdapter<*>?,
-    ): List<Any?> {
-        val encoded = ArrayList<Any?>(expectedAbiArgumentCount(parameterKinds))
-        parameterKinds.zip(abiArguments).forEachIndexed { parameterIndex, (kind, value) ->
+    private inline fun forEachEncodedArgument(
+        descriptor: WinRTDelegateDescriptor,
+        arguments: List<Any?>,
+        cleanup: MutableList<AutoCloseable>?,
+        emit: (Any?) -> Unit,
+    ) {
+        val parameterKinds = descriptor.parameterKinds
+        val input = arguments.iterator()
+        parameterKinds.forEachIndexed { index, kind ->
+            val value = input.next()
             if (kind == WinRTDelegateValueKind.UINT8_ARRAY) {
-                val array = encodeUInt8ArrayArgument(value, cleanup)
-                encoded += array.length
-                encoded += array.data
+                withUInt8ArrayArgument(value, checkNotNull(cleanup)) { length, data ->
+                    emit(length)
+                    emit(data)
+                }
             } else {
-                encoded += encodeArgument(kind, value, cleanup, adapterAt(parameterIndex, kind))
+                emit(encodeArgument(kind, value, cleanup, descriptor.parameterStructAdapter(index)))
             }
         }
-        return encoded
     }
 
     private fun decodeUInt8Array(lengthAbi: Any?, dataAbi: Any?): Array<UByte> {
         val length = decodeInt32(lengthAbi)
         val data = dataAbi as? RawAddress
             ?: error("Unsupported ABI UInt8 array data argument: ${dataAbi?.let { it::class.qualifiedName } ?: "null"}")
-        return Marshaler.uint8().fromAbiArray(length, data)?.filterNotNull()?.toTypedArray() ?: emptyArray()
+        if (PlatformAbi.isNull(data)) return emptyArray()
+        require(length >= 0) { "Negative UInt8 array length: $length" }
+        return WinRTAbiArray.readUInt8Array(length, data)
     }
 
-    private fun encodeUInt8ArrayArgument(value: Any?, cleanup: MutableList<() -> Unit>): WinRTAbiArray {
-        val values = when (value) {
-            null -> emptyArray()
-            is Array<*> -> value.filterIsInstance<UByte>().toTypedArray()
-            is ByteArray -> value.map { it.toUByte() }.toTypedArray()
+    private inline fun withUInt8ArrayArgument(
+        value: Any?, cleanup: MutableList<AutoCloseable>, emit: (Int, RawAddress) -> Unit,
+    ) {
+        val capacity = when (value) {
+            null -> 0
+            is ByteArray -> value.size
+            is Array<*> -> value.size
             else -> error("Unsupported outbound ABI UInt8 array argument: ${value::class.qualifiedName}")
         }
-        val array = Marshaler.uint8().createMarshalerArray(values) ?: WinRTAbiArray(0, PlatformAbi.nullPointer)
-        cleanup += array::close
-        return array
+        if (capacity == 0) {
+            emit(0, PlatformAbi.nullPointer)
+            return
+        }
+        val array = WinRTAbiArray.allocateInput(capacity, 1, 1)
+        cleanup += array
+        if (value is ByteArray) {
+            copyPackedArrayToAbi(value, array.data)
+            emit(capacity, array.data)
+        } else {
+            // The erased delegate API also accepts heterogeneous arrays. Compact the
+            // accepted values into the owned buffer as they are observed.
+            var length = 0
+            for (element in value as Array<*>) {
+                if (element is UByte) {
+                    PlatformAbi.writeInt8(PlatformAbi.slice(array.data, length.toLong(), 1L), element.toByte())
+                    length++
+                }
+            }
+            emit(length, if (length == 0) PlatformAbi.nullPointer else array.data)
+        }
     }
 }
 
@@ -797,9 +833,17 @@ private fun NativeStructAdapter<*>.writeProjected(value: Any?, destination: RawA
 
 internal class EncodedDelegateArguments(
     val values: List<Any?>,
-    private val cleanup: List<() -> Unit>,
+    private val cleanup: List<AutoCloseable>,
 ) : AutoCloseable {
     override fun close() {
-        cleanup.asReversed().forEach { it() }
+        closeDelegateArguments(cleanup)
+    }
+}
+
+private fun closeDelegateArguments(owned: List<AutoCloseable>) {
+    when (owned.size) {
+        0 -> return
+        1 -> owned[0].close()
+        else -> closeAllAutoCloseables(owned.asReversed())
     }
 }

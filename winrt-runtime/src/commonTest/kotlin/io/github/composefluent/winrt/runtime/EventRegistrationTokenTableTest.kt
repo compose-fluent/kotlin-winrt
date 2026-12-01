@@ -96,6 +96,31 @@ class EventRegistrationTokenTableTest {
         table.forEachHandler { error("Removed handler remains in the event snapshot") }
     }
 
+    // Racing removal of the only handler and publication of a second one
+    // must preserve one token sequence and never republish a removed handler.
+    @Test
+    fun removing_the_first_handler_can_race_with_promotion() = runBlocking {
+        val first = TestHandler("first")
+        val second = TestHandler("second")
+        repeat(64) {
+            val table = EventRegistrationTokenTable.create<TestHandler>()
+            val original = table.addEventHandler(first)
+            val start = CompletableDeferred<Unit>()
+            val removed = async(Dispatchers.Default) { start.await(); table.removeEventHandler(original) }
+            val added = async(Dispatchers.Default) { start.await(); table.addEventHandler(second) }
+            start.complete(Unit)
+            assertSame(first, removed.await())
+            val next = added.await()
+            assertEquals(original.value.toInt() + 1, next.value.toInt())
+            assertNull(table.removeEventHandler(original))
+            val handlers = mutableListOf<TestHandler>()
+            table.forEachHandler { handlers.add(it) }
+            assertEquals(listOf(second), handlers)
+            assertSame(second, table.removeEventHandler(next))
+            assertNull(table.handlerSnapshot)
+        }
+    }
+
     @Test
     fun event_registration_token_uses_registered_winrt_struct_mapping() {
         ComWrappersSupport.clearRegistriesForTests()

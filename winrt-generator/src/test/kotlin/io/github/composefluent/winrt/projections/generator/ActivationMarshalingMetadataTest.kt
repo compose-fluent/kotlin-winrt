@@ -13,6 +13,7 @@ import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,6 +47,26 @@ class ActivationMarshalingMetadataTest {
                 .single { it.relativePath.endsWith("/Widget.kt") }.contents.replace(Regex("\\s+"), " ")
             val hint = if (type == WinRTObjectReferenceMarshalingType.Unknown) "" else ", WinRTObjectReferenceMarshalingType.${type.name}"
             assertTrue(source, source.contains("_activationFactory.activateDefaultInstance(Metadata.DEFAULT_INTERFACE_IID$hint)"))
+            assertTrue(source, source.contains("ComWrappersSupport.wrapGeneratedSealedRuntimeClass(instance, Widget::class)"))
+            assertTrue(source, source.contains("Widget(reference, false)"))
+            val policy = if (type == WinRTObjectReferenceMarshalingType.Unknown) "WinRTObjectReferenceMarshalingType.Unknown" else "MARSHALING_TYPE"
+            assertTrue(source, source.contains("registerSealedRuntimeClassFactory(TYPE_HANDLE, $policy)"))
+            assertTrue(source, source.contains("Widget(castOwnedInspectableReference(instance, Metadata.DEFAULT_INTERFACE_IID), registerIdentity)"))
+            assertTrue(source, source.contains("if (__winrtRegisterIdentity)"))
+            assertTrue(source, source.contains("this(castOwnedInspectableReference(_inner, Metadata.DEFAULT_INTERFACE_IID), true)"))
+            assertTrue(source, source.contains("this(ActivationFactory.activate(), true)"))
+            assertTrue(source, source.contains("Widget(castOwnedInspectableReference(reference, Metadata.DEFAULT_INTERFACE_IID), false)"))
+            assertEquals(type != WinRTObjectReferenceMarshalingType.Unknown, source.contains("val MARSHALING_TYPE:"))
+            assertTrue(source, source.contains("fun wrapOwned(pointer: RawAddress)"))
+            assertTrue(source, source.contains("wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, $policy, Widget::class)"))
+            val unsealed = model.copy(namespaces = model.namespaces.map { namespace ->
+                namespace.copy(types = namespace.types.map { it.copy(isSealedType = false) })
+            })
+            val unsealedSource = KotlinProjectionGenerator().generate(unsealed)
+                .single { it.relativePath.endsWith("/Widget.kt") }.contents.replace(Regex("\\s+"), " ")
+            assertTrue(unsealedSource, unsealedSource.contains("ComWrappersSupport.wrapRuntimeClass(instance, Widget::class)"))
+            assertFalse(unsealedSource, unsealedSource.contains("val MARSHALING_TYPE:"))
+            assertFalse(unsealedSource, unsealedSource.contains("fun wrapOwned("))
         }
     }
 

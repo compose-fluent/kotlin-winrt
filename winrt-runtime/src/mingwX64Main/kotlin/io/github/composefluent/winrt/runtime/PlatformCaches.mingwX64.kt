@@ -2,11 +2,14 @@
     kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlin.experimental.ExperimentalNativeApi::class,
 )
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
 
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.atomics.AtomicReference
 import kotlin.native.ref.createCleaner
-import kotlin.native.ref.WeakReference as NativeWeakReference
+import kotlin.native.ref.WeakReferenceImpl
+import kotlin.native.ref.getWeakReferenceImpl
 import kotlin.native.identityHashCode
 
 actual class ConcurrentCacheMap<K, V> {
@@ -127,6 +130,21 @@ actual class ConcurrentCacheSet<T> actual constructor() {
     }
 }
 
+// An unbound collection method lets a discarded cache die while a notification
+// is still queued. Subsequent notifications reuse this action and its GC record.
+private class WeakCacheCleanup<T : Any>(
+    target: T,
+    private val collect: (T, NativePostGcAction) -> Unit,
+) : NativePostGcAction() {
+    private val targetRef = getWeakReferenceImpl(target)
+
+    @Suppress("UNCHECKED_CAST")
+    override fun afterCollection() {
+        val target = targetRef.get() as T? ?: return
+        collect(target, this)
+    }
+}
+
 actual class WeakValueCache<K, V : Any> actual constructor() {
     private val lock = PlatformLock()
     private var delegate = linkedMapOf<K, WeakValueCacheEntry<K, V>>()
@@ -141,19 +159,25 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
         }
     }
 
-    actual operator fun get(key: K): V? = reference(key)?.get()
+    actual operator fun get(key: K): V? = readEntry(key) { _, value -> value }
 
-    internal actual fun reference(key: K): WeakValueCacheReference<K, V>? =
+    internal actual fun reference(key: K): WeakValueCacheReference<K, V>? = readEntry(key) { entry, _ -> entry }
+
+    internal actual fun readValue(key: K, publication: AtomicReference<WeakValueCacheReference<K, V>?>): V? =
+        readEntry(key) { entry, value ->
+            publication.store(entry)
+            value
+        }
+
+    private inline fun <R : Any> readEntry(key: K, live: (WeakValueCacheEntry<K, V>, V) -> R): R? =
         lock.withLock {
             val entry = delegate[key] ?: return@withLock null
-            val value = entry.value.get()
+            val value = entry.get()
             if (value == null) {
-                if (delegate[key] === entry) {
-                    delegate.remove(key)
-                }
+                if (delegate[key] === entry) delegate.remove(key)
                 null
             } else {
-                entry
+                live(entry, value)
             }
         }
 
@@ -177,10 +201,17 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
             }
         }
 
+    internal actual fun removeIfSame(key: K, expected: V): Boolean = lock.withLock {
+        val entry = delegate[key] ?: return@withLock false
+        if (entry.get() !== expected) return@withLock false
+        delegate.remove(key)
+        true
+    }
+
     actual fun remove(key: K): V? =
         lock.withLock {
             if (!gcReclamationEnabled) sweepOneEntry()
-            delegate.remove(key)?.value?.get()
+            delegate.remove(key)?.get()
         }
 
     actual fun clear() {
@@ -223,27 +254,20 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
     private fun armGcCleanup() {
         if (gcCleanupArmed) return
         gcCleanupArmed = true
-        scheduleGcCleanup()
+        WeakCacheCleanup(this, WeakValueCache<K, V>::collectDeadEntriesAfterGc).schedule()
     }
 
-    private fun scheduleGcCleanup() {
-        // Neither the token nor its resource roots this cache or its values.
-        createCleaner(NativeWeakReference(this)) { reference ->
-            reference.get()?.collectDeadEntriesAfterGc()
-        }
-    }
-
-    private fun collectDeadEntriesAfterGc() {
+    private fun collectDeadEntriesAfterGc(action: NativePostGcAction) {
         // A mutator may be waiting for this cleaner while owning the cache lock.
         // Never wait, and never hold the lock across a full identity-cache scan.
         if (!lock.tryEnter()) {
-            scheduleGcCleanup()
+            action.schedule()
             return
         }
         var remaining = try { sweepQueue.size } finally { lock.exit() }
         while (remaining > 0) {
             if (!lock.tryEnter()) {
-                scheduleGcCleanup()
+                action.schedule()
                 return
             }
             try {
@@ -256,7 +280,7 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
             }
         }
         if (!lock.tryEnter()) {
-            scheduleGcCleanup()
+            action.schedule()
             return
         }
         try {
@@ -266,7 +290,7 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
                 sweepQueue = ArrayDeque()
                 gcCleanupArmed = false
             } else {
-                scheduleGcCleanup()
+                action.schedule()
             }
         } finally {
             lock.exit()
@@ -279,14 +303,20 @@ internal class WeakValueCacheEntry<K, V : Any>(
     override val key: K,
     value: V,
 ) : WeakValueCacheReference<K, V> {
-    val value: NativeWeakReference<V> = NativeWeakReference(value)
+    // Kotlin 2.4 WeakReference wraps a GC-owned WeakReferenceImpl solely to
+    // support clear(). Cache entries never retarget or clear individual handles;
+    // retain that same GC record directly, saving one wrapper per entry. Keep
+    // this toolchain-specific adaptation here; GC resolution/finalization and
+    // permanent-object handling still belong to kotlin.native.ref.
+    val value: WeakReferenceImpl = getWeakReferenceImpl(value)
 
-    override fun get(): V? = value.get()
+    @Suppress("UNCHECKED_CAST")
+    override fun get(): V? = value.get() as V?
 }
 
 @Suppress("UNCHECKED_CAST")
 internal actual inline fun <K, V : Any> WeakValueCacheReference<K, V>.getHotValue(): V? =
-    (this as WeakValueCacheEntry<*, V>).value.get()
+    (this as WeakValueCacheEntry<*, V>).value.get() as V?
 
 actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     private val onValueEvicted: (V) -> Unit,
@@ -297,6 +327,9 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     private var gcCleanupArmed = false
     private var finalizerEvictions: MutableList<V>? = null
     private var collectingFinalizerEvictions = false
+    private var cooperativeSweepRequest: kotlin.concurrent.atomics.AtomicInt? = null
+    @kotlin.concurrent.Volatile
+    private var cooperativeSweepRemaining = 0
     private val core = WeakKeyStateMapCore<K, V>(
         entryFactory = object : WeakKeyStateEntryFactory<K, V> {
             override fun create(
@@ -308,7 +341,10 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                     sweepQueue.addLast(it)
                     if (gcReclamationEnabled && !gcCleanupArmed) {
                         gcCleanupArmed = true
-                        scheduleGcCleanup()
+                        WeakCacheCleanup(
+                            this@WeakKeyStateMap,
+                            WeakKeyStateMap<K, V>::collectDeadEntriesAfterGc,
+                        ).schedule()
                     }
                 }
         },
@@ -324,23 +360,18 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     internal actual fun enableGcReclamation() = lock.withLock {
         check(sweepQueue.isEmpty()) { "Configure GC reclamation before inserting identity entries." }
         gcReclamationEnabled = true
+        cooperativeSweepRequest = kotlin.concurrent.atomics.AtomicInt(0)
     }
 
-    private fun scheduleGcCleanup() {
-        createCleaner(NativeWeakReference(this)) { reference ->
-            reference.get()?.collectDeadEntriesAfterGc()
-        }
-    }
-
-    private fun collectDeadEntriesAfterGc() {
+    private fun collectDeadEntriesAfterGc(action: NativePostGcAction) {
         if (!lock.tryEnter()) {
-            scheduleGcCleanup()
+            postponeGcCleanup(action)
             return
         }
         var remaining = try { sweepQueue.size } finally { lock.exit() }
         while (remaining > 0) {
             if (!lock.tryEnter()) {
-                scheduleGcCleanup()
+                postponeGcCleanup(action)
                 return
             }
             var evicted: List<V>? = null
@@ -365,13 +396,13 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                     if (!ReferenceTrackerManager.deferFinalizerRelease(release) &&
                         !WaitedFinalizerReleases.defer(release)) release()
                 } catch (failure: Throwable) {
-                    scheduleGcCleanup()
+                    action.schedule()
                     throw failure
                 }
             }
         }
         if (!lock.tryEnter()) {
-            scheduleGcCleanup()
+            postponeGcCleanup(action)
             return
         }
         try {
@@ -379,7 +410,7 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                 sweepQueue = ArrayDeque()
                 gcCleanupArmed = false
             } else {
-                scheduleGcCleanup()
+                action.schedule()
             }
         } finally {
             lock.exit()
@@ -387,10 +418,14 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     }
 
     actual operator fun get(key: K): V? {
+        assistGcCleanup()
         val identityHashCode = key.identityHashCode()
         core.fastValue(key, identityHashCode)?.let { return it }
         return lock.withLock {
-            sweepOneEntry()
+            // GC-owned identity caches already scan after collection, including
+            // bounded cooperation above when the cleaner could not take this lock.
+            // A normal lookup must not resolve an unrelated live weak key again.
+            if (!gcReclamationEnabled) sweepOneEntry()
             core.value(key, identityHashCode)
         }
     }
@@ -399,10 +434,11 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         key: K,
         defaultValue: () -> V,
     ): V {
+        assistGcCleanup()
         val identityHashCode = key.identityHashCode()
         core.fastValue(key, identityHashCode)?.let { return it }
         return lock.withLock {
-            sweepOneEntry()
+            if (!gcReclamationEnabled) sweepOneEntry()
             core.getOrPut(key, identityHashCode, defaultValue)
         }
     }
@@ -428,7 +464,43 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         lock.withLock {
             core.clear()
             sweepQueue.clear()
+            cooperativeSweepRequest?.store(0)
+            cooperativeSweepRemaining = 0
         }
+    }
+
+    private fun postponeGcCleanup(action: NativePostGcAction) {
+        // CLR owns CsWinRT's weak CCW identity cleanup. Native cleaners cannot
+        // wait for a cache lock held by a thread waiting for that same GC. Let
+        // later cache traffic finish a bounded snapshot instead of retaining all
+        // abandoned CCW baselines until another collection happens to win the lock.
+        cooperativeSweepRequest?.store(1)
+        action.schedule()
+    }
+
+    private fun assistGcCleanup() {
+        val request = cooperativeSweepRequest ?: return
+        if (request.load() == 0 && cooperativeSweepRemaining == 0) return
+        if (!lock.tryEnter()) return
+        var evicted: List<V>? = null
+        try {
+            if (request.exchange(0) != 0) cooperativeSweepRemaining = sweepQueue.size
+            collectingFinalizerEvictions = true
+            val count = minOf(16, cooperativeSweepRemaining, sweepQueue.size)
+            repeat(count) { sweepOneEntry() }
+            cooperativeSweepRemaining -= count
+            if (sweepQueue.isEmpty()) cooperativeSweepRemaining = 0
+        } finally {
+            evicted = finalizerEvictions
+            finalizerEvictions = null
+            collectingFinalizerEvictions = false
+            lock.exit()
+        }
+        // As on the cleaner thread, COM release must happen outside the map lock.
+        val pending = evicted ?: return
+        val release = { releaseEvictedCacheValues(pending, onValueEvicted) }
+        if (!ReferenceTrackerManager.deferFinalizerRelease(release) &&
+            !WaitedFinalizerReleases.defer(release)) release()
     }
 
     private fun sweepOneEntry() {
@@ -447,11 +519,12 @@ private class NativeWeakKeyStateEntry<K : Any, V : Any>(
     override val value: V,
     override val identityHashCode: Int,
 ) : WeakKeyStateEntry<K, V> {
-    private val key = NativeWeakReference(key)
+    private val key: WeakReferenceImpl = getWeakReferenceImpl(key)
 
     override var bucketNext: WeakKeyStateEntry<K, V>? = null
 
-    override fun keyOrNull(): K? = key.get()
+    @Suppress("UNCHECKED_CAST")
+    override fun keyOrNull(): K? = key.get() as K?
 }
 
 actual class FinalizationHook actual constructor() {
@@ -463,7 +536,7 @@ actual class FinalizationHook actual constructor() {
 internal actual fun createComPtrFinalizationRegistration(
     @Suppress("UNUSED_PARAMETER") target: Any,
     support: RawComObjectReferenceSupport,
-): Any = createCleaner(support, ::closeComPtrSupportFromFinalizer)
+): Any = createNativeComPtrCleaner(support)
 
 internal actual fun closeComPtrFinalizationRegistration(
     @Suppress("UNUSED_PARAMETER") registration: Any,

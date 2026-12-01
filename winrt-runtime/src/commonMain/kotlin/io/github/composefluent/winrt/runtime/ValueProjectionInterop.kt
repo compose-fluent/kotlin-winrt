@@ -1,5 +1,8 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.jvm.JvmInline
+import kotlin.reflect.KClass
+
 /**
  * Runtime projection surface corresponding to the `IReference<T>`, `IReferenceArray<T>`,
  * and `IPropertyValue` helper layer inside `.cswinrt/src/WinRT.Runtime/Projections/Nullable.cs`.
@@ -9,6 +12,52 @@ package io.github.composefluent.winrt.runtime
  * broader `ValueBoxing` owner is fully migrated.
  */
 object WinRTReferenceProjection {
+    /** BoxToUnmanaged<T> for a generated closed value (the CsWinRT struct constraint includes primitives). */
+    @JvmInline
+    value class StructArgument internal constructor(private val host: WinRTInspectableComObject?) : AutoCloseable {
+        val abi: RawAddress get() = if (host == null) PlatformAbi.nullPointer else host.initialPrimaryReference()
+        override fun close() {
+            host?.close()
+        }
+    }
+
+    inline fun <reified T : Any> createStructArgument(value: T?, interfaceId: Guid): StructArgument =
+        createKnownStructArgument(value, interfaceId, T::class)
+
+    /** C++/WinRT reference<T> fixes the box shape once for a closed value type. */
+    inline fun <reified T : Any> prepareStructArgument(interfaceId: Guid): WinRTReferenceArgumentFactory<T> =
+        WinRTReferenceArgumentFactory(interfaceId, T::class)
+
+    @PublishedApi
+    internal fun <T : Any> createKnownStructArgument(value: T?, interfaceId: Guid, declaredType: KClass<T>): StructArgument =
+        StructArgument(value?.let {
+            createReferenceMarshalerHost(interfaceId, it, includePropertyValueInterface = true, declaredType = declaredType)
+        })
+
+    /**
+     * CsWinRT's UnboxToManaged<T>(value, iid) releases the queried IReference before
+     * converting the transferred ABI value. Retain that ownership split while Native
+     * batches QI/get_Value/Release; no NativePointerResult or intermediate QI frame.
+     */
+    internal inline fun <T> tryReadQueriedValue(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        sizeBytes: Long,
+        alignmentBytes: Long,
+        readValue: (RawAddress) -> T,
+        disposeValue: (RawAddress) -> Unit,
+    ): T? = acquireNativeStructScratchFrame(sizeBytes, alignmentBytes, clear = false).use { frame ->
+        val resultOut = frame.pointer
+        val result = readQueriedReferenceValue(pointer, interfaceId, resultOut)
+        if (result and QUERIED_REFERENCE_VALUE_PRESENT == 0L) return null
+        WinRTPlatformApi.checkSucceededRaw(result.toInt())
+        try {
+            readValue(resultOut)
+        } finally {
+            disposeValue(resultOut)
+        }
+    }
+
     fun createMarshaler(
         value: Any?,
         interfaceId: Guid,
@@ -16,30 +65,19 @@ object WinRTReferenceProjection {
         if (value == null) {
             return null
         }
-        if (WinRTValueBoxing.isDirectReferenceValue(value, interfaceId)) {
-            return WinRTProjectionMarshaler.hosted(
-                // CsWinRT exposes IPropertyValue alongside every IReference<T> CCW.  WinUI
-                // dependency-property validation uses that sibling interface for nullable
-                // scalar inputs such as Boolean; omitting it makes the native setter reject the
-                // otherwise valid IReference pointer.
-                host = createReferenceMarshalerHost(
-                    interfaceId = interfaceId,
-                    value = value,
-                    includePropertyValueInterface = true,
-                ),
-                interfaceId = interfaceId,
-            )
+        if (!WinRTValueBoxing.isDirectReferenceValue(value, interfaceId)) {
+            val typeHandle = ValueBoxingInterop.referenceTypeHandle(value, interfaceId)
+            borrowedProjectionMarshaler(value, typeHandle)?.let { return it }
         }
-        val typeHandle = ValueBoxingInterop.referenceTypeHandle(value, interfaceId)
-        borrowedProjectionMarshaler(value, typeHandle)?.let { return it }
-        return WinRTProjectionMarshaler.hosted(
-            host = createReferenceMarshalerHost(
-                interfaceId = interfaceId,
-                value = value,
-                includePropertyValueInterface = true,
-            ),
-            interfaceId = interfaceId,
-        )
+        // BoxToUnmanaged<T> exposes the closed IReference and its IPropertyValue sibling.
+        // The input scope owns the host's baseline. A callee AddRef pins the value beyond close.
+        val host = createReferenceMarshalerHost(interfaceId, value, includePropertyValueInterface = true)
+        return try {
+            WinRTProjectionMarshaler.owned(host.initialPrimaryReference(), host)
+        } catch (failure: Throwable) {
+            host.close()
+            throw failure
+        }
     }
 
     fun fromManaged(
@@ -51,9 +89,9 @@ object WinRTReferenceProjection {
         } else if (WinRTValueBoxing.isDirectReferenceValue(value, interfaceId)) {
             createReferenceHost(interfaceId, value).detachReference(interfaceId)
         } else {
-            val typeHandle = ValueBoxingInterop.referenceTypeHandle(value, interfaceId)
-            borrowedProjectionAbi(value, typeHandle)
-                ?: createReferenceHost(interfaceId, value).detachReference(interfaceId)
+            acquireProjectedAbiOr(value, interfaceId, { ValueBoxingInterop.referenceTypeHandle(value, interfaceId) }) {
+                createReferenceHost(interfaceId, value).detachReference(interfaceId)
+            }
         }
 
     /**
@@ -74,6 +112,18 @@ object WinRTReferenceProjection {
         if (PlatformAbi.isNull(pointer)) return null
         return WinRTReferenceProjection.readValue(pointer, sizeBytes, alignmentBytes, readValue, disposeValue)
     }
+
+    /**
+     * Borrows an IReference whose value uses a primitive ABI carrier (1, 2, 4 or 8 bytes).
+     * Generated metadata selects this shape; larger structs and outputs with ABI ownership
+     * use [fromAbi]. The low bits contain the scalar's little-endian representation.
+     */
+    inline fun <T> fromScalarAbi(pointer: RawAddress, decode: (Long) -> T): T? =
+        if (PlatformAbi.isNull(pointer)) null else decode(readReferenceScalarBits(pointer))
+
+    /** Consumes one transferred box before decoding its ownership-free scalar value. */
+    inline fun <T> fromOwnedScalarAbi(pointer: RawAddress, decode: (Long) -> T): T? =
+        if (PlatformAbi.isNull(pointer)) null else decode(consumeReferenceScalarBits(pointer))
 
     @PublishedApi
     internal inline fun <T> readValue(
@@ -157,14 +207,16 @@ object WinRTReferenceProjectionInterop {
         // the pointer across the same stack frame.  If the callee retains the argument it must
         // AddRef it, which keeps the host alive after the temporary baseline is released here.
         if (!WinRTValueBoxing.isDirectReferenceValue(value, interfaceId)) {
-            val typeHandle = ValueBoxingInterop.referenceTypeHandle(value, interfaceId)
-            borrowedProjectionAbi(value, typeHandle)?.let { borrowedAbi ->
-                val hr = reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                    instance = leasedPointer,
-                    slot = slot,
-                    arg0 = borrowedAbi,
-                ) }
-                HResult(hr).requireSuccess()
+            WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceId) {
+                ValueBoxingInterop.referenceTypeHandle(value, interfaceId)
+            }?.let { argument ->
+                // CsWinRT WindowsRuntimeObjectReferenceValue borrows for a synchronous call.
+                // Keep both leases until the HRESULT is consumed; the callee AddRefs if it retains the value.
+                argument.comPtr.withCallPointer { input ->
+                    reference.comPtr.withCallPointer { receiver ->
+                        HResult(ComVtableInvoker.invokeArgs(receiver, slot, input)).requireSuccess()
+                    }
+                }
                 return
             }
         }
@@ -226,21 +278,14 @@ object WinRTReferenceArrayProjection {
 
 
 object WinRTPropertyValueProjection {
-    fun createMarshaler(value: Any?): WinRTProjectionMarshaler? {
-        if (value == null || !WinRTValueBoxing.isPropertyValueCompatible(value)) {
-            return null
+    fun createMarshaler(value: Any?): WinRTProjectionMarshaler? =
+        createOwnedPropertyValueHost(value)?.let { host ->
+            WinRTProjectionMarshaler.owned(host.createReferenceFromOwnedPrimary(IID.IPropertyValue))
         }
-        return WinRTProjectionMarshaler.owned(
-            ValueBoxingInterop.createPropertyValueReference(value),
-        )
-    }
 
+    // The ABI caller owns the initial reference. No Kotlin owner or additional AddRef escapes.
     fun fromManaged(value: Any?): RawAddress =
-        if (value == null || !WinRTValueBoxing.isPropertyValueCompatible(value)) {
-            PlatformAbi.nullPointer
-        } else {
-            ValueBoxingInterop.createPropertyValueReference(value).useAndGetRef()
-        }
+        createOwnedPropertyValueHost(value)?.initialPrimaryReference() ?: RawAddress.Null
 
     fun fromOwnedAbi(pointer: RawAddress): Any? =
         if (PlatformAbi.isNull(pointer)) {

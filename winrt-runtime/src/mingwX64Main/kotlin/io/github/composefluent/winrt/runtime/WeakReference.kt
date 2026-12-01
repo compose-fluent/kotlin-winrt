@@ -1,45 +1,70 @@
 @file:OptIn(
     kotlin.experimental.ExperimentalNativeApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
+    kotlin.native.internal.InternalForKotlinNative::class,
 )
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE")
 
 package io.github.composefluent.winrt.runtime
 
-import kotlinx.cinterop.alloc
-import kotlinx.cinterop.nativeHeap
-import kotlinx.cinterop.ptr
+import kotlinx.cinterop.CPointer
+import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.rawValue
-import kotlin.native.ref.createCleaner
+import kotlinx.cinterop.toCPointer
+import kotlin.native.internal.GCUnsafeCall
 import kotlin.native.ref.WeakReference as NativeManagedWeakReference
-import platform.windows.CRITICAL_SECTION
-import platform.windows.DeleteCriticalSection
-import platform.windows.EnterCriticalSection
-import platform.windows.InitializeCriticalSection
-import platform.windows.LeaveCriticalSection
-import platform.windows.TryEnterCriticalSection
+import kotlin.native.ref.WeakReferenceImpl
+import kotlin.native.ref.getWeakReferenceImpl
+import platform.windows.AcquireSRWLockExclusive
+import platform.windows.SRWLOCK
+
+@kotlin.native.concurrent.ThreadLocal
+internal actual var idleWeakTargetAccess: WeakTargetAccess? = null
 
 internal actual typealias PlatformManagedWeakReference<T> = NativeManagedWeakReference<T>
 
+internal actual fun createManagedWeakTarget(target: Any): Any = getWeakReferenceImpl(target)
+
+internal actual fun readManagedWeakTarget(handle: Any): Any? = (handle as WeakReferenceImpl).get()
+
 internal actual class PlatformLock actual constructor() {
-    private val section = nativeHeap.alloc<CRITICAL_SECTION>().ptr
-
-    @Suppress("unused")
-    private val cleaner = createCleaner(section) { pointer ->
-        DeleteCriticalSection(pointer)
-        nativeHeap.free(pointer.rawValue)
-    }
-
-    init {
-        InitializeCriticalSection(section)
-    }
+    // Keep the same pinnable array that Kotlin/Native stores inside Pinned<LongArray>.
+    // The lock owns that storage until its last use, including a blocking acquire.
+    private val storage = LongArray(2).toNativePinnable()
+    private val address = storage.lockAddressOf(0).rawValue.toLong()
 
     actual fun enter() {
-        EnterCriticalSection(section)
+        if (!tryEnter()) enterContended()
     }
 
-    internal fun tryEnter(): Boolean = TryEnterCriticalSection(section) != 0
+    @kotlin.native.NoInline
+    private fun enterContended() {
+        // A waiting mutator must leave runnable state while GC can run.
+        AcquireSRWLockExclusive(address.toCPointer<SRWLOCK>())
+        markRecursiveLockOwner(address)
+        winRTKeepAlive(storage)
+    }
+
+    internal fun tryEnter(): Boolean {
+        val acquired = tryEnterRecursiveLock(address) != 0
+        winRTKeepAlive(storage)
+        return acquired
+    }
 
     actual fun exit() {
-        LeaveCriticalSection(section)
+        leaveRecursiveLock(address)
+        winRTKeepAlive(storage)
     }
 }
+
+@GCUnsafeCall("Kotlin_Arrays_getLongArrayAddressOfElement")
+private external fun LongArray.lockAddressOf(index: Int): CPointer<LongVar>
+
+@GCUnsafeCall("kotlin_winrt_try_enter_recursive_lock")
+private external fun tryEnterRecursiveLock(address: Long): Int
+
+@GCUnsafeCall("kotlin_winrt_mark_recursive_lock_owner")
+private external fun markRecursiveLockOwner(address: Long)
+
+@GCUnsafeCall("kotlin_winrt_leave_recursive_lock")
+private external fun leaveRecursiveLock(address: Long)

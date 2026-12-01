@@ -1,6 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
-private object WinRTCollectionSlots {
+internal object WinRTCollectionSlots {
     const val KeyValuePairKey: Int = 6
     const val KeyValuePairValue: Int = 7
     const val IterableFirst: Int = 6
@@ -14,32 +14,99 @@ private object WinRTCollectionSlots {
     const val VectorAppend: Int = 13
     const val VectorRemoveAtEnd: Int = 14
     const val VectorClear: Int = 15
-    const val MapViewLookup: Int = 6
-    const val MapViewSize: Int = 7
-    const val MapViewHasKey: Int = 8
-    const val MapViewSplit: Int = 9
+    // IMap and IMapView share the Lookup and HasKey ABI slots.
     const val MapLookup: Int = 6
-    const val MapSize: Int = 7
     const val MapHasKey: Int = 8
+    const val MapViewLookup: Int = MapLookup
+    const val MapViewSize: Int = 7
+    const val MapViewHasKey: Int = MapHasKey
+    const val MapViewSplit: Int = 9
+    const val MapSize: Int = 7
     const val MapGetView: Int = 9
     const val MapInsert: Int = 10
     const val MapRemove: Int = 11
     const val MapClear: Int = 12
 }
 
-open class WinRTCollectionReferenceBase(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : IUnknownReference(pointer.asRawComPtr(), interfaceId, preventReleaseOnDispose = preventReleaseOnDispose) {
+internal inline fun <K, V> projectedMapLookup(
+    reference: WinRTCollectionReferenceBase,
+    keyAdapter: WinRTReferenceValueAdapter<K>,
+    values: WinRTReferenceValueAdapter<V>,
+    crossinline valueLookup: (K) -> V?,
+): (K) -> V? {
+    if (!keyAdapter.usesValueAbi && !values.usesValueAbi) return keyAdapter.mapLookup(reference, values)
+    return { key -> valueLookup(key) }
+}
+
+internal class ReferenceMapLookup<K, V>(
+    reference: WinRTCollectionReferenceBase,
+    private val keyAdapter: WinRTReferenceValueAdapter<K>,
+    private val valueAdapter: WinRTReferenceValueAdapter<V>,
+) : (K) -> V?, RawAddressPairAction<V?> {
+    private val owner = reference.comPtr
+
+    override fun invoke(key: K): V? = keyAdapter.withInputAbiAndPointerOutRaw(key, this)
+    override fun invoke(first: RawAddress, second: RawAddress): V? =
+        owner.tryGetProjectedMapValue(first, second, valueAdapter)
+}
+
+internal expect fun <V> stringMapLookup(
+    reference: WinRTCollectionReferenceBase,
+    values: WinRTReferenceValueAdapter<V>,
+): (String) -> V?
+
+// CsWinRT IDictionaryMethods/IReadOnlyDictionaryMethods.TryGetValue. A missing key
+// must not reach Lookup (notably XAML ResourceDictionary). Only Lookup's E_BOUNDS
+// means the key disappeared; a failure in HasKey must still propagate.
+private fun <T> ComPtr.tryGetProjectedMapValue(
+    key: RawAddress,
+    resultOut: RawAddress,
+    adapter: WinRTReferenceValueAdapter<T>,
+): T? {
+    val status = withCallPointer { instance ->
+        invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, key, resultOut)
+    }
+    return projectMapLookupResult(status, adapter) { PlatformAbi.readPointer(resultOut) }
+}
+
+internal inline fun <T> projectMapLookupResult(
+    status: Long,
+    adapter: WinRTReferenceValueAdapter<T>,
+    readResult: () -> RawAddress,
+): T? {
+    val hr = status.toInt()
+    if (status ushr 32 == 0L) {
+        WinRTPlatformApi.checkSucceededRaw(hr)
+        return null
+    }
+    return RawObjectAbiSupport.lookupResult(hr, readResult(), adapter::projectOwnedAbi)
+}
+
+/** Low word: HRESULT of the last call. High word: one if Lookup was called. */
+internal expect fun invokeMapTryLookup(
+    instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
+): Long
+
+open class WinRTCollectionReferenceBase : IUnknownReference {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer.asRawComPtr(), interfaceId, preventReleaseOnDispose = preventReleaseOnDispose)
+
     protected fun invokeNullableAbiMethod(slot: Int): RawAddress? =
         RawObjectAbiSupport.nullableAbiResult { resultOut ->
             invokeSlot(slot, resultOut)
         }
 
     protected fun invokeNullableAbiMethodWithUInt32Arg(slot: Int, value: UInt): RawAddress? =
-        RawObjectAbiSupport.nullableAbiResult { resultOut ->
-            invokeSlot(slot, value, resultOut)
+        comPtr.withCallPointer { active ->
+            withVtablePointerResult(active, slot, value) { hr, pointer ->
+                WinRTPlatformApi.checkSucceededRaw(hr)
+                if (PlatformAbi.isNull(pointer)) null else pointer
+            }
         }
 
     protected fun invokeNullableAbiMethodWithObjectArg(slot: Int, value: RawAddress): RawAddress? =
@@ -225,11 +292,15 @@ open class WinRTKeyValuePairReference(
     ): IUnknownReference = IUnknownReference(pointer.asRawComPtr(), interfaceId)
 }
 
-open class WinRTIterableReference(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
+open class WinRTIterableReference : WinRTCollectionReferenceBase {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer, interfaceId, preventReleaseOnDispose)
+
     open fun first(iteratorInterfaceId: Guid): WinRTIteratorReference =
         RawAbiResultSupport.objectResult(
             invoke = { resultOut -> invokeSlot(WinRTCollectionSlots.IterableFirst, resultOut) },
@@ -242,11 +313,15 @@ open class WinRTIterableReference(
     ): WinRTIteratorReference = WinRTIteratorReference(pointer, interfaceId)
 }
 
-open class WinRTIteratorReference(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
+open class WinRTIteratorReference : WinRTCollectionReferenceBase {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer, interfaceId, preventReleaseOnDispose)
+
     open fun current(): IUnknownReference =
         currentOrNull() ?: throw WinRTIllegalStateException(
             "IIterator.Current returned a null COM reference.",
@@ -262,14 +337,10 @@ open class WinRTIteratorReference(
         invokeNullableAbiMethod(WinRTCollectionSlots.IteratorCurrent)
 
     open fun hasCurrent(): Boolean =
-        RawAbiResultSupport.booleanResult { resultOut ->
-            invokeSlot(WinRTCollectionSlots.IteratorHasCurrent, resultOut)
-        }
+        WinRTProjectionIntrinsic.getBoolean(this, WinRTCollectionSlots.IteratorHasCurrent)
 
     open fun moveNext(): Boolean =
-        RawAbiResultSupport.booleanResult { resultOut ->
-            invokeSlot(WinRTCollectionSlots.IteratorMoveNext, resultOut)
-        }
+        WinRTProjectionIntrinsic.getBoolean(this, WinRTCollectionSlots.IteratorMoveNext)
 
     open fun getMany(capacity: Int): List<IUnknownReference?> {
         require(capacity >= 0) { "capacity must be non-negative." }
@@ -288,11 +359,15 @@ open class WinRTIteratorReference(
     ): List<IUnknownReference?> = invokeObjectGetMany(slot, startIndex, capacity)
 }
 
-open class WinRTVectorViewReference(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
+open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer, interfaceId, preventReleaseOnDispose)
+
     open fun getAt(index: UInt): IUnknownReference =
         getAtOrNull(index)
             ?: throw WinRTIllegalStateException(
@@ -309,9 +384,9 @@ open class WinRTVectorViewReference(
         invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)
 
     open fun size(): UInt =
-        RawAbiResultSupport.uint32Result { resultOut ->
-            invokeSlot(WinRTCollectionSlots.VectorSize, resultOut)
-        }
+        WinRTProjectionIntrinsic.getUInt32(this, WinRTCollectionSlots.VectorSize)
+
+    internal fun listSize(): Int = size().toIntChecked("IVectorView.Size")
 
     open fun indexOf(value: ComObjectReference): Pair<Boolean, UInt> =
         invokeIndexOfMethodWithObjectArg(slot = 8, value = value)
@@ -341,11 +416,15 @@ open class WinRTVectorViewReference(
     ): List<IUnknownReference?> = invokeObjectGetMany(slot, startIndex, capacity)
 }
 
-open class WinRTVectorReference(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
+open class WinRTVectorReference : WinRTCollectionReferenceBase {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer, interfaceId, preventReleaseOnDispose)
+
     open fun getAt(index: UInt): IUnknownReference =
         getAtOrNull(index)
             ?: throw WinRTIllegalStateException(
@@ -362,9 +441,9 @@ open class WinRTVectorReference(
         invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)
 
     open fun size(): UInt =
-        RawAbiResultSupport.uint32Result { resultOut ->
-            invokeSlot(WinRTCollectionSlots.VectorSize, resultOut)
-        }
+        WinRTProjectionIntrinsic.getUInt32(this, WinRTCollectionSlots.VectorSize)
+
+    internal fun listSize(): Int = size().toIntChecked("IVector.Size")
 
     open fun getView(vectorViewInterfaceId: Guid): WinRTVectorViewReference =
         RawAbiResultSupport.objectResult(
@@ -455,11 +534,35 @@ open class WinRTVectorReference(
     }
 }
 
-open class WinRTMapViewReference(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
+// IIterable is needed only for First. Keep the map's current context and tracker alive
+// across QI and First, and transfer only the returned IIterator into an escaping owner.
+private fun ComObjectReference.firstMapIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference {
+    val pointer = readQueriedOwnedInterfaceGetter(iterableId, WinRTCollectionSlots.IterableFirst, "IIterable.First") {
+        throw WinRTUnsupportedOperationException(
+            "QueryInterface failed for $iterableId with " + KnownHResults.E_NOINTERFACE,
+            KnownHResults.E_NOINTERFACE,
+        )
+    }
+    return createReferenceForOwnedInterfaceResult(pointer, iteratorId, createReference = ::WinRTIteratorReference)
+}
+
+open class WinRTMapViewReference : WinRTCollectionReferenceBase {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    internal class Projected(owner: ComPtr) : WinRTMapViewReference(owner) {
+        override fun firstIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference =
+            firstMapIterator(iterableId, iteratorId)
+    }
+
+    internal open fun firstIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference =
+        asIterable(iterableId).use { it.first(iteratorId) }
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer, interfaceId, preventReleaseOnDispose)
+
     open fun lookup(key: ComObjectReference): IUnknownReference =
         lookupOrNull(key)
             ?: throw WinRTIllegalStateException(
@@ -511,9 +614,7 @@ open class WinRTMapViewReference(
         )
 
     open fun size(): UInt =
-        RawAbiResultSupport.uint32Result { resultOut ->
-            invokeSlot(WinRTCollectionSlots.MapViewSize, resultOut)
-        }
+        WinRTProjectionIntrinsic.getUInt32(this, WinRTCollectionSlots.MapViewSize)
 
     open fun hasKey(key: ComObjectReference): Boolean =
         key.comPtr.withCallPointer { pointer -> hasKey(pointer.asRawAddress()) }
@@ -557,11 +658,23 @@ open class WinRTMapViewReference(
     }
 }
 
-open class WinRTMapReference(
-    pointer: RawAddress,
-    interfaceId: Guid,
-    preventReleaseOnDispose: Boolean = false,
-) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
+open class WinRTMapReference : WinRTCollectionReferenceBase {
+    internal constructor(owner: ComPtr) : super(owner)
+
+    internal class Projected(owner: ComPtr) : WinRTMapReference(owner) {
+        override fun firstIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference =
+            firstMapIterator(iterableId, iteratorId)
+    }
+
+    internal open fun firstIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference =
+        asIterable(iterableId).use { it.first(iteratorId) }
+
+    constructor(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        preventReleaseOnDispose: Boolean = false,
+    ) : super(pointer, interfaceId, preventReleaseOnDispose)
+
     open fun asIterable(iterableInterfaceId: Guid): WinRTIterableReference =
         queryInterface(iterableInterfaceId).getOrThrow().use { reference ->
             WinRTIterableReference(reference.acquireOwnedPointer().asRawAddress(), iterableInterfaceId)
@@ -618,9 +731,7 @@ open class WinRTMapReference(
         )
 
     open fun size(): UInt =
-        RawAbiResultSupport.uint32Result { resultOut ->
-            invokeSlot(WinRTCollectionSlots.MapSize, resultOut)
-        }
+        WinRTProjectionIntrinsic.getUInt32(this, WinRTCollectionSlots.MapSize)
 
     open fun hasKey(key: ComObjectReference): Boolean =
         key.comPtr.withCallPointer { pointer -> hasKey(pointer.asRawAddress()) }

@@ -10,6 +10,8 @@ import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFastAbiClassDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
+import io.github.composefluent.winrt.metadata.blittableAbiSizeBytes
+import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
 import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
@@ -75,6 +77,7 @@ import io.github.composefluent.winrt.runtime.WinRTBindableIterableProjection
 import io.github.composefluent.winrt.runtime.WinRTBindableVectorProjection
 import io.github.composefluent.winrt.runtime.WinRTBindableVectorViewProjection
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
+import io.github.composefluent.winrt.runtime.WinRTClosedCollectionReader
 import io.github.composefluent.winrt.runtime.WinRTDictionaryProjection
 import io.github.composefluent.winrt.runtime.WinRTIterableProjection
 import io.github.composefluent.winrt.runtime.WinRTIteratorProjection
@@ -271,6 +274,7 @@ internal val WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME = WinRTBindableIterab
 internal val WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME = WinRTBindableVectorProjection::class.asClassName()
 internal val WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME = WinRTBindableVectorViewProjection::class.asClassName()
 internal val WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME = WinRTCollectionInterfaceIds::class.asClassName()
+internal val WINRT_CLOSED_COLLECTION_READER_CLASS_NAME = WinRTClosedCollectionReader::class.asClassName()
 internal val WINRT_DICTIONARY_PROJECTION_CLASS_NAME = WinRTDictionaryProjection::class.asClassName()
 internal val WINRT_ITERABLE_PROJECTION_CLASS_NAME = WinRTIterableProjection::class.asClassName()
 internal val WINRT_ITERATOR_PROJECTION_CLASS_NAME = WinRTIteratorProjection::class.asClassName()
@@ -321,11 +325,17 @@ internal val PUBLISH_GENERATED_WINRT_OBJECT_REFERENCE_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "publishGeneratedWinRTObjectReference")
 internal val PUBLISH_GENERATED_WINRT_VALUE_FUNCTION_NAME =
     MemberName("io.github.composefluent.winrt.runtime", "publishGeneratedWinRTValue")
+internal val WINRT_PROJECTION_LAZY_FUNCTION_NAME =
+    MemberName("io.github.composefluent.winrt.runtime", "winRTProjectionLazy")
 internal val WINRT_PLATFORM_API_CLASS_NAME = WinRTPlatformApi::class.asClassName()
 internal val WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME = WinRTSystemProjectionMarshalers::class.asClassName()
 internal val WINRT_TYPE_SIGNATURE_CLASS_NAME = WinRTTypeSignature::class.asClassName()
 internal val WINRT_TYPE_HANDLE_CLASS_NAME = WinRTTypeHandle::class.asClassName()
 internal val WINRT_OBJECT_BASE_CLASS_NAME = WinRTObjectBase::class.asClassName()
+internal val WINRT_OBJECT_REFERENCE_OWNER_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectReferenceOwner")
+internal val WINRT_GENERATED_DELEGATE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTGeneratedDelegateReference")
+internal val WINRT_BORROWED_DELEGATE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTBorrowedDelegateReference")
+internal val WINRT_PROJECTED_OBJECT_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectedObjectReference")
 internal val WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME = WinRTValueBoxingRegistration::class.asClassName()
 internal val WINRT_DELEGATE_BRIDGE_CLASS_NAME = WinRTDelegateBridge::class.asClassName()
 internal val WINRT_DELEGATE_ARGUMENT_MARSHALER_CLASS_NAME = WinRTDelegateArgumentMarshaler::class.asClassName()
@@ -674,6 +684,9 @@ internal data class KotlinProjectionCustomStructAbi(
     val abiArgumentKind: KotlinProjectionComArgumentKind? = null,
     val abiLayoutExpression: CodeBlock? = null,
     val alignmentBytes: Int? = null,
+    val isClosedScalarValue: Boolean = false,
+    val ownedGetterFunctionName: String? = null,
+    val borrowedSetterFunctionName: String? = null,
 )
 
 private fun mappedScalarStructAbi(abiQualifiedName: String): KotlinProjectionCustomStructAbi? {
@@ -687,6 +700,7 @@ private fun mappedScalarStructAbi(abiQualifiedName: String): KotlinProjectionCus
         fromAbiCarrierFunctionName = descriptor.fromAbiCarrierFunctionName,
         abiArgumentKind = KotlinProjectionComArgumentKind.valueOf(descriptor.abiKindName),
         alignmentBytes = descriptor.alignmentBytes,
+        isClosedScalarValue = true,
     )
 }
 
@@ -705,6 +719,7 @@ private fun mappedCollectionCallSiteAdapter(
     fromAbiFunctionName = "fromAbi",
     createMarshalerFunctionName = "createMarshaler",
     inputTypeArgumentAdapterCount = typeArgumentCount,
+    collectionReferenceAdapterFunction = "referenceAdapter",
     inputFactoryReturnType = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionMarshaler"),
     rejectNullInputFactory = true,
 )
@@ -760,7 +775,7 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
             runtimeProjectionClassName = WINRT_OBJECT_MARSHALLER_CLASS_NAME,
             fromAbiFunctionName = "fromAbi",
             outputFromAbiFunctionName = "fromOwnedAbi",
-            createMarshalerFunctionName = "createMarshaler",
+            createMarshalerFunctionName = "createInputMarshaler",
             inputFactoryReturnType = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectMarshaler"),
         ),
         runtimeOwnedProjection = true,
@@ -839,6 +854,8 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
             "typeNameFromAbi",
             "copyTypeNameTo",
             "disposeTypeNameAbi",
+            ownedGetterFunctionName = "getOwnedTypeName",
+            borrowedSetterFunctionName = "putBorrowedTypeName",
             abiLayoutExpression = CodeBlock.of("%T.TYPE_NAME", NATIVE_ABI_LAYOUT_CLASS_NAME),
             alignmentBytes = 8,
         ),
@@ -929,7 +946,7 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
             runtimeProjectionClassName = WINRT_ITERATOR_PROJECTION_CLASS_NAME,
             typeArgumentCount = 1,
             fromReferenceFunctionName = "fromReference",
-            createReferenceFunctionName = "createReference",
+            referenceAdapterFunctionName = "referenceAdapter",
         ),
         descriptionName = "Iterator",
     ),
@@ -1387,6 +1404,28 @@ internal fun integralResultSlotAllocation(type: WinRTIntegralType, scopeName: St
         else -> error("Unsupported WinRT integral ABI width for $type")
     }
 
+internal enum class StructFieldLayout { Adapter, AlignedFields, PackedWord }
+
+internal fun WinRTTypeDefinition.structFieldLayout(fields: List<WinRTFieldDefinition>): StructFieldLayout {
+    val size = abiSize ?: return StructFieldLayout.Adapter
+    val alignment = abiAlignment ?: return StructFieldLayout.Adapter
+    if (size <= 0 || alignment <= 0 || size % alignment != 0) return StructFieldLayout.Adapter
+    var end = 0
+    var packed = isBlittable && size <= Long.SIZE_BYTES && size.countOneBits() == 1
+    for (field in fields.sortedBy { it.offset }) {
+        val scalar = winRTFundamentalTypeForName(field.typeName)
+        val offset = field.offset ?: return StructFieldLayout.Adapter
+        val width = field.abiSize ?: return StructFieldLayout.Adapter
+        val fieldAlignment = field.abiAlignment ?: return StructFieldLayout.Adapter
+        if (offset < end || width <= 0 || offset > size - width || fieldAlignment <= 0 ||
+            alignment % fieldAlignment != 0 || offset % fieldAlignment != 0
+        ) return StructFieldLayout.Adapter
+        packed = packed && offset == end && scalar?.blittableAbiSizeBytes == width
+        end = offset + width
+    }
+    return if (packed && end == size) StructFieldLayout.PackedWord else StructFieldLayout.AlignedFields
+}
+
 data class KotlinProjectionAbiTypeBinding(
     val kind: KotlinProjectionAbiValueKind,
     val typeName: String,
@@ -1402,6 +1441,7 @@ data class KotlinProjectionAbiTypeBinding(
     val structFieldBindings: List<KotlinProjectionAbiTypeBinding> = emptyList(),
     val structFieldOffsets: List<Int> = emptyList(),
     val referenceNullable: Boolean = false,
+    val packedStructWord: Boolean = false,
 )
 
 internal fun KotlinProjectionAbiTypeBinding.substituteGenericTypeArguments(
@@ -1515,7 +1555,7 @@ internal data class KotlinProjectionClosedGenericAdapter(
     val runtimeProjectionClassName: ClassName,
     val typeArgumentCount: Int,
     val fromReferenceFunctionName: String,
-    val createReferenceFunctionName: String,
+    val referenceAdapterFunctionName: String,
 )
 
 /** Static mapped-projection behavior selected once by the central WinRT mapped-type catalog. */
@@ -1526,6 +1566,7 @@ internal data class KotlinProjectionMappedCallSiteAdapter(
     val toAbiFunctionName: String = "",
     val createMarshalerFunctionName: String = "",
     val inputTypeArgumentAdapterCount: Int = 0,
+    val collectionReferenceAdapterFunction: String? = null,
     val inputUsesSelfReferenceAdapter: Boolean = false,
     val inputUsesParameterizedInterfaceId: Boolean = false,
     val inputFactoryReturnType: TypeName? = null,

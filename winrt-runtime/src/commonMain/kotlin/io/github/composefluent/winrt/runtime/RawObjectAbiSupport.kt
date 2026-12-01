@@ -67,15 +67,19 @@ internal object RawObjectAbiSupport {
             project(result)
         }
 
-    fun indexOfResult(
+    inline fun indexOfResult(
         invoke: (indexOut: RawAddress, foundOut: RawAddress) -> Int,
-    ): Pair<Boolean, UInt> =
-        PlatformAbi.confinedScope().use { scope ->
-            val indexOut = PlatformAbi.allocateInt32Slot(scope)
-            val foundOut = PlatformAbi.allocateInt8Slot(scope)
-            val hResult = invoke(indexOut, foundOut)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            return (PlatformAbi.readInt8(foundOut).toInt() != 0) to PlatformAbi.readInt32(indexOut).toUInt()
+    ): Pair<Boolean, UInt> = indexOfResult(invoke) { found, index -> found to index }
+
+    inline fun <R> indexOfResult(
+        invoke: (indexOut: RawAddress, foundOut: RawAddress) -> Int,
+        project: (Boolean, UInt) -> R,
+    ): R =
+        acquireNativeScalarScratchFrame().use { frame ->
+            // The UInt32 index and Boolean occupy separate bytes of the eight-byte frame.
+            val foundOut = PlatformAbi.slice(frame.pointer, 4, 1)
+            WinRTPlatformApi.checkSucceededRaw(invoke(frame.pointer, foundOut))
+            project(PlatformAbi.readInt8(foundOut).toInt() != 0, frame.readInt32().toUInt())
         }
 
     fun <T> objectGetManyResult(

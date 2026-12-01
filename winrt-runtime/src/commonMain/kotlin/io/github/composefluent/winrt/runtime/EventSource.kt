@@ -19,7 +19,7 @@ abstract class EventSource<T : Any> private constructor(
     private val lock = PlatformLock()
     // Match CsWinRT's dormant EventSource shape: an unsubscribed source has no cache probe or
     // weak state yet. The first subscribe/unsubscribe lookup still consults the shared cache.
-    private var state: PlatformManagedWeakReference<Any>? = null
+    private var state: EventSourceState.CacheReference? = null
 
     protected constructor(
         objectReference: ComObjectReference,
@@ -57,7 +57,8 @@ abstract class EventSource<T : Any> private constructor(
 
     fun subscribe(handler: T) {
         lock.withLock {
-            var state = getStateUnsafe()
+            var knownPublisher: EventSourceCache.CacheEntry? = null
+            var state = getStateUnsafe { knownPublisher = it }
             val shouldRegister = state == null || !state.hasComReferences()
             if (shouldRegister) {
                 state?.close()
@@ -71,16 +72,16 @@ abstract class EventSource<T : Any> private constructor(
             val stateReference = state.getWeakReferenceForCache()
             val eventInvokeHandle = createMarshaler(state.eventInvoke)
             state.eventInvokeHandle = eventInvokeHandle
-            eventInvokeHandle.addCleanupAction {
-                (stateReference.get() as? EventSourceState<*>)?.close()
-            }
+            state.installDelegateCleanup(eventInvokeHandle)
             try {
                 if (shutdownRemoveHandlerSlot != null) {
                     // CsWinRT 3.0 EventSource.Subscribe passes an ObjectReferenceValue
                     // directly to the ABI. The owned temporary keeps the CCW alive
                     // through registration without creating an RCW or Cleaner.
                     val pointer = eventInvokeHandle.tryAcquireMarshalingReference()
-                        ?: throw WinRTObjectDisposedException("Delegate handle is already closed.")
+                    if (PlatformAbi.isNull(pointer)) {
+                        throw WinRTObjectDisposedException("Delegate handle is already closed.")
+                    }
                     try {
                         state.initializeReferenceTracking(pointer)
                         state.token = StandardDelegates.addEventHandler(objectReference, index, pointer)
@@ -110,7 +111,7 @@ abstract class EventSource<T : Any> private constructor(
                     ),
                 )
                 this.state = stateReference
-                EventSourceCache.create(objectReference, index, stateReference)
+                EventSourceCache.create(objectReference, index, stateReference, knownPublisher)
                 state.transferDelegateToNativeOwnership()
             } catch (error: Throwable) {
                 eventInvokeHandle.close()
@@ -140,12 +141,12 @@ abstract class EventSource<T : Any> private constructor(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun getStateUnsafe(): EventSourceState<T>? {
+    private inline fun getStateUnsafe(rememberPublisher: (EventSourceCache.CacheEntry) -> Unit = {}): EventSourceState<T>? {
         val local = state?.get() as? EventSourceState<T>
         if (local != null) {
             return local
         }
-        val cached = EventSourceCache.getState(objectReference, index)
+        val cached = EventSourceCache.getState(objectReference, index, rememberPublisher)
         state = cached
         return cached?.get() as? EventSourceState<T>
     }

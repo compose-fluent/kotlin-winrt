@@ -7,6 +7,43 @@ import kotlin.test.assertTrue
 
 class WinRTDelegateTemplateCacheTest {
     @Test
+    fun prepared_factory_keeps_its_static_entry_and_honors_configuration_reset() {
+        // CsWinRT generated InterfaceEntries fixes the delegate Invoke slot per
+        // type; Kotlin's explicit test reset must still rebuild augmented entries.
+        val descriptor = WinRTDelegateDescriptor(
+            Guid("ce718f5c-5b2f-4b45-b16d-7390535827e3"),
+            listOf(WinRTDelegateValueKind.INT32),
+        )
+        var observed = 0
+        ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) { _, value, _, _, _, _, _ ->
+            observed = value.toInt()
+            KnownHResults.S_OK.value
+        }.use { entry ->
+            val factory = WinRTDelegateBridge.prepareDelegateStatic(descriptor, entry.pointer)
+            try {
+                FeatureSwitches.overrideForTests(FeatureSwitches.EnableDefaultCustomTypeMappingsPropertyName, true)
+                for (enabled in listOf(true, false, true)) {
+                    FeatureSwitches.overrideForTests(FeatureSwitches.EnableICustomPropertyProviderSupportPropertyName, enabled)
+                    WinRTDelegateCcwTemplates.clearForTests()
+                    repeat(2) {
+                        factory.create(Any()).use { handle ->
+                            handle.createReference().use { reference ->
+                                reference.invokeAbi(listOf(37)).requireSuccess()
+                                assertEquals(enabled, reference.tryQueryInterface(IID.ICustomPropertyProvider)?.use { true } ?: false)
+                            }
+                        }
+                        assertEquals(37, observed)
+                    }
+                }
+            } finally {
+                FeatureSwitches.overrideForTests(FeatureSwitches.EnableDefaultCustomTypeMappingsPropertyName, null)
+                FeatureSwitches.overrideForTests(FeatureSwitches.EnableICustomPropertyProviderSupportPropertyName, null)
+                WinRTDelegateCcwTemplates.clearForTests()
+            }
+        }
+    }
+
+    @Test
     fun one_descriptor_can_alternate_between_distinct_static_entries() {
         // CsWinRT 3 EventHandlerInterfaceEntries is type-level, while each ABI entry
         // still defines its own dispatch. A descriptor memo must include that entry.

@@ -12,40 +12,85 @@ import kotlin.concurrent.atomics.AtomicReference
  * callbacks can reach the owning host without maintaining a second platform registry shape.
  */
 @PublishedApi
-internal class ManagedComInboundBinding(
-    internal val host: WinRTInspectableComObject,
+internal sealed class ManagedComInboundBinding(
     value: Any?,
     internal val weak: Boolean,
-    canonicalObjectMemory: RawAddress,
-) : ManagedComRootReference {
+    @PublishedApi internal val interfaceObjectBaseWord: Long,
+    @PublishedApi internal val interfaceObjectSizeBytes: Long,
+    borrowReady: Boolean,
+    referenceCounterStorage: RawAddress,
+    referenceCounterStorageView: OwnedNativeAllocation,
+    referenceCounterStorageOffsetBytes: Long,
+    deferWeakReference: Boolean = false,
+    initialNativeReference: Boolean = false,
+    initialInboundPublication: Boolean = initialNativeReference,
+    initializeReferenceCounter: Boolean = true,
+) : ManagedComHostState(
+    borrowReady = borrowReady,
+    referenceCounterStorage = referenceCounterStorage,
+    referenceCounterStorageView = referenceCounterStorageView,
+    referenceCounterStorageOffsetBytes = referenceCounterStorageOffsetBytes,
+    initialNativeReference = initialNativeReference,
+    initialInboundPublication = initialInboundPublication,
+    initializeReferenceCounter = initializeReferenceCounter,
+) {
+    // This binding is the CCW. Its reference counter is embedded in the ABI block,
+    // which the host releases after inbound cache invalidation.
+    final override fun disposeClosedHost(wasPublished: Boolean, allowScopedReuse: Boolean) {
+        if (wasPublished) clearManagedComInboundHotEntry(this)
+        if (allowScopedReuse && tryRecycleScopedDelegateHost(host)) return
+        try {
+            disposeReferenceCounterStorage(ownsStorage = false)
+        } finally {
+            host.cleanup()
+        }
+    }
+
     @PublishedApi
-    internal val weakReference = value
-        .takeIf { weak }
+    @kotlin.concurrent.Volatile
+    internal var weakReference = value
+        .takeIf { weak && !deferWeakReference }
         ?.let(::PlatformManagedComInboundWeakReference)
 
     @PublishedApi
     @kotlin.concurrent.Volatile
-    internal var strongValue = value.takeUnless { weak }
+    internal var strongValue = value.takeUnless { weak && !initialNativeReference }
         private set
 
     @kotlin.concurrent.Volatile
     private var trackerValue: Any? = null
 
-    private val platformHandle =
-        platformCreateManagedComInboundBindingHandle(this, canonicalObjectMemory)
+    // The CCW itself is the dispatch instance. The platform root is installed after
+    // the derived host has initialized its fields, immediately before attaching its records.
+    @PublishedApi
+    internal abstract val host: WinRTInspectableComObject
+    internal abstract val platformHandle: RawAddress
 
     @PublishedApi
-    internal inline fun get(): Any? = strongValue ?: weakReference?.get()
+    internal inline fun get(): Any? = peek() ?: host.materializeNativeCapture()
 
     @PublishedApi
-    internal fun publishHotEntry(thisWord: Long): Boolean {
-        if (!host.state.tryBeginInboundCachePublication()) {
+    internal inline fun peek(): Any? = strongValue ?: weakReference?.get()
+
+    @PublishedApi
+    internal inline fun containsInterfacePointer(thisWord: Long): Boolean {
+        // The generated primary interface is normally the first record. Keep
+        // repeated calls to that slot as cheap as an exact-pointer cache hit.
+        if (thisWord == interfaceObjectBaseWord) return true
+        val offset = thisWord - interfaceObjectBaseWord
+        return offset.toULong() < interfaceObjectSizeBytes.toULong() &&
+            offset and (managedComInterfaceObjectSizeBytes - 1L) == 0L
+    }
+
+    @PublishedApi
+    internal fun publishHotEntry(): Boolean {
+        if (!tryBeginInboundCachePublication()) {
             return false
         }
         try {
-            managedComInboundHotEntry.store(ManagedComInboundHotEntry(thisWord, this))
+            managedComInboundHotEntry.store(this)
         } finally {
-            host.state.endInboundCachePublication()
+            endInboundCachePublication()
         }
         return true
     }
@@ -54,7 +99,7 @@ internal class ManagedComInboundBinding(
         if (!weak || strongValue != null) {
             return true
         }
-        val value = weakReference?.get() ?: return false
+        val value = get() ?: return false
         strongValue = value
         return true
     }
@@ -67,12 +112,34 @@ internal class ManagedComInboundBinding(
         if (pinnedValue != null) {
             return pinnedValue === value
         }
+        // A reader of an old managed cache entry must not repin a different
+        // target after this host has been reused and then unpinned by COM.
+        val weakTarget = weakReference
+        if (weakTarget != null && weakTarget.get() !== value) return false
+        // A reused native capture has no managed identity until materialization.
+        // After observing the volatile pending marker cleared, reread the target:
+        // materialization publishes it before clearing that marker. An old cache
+        // reader must never replace this newly published identity with its SAM.
+        if (host.hasPendingNativeCapture) return false
+        val materialized = strongValue
+        if (materialized != null) return materialized === value
         strongValue = value
         return true
     }
 
+    internal fun setRecycledDelegateTarget(value: Any?) {
+        strongValue = value
+        trackerValue = null
+    }
+
     override fun unpin() {
         if (weak) {
+            // Native/tracker ownership transitions serialize this publication. A
+            // delegate's first reference receives the known target from its handle;
+            // allocate weak storage only if the host must survive without that root.
+            if (weakReference == null) {
+                strongValue?.let { weakReference = PlatformManagedComInboundWeakReference(it) }
+            }
             strongValue = null
         }
     }
@@ -92,7 +159,7 @@ internal class ManagedComInboundBinding(
 
     internal fun attach(
         objectMemory: RawAddress,
-        objectMemoryView: NativeMemoryView? = null,
+        objectMemoryView: OwnedNativeAllocation? = null,
         objectMemoryOffsetBytes: Long = 0L,
     ) {
         if (objectMemoryView != null) {
@@ -105,60 +172,27 @@ internal class ManagedComInboundBinding(
         }
     }
 
-    /** Initializes the binding slots of a private host before any interface pointer is published. */
-    internal fun attachInterfaces(
-        objectMemoryView: NativeMemoryView,
-        interfaceObjectCount: Int,
-        interfaceObjectStrideBytes: Long,
-    ) {
-        var index = 0
-        while (index < interfaceObjectCount) {
-            objectMemoryView.writePointer(
-                index * interfaceObjectStrideBytes + managedComInboundBindingSlot * Long.SIZE_BYTES.toLong(),
-                platformHandle,
-            )
-            index += 1
-        }
-    }
-
-    internal fun detach(
-        objectMemory: RawAddress,
-        objectMemoryView: NativeMemoryView? = null,
-        objectMemoryOffsetBytes: Long = 0L,
-    ) {
-        if (objectMemoryView != null) {
-            objectMemoryView.writePointer(
-                objectMemoryOffsetBytes + managedComInboundBindingSlot * Long.SIZE_BYTES.toLong(),
-                PlatformAbi.nullPointer,
-            )
-        } else {
-            PlatformAbi.writePointerAt(
-                objectMemory,
-                managedComInboundBindingSlot,
-                PlatformAbi.nullPointer,
-            )
-        }
-    }
-
-    internal fun close() {
-        weakReference?.close()
+    internal fun disposeInboundBinding() {
+        // Released hosts can remain reachable through a closed handle. Their binding
+        // must no longer own the target, including hosts with a strong initial target.
+        strongValue = null
+        trackerValue = null
         platformDisposeManagedComInboundBindingHandle(this, platformHandle)
     }
 }
 
 @PublishedApi
-internal class ManagedComInboundHotEntry(
-    @PublishedApi internal val thisWord: Long,
-    @PublishedApi internal val binding: ManagedComInboundBinding,
-)
+internal val managedComInboundHotEntry = AtomicReference<ManagedComInboundBinding?>(null)
 
+// ComWrappers allocates the interface records using the prepared type layout.
+// Each record contains the vtable, binding, reference counter, and QI table.
 @PublishedApi
-internal val managedComInboundHotEntry = AtomicReference<ManagedComInboundHotEntry?>(null)
+internal const val managedComInterfaceObjectSizeBytes: Long = 4L * Long.SIZE_BYTES
 
 internal fun clearManagedComInboundHotEntry(binding: ManagedComInboundBinding) {
     while (true) {
         val hot = managedComInboundHotEntry.load() ?: return
-        if (hot.binding !== binding || managedComInboundHotEntry.compareAndSet(hot, null)) {
+        if (hot !== binding || managedComInboundHotEntry.compareAndSet(hot, null)) {
             return
         }
     }
@@ -196,25 +230,31 @@ internal expect fun platformCreateInspectableReleaseCallback(): NativeCallbackHa
 
 @PublishedApi
 internal inline fun winRTProjectionInboundManagedValue(thisWord: Long): Any? {
-    return winRTProjectionInboundBinding(thisWord)?.get()
+    if (thisWord == 0L) return null
+    val hot = managedComInboundHotEntry.load()
+    if (hot != null && hot.containsInterfacePointer(thisWord)) return hot.get()
+    return platformWinRTProjectionInboundManagedValue(thisWord)
 }
+
+@PublishedApi
+internal expect inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any?
 
 /**
  * Recovers the common inbound binding carried by a managed CCW interface pointer.
  *
- * The common exact-pointer hot entry mirrors the direct managed-instance recovery performed by
- * `ComInterfaceDispatch.GetInstance`. On a miss, Native reads the binding handle embedded in the
- * CCW object while JVM resolves the canonical pointer through its platform registry.
+ * The common hot binding recognizes every interface record in its immutable CCW allocation,
+ * mirroring `ComInterfaceDispatch.GetInstance` without allocating a separate cache entry.
+ * On a miss, Native reads the embedded binding handle and JVM resolves its platform registry.
  */
 @PublishedApi
 internal inline fun winRTProjectionInboundBinding(thisWord: Long): ManagedComInboundBinding? {
     if (thisWord == 0L) return null
     val hot = managedComInboundHotEntry.load()
-    if (hot != null && hot.thisWord == thisWord) {
-        return hot.binding
+    if (hot != null && hot.containsInterfacePointer(thisWord)) {
+        return hot
     }
     val binding = platformWinRTProjectionInboundBinding(thisWord) ?: return null
-    return if (binding.publishHotEntry(thisWord)) binding else null
+    return if (binding.publishHotEntry()) binding else null
 }
 
 /** Converts one borrowed inbound COM pointer into the owned reference consumed by projection code. */
@@ -237,6 +277,8 @@ internal expect inline fun platformWinRTProjectionInboundBinding(thisWord: Long)
  */
 internal expect fun platformTryWinRTProjectionInboundBinding(thisWord: Long): ManagedComInboundBinding?
 
+internal expect inline fun platformReadRegisteredManagedValue(thisWord: Long, unregistered: () -> Any?): Any?
+
 /** Releases a reference that was created directly from this runtime's own CCW interface table. */
 internal fun tryReleaseManagedCcwReference(canonicalObjectMemory: RawAddress): Boolean {
     if (PlatformAbi.isNull(canonicalObjectMemory)) {
@@ -249,5 +291,6 @@ internal fun tryReleaseManagedCcwReference(canonicalObjectMemory: RawAddress): B
 
 @PublishedApi
 internal const val managedComInboundBindingSlot = 1
+@PublishedApi
 internal const val managedComReferenceCounterSlot = 2
 internal const val managedComQueryInterfaceTableSlot = 3

@@ -4,6 +4,22 @@ internal object InteropRuntimeHooks {
     @kotlin.concurrent.Volatile
     private var augmentationGeneration: Any = Any()
 
+    // Synthetic and boxed definitions own fixed interface lists. The provider decision can only
+    // change when a feature switch or the augmentation generation changes.
+    fun augmentFixedInterfaceDefinition(definition: WinRTCcwDefinition): WinRTCcwDefinition {
+        val generation = augmentationGeneration
+        val cached = definition.preparedAugmentation
+        if (cached != null && cached.matchesSettings(
+                generation,
+                FeatureSwitches.enableDefaultCustomTypeMappings,
+                FeatureSwitches.enableICustomPropertyProviderSupport,
+            )
+        ) {
+            return cached.definition
+        }
+        return augmentInspectableDefinition(definition)
+    }
+
     fun augmentInspectableDefinition(
         definition: WinRTCcwDefinition,
     ): WinRTCcwDefinition {
@@ -16,9 +32,8 @@ internal object InteropRuntimeHooks {
         val defaultCustomTypeMappings = FeatureSwitches.enableDefaultCustomTypeMappings
         val customPropertyProviderSupport = FeatureSwitches.enableICustomPropertyProviderSupport
         val customPropertyProviderIncluded = customPropertyProvider != null
-        if (cached != null && cached.generation === generation &&
-            cached.defaultCustomTypeMappings == defaultCustomTypeMappings &&
-            cached.customPropertyProviderSupport == customPropertyProviderSupport &&
+        if (cached != null &&
+            cached.matchesSettings(generation, defaultCustomTypeMappings, customPropertyProviderSupport) &&
             cached.customPropertyProviderIncluded == customPropertyProviderIncluded
         ) {
             return cached.definition
@@ -106,7 +121,15 @@ internal object InteropRuntimeHooks {
         val customPropertyProviderSupport: Boolean,
         val customPropertyProviderIncluded: Boolean,
         val definition: WinRTCcwDefinition,
-    )
+    ) {
+        // Only the fixed-list path records that this shape already satisfies a XAML ABI.
+        @kotlin.concurrent.Volatile
+        var xamlAbiRequiringNoAugmentation: XamlAbiContract? = null
+
+        fun matchesSettings(generation: Any, mappings: Boolean, provider: Boolean): Boolean =
+            this.generation === generation &&
+                defaultCustomTypeMappings == mappings && customPropertyProviderSupport == provider
+    }
 
     private val referenceAppendedInterfaceIds = setOf(
         IID.IStringable,
@@ -140,35 +163,15 @@ internal object InteropRuntimeHooks {
             methods = emptyList(),
         )
 
-    // CsWinRT 3 IWeakReferenceSourceImpl recovers the managed instance directly at
-    // the ABI entry point. These shared callbacks avoid generic method lookup and
-    // argument boxing; the binding still owns each individual instance's state.
-    private val getWeakReferenceCallback by lazy {
-        ComAbiInteropBridge.createRawWordComMethodCallback(
-            ComMethodSignatures.HResult_Ptr,
-        ) { thisWord, resultWord, _, _, _, _, _ ->
-            if (resultWord == 0L) return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
-            val resultOut = RawAddress(resultWord)
-            PlatformAbi.writePointer(resultOut, RawAddress.Null)
-            val target = winRTProjectionInboundManagedValue(thisWord)
-                ?: return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
-            PlatformAbi.writePointer(resultOut, createManagedWeakReferencePointer(target))
-            KnownHResults.S_OK.value
-        }
-    }
-
     private val resolveWeakReferenceCallback by lazy {
         ComAbiInteropBridge.createRawWordComMethodCallback(
             ComMethodSignatures.HResult_Ptr_Ptr,
         ) { thisWord, iidWord, resultWord, _, _, _, _ ->
-            if (resultWord == 0L) return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
-            val resultOut = RawAddress(resultWord)
-            PlatformAbi.writePointer(resultOut, RawAddress.Null)
-            if (iidWord == 0L) return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
-            val state = winRTProjectionInboundManagedValue(thisWord) as? ManagedWeakReferenceState
-                ?: return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
-            PlatformAbi.writePointer(resultOut, state.resolve(PlatformAbi.readGuid(RawAddress(iidWord))))
-            KnownHResults.S_OK.value
+            resolveWeakReferenceAtAbi(iidWord, resultWord) {
+                val weak = winRTProjectionInboundManagedValue(thisWord) as? PlatformManagedWeakReference<*>
+                    ?: return@createRawWordComMethodCallback KnownHResults.E_POINTER.value
+                weak.get()
+            }
         }
     }
 
@@ -179,7 +182,7 @@ internal object InteropRuntimeHooks {
             methods = listOf(
                 WinRTInspectableMethodDefinition(
                     signature = ComMethodSignatures.HResult_Ptr,
-                    abiEntryPoint = getWeakReferenceCallback.pointer,
+                    abiEntryPoint = managedWeakReferenceSourceEntryPoint,
                 ),
             ),
         )
@@ -325,40 +328,47 @@ internal object InteropRuntimeHooks {
             ),
         )
 
-    private fun createManagedWeakReferencePointer(target: Any): RawAddress {
-        val state = ManagedWeakReferenceState(target)
-        val host = WinRTInspectableComObject(
+    internal fun createHostedWeakReferencePointer(target: Any): RawAddress {
+        // The IWeakReference CCW owns the weak handle, never its target. Its sole ABI
+        // interface receives the initial reference, like ComInterfaceMarshaller.ConvertToUnmanaged.
+        return WinRTInspectableComObject(
             interfaceDefinitions = managedWeakReferenceDefinition.interfaceDefinitions,
             defaultInterfaceId = managedWeakReferenceDefinition.defaultInterfaceId,
-            managedValue = state,
+            managedValue = PlatformManagedWeakReference(target),
             shapeCacheKey = managedWeakReferenceDefinition,
-        )
-        return host.detachReference(IID.IWeakReference)
+        ).initialPrimaryReference()
     }
 
-    private class ManagedWeakReferenceState(
-        target: Any,
-    ) {
-        private val weakReference = PlatformManagedWeakReference(target)
-
-        fun resolve(interfaceId: Guid): RawAddress =
-            weakReference.get()?.let { target ->
-                // CsWinRT 3 ManagedWeakReference.Resolve returns an owned ABI reference,
-                // without creating an RCW for the managed target. Acquire the escaping
-                // reference before ending the call lease so the CCW keeps its target alive.
-                var owned = RawAddress.Null
-                try {
-                    ComWrappersSupport.createCCWForObjectForMarshaling(target, interfaceId).use { marshaler ->
-                        WinRTPlatformApi.addRefRaw(marshaler.abi)
-                        owned = marshaler.abi
-                    }
-                    owned
-                } catch (error: Throwable) {
-                    if (!PlatformAbi.isNull(owned)) {
-                        runCatching { disposeComAbi(owned) }.exceptionOrNull()?.let(error::addSuppressed)
-                    }
-                    throw error
-                }
-            } ?: PlatformAbi.nullPointer
+    // IWeakReference.Resolve clears the out before inspecting the IID or the target;
+    // an expired target is success with a null output, on either platform.
+    internal inline fun resolveWeakReferenceAtAbi(iidWord: Long, resultWord: Long, target: () -> Any?): Int {
+        if (resultWord == 0L) return KnownHResults.E_POINTER.value
+        val resultOut = RawAddress(resultWord)
+        PlatformAbi.writePointer(resultOut, RawAddress.Null)
+        if (iidWord == 0L) return KnownHResults.E_POINTER.value
+        val live = target() ?: return KnownHResults.S_OK.value
+        val interfaceId = PlatformAbi.readGuid(RawAddress(iidWord))
+        PlatformAbi.writePointer(resultOut, ComWrappersSupport.acquireOwnedCcwForMarshaling(
+            live, interfaceId.abiLowBits, interfaceId.abiHighBits,
+        ))
+        return KnownHResults.S_OK.value
     }
+}
+
+internal expect fun createManagedWeakReferencePointer(target: Any): RawAddress
+
+internal expect val managedWeakReferenceSourceEntryPoint: RawAddress
+
+internal fun getManagedWeakReferenceAtAbi(thisWord: Long, resultWord: Long): Int {
+    if (resultWord == 0L) return KnownHResults.E_POINTER.value
+    val out = RawAddress(resultWord)
+    PlatformAbi.writePointer(out, RawAddress.Null)
+    val target = winRTProjectionInboundManagedValue(thisWord) ?: return KnownHResults.E_POINTER.value
+    PlatformAbi.writePointer(out, createManagedWeakReferencePointer(target))
+    return KnownHResults.S_OK.value
+}
+
+internal interface ManagedWeakReferenceSlot : AutoCloseable {
+    /** Returns a null pointer when the previous reference is still owned by a caller. */
+    fun tryAcquire(): RawAddress
 }

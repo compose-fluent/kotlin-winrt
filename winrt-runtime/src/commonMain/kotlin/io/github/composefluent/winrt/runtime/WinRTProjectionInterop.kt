@@ -1,30 +1,45 @@
 package io.github.composefluent.winrt.runtime
 
-class WinRTProjectionMarshaler internal constructor(
-    val abi: RawAddress,
-    private val ownedReference: AutoCloseable? = null,
-    private val managedHost: ManagedReferenceHost? = null,
-    private val managedCallLease: WinRTProjectionMarshaler? = null,
-    private val managedCallValue: Any? = null,
-    @PublishedApi internal val managedCallHost: WinRTInspectableComObject? = null,
-) : AutoCloseable {
-    override fun close() {
-        managedCallLease?.let { lease ->
-            lease.releaseManagedCall(managedCallValue)
-            return
-        }
-        managedCallHost?.let { host ->
-            host.endStaticCallLease(null)
-            return
-        }
-        try {
-            ownedReference?.close()
-        } finally {
-            managedHost?.releaseManagedReference()
-        }
+sealed class WinRTProjectionMarshaler private constructor(val abi: RawAddress) : AutoCloseable {
+    // Only cached calls retain a host and use the original argument on release.
+    @PublishedApi
+    internal open val managedCallHost: WinRTInspectableComObject? get() = null
+
+    abstract override fun close()
+
+    internal abstract class PlatformOwned(abi: RawAddress) : WinRTProjectionMarshaler(abi)
+
+    private object Empty : WinRTProjectionMarshaler(RawAddress.Null) {
+        override fun close() = Unit
+    }
+
+    private class CallLease(
+        abi: RawAddress,
+        override val managedCallHost: WinRTInspectableComObject,
+    ) : WinRTProjectionMarshaler(abi) {
+        override fun close() = managedCallHost.endStaticCallLease(null)
+    }
+
+    private class Owned(abi: RawAddress, private val owner: AutoCloseable) : WinRTProjectionMarshaler(abi) {
+        override fun close() = owner.close()
+    }
+
+    private class Managed(abi: RawAddress, private val host: ManagedReferenceHost) : WinRTProjectionMarshaler(abi) {
+        override fun close() = host.releaseManagedReference()
+    }
+
+    private class Guarded(
+        private val lease: WinRTProjectionMarshaler,
+        private val value: Any,
+    ) : WinRTProjectionMarshaler(lease.abi) {
+        override fun close() = lease.releaseManagedCall(value)
     }
 
     companion object {
+        internal fun empty(): WinRTProjectionMarshaler = Empty
+
+        internal fun owned(abi: RawAddress, owner: AutoCloseable): WinRTProjectionMarshaler = Owned(abi, owner)
+
         internal fun borrowed(
             reference: ComObjectReference,
         ): WinRTProjectionMarshaler =
@@ -43,45 +58,29 @@ class WinRTProjectionMarshaler internal constructor(
             abi: RawAddress,
             host: ManagedReferenceHost,
         ): WinRTProjectionMarshaler =
-            WinRTProjectionMarshaler(
-                abi = abi,
-                managedHost = host,
-            )
+            Managed(abi, host)
 
         internal fun cachedCallLease(
             abi: RawAddress,
             host: WinRTInspectableComObject,
         ): WinRTProjectionMarshaler =
-            WinRTProjectionMarshaler(
-                abi = abi,
-                managedCallHost = host,
-            )
+            CallLease(abi, host)
 
         internal fun guardedCallLease(
             lease: WinRTProjectionMarshaler,
             managedValue: Any,
         ): WinRTProjectionMarshaler =
-            WinRTProjectionMarshaler(
-                abi = lease.abi,
-                managedCallLease = lease,
-                managedCallValue = managedValue,
-            )
+            Guarded(lease, managedValue)
 
         internal fun owned(
             reference: ComObjectReference,
         ): WinRTProjectionMarshaler =
-            WinRTProjectionMarshaler(
-                abi = reference.pointer.asRawAddress(),
-                ownedReference = reference,
-            )
+            Owned(reference.pointer.asRawAddress(), reference)
 
         internal fun objectMarshaler(
             marshaler: WinRTObjectMarshaler,
         ): WinRTProjectionMarshaler =
-            WinRTProjectionMarshaler(
-                abi = marshaler.abi,
-                ownedReference = marshaler,
-            )
+            Owned(marshaler.abi, marshaler)
     }
 
     @PublishedApi
@@ -93,18 +92,50 @@ class WinRTProjectionMarshaler internal constructor(
 
 }
 
-internal fun borrowedProjectionAbi(
+/** Transfers one native reference to an ABI output, like CsWinRT ObjectReferenceValue.GetThisPtr. */
+internal inline fun acquireProjectedAbiOr(
     value: Any,
     typeHandle: WinRTTypeHandle,
-): RawAddress? = borrowedProjectionReference(value, typeHandle)?.useAndGetRef()
+    create: () -> RawAddress,
+): RawAddress = acquireProjectedAbiOr(value, typeHandle.interfaceId, { typeHandle }, create)
+
+internal inline fun acquireProjectedAbiOr(
+    value: Any,
+    interfaceId: Guid,
+    projectedType: () -> WinRTTypeHandle,
+    create: () -> RawAddress,
+): RawAddress {
+    val reference = WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceId, projectedType) ?: return create()
+    return reference.acquireOwnedPointer().asRawAddress()
+}
 
 internal fun borrowedProjectionMarshaler(
     value: Any,
     typeHandle: WinRTTypeHandle,
 ): WinRTProjectionMarshaler? =
-    borrowedProjectionReference(value, typeHandle)?.let { reference ->
-        WinRTProjectionMarshaler.owned(reference)
-    }
+    projectedInterfaceReference(value, typeHandle)?.let(::marshalBorrowedProjectionReference)
+
+@PublishedApi
+internal fun projectedInterfaceReference(value: Any, typeHandle: WinRTTypeHandle): ComObjectReference? =
+    WinRTBorrowedReferenceSupport.tryGetReference(value, typeHandle)
+
+/**
+ * Null means [reference] has acquired a call lease. The compiler saves that reference before
+ * resolving its address and ends the lease in the same finally block as the ABI invocation.
+ * C++/WinRT passes an interface input by const reference. Other ownership modes preserve their
+ * own cleanup obligations, including the managed CCW when there is no native reference.
+ */
+@PublishedApi
+internal fun prepareProjectedInterfaceCall(
+    value: Any,
+    typeHandle: WinRTTypeHandle,
+    reference: ComObjectReference?,
+): WinRTProjectionMarshaler? {
+    if (reference == null) return managedProjectionMarshaler(value, typeHandle, callScoped = true)
+    if (!reference.canFinalizeOwnedPointer) return marshalBorrowedProjectionReference(reference)
+    reference.beginCall()
+    return null
+}
 
 fun winRTProjectionMarshaler(
     value: Any?,
@@ -116,12 +147,49 @@ fun winRTProjectionMarshaler(
 fun winRTProjectionMarshaler(
     value: Any?,
     typeHandle: WinRTTypeHandle,
+): WinRTProjectionMarshaler = projectionMarshaler(value, typeHandle, callScoped = false)
+
+/**
+ * Compiler-scoped interface input, following CsWinRT WindowsRuntimeInterfaceMarshaller<T>.
+ * The caller retains [value] through the ABI call and must use
+ * [releaseWinRTProjectionCallMarshaler] in its finally block. A managed CCW can therefore
+ * return its cached lease without allocating a second object to retain the same input.
+ */
+fun winRTProjectionCallMarshaler(
+    value: Any?,
+    typeHandle: WinRTTypeHandle,
+): WinRTProjectionMarshaler = projectionMarshaler(value, typeHandle, callScoped = true)
+
+private fun projectionMarshaler(
+    value: Any?,
+    typeHandle: WinRTTypeHandle,
+    callScoped: Boolean,
 ): WinRTProjectionMarshaler {
     if (value == null) {
-        return WinRTProjectionMarshaler(PlatformAbi.nullPointer)
+        return WinRTProjectionMarshaler.empty()
     }
     return borrowedProjectionMarshaler(value, typeHandle)
-        ?: ComWrappersSupport.createCCWForObjectForMarshaling(value, typeHandle.interfaceId)
+        ?: managedProjectionMarshaler(value, typeHandle, callScoped)
+}
+
+private fun managedProjectionMarshaler(
+    value: Any,
+    typeHandle: WinRTTypeHandle,
+    callScoped: Boolean,
+): WinRTProjectionMarshaler = ComWrappersSupport.createCCWForObjectForMarshaling(
+    value,
+    typeHandle.interfaceId,
+    declaredReferenceArrayElementType = null,
+    callScoped = callScoped,
+)
+
+/** Releases a compiler-scoped input while its original managed value is still reachable. */
+public inline fun releaseWinRTProjectionCallMarshaler(
+    marshaler: WinRTProjectionMarshaler,
+    value: Any?,
+) {
+    val host = marshaler.managedCallHost
+    if (host != null) host.endStaticCallLease(value) else marshaler.close()
 }
 
 fun acquireBorrowedInterfaceReference(
@@ -305,7 +373,7 @@ public inline fun tryBorrowWinRTManagedInspectableAbi(value: Any?): RawAddress {
     val stateOwner = value as? WinRTManagedProjectionStateOwner
     if (stateOwner != null) {
         stateOwner.winRTManagedProjectionState()?.let { state ->
-            val abi = state.tryBorrowAbi(IID.IInspectable)
+            val abi = state.tryBorrowInspectableAbi()
             if (!PlatformAbi.isNull(abi)) {
                 return abi
             }
@@ -327,22 +395,22 @@ public inline fun tryBorrowWinRTManagedInspectableAbi(value: Any?): RawAddress {
 }
 
 internal fun cloneComReference(reference: ComObjectReference): ComObjectReference =
-    ComReferenceWrapperSupport.wrap(
-        kind = reference.wrapperKind,
-        pointer = reference.acquireOwnedPointer(),
-        interfaceId = reference.interfaceId,
-        wrapUnknown = ::IUnknownReference,
-        wrapInspectable = ::IInspectableReference,
-        wrapActivationFactory = ::ActivationFactoryReference,
-    )
+    copyComReference(reference, reference.interfaceId)
+
+internal fun copyComReference(reference: ComObjectReference, iid: Guid): ComObjectReference {
+    val kind = if (reference.interfaceId == iid) reference.wrapperKind
+        else ComReferenceWrapperSupport.kindForInterfaceId(iid)
+    val owner = reference.directOwner
+    // ComPtr carries established agility across QI on the same identity. An embedded
+    // delegate can supply its ABI pointer without materializing an owner to inspect.
+    val threading = if (owner != null && owner.eagerSupport?.callsAreFreeThreaded != false) {
+        WinRTObjectReferenceMarshalingType.Agile
+    } else WinRTObjectReferenceMarshalingType.Unknown
+    return createReferenceForOwnedInterfaceResult(reference.acquireOwnedInterfaceAbi(iid), iid, threading) { result ->
+        ComReferenceWrapperSupport.wrap(kind, result)
+    }
+}
 
 internal fun <T : ComObjectReference> T.useAndGetRef(): RawAddress = use { it.acquireOwnedPointer().asRawAddress() }
 
-private fun borrowedProjectionReference(
-    value: Any,
-    typeHandle: WinRTTypeHandle,
-): ComObjectReference? =
-    WinRTBorrowedReferenceSupport.tryGetReference(
-        value = value,
-        interfaceType = typeHandle,
-    )?.let(::cloneComReference)
+internal expect fun marshalBorrowedProjectionReference(reference: ComObjectReference): WinRTProjectionMarshaler

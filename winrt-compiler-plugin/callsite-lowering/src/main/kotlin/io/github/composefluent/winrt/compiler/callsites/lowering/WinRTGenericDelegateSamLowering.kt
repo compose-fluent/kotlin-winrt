@@ -6,6 +6,7 @@ package io.github.composefluent.winrt.compiler.callsites.lowering
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.backend.common.lower.ClosureAnnotator
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.builders.declarations.buildField
 import org.jetbrains.kotlin.ir.builders.declarations.buildProperty
@@ -34,12 +35,16 @@ import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrTypeParameter
 import org.jetbrains.kotlin.ir.declarations.createExpressionBody
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
+import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionAccessExpression
+import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetEnumValue
 import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
+import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionExpressionImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrEnumEntrySymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
@@ -56,6 +61,7 @@ import org.jetbrains.kotlin.ir.expressions.impl.IrGetEnumValueImpl
 import org.jetbrains.kotlin.ir.util.constructors
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.jetbrains.kotlin.ir.util.patchDeclarationParents
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
@@ -65,26 +71,48 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 /**
- * Lowers generic WinRT delegate SAM values before Kotlin's ordinary SAM
- * lowering. The declaration annotation carries only the generic WinMD identity
- * and the owning runtime adapter; all closed shape facts come from IR here.
+ * Lowers WinRT delegate SAM values before Kotlin's ordinary SAM lowering.
+ * Generated closed delegates carry an adapter with object-owned CCW storage.
+ * Generic declarations additionally need a descriptor composed from IR arguments.
  */
 internal fun lowerWinRTGenericDelegateSamReferences(
     moduleFragment: IrModuleFragment,
     pluginContext: IrPluginContext,
     guidSignaturesByKotlinClass: Map<String, String>,
-) {
+): Map<IrCall, FreshDelegateAdapter> {
+    val freshAdapters = mutableMapOf<IrCall, FreshDelegateAdapter>()
     val descriptorFields = mutableMapOf<Pair<IrFile, WinRTDelegateDescriptorShape>, IrField>()
+    val closures = mutableMapOf<IrFile, ClosureAnnotator>()
+    val singletonDelegates = mutableMapOf<IrFile, MutableList<IrProperty>>()
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
+            override fun visitCall(expression: IrCall): IrExpression {
+                // The bootstrap and full plugins can run this lowering on the same
+                // module. An existing adapter owns its SAM; revisiting that argument
+                // would nest wrappers and duplicate a hoisted singleton's signature.
+                val annotation = expression.type.classOrNull?.owner?.annotations?.singleOrNull {
+                    it.type.classFqName?.asString() == WINRT_DELEGATE_TYPE_ANNOTATION_FQ_NAME
+                }
+                val calledName = expression.symbol.owner.fqNameWhenAvailable?.asString()
+                if (annotation != null && (
+                        annotation.stringArgument("adapterFunction") == calledName ||
+                            annotation.stringArgument("inlineAdapterFunction") == calledName
+                        )) return expression
+                return super.visitCall(expression)
+            }
+
             override fun visitRichFunctionReference(expression: IrRichFunctionReference): IrExpression {
                 val transformed = super.visitRichFunctionReference(expression) as IrRichFunctionReference
                 return lowerGenericDelegateSamValue(
                     delegateType = transformed.type as? IrSimpleType ?: return transformed,
                     callback = transformed,
+                    samValue = transformed,
                     pluginContext = pluginContext,
                     guidSignaturesByKotlinClass = guidSignaturesByKotlinClass,
                     descriptorFields = descriptorFields,
+                    closures = closures,
+                    singletonDelegates = singletonDelegates,
+                    freshAdapters = freshAdapters,
                     scopeOwner = currentScope?.scope?.scopeOwnerSymbol ?: return transformed,
                 ) ?: transformed
             }
@@ -96,35 +124,126 @@ internal fun lowerWinRTGenericDelegateSamReferences(
                 return lowerGenericDelegateSamValue(
                     delegateType = delegateType,
                     callback = transformed.argument,
+                    samValue = transformed,
                     pluginContext = pluginContext,
                     guidSignaturesByKotlinClass = guidSignaturesByKotlinClass,
                     descriptorFields = descriptorFields,
+                    closures = closures,
+                    singletonDelegates = singletonDelegates,
+                    freshAdapters = freshAdapters,
                     scopeOwner = currentScope?.scope?.scopeOwnerSymbol ?: return transformed,
                 ) ?: transformed
             }
         },
     )
+    // Do not visit the moved SAM again while transforming this file.
+    singletonDelegates.forEach { (file, properties) -> file.declarations.addAll(properties) }
+    return freshAdapters
 }
 
 private fun lowerGenericDelegateSamValue(
     delegateType: IrSimpleType,
     callback: IrExpression,
+    samValue: IrExpression,
     pluginContext: IrPluginContext,
     guidSignaturesByKotlinClass: Map<String, String>,
     descriptorFields: MutableMap<Pair<IrFile, WinRTDelegateDescriptorShape>, IrField>,
+    closures: MutableMap<IrFile, ClosureAnnotator>,
+    singletonDelegates: MutableMap<IrFile, MutableList<IrProperty>>,
     scopeOwner: org.jetbrains.kotlin.ir.symbols.IrSymbol,
+    freshAdapters: MutableMap<IrCall, FreshDelegateAdapter>,
 ): IrExpression? {
     val delegateClass = delegateType.classOrNull?.owner ?: return null
     val annotation = delegateClass.annotations
         .filterIsInstance<IrConstructorCall>()
         .singleOrNull { it.type.classFqName?.asString() == WINRT_DELEGATE_TYPE_ANNOTATION_FQ_NAME }
         ?: return null
-    val genericInterfaceIid = annotation.stringArgument("genericInterfaceIid")
-        .takeIf(String::isNotBlank)
-        ?: return null
     val adapterFunctionName = annotation.stringArgument("adapterFunction")
         .takeIf(String::isNotBlank)
         ?: return null
+    val genericInterfaceIid = annotation.stringArgument("genericInterfaceIid")
+    if (genericInterfaceIid.isBlank()) {
+        if (delegateClass.typeParameters.isNotEmpty()) return null
+        val fromFile = (scopeOwner.owner as? IrDeclaration)?.containingFile() ?: return null
+        val adapter = resolveRuntimeFunction(pluginContext, adapterFunctionName, fromFile) ?: return null
+        val parameter = adapter.owner.parameters.singleOrNull { it.kind == IrParameterKind.Regular } ?: return null
+        val builder = DeclarationIrBuilder(pluginContext, scopeOwner, callback.startOffset, callback.endOffset)
+        var call = builder.irCall(adapter).apply {
+            arguments[adapter.owner.parameters.indexOf(parameter)] = samValue
+        }
+        // Only an actual lambda has identity equality. Bound/unbound callable
+        // references retain the backend's SAM adapter and equality semantics.
+        val lambda = when (callback) {
+            is IrFunctionExpression -> callback.function
+            is IrRichFunctionReference -> callback.invokeFunction.takeIf {
+                callback.origin == IrStatementOrigin.LAMBDA &&
+                    callback.reflectionTargetSymbol == null && callback.boundValues.isEmpty()
+            }
+            else -> null
+        }
+        val inlineName = annotation.stringArgument("inlineAdapterFunction")
+        if (lambda != null && inlineName.isNotBlank()) {
+            val inlineAdapter = resolveRuntimeFunction(pluginContext, inlineName, fromFile)
+            val inlineParameter = inlineAdapter?.owner?.parameters
+                ?.singleOrNull { it.kind == IrParameterKind.Regular && it.isCrossinline }
+            if (inlineAdapter != null && inlineParameter != null && inlineAdapter.owner.isInline) {
+                call = builder.irCall(inlineAdapter).apply {
+                    arguments[inlineAdapter.owner.parameters.indexOf(inlineParameter)] = IrFunctionExpressionImpl(
+                        callback.startOffset,
+                        callback.endOffset,
+                        inlineParameter.type,
+                        lambda,
+                        IrStatementOrigin.LAMBDA,
+                    )
+                }
+            }
+        }
+        val invokeFunction = when (callback) {
+            is IrRichFunctionReference -> {
+                if (callback.boundValues.isNotEmpty()) return call
+                callback.invokeFunction
+            }
+            is IrFunctionExpression -> callback.function
+            else -> return call
+        }
+        // Rich references can still capture locals implicitly before Kotlin's
+        // LocalDeclarationsLowering. Use its closure analysis, including calls
+        // to capturing local functions, rather than treating empty boundValues
+        // as proof that the SAM is stateless.
+        val closure = closures.getOrPut(fromFile) {
+            ClosureAnnotator(fromFile, mutableMapOf(), null)
+        }.getFunctionClosure(invokeFunction)
+        if (closure.capturedValues.isNotEmpty() || closure.capturedTypeParameters.isNotEmpty()) {
+            // Only this lowering constructs a known fresh, identity-based adapter.
+            // Do not infer freshness from a runtime null cache or a callable reference.
+            if (lambda != null && call.symbol.owner.fqNameWhenAvailable?.asString() == inlineName) {
+                freshAdapters[call] = FreshDelegateAdapter(
+                    call, lambda, closure.capturedValues.toList(), closure.capturedTypeParameters.isNotEmpty(),
+                )
+            }
+            return call
+        }
+        // Preserve the backend's singleton reuse for noncapturing SAMs. Wrapping
+        // the same singleton on every evaluation would create new COM identities.
+        val properties = singletonDelegates.getOrPut(fromFile) { mutableListOf() }
+        val field = pluginContext.irFactory.buildField {
+            startOffset = callback.startOffset
+            endOffset = callback.endOffset
+            origin = IrDeclarationOrigin.DEFINED
+            name = Name.identifier("kotlinWinRTDelegate_${descriptorFieldFileSuffix(fromFile)}_${properties.size}")
+            visibility = DescriptorVisibilities.PRIVATE
+            type = delegateType
+            isFinal = true
+            isStatic = true
+        }.apply {
+            parent = fromFile
+            initializer = pluginContext.irFactory.createExpressionBody(call)
+            call.patchDeclarationParents(this)
+        }
+        val property = staticDelegateProperty(pluginContext, fromFile, field)
+        properties += property
+        return builder.irCall(property.getter!!.symbol)
+    }
     val typeArguments = delegateType.arguments.map { argument -> argument.typeOrNull ?: return null }
     if (typeArguments.size != delegateClass.typeParameters.size || typeArguments.any { it is IrSimpleType && it.arguments.any { nested -> nested.typeOrNull == null } }) {
         return null
@@ -354,31 +473,34 @@ private fun descriptorFieldExpression(
             // Native's lazy file initialization is attached to property accessors.
             // A naked IrGetField in a class method can read the zero-initialized
             // storage before the descriptor initializer has run.
-            val property = pluginContext.irFactory.buildProperty {
-                this.startOffset = startOffset
-                this.endOffset = endOffset
-                origin = IrDeclarationOrigin.DEFINED
-                name = fieldName
-                visibility = DescriptorVisibilities.PRIVATE
-                isVar = false
-            }.apply {
-                parent = file
-                backingField = created
-                created.correspondingPropertySymbol = symbol
-                val getter = addGetter {
-                    origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
-                    visibility = DescriptorVisibilities.PRIVATE
-                    this.returnType = created.type
-                }
-                getter.body = DeclarationIrBuilder(pluginContext, getter.symbol, startOffset, endOffset).irBlockBody {
-                    +irReturn(irGetField(null, created))
-                }
-            }
+            val property = staticDelegateProperty(pluginContext, file, created)
             file.declarations += property
         }
     descriptorFields[key] = field
     return read(field)
 }
+
+internal fun staticDelegateProperty(pluginContext: IrPluginContext, file: IrFile, field: IrField): IrProperty =
+    pluginContext.irFactory.buildProperty {
+        startOffset = field.startOffset
+        endOffset = field.endOffset
+        origin = IrDeclarationOrigin.DEFINED
+        name = field.name
+        visibility = DescriptorVisibilities.PRIVATE
+        isVar = false
+    }.apply {
+        parent = file
+        backingField = field
+        field.correspondingPropertySymbol = symbol
+        val getter = addGetter {
+            origin = IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
+            visibility = DescriptorVisibilities.PRIVATE
+            returnType = field.type
+        }
+        getter.body = DeclarationIrBuilder(pluginContext, getter.symbol, startOffset, endOffset).irBlockBody {
+            +irReturn(irGetField(null, field))
+        }
+    }
 
 private data class WinRTDelegateDescriptorShape(
     val interfaceId: String,
@@ -400,7 +522,7 @@ private fun descriptorFieldSuffix(shape: WinRTDelegateDescriptorShape): String {
     return digest.take(8).joinToString("") { byte -> "%02x".format(byte) }
 }
 
-private fun descriptorFieldFileSuffix(file: IrFile): String {
+internal fun descriptorFieldFileSuffix(file: IrFile): String {
     val sourceName = file.fileEntry.name
         .replace('\\', '/')
         .substringAfterLast('/')
@@ -475,8 +597,7 @@ private fun typeSignatureForType(
 ): String? {
     val simple = type as? IrSimpleType ?: return null
     val fqName = simple.classFqName?.asString() ?: return null
-    primitiveSignature(fqName)?.let { return it }
-    if (fqName == KOTLIN_ANY_FQ_NAME) return "cinterface(IInspectable)"
+    builtinWinRTGuidSignature(fqName)?.let { return it }
     val base = simple.classOrNull?.owner?.winRTGuidSignature(guidSignaturesByKotlinClass)
     if (simple.arguments.isEmpty()) return base
     val genericBase = base?.let(::genericDefinitionGuid)
@@ -496,35 +617,36 @@ private fun valueKindForType(
     guidSignaturesByKotlinClass: Map<String, String>,
 ): DelegateValueKind? {
     val fqName = type.classFqName?.asString() ?: return null
-    return when (fqName) {
-        KOTLIN_UNIT_FQ_NAME -> DelegateValueKind.UNIT
-        KOTLIN_BOOLEAN_FQ_NAME -> DelegateValueKind.BOOLEAN
-        KOTLIN_BYTE_FQ_NAME -> DelegateValueKind.INT8
-        KOTLIN_UBYTE_FQ_NAME -> DelegateValueKind.UINT8
-        KOTLIN_SHORT_FQ_NAME -> DelegateValueKind.INT16
-        KOTLIN_USHORT_FQ_NAME -> DelegateValueKind.UINT16
-        KOTLIN_INT_FQ_NAME -> DelegateValueKind.INT32
-        KOTLIN_UINT_FQ_NAME -> DelegateValueKind.UINT32
-        KOTLIN_LONG_FQ_NAME -> DelegateValueKind.INT64
-        KOTLIN_ULONG_FQ_NAME -> DelegateValueKind.UINT64
-        KOTLIN_FLOAT_FQ_NAME -> DelegateValueKind.FLOAT
-        KOTLIN_DOUBLE_FQ_NAME -> DelegateValueKind.DOUBLE
-        KOTLIN_CHAR_FQ_NAME -> DelegateValueKind.CHAR16
-        KOTLIN_STRING_FQ_NAME -> DelegateValueKind.HSTRING
-        KOTLIN_ANY_FQ_NAME -> DelegateValueKind.OBJECT
-        WINRT_GUID_FQ_NAME -> DelegateValueKind.GUID
-        else -> {
-            val signature = typeSignatureForType(type, guidSignaturesByKotlinClass) ?: return null
-            when {
-                signature.startsWith("enum(") -> enumUnderlyingKind(signature)
-                signature.startsWith("struct(") -> DelegateValueKind.STRUCT
-                signature.startsWith("rc(") -> DelegateValueKind.IINSPECTABLE
-                signature.startsWith("cinterface(") || signature.startsWith("pinterface(") -> DelegateValueKind.IUNKNOWN
-                signature.startsWith("delegate(") || signature.startsWith("{") -> DelegateValueKind.IUNKNOWN
-                else -> null
-            }
-        }
+    builtinDelegateValueKind(fqName)?.let { return it }
+    val signature = typeSignatureForType(type, guidSignaturesByKotlinClass) ?: return null
+    return when {
+        signature.startsWith("enum(") -> enumUnderlyingKind(signature)
+        signature.startsWith("struct(") -> DelegateValueKind.STRUCT
+        signature.startsWith("rc(") -> DelegateValueKind.IINSPECTABLE
+        signature.startsWith("cinterface(") || signature.startsWith("pinterface(") -> DelegateValueKind.IUNKNOWN
+        signature.startsWith("delegate(") || signature.startsWith("{") -> DelegateValueKind.IUNKNOWN
+        else -> null
     }
+}
+
+private fun builtinDelegateValueKind(fqName: String): DelegateValueKind? = when (fqName) {
+    KOTLIN_UNIT_FQ_NAME -> DelegateValueKind.UNIT
+    KOTLIN_BOOLEAN_FQ_NAME -> DelegateValueKind.BOOLEAN
+    KOTLIN_BYTE_FQ_NAME -> DelegateValueKind.INT8
+    KOTLIN_UBYTE_FQ_NAME -> DelegateValueKind.UINT8
+    KOTLIN_SHORT_FQ_NAME -> DelegateValueKind.INT16
+    KOTLIN_USHORT_FQ_NAME -> DelegateValueKind.UINT16
+    KOTLIN_INT_FQ_NAME -> DelegateValueKind.INT32
+    KOTLIN_UINT_FQ_NAME -> DelegateValueKind.UINT32
+    KOTLIN_LONG_FQ_NAME -> DelegateValueKind.INT64
+    KOTLIN_ULONG_FQ_NAME -> DelegateValueKind.UINT64
+    KOTLIN_FLOAT_FQ_NAME -> DelegateValueKind.FLOAT
+    KOTLIN_DOUBLE_FQ_NAME -> DelegateValueKind.DOUBLE
+    KOTLIN_CHAR_FQ_NAME -> DelegateValueKind.CHAR16
+    KOTLIN_STRING_FQ_NAME -> DelegateValueKind.HSTRING
+    KOTLIN_ANY_FQ_NAME -> DelegateValueKind.OBJECT
+    WINRT_GUID_FQ_NAME -> DelegateValueKind.GUID
+    else -> null
 }
 
 private fun enumUnderlyingKind(signature: String): DelegateValueKind? =
@@ -544,23 +666,8 @@ private fun enumUnderlyingKind(signature: String): DelegateValueKind? =
             }
         }
 
-private fun primitiveSignature(fqName: String): String? = when (fqName) {
-    KOTLIN_BOOLEAN_FQ_NAME -> "b1"
-    KOTLIN_BYTE_FQ_NAME -> "i1"
-    KOTLIN_UBYTE_FQ_NAME -> "u1"
-    KOTLIN_SHORT_FQ_NAME -> "i2"
-    KOTLIN_USHORT_FQ_NAME -> "u2"
-    KOTLIN_INT_FQ_NAME -> "i4"
-    KOTLIN_UINT_FQ_NAME -> "u4"
-    KOTLIN_LONG_FQ_NAME -> "i8"
-    KOTLIN_ULONG_FQ_NAME -> "u8"
-    KOTLIN_FLOAT_FQ_NAME -> "f4"
-    KOTLIN_DOUBLE_FQ_NAME -> "f8"
-    KOTLIN_CHAR_FQ_NAME -> "c2"
-    KOTLIN_STRING_FQ_NAME -> "string"
-    WINRT_GUID_FQ_NAME -> "g16"
-    else -> null
-}
+internal fun builtinWinRTGuidSignature(kotlinClassName: String): String? =
+    builtinDelegateValueKind(kotlinClassName)?.guidSignature
 
 private fun genericDefinitionGuid(signature: String): String? =
     signature.takeIf { it.startsWith("delegate({") && it.endsWith("})") }
@@ -576,24 +683,24 @@ private fun IrConstructorCall.stringArgument(name: String): String {
     return (arguments.getOrNull(index) as? org.jetbrains.kotlin.ir.expressions.IrConst)?.value as? String ?: ""
 }
 
-private enum class DelegateValueKind {
+private enum class DelegateValueKind(val guidSignature: String? = null) {
     UNIT,
-    BOOLEAN,
-    INT8,
-    UINT8,
-    INT16,
-    UINT16,
-    INT32,
-    UINT32,
-    INT64,
-    UINT64,
-    FLOAT,
-    DOUBLE,
-    CHAR16,
-    GUID,
+    BOOLEAN("b1"),
+    INT8("i1"),
+    UINT8("u1"),
+    INT16("i2"),
+    UINT16("u2"),
+    INT32("i4"),
+    UINT32("u4"),
+    INT64("i8"),
+    UINT64("u8"),
+    FLOAT("f4"),
+    DOUBLE("f8"),
+    CHAR16("c2"),
+    GUID("g16"),
     STRUCT,
-    HSTRING,
-    OBJECT,
+    HSTRING("string"),
+    OBJECT("cinterface(IInspectable)"),
     IUNKNOWN,
     IINSPECTABLE,
 }

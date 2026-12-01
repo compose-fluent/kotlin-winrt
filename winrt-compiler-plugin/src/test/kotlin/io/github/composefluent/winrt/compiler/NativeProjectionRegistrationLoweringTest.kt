@@ -7,9 +7,14 @@ import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
+import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
+import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
+import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
@@ -20,6 +25,7 @@ import java.io.File
 import java.io.PrintStream
 import java.net.URLClassLoader
 import java.nio.file.Files
+import java.util.concurrent.Executors
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 
@@ -43,7 +49,12 @@ class NativeProjectionRegistrationLoweringTest {
                 package demand
                 const val UNUSED_NAME = "Demand.Unused"
                 val registrations = mutableSetOf<String>()
-                fun mark(name: String) { registrations.add(name) }
+                val registrationCounts = mutableMapOf<String, Int>()
+                val typeNames = mutableMapOf<String, kotlin.reflect.KClass<*>>()
+                fun mark(name: String) {
+                    registrations.add(name)
+                    registrationCounts[name] = (registrationCounts[name] ?: 0) + 1
+                }
                 open class Base
                 class Used : Base() { object Metadata { val instance = Used(); fun value() = 1 } }
                 enum class Choice { A; object Metadata { val values = Choice.entries } }
@@ -52,6 +63,48 @@ class NativeProjectionRegistrationLoweringTest {
                 class XamlOnly { object Metadata }
                 class MetadataOnly { companion object { fun typedCall() = 1 } }
                 class RuntimeOwned
+                class ConcurrentOnly
+                class GetterOnly { object Metadata }
+                interface ReceiverContract
+                interface ParameterContract
+                open class ReceiverBase(val token: Int) {
+                    init { observe() }
+                    open fun observe() {}
+                }
+                class PreparedReceiver private constructor(token: Unit) : ReceiverBase(Metadata.token), ReceiverContract {
+                    constructor() : this(Unit)
+                    override fun observe() { check("ReceiverContract" in registrations) }
+                    fun read() = this.hashCode()
+                    fun argument(value: ParameterContract) = value.hashCode() + this.hashCode()
+                    companion object Metadata {
+                        val token: Int = 3
+                        val nested = PreparedReceiver(Unit)
+                    }
+                }
+                class UnprovenReceiver : ReceiverBase, ReceiverContract {
+                    constructor() : super(Metadata.token)
+                    constructor(token: Int) : super(token)
+                    fun read() = this.hashCode()
+                    companion object Metadata { val token: Int = 2 }
+                }
+                class ConstantReceiver : ReceiverBase(Metadata.token), ReceiverContract {
+                    fun read() = this.hashCode()
+                    companion object Metadata { const val token = 1 }
+                }
+                class PrivateReads {
+                    private val direct = GetterOnly()
+                    private val referenced = GetterOnly()
+                    val publicRead = GetterOnly()
+                    private val custom get() = direct
+                    fun read() = direct
+                    fun readReferenced() = referenced
+                    fun readCustom() = custom
+                    fun escape() = this::referenced
+                }
+                class Late { object Metadata { init { error("Type identity lookup must not initialize ABI metadata") } } }
+                class NameReader {
+                    fun type(): kotlin.reflect.KClass<*>? = typeNames[listOf("Demand", "Late").joinToString(".")]
+                }
                 class Unused
                 open class SignatureOnly
                 interface Instance { fun read(): Int; fun unusedInstance(): Int; var value: Int }
@@ -69,18 +122,25 @@ class NativeProjectionRegistrationLoweringTest {
                 } }
                 fun unused(): Unused = Unused()
                 inline fun <reified T> generic() = T::class.simpleName
+                @Suppress("NOTHING_TO_INLINE")
+                inline fun inlineUse() = GenericOnly()
             """.trimIndent()) }
-            // Keep callers in a different file: Native file-private helper references must
-            // never cross this boundary. The pass emits direct registration expressions.
+            // Keep callers in a different file: Native registration holders must support
+            // cross-file uses and inline bodies without file-private helper references.
             val calls = File(root, "Calls.kt").apply { writeText("""
                 package demand
                 fun <T : SignatureOnly> signature(value: T): T = value
                 fun staticOnly(): Int = StaticOnly.answer()
+                fun concurrentUse() = ConcurrentOnly()
+                fun constructedElsewhere() = Late()
+                fun lookupTypeName(): String? = NameReader().type()?.simpleName
+                @Suppress("$JVM_XAML_DEVELOPMENT_ACCESSORS")
                 private fun sdkDevelopmentMetadata() {
                     StaticOnly.unused()
                     // Native must retain these SDK accessors for live XAML updates.
                 }
                 fun constructorReference() = ::StaticOnly
+                fun buildPrepared() = PreparedReceiver()
                 fun factoryReference() = NamedOnly.ActivationFactory.acquire()
                 fun factoryObject() = GenericOnly.ComposableFactory
                 fun typedMetadata() = io.github.composefluent.winrt.runtime.WinUIXamlTypeDefinition(
@@ -111,10 +171,15 @@ class NativeProjectionRegistrationLoweringTest {
                     xamlStartup()
                     Used.Metadata.value()
                     generic<List<GenericOnly>>()
+                    inlineUse()
                     generic<List<Choice>>()
                     check(Choice.Metadata.values.size == 1)
                     val name = "Demand.NamedOnly"
                     check(name.isNotEmpty())
+                    val reads = PrivateReads()
+                    check(reads.read() === reads.readCustom())
+                    check(reads.escape().get() === reads.readReferenced())
+                    check(reads.publicRead !== reads.read())
                     return registrations.toSet()
                 }
             """.trimIndent()) }
@@ -128,7 +193,10 @@ class NativeProjectionRegistrationLoweringTest {
                         baseName: String? = null) = Unit
                 }
                 fun registerGeneratedProjectionTypeIndex(type: kotlin.reflect.KClass<*>, name: String,
-                    kind: String, base: String, iid: String) { demand.mark(type.simpleName!!) }
+                    kind: String, base: String, iid: String) {
+                    demand.mark(type.simpleName!!)
+                    demand.typeNames[name] = type
+                }
             """.trimIndent()) }
             val output = File(root, "classes")
             val messages = ByteArrayOutputStream()
@@ -142,9 +210,35 @@ class NativeProjectionRegistrationLoweringTest {
             URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use { loader ->
                 assertEquals("Demand.Unused", loader.loadClass("demand.UseKt").getField("UNUSED_NAME").get(null))
                 val names = loader.loadClass("demand.CallsKt").getMethod("run").invoke(null) as Set<*>
+                // Enter directly from outside lowered Kotlin code. The base constructor
+                // calls a virtual method during both initial and reentrant construction.
+                val prepared = loader.loadClass("demand.PreparedReceiver").getConstructor().newInstance()
+                assertNotNull(prepared)
                 assertTrue(names.toString(), names.containsAll(listOf("Used", "Base", "GenericOnly", "NamedOnly", "Choice", "XamlOnly")))
                 assertFalse("Runtime-owned XAML types need no generated Metadata: $names", "RuntimeOwned" in names)
                 assertFalse("An unexecuted body must not eagerly register its types: $names", "Unused" in names)
+                assertFalse("Unused registration holders must stay lazy: $names", "ConcurrentOnly" in names)
+                repeat(20) { loader.loadClass("demand.CallsKt").getMethod("run").invoke(null) }
+                val concurrentUse = loader.loadClass("demand.CallsKt").getMethod("concurrentUse")
+                val workers = Executors.newFixedThreadPool(8)
+                try {
+                    List(8) { workers.submit { repeat(20) { concurrentUse.invoke(null) } } }.forEach { it.get() }
+                } finally {
+                    workers.shutdownNow()
+                }
+                val counts = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts").invoke(null) as Map<*, *>
+                // Runtime2 TypeMapInfo caches one provider per type. In particular, mapped
+                // types without Metadata must not redo registration at every executed use.
+                assertEquals(1, counts["ConcurrentOnly"])
+                assertTrue("Repeated and inline calls must only initialize each type once: $counts",
+                    counts.values.all { it == 1 })
+                // ABI.System.Type resolves an already discovered type even if its constructor
+                // and Metadata have never executed. The Native identity index runs once, and
+                // must not initialize the potentially much larger ABI/factory surface.
+                assertFalse("Late type registered before any dynamic lookup", "Late" in counts)
+                val lookup = loader.loadClass("demand.CallsKt").getMethod("lookupTypeName")
+                repeat(20) { assertEquals("Late", lookup.invoke(null)) }
+                assertEquals(1, counts["Late"])
             }
         } finally { root.deleteRecursively() }
     }
@@ -157,9 +251,13 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
         IrGenerationExtension.registerExtension(object : IrGenerationExtension {
             override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
-                val entries = listOf("Base", "Used", "GenericOnly", "NamedOnly", "Unused", "Choice", "SignatureOnly", "StaticOnly", "Instance", "InstanceBase", "XamlOnly", "MetadataOnly").map {
+                val entries = listOf("Base", "Used", "GenericOnly", "NamedOnly", "Unused", "Choice", "SignatureOnly", "StaticOnly", "Instance", "InstanceBase", "XamlOnly", "MetadataOnly", "ConcurrentOnly", "Late", "NameReader", "GetterOnly").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", if (it == "Choice") "Enum" else "RuntimeClass", "",
-                        if (it in listOf("Used", "Choice", "XamlOnly")) "demand.$it.Metadata" else "", "")
+                        if (it in listOf("Used", "Choice", "XamlOnly", "Late", "GetterOnly")) "demand.$it.Metadata" else "", "")
+                } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver").map {
+                    KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "RuntimeClass", "", "demand.$it.Metadata", "")
+                } + listOf("ReceiverContract", "ParameterContract").map {
+                    KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "Interface", "", "", "")
                 }
                 check("Demand.StaticOnly\tunused" in NativeProjectionUseCollector(entries).collectStaticMembers(moduleFragment))
                 val demand = NativeProjectionUseCollector(entries).collect(moduleFragment, includeDeclarations = true)
@@ -205,6 +303,41 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 check("Demand.SignatureOnly" !in constructed) { "Ordinary type-only uses must not construct: $constructed" }
                 check("Demand.XamlOnly" !in constructed) { "XAML type identity must not retain activation factories: $constructed" }
                 lowerNativeProjectionRegistrations(moduleFragment, pluginContext, entries)
+                // The benchmark C++/WinRT consume_ shim uses its receiver without
+                // a type lookup. Only a proven constructor path can cover that edge.
+                val classes = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrClass>()
+                    .associateBy { it.name.asString() }
+                fun roots(owner: String, method: String) = (classes.getValue(owner).declarations
+                    .filterIsInstance<IrSimpleFunction>().single { it.name.asString() == method }.body as IrBlockBody)
+                    .statements.filterIsInstance<IrGetObjectValue>().map { it.symbol }
+                val inherited = roots("ConstantReceiver", "read").single()
+                check(roots("UnprovenReceiver", "read").single() == inherited)
+                check(roots("PreparedReceiver", "read").isEmpty())
+                val parameter = roots("PreparedReceiver", "argument").single()
+                check(parameter != inherited)
+                val metadata = classes.getValue("PreparedReceiver").declarations.filterIsInstance<IrClass>()
+                    .single { it.name.asString() == "Metadata" }
+                val init = metadata.declarations.filterIsInstance<IrConstructor>().single()
+                check(((init.body as IrBlockBody).statements[1] as IrGetObjectValue).symbol == inherited)
+                val factory = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrSimpleFunction>()
+                    .single { it.name.asString() == "buildPrepared" }
+                check((factory.body as IrBlockBody).statements.filterIsInstance<IrGetObjectValue>().single().symbol == metadata.symbol)
+                // C++/WinRT reads these fields directly. A Native private default getter
+                // must not retain metadata GC roots already established by every caller;
+                // public/custom getters and escaping property references keep their edges.
+                val reads = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrClass>()
+                    .single { it.name.asString() == "PrivateReads" }
+                val properties = reads.declarations.filterIsInstance<IrProperty>().associateBy { it.name.asString() }
+                val direct = properties.getValue("direct").getter!!.body as IrBlockBody
+                check(direct.statements.singleOrNull() is IrReturn) { "A covered field read retained registration work" }
+                for (name in listOf("referenced", "publicRead", "custom")) {
+                    val body = properties.getValue(name).getter!!.body as IrBlockBody
+                    check(body.statements.first() is IrGetObjectValue) { "Unproven getter lost registration: $name" }
+                }
+                val read = reads.declarations.filterIsInstance<IrSimpleFunction>().single { it.name.asString() == "read" }
+                check((read.body as IrBlockBody).statements.first() is IrGetObjectValue) {
+                    "The dominating caller must retain the metadata dependency"
+                }
                 initializeNativeProjectionMetadata(moduleFragment, pluginContext, entries)
             }
         })

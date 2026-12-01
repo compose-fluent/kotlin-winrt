@@ -32,6 +32,10 @@ foreach ($directory in Get-ChildItem -LiteralPath $root -Directory) {
             $path = Join-Path $directory.FullName $name
             if (Test-Path -LiteralPath $path) { $targets.Add((Get-Item -LiteralPath $path)) }
         }
+        # Older comparison manifests also loaded runner binaries from the snapshot root.
+        foreach ($file in Get-ChildItem -LiteralPath $directory.FullName -File -Force) {
+            if ($file.Extension -in $binaryExtensions) { $targets.Add($file) }
+        }
     } else {
         # Older experiments predate snapshot manifests and saved individual test programs.
         $children = @(Get-ChildItem -LiteralPath $directory.FullName -Recurse -Force)
@@ -51,7 +55,9 @@ foreach ($target in $targets) {
     if ($target.PSIsContainer) {
         $children = @(Get-ChildItem -LiteralPath $resolved -Recurse -Force)
         if ($children.Where({ $_.Attributes -band [IO.FileAttributes]::ReparsePoint }).Count) { throw "Refusing linked tree: $resolved" }
-        $bytes += [long](($children.Where({ !$_.PSIsContainer }) | Measure-Object Length -Sum).Sum)
+        foreach ($child in $children) {
+            if (!$child.PSIsContainer) { $bytes += $child.Length }
+        }
     } else { $bytes += $target.Length }
 }
 # All targets are checked before deleting anything. Measurement JSON/logs, catalogs and

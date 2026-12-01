@@ -1,9 +1,5 @@
 package io.github.composefluent.winrt.runtime
 
-private object AgileReferenceInterfaceVftbl {
-    const val Resolve: Int = 3
-}
-
 private object GlobalInterfaceTableVftbl {
     const val RegisterInterfaceInGlobal: Int = 3
     const val RevokeInterfaceFromGlobal: Int = 4
@@ -18,22 +14,12 @@ internal class AgileReferenceInterfaceReference(
         interfaceId: Guid = IID.IAgileReference,
     ) : this(ComPtr.create(pointer.asRawComPtr(), interfaceId, trackContext = false))
 
-    fun resolve(interfaceId: Guid): IUnknownReference? =
-        PlatformAbi.confinedScope().use { scope ->
-            val iidMemory = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE.toLong())
-            interfaceId.writeTo(iidMemory)
-            val resultOut = PlatformAbi.allocatePointerSlot(scope)
-            comPtr.throwIfDisposed()
-            HResult(
-                comPtr.withCallPointer { activePointer -> ComVtableInvoker.invokeArgs(activePointer, AgileReferenceInterfaceVftbl.Resolve, iidMemory, resultOut) },
-            ).requireSuccess("IAgileReference.Resolve")
-            val resolvedPointer = PlatformAbi.readPointer(resultOut)
-            if (PlatformAbi.isNull(resolvedPointer)) {
-                null
-            } else {
-                IUnknownReference(resolvedPointer.asRawComPtr(), interfaceId)
-            }
+    fun resolve(interfaceId: Guid): IUnknownReference? {
+        val pointer = resolveOwnedInterface(interfaceId, "IAgileReference.Resolve")
+        return if (PlatformAbi.isNull(pointer)) null else {
+            createReferenceForOwnedInterfaceResult(pointer, interfaceId) { IUnknownReference(it) }
         }
+    }
 }
 
 internal class GlobalInterfaceTableReference(
@@ -102,9 +88,12 @@ internal class GlobalInterfaceTableReference(
 
 class AgileReference internal constructor(
     pointer: RawAddress,
+    registrationInterfaceId: Guid,
 ) : AutoCloseable {
     private val agileReference: AgileReferenceInterfaceReference?
     private val cookie: RawAddress
+
+    internal constructor(pointer: RawAddress) : this(pointer, IID.IUnknown)
 
     constructor(instance: ComObjectReference?) :
         this(instance?.pointer?.asRawAddress() ?: PlatformAbi.nullPointer)
@@ -114,7 +103,13 @@ class AgileReference internal constructor(
             agileReference = null
             cookie = PlatformAbi.nullPointer
         } else {
-            val result = WinRTPlatformApi.roGetAgileReferenceRaw(pointer, IID.IUnknown)
+            // C++/WinRT agile_ref<T> registers the interface it will resolve.
+            // A custom marshaler may accept only the original IUnknown registration.
+            val typed = WinRTPlatformApi.roGetAgileReferenceRaw(pointer, registrationInterfaceId)
+            val result = if (typed.hResultValue < 0 && registrationInterfaceId != IID.IUnknown) {
+                disposeComAbi(typed.pointer)
+                WinRTPlatformApi.roGetAgileReferenceRaw(pointer, IID.IUnknown)
+            } else typed
             val hResult = HResult(result.hResultValue)
             if (result.isSuccess) {
                 agileReference = AgileReferenceInterfaceReference(result.pointer, IID.IAgileReference)

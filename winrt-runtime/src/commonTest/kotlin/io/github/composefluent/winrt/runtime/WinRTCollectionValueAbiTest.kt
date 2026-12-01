@@ -2,12 +2,27 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /** Independent ABI fixtures for CsWinRT IListMethods<T,TAbi> and IDictionaryMethods<K,KAbi,V,VAbi>. */
 class WinRTCollectionValueAbiTest {
     private data class TextRecord(val text: String)
+
+    @Test
+    fun collection_callback_scalar_arguments_preserve_abi_carriers() {
+        val single = WinRTReferenceValueAdapters.valueType(Float::class, "Single", WinRTTypeSignature.float32())
+        val double = WinRTReferenceValueAdapters.valueType(Double::class, "Double", WinRTTypeSignature.float64())
+        val unsigned = WinRTReferenceValueAdapters.valueType(UInt::class, "UInt32", WinRTTypeSignature.uint32())
+        val boolean = WinRTReferenceValueAdapters.valueType(Boolean::class, "Boolean", WinRTTypeSignature.boolean())
+        val nanBits = 0xffc01234u.toInt()
+        assertEquals(nanBits, single.readElementArgument(Float.fromBits(nanBits)).toRawBits())
+        assertEquals(Long.MIN_VALUE, double.readElementArgument(-0.0).toRawBits())
+        assertEquals(UInt.MAX_VALUE, unsigned.readElementArgument(-1))
+        assertTrue(boolean.readElementArgument(0x80.toByte()))
+        assertFailsWith<ClassCastException> { double.readElementArgument(1L) }
+    }
 
     @Test
     fun registered_struct_elements_share_layout_and_owned_field_cleanup_with_arrays() {
@@ -34,10 +49,29 @@ class WinRTCollectionValueAbiTest {
             assertEquals(listOf(TextRecord("a"), TextRecord("b")), marshaler.fromAbiArray(array.length, array.data))
         }
         assertEquals(4, disposed)
+
+        // Both an instance-bound vector view and a host-bound map borrow the struct
+        // carrier provided by the upcall. The caller disposes its HSTRING exactly once.
+        val item = TextRecord("needle")
+        val viewId = WinRTCollectionInterfaceIds.vectorView(signature)
+        WinRTVectorViewReference(WinRTReadOnlyListProjection.fromManaged(listOf(item), adapter), viewId).use { view ->
+            assertEquals(0, WinRTVectorViewListAdapter(view, adapter).indexOf(item))
+        }
+        val ints = WinRTReferenceValueAdapters.valueType(Int::class, "Int32", WinRTTypeSignature.int32())
+        val mapId = WinRTCollectionInterfaceIds.map(signature, ints.typeSignature)
+        WinRTMapReference(WinRTDictionaryProjection.fromManaged(mutableMapOf(item to 1), adapter, ints), mapId).use { map ->
+            assertTrue(map.hasElementKey(item, adapter))
+        }
+        assertEquals(6, disposed)
     }
 
     @Test
     fun native_vector_values_use_actual_scalar_and_struct_carriers() {
+        assertNativeVector(
+            WinRTReferenceValueAdapters.valueType(UByte::class, "UInt8", WinRTTypeSignature.uint8()),
+            0xfeu.toUByte(), 0x81u.toUByte(), ComAbiValueKind.Int8,
+            { address, value -> PlatformAbi.writeInt8(address, value.toByte()) }, { (it as Byte).toUByte() },
+        )
         assertNativeVector(
             WinRTReferenceValueAdapters.valueType(Double::class, "Double", WinRTTypeSignature.float64()),
             0.0, 2.5, ComAbiValueKind.Double, PlatformAbi::writeDouble, { it as Double },

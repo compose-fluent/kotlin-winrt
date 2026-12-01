@@ -1,0 +1,284 @@
+package io.github.composefluent.winrt.runtime
+
+/**
+ * Type-level CCW metadata for closed delegates.
+ *
+ * The cache key identifies the closed WinMD descriptor and its boxed, raw-word or static
+ * Invoke entry. No callback or managed target is retained by the definition, so every
+ * delegate instance can safely share the augmented interface shape and vtables.
+ */
+internal object WinRTDelegateCcwTemplates {
+    private val definitions = ConcurrentCacheMap<TemplateKey, WinRTCcwDefinition>()
+    private val referenceValueCallback by lazy { platformCreateDelegateReferenceValueCallback() }
+    @kotlin.concurrent.Volatile
+    internal var generation = Any()
+        private set
+
+    internal class CachedDefinition(
+        val generation: Any,
+        val abiEntryPoint: RawAddress?,
+        val definition: WinRTCcwDefinition,
+        val rawWords: Boolean = false,
+    )
+
+    fun compatibility(descriptor: WinRTDelegateDescriptor): WinRTCcwDefinition =
+        definition(descriptor, abiEntryPoint = null)
+
+    fun rawWords(descriptor: WinRTDelegateDescriptor): WinRTCcwDefinition =
+        definition(descriptor, abiEntryPoint = null, rawWords = true)
+
+    fun static(
+        descriptor: WinRTDelegateDescriptor,
+        abiEntryPoint: RawAddress,
+    ): WinRTCcwDefinition = definition(descriptor, abiEntryPoint)
+
+    internal fun prepareStatic(descriptor: WinRTDelegateDescriptor, abiEntryPoint: RawAddress): CachedDefinition =
+        CachedDefinition(generation, abiEntryPoint, static(descriptor, abiEntryPoint))
+
+    private fun definition(
+        descriptor: WinRTDelegateDescriptor,
+        abiEntryPoint: RawAddress?,
+        rawWords: Boolean = false,
+    ): WinRTCcwDefinition {
+        val currentGeneration = generation
+        val cached = descriptor.cachedCcwDefinition
+        if (cached != null && cached.generation === currentGeneration &&
+            cached.abiEntryPoint == abiEntryPoint && cached.rawWords == rawWords
+        ) {
+            return cached.definition
+        }
+        val definition = definitions.computeIfAbsent(TemplateKey(descriptor, abiEntryPoint, rawWords)) { key ->
+            createDefinition(key.descriptor, key.abiEntryPoint, key.rawWords)
+        }
+        descriptor.cachedCcwDefinition = CachedDefinition(currentGeneration, abiEntryPoint, definition, rawWords)
+        return definition
+    }
+
+    internal fun clearForTests() {
+        definitions.clear()
+        generation = Any()
+    }
+
+    // The vtable supplies six explicit ABI words. The final pad matches
+    // the argument supplied by the ordinary raw callback thunk.
+    private val rawInvoke = ManagedComRawWordCallback { target, a, b, c, d, e, f ->
+        (target as ComRawWordCallback).invoke(a, b, c, d, e, f, 0L)
+    }
+
+    private fun createDefinition(
+        descriptor: WinRTDelegateDescriptor,
+        abiEntryPoint: RawAddress?,
+        rawWords: Boolean,
+    ): WinRTCcwDefinition {
+        val delegateReferenceInterfaceId = descriptor.referenceInterfaceId
+        val invokeMethod = abiEntryPoint?.let { entryPoint ->
+            WinRTInspectableMethodDefinition(
+                signature = descriptor.functionSignature,
+                abiEntryPoint = entryPoint,
+            )
+        } ?: WinRTInspectableMethodDefinition(
+            signature = descriptor.functionSignature,
+            managedRawWordHandler = if (rawWords) rawInvoke else WinRTDelegateInvocationSupport.scalarCallback(descriptor),
+        ) { managedValue, rawArguments ->
+            WinRTDelegateInvocationSupport.invoke(descriptor, boxedDelegateCallback(managedValue), rawArguments)
+        }
+        val definition = WinRTCcwDefinition(
+            interfaceDefinitions = listOf(
+                WinRTInspectableInterfaceDefinition(
+                    interfaceId = descriptor.interfaceId,
+                    baseKind = WinRTComInterfaceBaseKind.IUnknown,
+                    methods = listOf(invokeMethod),
+                ),
+                createHostPropertyValueInterfaceDefinition(),
+                WinRTInspectableInterfaceDefinition(
+                    interfaceId = delegateReferenceInterfaceId,
+                    methods = listOf(
+                        WinRTInspectableMethodDefinition(
+                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
+                            abiEntryPoint = referenceValueCallback.pointer,
+                        ),
+                    ),
+                ),
+                WinRTInspectableInterfaceDefinition(
+                    interfaceId = IID.IInspectable,
+                    methods = emptyList(),
+                ),
+            ),
+            defaultInterfaceId = descriptor.interfaceId,
+            runtimeClassName = descriptor.runtimeClassName,
+        )
+        return InteropRuntimeHooks.augmentInspectableDefinition(definition).also {
+            // A static Invoke entry and its interface layout are shared by the closed delegate type.
+            if (abiEntryPoint != null) it.hasSharedInterfaceLayout = true
+        }
+    }
+
+    private data class TemplateKey(
+        val descriptor: WinRTDelegateDescriptor,
+        val abiEntryPoint: RawAddress?,
+        val rawWords: Boolean,
+    )
+}
+
+internal expect fun platformCreateDelegateReferenceValueCallback(): NativeCallbackHandle
+
+/** CsWinRT code_writers.h write_reference_impl emits a fixed pointer-out entry for delegates. */
+internal fun invokeDelegateReferenceValueCallback(thisPointer: RawAddress, resultPointer: RawAddress): Int {
+    if (PlatformAbi.isNull(resultPointer)) return KnownHResults.E_POINTER.value
+    return try {
+        val host = winRTProjectionInboundBinding(thisPointer.value)?.host
+            ?: return KnownHResults.E_POINTER.value
+        // This entry is installed only by the delegate template above, whose
+        // primary interface is the delegate. The result owns an independent ref.
+        val pointer = host.tryAcquirePrimaryReference(knownManagedValue = null)
+        if (PlatformAbi.isNull(pointer)) throw WinRTObjectDisposedException("Delegate COM host is already closed.")
+        PlatformAbi.writePointer(resultPointer, pointer)
+        KnownHResults.S_OK.value
+    } catch (error: Throwable) {
+        winRTProjectionInboundFailure(error)
+    }
+}
+
+@Suppress("UNCHECKED_CAST")
+private fun boxedDelegateCallback(target: Any?): (List<Any?>) -> Any? =
+    target as? (List<Any?>) -> Any? ?: error("Delegate CCW host does not contain its callback.")
+
+internal object WinRTDelegateInvocationSupport {
+    // A closed delegate supplies its parameter readers once. The raw vtable thunk
+    // already carries scalar bits and the optional out pointer in separate words.
+    fun scalarCallback(descriptor: WinRTDelegateDescriptor): ManagedComRawWordCallback? {
+        if (FeatureSwitches.traceCcw || descriptor.interfaceId == IID.IReferenceTrackerTarget) return null
+        if (descriptor.functionSignature.explicitParameterKinds.size > 6 ||
+            descriptor.parameterTypeHandles.any { it != null }) return null
+        val readers = descriptor.parameterKinds.map { it.scalarReader ?: return null }
+        val hasResult = descriptor.returnKind != WinRTDelegateValueKind.UNIT
+        return ManagedComRawWordCallback { target, a, b, c, d, e, f ->
+            invokeSafely(descriptor) {
+                val result = if (hasResult) rawComCallbackWord(readers.size, a, b, c, d, e, f) else 0L
+                if (hasResult && result == 0L) return@invokeSafely KnownHResults.E_POINTER.value
+                val arguments = when (readers.size) {
+                    0 -> emptyList()
+                    1 -> listOf(readers[0].fromBits(a))
+                    else -> List(readers.size) { index -> readers[index].fromBits(rawComCallbackWord(index, a, b, c, d, e, f)) }
+                }
+                val value = boxedDelegateCallback(target)(arguments)
+                if (hasResult) WinRTDelegateAbiMarshaller.writeReturnValue(descriptor, value, RawAddress(result))
+                KnownHResults.S_OK.value
+            }
+        }
+    }
+
+    fun invoke(
+        descriptor: WinRTDelegateDescriptor,
+        callback: (List<Any?>) -> Any?,
+        rawArguments: List<Any?>,
+    ): Int =
+        invokeSafely(descriptor) {
+            val hasReturnValue = descriptor.returnKind != WinRTDelegateValueKind.UNIT
+            val returnValue = callback(WinRTDelegateAbiMarshaller.decodeInvocationArguments(descriptor, rawArguments))
+            if (hasReturnValue) {
+                val resultOut = rawArguments.last() as? RawAddress
+                    ?: error("Non-unit delegate invocation requires a trailing ABI return buffer.")
+                WinRTDelegateAbiMarshaller.writeReturnValue(descriptor, returnValue, resultOut)
+            }
+            KnownHResults.S_OK.value
+        }
+
+    private inline fun invokeSafely(descriptor: WinRTDelegateDescriptor, action: () -> Int): Int =
+        try {
+            action()
+        } catch (error: Throwable) {
+            if (FeatureSwitches.traceCcw) {
+                println("winrt-delegate: Invoke failed for ${descriptor.runtimeClassName ?: descriptor.interfaceId}: ${error::class.qualifiedName}: ${error.message}")
+                error.printStackTrace()
+            }
+            platformSetErrorInfo(error)
+            platformHResultFromThrowable(error).value
+        }
+}
+
+class WinRTDelegateReference internal constructor(
+    comPtr: ComPtr,
+    val descriptor: WinRTDelegateDescriptor,
+) : ComObjectReference(comPtr) {
+    internal constructor(
+        pointer: RawAddress,
+        descriptor: WinRTDelegateDescriptor,
+    ) : this(
+        ComPtr.create(pointer.asRawComPtr(), descriptor.interfaceId),
+        descriptor,
+    )
+
+    companion object {
+        internal fun adoptPrimary(
+            pointer: RawAddress,
+            descriptor: WinRTDelegateDescriptor,
+            marshalingType: WinRTObjectReferenceMarshalingType,
+        ): WinRTDelegateReference {
+            val owner = createProjectedResultOwner(pointer.asRawComPtr(), descriptor.interfaceId, marshalingType)
+            return ComWrappersSupport.withProjectionFailureCleanup(owner) { WinRTDelegateReference(owner, descriptor) }
+        }
+
+        fun fromOwnedReference(
+            reference: IUnknownReference,
+            descriptor: WinRTDelegateDescriptor,
+        ): WinRTDelegateReference = WinRTDelegateReference(reference.comPtr, descriptor)
+
+        fun fromAbi(
+            pointer: RawAddress,
+            descriptor: WinRTDelegateDescriptor,
+        ): WinRTDelegateReference? =
+            if (PlatformAbi.isNull(pointer)) {
+                null
+            } else {
+                WinRTDelegateReference(pointer, descriptor)
+            }
+    }
+
+    fun invokeAbi(arguments: List<Any?>): HResult {
+        require(arguments.size == descriptor.parameterKinds.size) {
+            "ABI argument count ${arguments.size} must match delegate parameter count ${descriptor.parameterKinds.size}."
+        }
+        return invokeAbiWithValidatedArguments(arguments)
+    }
+
+    private fun invokeAbiWithValidatedArguments(arguments: List<Any?>): HResult {
+        if (descriptor.parameterKinds.isEmpty() && descriptor.returnKind == WinRTDelegateValueKind.UNIT) {
+            return HResult(comPtr.withCallPointer { ComVtableInvoker.invoke(it, WinRTDelegateVftblSlots.Invoke) })
+        }
+        return WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = false) { words ->
+            HResult(callWithArgumentWords(words))
+        }
+    }
+
+    private fun callWithArgumentWords(words: LongArray): Int = comPtr.withCallPointer { pointer ->
+        descriptor.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
+    }
+
+    fun invoke(arguments: List<Any?>): Any? {
+        val count = arguments.size
+        require(count == descriptor.parameterKinds.size) {
+            "Argument count ${arguments.size} must match delegate parameter count ${descriptor.parameterKinds.size}."
+        }
+        val reader = descriptor.parameterlessScalarResult
+        if (reader != null && count == 0) {
+            return comPtr.withCallPointer { pointer ->
+                reader.fromBits(readScalarGetterBits(pointer.asRawAddress(), WinRTDelegateVftblSlots.Invoke))
+            }
+        }
+        return if (descriptor.returnKind == WinRTDelegateValueKind.UNIT) {
+            invokeAbiWithValidatedArguments(arguments).requireSuccess()
+            Unit
+        } else {
+            PlatformAbi.confinedScope().use { scope ->
+                WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = true) { words ->
+                    val resultOut = WinRTDelegateAbiMarshaller.allocateReturnOut(descriptor, scope)
+                    words[words.lastIndex] = resultOut.value
+                    val hr = callWithArgumentWords(words)
+                    WinRTPlatformApi.checkSucceededRaw(hr)
+                    WinRTDelegateAbiMarshaller.decodeReturnValue(descriptor, resultOut)
+                }
+            }
+        }
+    }
+}

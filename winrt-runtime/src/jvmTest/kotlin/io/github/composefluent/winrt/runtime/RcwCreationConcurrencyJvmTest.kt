@@ -48,24 +48,37 @@ class RcwCreationConcurrencyJvmTest {
     }
 
     @Test
-    fun racing_factories_publish_one_wrapper_without_disposing_escaped_candidates() {
+    fun racing_factories_publish_one_wrapper_without_disposing_escaped_candidates() = runPublicationRace(false)
+
+    @Test
+    fun generated_sealed_factories_publish_one_wrapper_without_disposing_escaped_candidates() = runPublicationRace(true)
+
+    private fun runPublicationRace(generatedSealed: Boolean) {
         ComWrappersSupport.clearRegistriesForTests()
         val entered = CountDownLatch(2)
         val candidates = ConcurrentLinkedQueue<IWinRTObject>()
         val pool = Executors.newFixedThreadPool(2)
         val host = WinRTInspectableComObject.inspectableBox(null, "test.SingleRcw")
         var wrapper: IWinRTObject? = null
-        ComWrappersSupport.registerRuntimeClassFactory("test.SingleRcw") { reference ->
+        val factory: (IInspectableReference) -> IWinRTObject = { reference ->
             val candidate = object : IWinRTObject { override val nativeObject: ComObjectReference = reference }
             candidates += candidate
             entered.countDown()
             check(entered.await(10, TimeUnit.SECONDS)) { "Factory ran inside the publication lock" }
-            ComWrappersSupport.registerRuntimeClassWrapper(candidate, reference)
+            if (!generatedSealed) ComWrappersSupport.registerRuntimeClassWrapper(candidate, reference)
             candidate
         }
+        ComWrappersSupport.registerRuntimeClassFactory("test.SingleRcw", factory)
         try {
             val futures = List(2) { pool.submit<IWinRTObject> {
-                ComWrappersSupport.createRcwForOwnedComObject(host.ownedPointer()) as IWinRTObject
+                if (generatedSealed) {
+                    ComWrappersSupport.wrapGeneratedSealedRuntimeClass(
+                        IInspectableReference(host.ownedPointer().asRawComPtr(), IID.IInspectable),
+                        IWinRTObject::class, factory,
+                    )
+                } else {
+                    ComWrappersSupport.createRcwForOwnedComObject(host.ownedPointer()) as IWinRTObject
+                }
             } }
             wrapper = futures.first().get(15, TimeUnit.SECONDS)
             futures.forEach { assertSame(wrapper, it.get(15, TimeUnit.SECONDS)) }

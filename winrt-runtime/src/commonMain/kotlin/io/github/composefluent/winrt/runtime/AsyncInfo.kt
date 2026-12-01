@@ -1,11 +1,10 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 fun interface WinRTAsyncResultWriter<T> {
     fun writeResult(value: T, resultOut: RawAddress)
@@ -64,7 +63,6 @@ object AsyncInfo {
         actionWithProgressReference(
             adapter = WinRTTaskToAsyncInfoAdapter.completed(Unit),
             progressSignature = progressSignature,
-            progressValueKind = progressValueKind,
         )
 
     fun <TProgress> canceledActionWithProgress(
@@ -74,7 +72,6 @@ object AsyncInfo {
         actionWithProgressReference(
             adapter = WinRTTaskToAsyncInfoAdapter.canceled(),
             progressSignature = progressSignature,
-            progressValueKind = progressValueKind,
         )
 
     fun <TProgress> actionWithProgressFromException(
@@ -85,7 +82,6 @@ object AsyncInfo {
         actionWithProgressReference(
             adapter = WinRTTaskToAsyncInfoAdapter.failed(error),
             progressSignature = progressSignature,
-            progressValueKind = progressValueKind,
         )
 
     fun <TProgress> runActionWithProgress(
@@ -103,7 +99,7 @@ object AsyncInfo {
                 )
             },
         )
-        return actionWithProgressReference(adapter, progressSignature, progressValueKind)
+        return actionWithProgressReference(adapter, progressSignature)
     }
 
     fun <T> fromResult(
@@ -149,7 +145,6 @@ object AsyncInfo {
             adapter = WinRTTaskToAsyncInfoAdapter.completed(result),
             resultSignature = resultSignature,
             progressSignature = progressSignature,
-            progressValueKind = progressValueKind,
             resultWriter = resultWriter,
         )
 
@@ -164,7 +159,6 @@ object AsyncInfo {
             adapter = WinRTTaskToAsyncInfoAdapter.failed(error),
             resultSignature = resultSignature,
             progressSignature = progressSignature,
-            progressValueKind = progressValueKind,
             resultWriter = resultWriter,
         )
 
@@ -178,54 +172,33 @@ object AsyncInfo {
             adapter = WinRTTaskToAsyncInfoAdapter.canceled(),
             resultSignature = resultSignature,
             progressSignature = progressSignature,
-            progressValueKind = progressValueKind,
             resultWriter = resultWriter,
         )
 
     private fun actionReference(
         adapter: WinRTTaskToAsyncInfoAdapter<Unit>,
     ): WinRTAsyncActionReference {
-        val host = createAsyncHost(
+        return createAsyncReference(
             adapter = adapter,
-            defaultInterfaceId = WinRTAsyncInterfaceIds.IAsyncAction,
-            interfaceDefinitions = listOf(
-                adapter.createAsyncInfoInterfaceDefinition(),
-                adapter.createAsyncActionInterfaceDefinition(),
-            ),
-            runtimeClassName = "Windows.Foundation.IAsyncAction",
-        )
-        adapter.selfReference = { host.createReference(WinRTAsyncInterfaceIds.IAsyncAction) }
-        return WinRTAsyncActionReference(host.createReference(WinRTAsyncInterfaceIds.IAsyncAction).comPtr)
+            abi = AsyncCcwDefinitions.action,
+        ) { WinRTAsyncActionReference(it) }
     }
 
     private fun <TProgress> actionWithProgressReference(
         adapter: WinRTTaskToAsyncInfoAdapter<Unit>,
         progressSignature: WinRTTypeSignature,
-        progressValueKind: WinRTDelegateValueKind,
     ): WinRTAsyncActionWithProgressReference<TProgress> {
-        val interfaceId = WinRTAsyncActionWithProgressReference.interfaceId(progressSignature)
-        val progressHandlerInterfaceId = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature)
-        val completedHandlerInterfaceId = WinRTAsyncActionWithProgressReference.completedHandlerInterfaceId(progressSignature)
-        val host = createAsyncHost(
+        val shape = AsyncCcwDefinitions.actionWithProgress(progressSignature)
+        return createAsyncReference(
             adapter = adapter,
-            defaultInterfaceId = interfaceId,
-            interfaceDefinitions = listOf(
-                adapter.createAsyncInfoInterfaceDefinition(),
-                adapter.createAsyncActionWithProgressInterfaceDefinition(
-                    interfaceId = interfaceId,
-                    progressHandlerInterfaceId = progressHandlerInterfaceId,
-                    completedHandlerInterfaceId = completedHandlerInterfaceId,
-                    progressValueKind = progressValueKind,
-                ),
-            ),
-            runtimeClassName = "Windows.Foundation.IAsyncActionWithProgress",
-        )
-        adapter.selfReference = { host.createReference(interfaceId) }
-        return WinRTAsyncActionWithProgressReference(
-            comPtr = host.createReference(interfaceId).comPtr,
-            progressHandlerInterfaceId = progressHandlerInterfaceId,
-            completedHandlerInterfaceId = completedHandlerInterfaceId,
-        )
+            abi = shape.abi,
+        ) { owner ->
+            WinRTAsyncActionWithProgressReference(
+                comPtr = owner,
+                progressHandlerInterfaceId = shape.progress,
+                completedHandlerInterfaceId = shape.completed,
+            )
+        }
     }
 
     private fun <T> operationReference(
@@ -233,106 +206,93 @@ object AsyncInfo {
         resultSignature: WinRTTypeSignature,
         resultWriter: WinRTAsyncResultWriter<T>,
     ): WinRTAsyncOperationReference<T> {
-        val interfaceId = WinRTAsyncOperationReference.interfaceId(resultSignature)
-        val completedHandlerInterfaceId = WinRTAsyncOperationReference.completedHandlerInterfaceId(resultSignature)
-        val host = createAsyncHost(
+        val shape = AsyncCcwDefinitions.operation(resultSignature)
+        adapter.resultWriter = resultWriter
+        return createAsyncReference(
             adapter = adapter,
-            defaultInterfaceId = interfaceId,
-            interfaceDefinitions = listOf(
-                adapter.createAsyncInfoInterfaceDefinition(),
-                adapter.createAsyncOperationInterfaceDefinition(
-                    interfaceId = interfaceId,
-                    completedHandlerInterfaceId = completedHandlerInterfaceId,
-                    resultWriter = resultWriter,
-                ),
-            ),
-            runtimeClassName = "Windows.Foundation.IAsyncOperation",
-        )
-        adapter.selfReference = { host.createReference(interfaceId) }
-        return WinRTAsyncOperationReference(
-            comPtr = host.createReference(interfaceId).comPtr,
-            completedHandlerInterfaceId = completedHandlerInterfaceId,
-            resultReader = { adapter.result() },
-        )
+            abi = shape.abi,
+        ) { owner ->
+            WinRTAsyncOperationReference(
+                comPtr = owner,
+                completedHandlerInterfaceId = shape.completed,
+                resultReader = adapter,
+            )
+        }
     }
 
     private fun <T, TProgress> operationWithProgressReference(
         adapter: WinRTTaskToAsyncInfoAdapter<T>,
         resultSignature: WinRTTypeSignature,
         progressSignature: WinRTTypeSignature,
-        progressValueKind: WinRTDelegateValueKind,
         resultWriter: WinRTAsyncResultWriter<T>,
     ): WinRTAsyncOperationWithProgressReference<T, TProgress> {
-        val interfaceId = WinRTAsyncOperationWithProgressReference.interfaceId(resultSignature, progressSignature)
-        val progressHandlerInterfaceId =
-            WinRTAsyncOperationWithProgressReference.progressHandlerInterfaceId(resultSignature, progressSignature)
-        val completedHandlerInterfaceId =
-            WinRTAsyncOperationWithProgressReference.completedHandlerInterfaceId(resultSignature, progressSignature)
-        val host = createAsyncHost(
+        val shape = AsyncCcwDefinitions.operationWithProgress(resultSignature, progressSignature)
+        adapter.resultWriter = resultWriter
+        return createAsyncReference(
             adapter = adapter,
-            defaultInterfaceId = interfaceId,
-            interfaceDefinitions = listOf(
-                adapter.createAsyncInfoInterfaceDefinition(),
-                adapter.createAsyncOperationWithProgressInterfaceDefinition(
-                    interfaceId = interfaceId,
-                    progressHandlerInterfaceId = progressHandlerInterfaceId,
-                    completedHandlerInterfaceId = completedHandlerInterfaceId,
-                    progressValueKind = progressValueKind,
-                    resultWriter = resultWriter,
-                ),
-            ),
-            runtimeClassName = "Windows.Foundation.IAsyncOperationWithProgress",
-        )
-        adapter.selfReference = { host.createReference(interfaceId) }
-        return WinRTAsyncOperationWithProgressReference(
-            comPtr = host.createReference(interfaceId).comPtr,
-            progressHandlerInterfaceId = progressHandlerInterfaceId,
-            completedHandlerInterfaceId = completedHandlerInterfaceId,
-            resultReader = { adapter.result() },
-        )
+            abi = shape.abi,
+        ) { owner ->
+            WinRTAsyncOperationWithProgressReference(
+                comPtr = owner,
+                progressHandlerInterfaceId = shape.progress,
+                completedHandlerInterfaceId = shape.completed,
+                resultReader = adapter,
+            )
+        }
     }
 
-    private fun createAsyncHost(
+    private inline fun <R : WinRTAsyncInfoReference> createAsyncReference(
         adapter: WinRTTaskToAsyncInfoAdapter<*>,
-        defaultInterfaceId: Guid,
-        interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
-        runtimeClassName: String,
-    ): WinRTInspectableComObject {
-        val definition = InteropRuntimeHooks.augmentInspectableDefinition(
-            definition = WinRTCcwDefinition(
-                interfaceDefinitions = interfaceDefinitions,
-                defaultInterfaceId = defaultInterfaceId,
-                runtimeClassName = runtimeClassName,
-            ),
-        )
-        return WinRTInspectableComObject(
+        abi: WinRTCcwDefinition,
+        project: (ComPtr) -> R,
+    ): R {
+        val definition = InteropRuntimeHooks.augmentFixedInterfaceDefinition(abi)
+        val host = WinRTInspectableComObject(
             interfaceDefinitions = definition.interfaceDefinitions,
             hiddenInterfaceDefinitions = definition.hiddenInterfaceDefinitions,
             defaultInterfaceId = definition.defaultInterfaceId,
             runtimeClassName = definition.runtimeClassName,
             managedValue = adapter,
             shapeCacheKey = definition,
+            initialNativeReference = true,
         )
+        return host.projectOwnedPrimary { owner ->
+            adapter.attachHost(host)
+            project(owner).also { it.bindLocalAsyncInfo(host) }
+        }
     }
 }
 
-@OptIn(ExperimentalAtomicApi::class)
 internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     initialStatus: WinRTAsyncStatus,
     initialResult: T?,
     initialError: Throwable?,
-) {
-    private val state = AtomicInt(initialStatus.ordinal)
-    private val terminalReached = AtomicInt(if (initialStatus == WinRTAsyncStatus.Started) 0 else 1)
-    private val completedInvoked = AtomicInt(0)
-    private val completedHandlerAssigned = AtomicInt(0)
-    private val closed = AtomicInt(0)
+) : (WinRTAsyncInfoReference) -> T {
+    private val state = atomic(initialStatus.ordinal)
+    private val terminalReached = atomic(if (initialStatus == WinRTAsyncStatus.Started) 0 else 1)
+    private val completedInvoked = atomic(0)
+    private val completedHandlerAssigned = atomic(0)
+    private val closed = atomic(0)
+    internal lateinit var resultWriter: WinRTAsyncResultWriter<T>
     private var resultValue: T? = initialResult
     private var errorValue: Throwable? = initialError
     private var job: Job? = null
     private var completedHandler: ComObjectReference? = null
     private var progressHandler: ComObjectReference? = null
-    internal var selfReference: (() -> ComObjectReference)? = null
+    private var host: WinRTInspectableComObject? = null
+    // An executing operation has a producer reference through its completion callback,
+    // as in C++/WinRT promise_base::final_suspend. An already terminal operation has
+    // just the reference adopted by the caller. Completion can race host publication.
+    private val producerReference = atomic<Any?>(if (initialStatus == WinRTAsyncStatus.Started) null else ProducerFinished)
+
+    internal fun attachHost(host: WinRTInspectableComObject) {
+        this.host = host
+        if (producerReference.value === ProducerFinished) return
+        host.retainReferenceForKnownManagedValue(this)
+        if (!producerReference.compareAndSet(null, host)) host.releaseKnownLocalReference()
+    }
+
+    private fun selfReference(): ComObjectReference? = host?.let { it.createReference(it.primaryInterfaceId) }
 
     private val idValue: UInt = nextId()
 
@@ -343,7 +303,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
 
     fun status(): WinRTAsyncStatus {
         ensureNotClosed()
-        return WinRTAsyncStatus.entries[state.load()]
+        return WinRTAsyncStatus.entries[state.value]
     }
 
     fun errorCode(): HResult {
@@ -352,7 +312,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     }
 
     fun cancel() {
-        if (closed.load() != 0) {
+        if (closed.value != 0) {
             return
         }
         if (state.compareAndSet(WinRTAsyncStatus.Started.ordinal, WinRTAsyncStatus.Canceled.ordinal)) {
@@ -361,7 +321,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     }
 
     fun close() {
-        if (closed.load() != 0) {
+        if (closed.value != 0) {
             return
         }
         if (!isTerminalForClose()) {
@@ -383,7 +343,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     fun setCompletedHandler(handlerPointer: RawAddress, handlerInterfaceId: Guid) {
         ensureNotClosed()
         if (PlatformAbi.isNull(handlerPointer)) {
-            if (completedHandlerAssigned.load() != 0) {
+            if (completedHandlerAssigned.value != 0) {
                 throw WinRTIllegalStateException(
                     "Cannot set WinRT async completion handler more than once.",
                     KnownHResults.E_ILLEGAL_DELEGATE_ASSIGNMENT,
@@ -401,7 +361,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
             )
         }
         completedHandler = newHandler
-        if (terminalReached.load() != 0) {
+        if (terminalReached.value != 0) {
             invokeCompletedHandlerOnce(currentStatus())
         }
     }
@@ -436,10 +396,10 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
 
     fun reportProgress(value: Any?, progressValueKind: WinRTDelegateValueKind) {
         val handler = progressHandler ?: return
-        if (closed.load() != 0 || !isRunningForProgress()) {
+        if (closed.value != 0 || !isRunningForProgress()) {
             return
         }
-        val self = selfReference?.invoke()
+        val self = selfReference()
         try {
             val descriptor = WinRTDelegateDescriptor(
                 interfaceId = handler.interfaceId,
@@ -454,13 +414,15 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         }
     }
 
+    override fun invoke(reference: WinRTAsyncInfoReference): T = result()
+
     fun result(): T {
         ensureNotClosed()
         return when (currentStatus()) {
             WinRTAsyncStatus.Started ->
                 throw WinRTIllegalStateException("Cannot get results from an incomplete async operation.", KnownHResults.E_ILLEGAL_METHOD_CALL)
             WinRTAsyncStatus.Canceled ->
-                if (terminalReached.load() == 0) {
+                if (terminalReached.value == 0) {
                     throw WinRTIllegalStateException(
                         "Cannot get results from an incomplete async operation.",
                         KnownHResults.E_ILLEGAL_METHOD_CALL,
@@ -476,12 +438,12 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         }
     }
 
-    private fun currentStatus(): WinRTAsyncStatus = WinRTAsyncStatus.entries[state.load()]
+    private fun currentStatus(): WinRTAsyncStatus = WinRTAsyncStatus.entries[state.value]
 
     private fun isTerminalForClose(): Boolean =
         when (currentStatus()) {
             WinRTAsyncStatus.Started -> false
-            WinRTAsyncStatus.Canceled -> terminalReached.load() != 0
+            WinRTAsyncStatus.Canceled -> terminalReached.value != 0
             WinRTAsyncStatus.Completed,
             WinRTAsyncStatus.Error,
             -> true
@@ -489,10 +451,10 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
 
     private fun isRunningForProgress(): Boolean =
         currentStatus() == WinRTAsyncStatus.Started ||
-            (currentStatus() == WinRTAsyncStatus.Canceled && terminalReached.load() == 0)
+            (currentStatus() == WinRTAsyncStatus.Canceled && terminalReached.value == 0)
 
     private fun ensureNotClosed() {
-        if (closed.load() != 0) {
+        if (closed.value != 0) {
             throw WinRTIllegalStateException(
                 "WinRT async operation is closed.",
                 KnownHResults.E_ILLEGAL_METHOD_CALL,
@@ -503,157 +465,28 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
     fun attachJob(job: Job) {
         this.job = job
         job.invokeOnCompletion { cause ->
-            when (cause) {
-                null -> {
-                    @Suppress("UNCHECKED_CAST")
-                    complete(Unit as T)
+            try {
+                when (cause) {
+                    null -> {
+                        @Suppress("UNCHECKED_CAST")
+                        complete(Unit as T)
+                    }
+                    is CancellationException -> completeCanceled()
+                    else -> completeError(cause)
                 }
-                is CancellationException -> completeCanceled()
-                else -> completeError(cause)
+            } finally {
+                (producerReference.getAndSet(ProducerFinished) as? WinRTInspectableComObject)?.releaseKnownLocalReference()
             }
         }
     }
 
-    fun createAsyncInfoInterfaceDefinition(): WinRTInspectableInterfaceDefinition =
-        WinRTInspectableInterfaceDefinition(
-            interfaceId = WinRTAsyncInterfaceIds.IAsyncInfo,
-            methods = asyncInfoMethods(),
-        )
-
-    fun createAsyncActionInterfaceDefinition(): WinRTInspectableInterfaceDefinition =
-        WinRTInspectableInterfaceDefinition(
-            interfaceId = WinRTAsyncInterfaceIds.IAsyncAction,
-            methods = listOf(
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    setCompletedHandler(args[0] as RawAddress, WinRTAsyncInterfaceIds.AsyncActionCompletedHandler)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    getCompletedHandler(args[0] as RawAddress)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature()) {
-                    result()
-                    KnownHResults.S_OK.value
-                },
-            ),
-        )
-
-    fun createAsyncOperationInterfaceDefinition(
-        interfaceId: Guid,
-        completedHandlerInterfaceId: Guid,
-        resultWriter: WinRTAsyncResultWriter<T>,
-    ): WinRTInspectableInterfaceDefinition =
-        WinRTInspectableInterfaceDefinition(
-            interfaceId = interfaceId,
-            methods = listOf(
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    setCompletedHandler(args[0] as RawAddress, completedHandlerInterfaceId)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    getCompletedHandler(args[0] as RawAddress)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    resultWriter.writeResult(result(), args[0] as RawAddress)
-                    KnownHResults.S_OK.value
-                },
-            ),
-        )
-
-    fun createAsyncActionWithProgressInterfaceDefinition(
-        interfaceId: Guid,
-        progressHandlerInterfaceId: Guid,
-        completedHandlerInterfaceId: Guid,
-        progressValueKind: WinRTDelegateValueKind,
-    ): WinRTInspectableInterfaceDefinition =
-        WinRTInspectableInterfaceDefinition(
-            interfaceId = interfaceId,
-            methods = progressMethods(progressHandlerInterfaceId) + listOf(
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    setCompletedHandler(args[0] as RawAddress, completedHandlerInterfaceId)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    getCompletedHandler(args[0] as RawAddress)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature()) {
-                    result()
-                    KnownHResults.S_OK.value
-                },
-            ),
-        )
-
-    fun createAsyncOperationWithProgressInterfaceDefinition(
-        interfaceId: Guid,
-        progressHandlerInterfaceId: Guid,
-        completedHandlerInterfaceId: Guid,
-        progressValueKind: WinRTDelegateValueKind,
-        resultWriter: WinRTAsyncResultWriter<T>,
-    ): WinRTInspectableInterfaceDefinition =
-        WinRTInspectableInterfaceDefinition(
-            interfaceId = interfaceId,
-            methods = progressMethods(progressHandlerInterfaceId) + listOf(
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    setCompletedHandler(args[0] as RawAddress, completedHandlerInterfaceId)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    getCompletedHandler(args[0] as RawAddress)
-                    KnownHResults.S_OK.value
-                },
-                WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                    resultWriter.writeResult(result(), args[0] as RawAddress)
-                    KnownHResults.S_OK.value
-                },
-            ),
-        )
-
-    private fun progressMethods(
-        progressHandlerInterfaceId: Guid,
-    ): List<WinRTInspectableMethodDefinition> =
-        listOf(
-            WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                setProgressHandler(args[0] as RawAddress, progressHandlerInterfaceId)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                getProgressHandler(args[0] as RawAddress)
-                KnownHResults.S_OK.value
-            },
-        )
-
-    private fun asyncInfoMethods(): List<WinRTInspectableMethodDefinition> =
-        listOf(
-            WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                PlatformAbi.writeInt32(args[0] as RawAddress, id().toInt())
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                PlatformAbi.writeInt32(args[0] as RawAddress, status().abiValue)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
-                PlatformAbi.writeInt32(args[0] as RawAddress, errorCode().value)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(ComMethodSignature()) {
-                cancel()
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(ComMethodSignature()) {
-                close()
-                KnownHResults.S_OK.value
-            },
-        )
+    internal fun writeResult(out: RawAddress) = resultWriter.writeResult(result(), out)
 
     private fun complete(value: T) {
         if (terminalReached.compareAndSet(0, 1)) {
             resultValue = value
             errorValue = null
-            state.store(WinRTAsyncStatus.Completed.ordinal)
+            state.value = WinRTAsyncStatus.Completed.ordinal
             invokeCompletedHandlerOnce(WinRTAsyncStatus.Completed)
         }
     }
@@ -662,7 +495,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         if (terminalReached.compareAndSet(0, 1)) {
             resultValue = null
             errorValue = null
-            state.store(WinRTAsyncStatus.Canceled.ordinal)
+            state.value = WinRTAsyncStatus.Canceled.ordinal
             invokeCompletedHandlerOnce(WinRTAsyncStatus.Canceled)
         }
     }
@@ -671,7 +504,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         if (terminalReached.compareAndSet(0, 1)) {
             resultValue = null
             errorValue = error
-            state.store(WinRTAsyncStatus.Error.ordinal)
+            state.value = WinRTAsyncStatus.Error.ordinal
             invokeCompletedHandlerOnce(WinRTAsyncStatus.Error)
         }
     }
@@ -681,7 +514,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         if (!completedInvoked.compareAndSet(0, 1)) {
             return
         }
-        val self = selfReference?.invoke()
+        val self = selfReference()
         try {
             val asyncInfoPointer = self?.pointer?.asRawAddress() ?: PlatformAbi.nullPointer
             val hResult = handler.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeGeneric(
@@ -696,8 +529,10 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         }
     }
 
+    private object ProducerFinished
+
     companion object {
-        private val idSource = AtomicInt(1)
+        private val idSource = atomic(1)
 
         fun <T> started(): WinRTTaskToAsyncInfoAdapter<T> =
             WinRTTaskToAsyncInfoAdapter(WinRTAsyncStatus.Started, null, null)
@@ -713,12 +548,106 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
 
         private fun nextId(): UInt {
             while (true) {
-                val current = idSource.load()
+                val current = idSource.value
                 val next = if (current == Int.MAX_VALUE) 1 else current + 1
                 if (idSource.compareAndSet(current, next)) {
                     return current.toUInt()
                 }
             }
         }
+    }
+}
+
+// C++/WinRT's promise type and the generated IAsyncInfo vtables share their ABI
+// layout across instances. Only the adapter and its result writer are per object.
+private object AsyncCcwDefinitions {
+    private inline fun method(
+        signature: ComMethodSignature,
+        crossinline call: (WinRTTaskToAsyncInfoAdapter<*>, RawAddress) -> Unit,
+    ) = WinRTInspectableMethodDefinition(
+        signature,
+        managedRawWordHandler = ManagedComRawWordCallback { target, word, _, _, _, _, _ ->
+            call(target as WinRTTaskToAsyncInfoAdapter<*>, RawAddress(word))
+            KnownHResults.S_OK.value
+        },
+    )
+
+    private val info = WinRTInspectableInterfaceDefinition(
+        interfaceId = WinRTAsyncInterfaceIds.IAsyncInfo,
+        methods = listOf(
+            method(ComMethodSignatures.HResult_Ptr) { value, out -> PlatformAbi.writeInt32(out, value.id().toInt()) },
+            method(ComMethodSignatures.HResult_Ptr) { value, out -> PlatformAbi.writeInt32(out, value.status().abiValue) },
+            method(ComMethodSignatures.HResult_Ptr) { value, out -> PlatformAbi.writeInt32(out, value.errorCode().value) },
+            method(ComMethodSignatures.HResult) { value, _ -> value.cancel() },
+            method(ComMethodSignatures.HResult) { value, _ -> value.close() },
+        ),
+    )
+    private val getCompleted = method(ComMethodSignatures.HResult_Ptr) { value, out -> value.getCompletedHandler(out) }
+    private val getProgress = method(ComMethodSignatures.HResult_Ptr) { value, out -> value.getProgressHandler(out) }
+    private val getActionResults = method(ComMethodSignatures.HResult) { value, _ -> value.result() }
+    private val getOperationResults = method(ComMethodSignatures.HResult_Ptr) { value, out -> value.writeResult(out) }
+
+    val action = create(
+        WinRTAsyncInterfaceIds.IAsyncAction, "Windows.Foundation.IAsyncAction",
+        WinRTAsyncInterfaceIds.AsyncActionCompletedHandler, null, getActionResults,
+    )
+    class Operation(val abi: WinRTCcwDefinition, val completed: Guid)
+    class WithProgress(val abi: WinRTCcwDefinition, val completed: Guid, val progress: Guid)
+
+    // WinRT signatures describe the closed ABI independently of the result writer.
+    // Keep the rendered key so a caller's mutable struct field list cannot change a cached key.
+    private val actionsWithProgress = MetadataResolutionCache<String, WithProgress>()
+    private val operations = MetadataResolutionCache<String, Operation>()
+    private val operationsWithProgress = MetadataResolutionCache<String, MetadataResolutionCache<String, WithProgress>>()
+
+    fun actionWithProgress(signature: WinRTTypeSignature): WithProgress =
+        actionsWithProgress.getOrResolveCurrent(signature.render()) {
+            val iid = WinRTAsyncActionWithProgressReference.interfaceId(signature)
+            val completed = WinRTAsyncActionWithProgressReference.completedHandlerInterfaceId(signature)
+            val progress = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+            val abi = create(iid, "Windows.Foundation.IAsyncActionWithProgress", completed, progress, getActionResults)
+            WithProgress(abi, completed, progress)
+        }
+
+    fun operation(signature: WinRTTypeSignature): Operation =
+        operations.getOrResolveCurrent(signature.render()) {
+            val iid = WinRTAsyncOperationReference.interfaceId(signature)
+            val completed = WinRTAsyncOperationReference.completedHandlerInterfaceId(signature)
+            val abi = create(iid, "Windows.Foundation.IAsyncOperation", completed, null, getOperationResults)
+            Operation(abi, completed)
+        }
+
+    fun operationWithProgress(result: WinRTTypeSignature, progressType: WinRTTypeSignature): WithProgress {
+        val progressTypes = operationsWithProgress.getOrResolveCurrent(result.render()) { MetadataResolutionCache() }
+        return progressTypes.getOrResolveCurrent(progressType.render()) {
+            val iid = WinRTAsyncOperationWithProgressReference.interfaceId(result, progressType)
+            val completed = WinRTAsyncOperationWithProgressReference.completedHandlerInterfaceId(result, progressType)
+            val progress = WinRTAsyncOperationWithProgressReference.progressHandlerInterfaceId(result, progressType)
+            val abi = create(iid, "Windows.Foundation.IAsyncOperationWithProgress", completed, progress, getOperationResults)
+            WithProgress(abi, completed, progress)
+        }
+    }
+
+    private fun create(
+        iid: Guid,
+        name: String,
+        completed: Guid,
+        progress: Guid?,
+        getResults: WinRTInspectableMethodDefinition,
+    ): WinRTCcwDefinition {
+        val slots = buildList {
+            if (progress != null) {
+                add(method(ComMethodSignatures.HResult_Ptr) { value, abi -> value.setProgressHandler(abi, progress) })
+                add(getProgress)
+            }
+            add(method(ComMethodSignatures.HResult_Ptr) { value, abi -> value.setCompletedHandler(abi, completed) })
+            add(getCompleted)
+            add(getResults)
+        }
+        return WinRTCcwDefinition(
+            interfaceDefinitions = listOf(info, WinRTInspectableInterfaceDefinition(interfaceId = iid, methods = slots)),
+            defaultInterfaceId = iid,
+            runtimeClassName = name,
+        )
     }
 }

@@ -7,7 +7,7 @@ import kotlinx.io.writeString
 import kotlin.math.ceil
 import kotlin.time.TimeSource
 
-internal const val BENCHMARK_SCHEMA_VERSION: Int = 3
+internal const val BENCHMARK_SCHEMA_VERSION: Int = 4
 private const val TARGET_BATCH_NANOSECONDS: Long = 5_000_000L
 private const val MAX_CALIBRATED_ITERATIONS: Int = 100_000
 private const val MAX_CALIBRATION_STEPS: Int = 8
@@ -25,6 +25,7 @@ internal data class BenchmarkOptions(
     val listScenarios: Boolean = false,
     val memory: Boolean = false,
     val nativeGcDiagnostics: Boolean = false,
+    val fixedWork: Boolean = false,
 )
 
 internal data class BenchmarkScenario(
@@ -50,6 +51,10 @@ internal data class BenchmarkResult(
     val measurementRounds: Int,
     val minimumIterations: Int,
     val iterations: Int,
+    val fixedWork: Boolean,
+    val validationOperations: Long,
+    val calibrationOperations: Long,
+    val measurementOperations: Long,
     val minNsPerOp: Double,
     val medianNsPerOp: Double,
     val p95NsPerOp: Double,
@@ -75,6 +80,7 @@ internal fun parseBenchmarkOptions(args: Array<String>): BenchmarkOptions {
     var listScenarios = false
     var memory = false
     var nativeGcDiagnostics = false
+    var fixedWork = false
     var index = 0
 
     fun nextValue(option: String): String {
@@ -99,6 +105,7 @@ internal fun parseBenchmarkOptions(args: Array<String>): BenchmarkOptions {
             "--list-scenarios" -> listScenarios = true
             "--memory" -> memory = true
             "--native-gc-diagnostics" -> nativeGcDiagnostics = true
+            "--fixed-work" -> fixedWork = true
             else -> error("Unknown benchmark option '$option'.")
         }
         index += 1
@@ -113,6 +120,7 @@ internal fun parseBenchmarkOptions(args: Array<String>): BenchmarkOptions {
         listScenarios = listScenarios,
         memory = memory,
         nativeGcDiagnostics = nativeGcDiagnostics,
+        fixedWork = fixedWork,
     )
 }
 
@@ -127,6 +135,7 @@ private fun String.toPositiveInt(option: String): Int =
 internal fun runBenchmarkSuite(
     args: Array<String>,
     scenarios: List<BenchmarkScenario>,
+    runner: String = BenchmarkPlatform.runner,
 ): List<BenchmarkResult> {
     val options = parseBenchmarkOptions(args)
     require(!options.nativeGcDiagnostics || BenchmarkPlatform.runner == "kotlin-native") {
@@ -154,12 +163,11 @@ internal fun runBenchmarkSuite(
     require(selected.isNotEmpty()) { "No benchmark scenarios selected." }
 
     val results = selected.map { scenario ->
-        val prepared = scenario.prepare()
-        try {
-            runScenario(scenario, prepared, options)
-        } finally {
-            prepared.close()
-        }
+        val result = scenario.prepare().use { runScenario(scenario, it, options, runner) }
+        result.memory?.let { memory ->
+            BenchmarkPlatform.consumeResult(null)
+            result.copy(memory = memory.copy(heapAfterScenarioCloseBytes = benchmarkCollectedHeapBytes()))
+        } ?: result
     }
     val jsonLines = results.joinToString(separator = "\n", postfix = "\n", transform = BenchmarkResult::toJson)
     options.outputPath?.let { outputPath ->
@@ -175,6 +183,7 @@ private fun runScenario(
     scenario: BenchmarkScenario,
     prepared: PreparedBenchmarkScenario,
     options: BenchmarkOptions,
+    runner: String,
 ): BenchmarkResult {
     val validationChecksum = prepared.runBatch(1)
     scenario.expectedSingleChecksum?.let { expectedSingleChecksum ->
@@ -186,15 +195,19 @@ private fun runScenario(
 
     val expectedSingleChecksum = scenario.expectedSingleChecksum ?: validationChecksum
 
-    var iterations = calibrateIterations(scenario.name, prepared, expectedSingleChecksum, options.iterations)
+    val initialCalibration = if (options.fixedWork) CalibrationResult(options.iterations, 0L)
+        else calibrateIterations(scenario.name, prepared, expectedSingleChecksum, options.iterations)
     val warmup = warmUp(
         scenarioName = scenario.name,
         prepared = prepared,
         expectedSingleChecksum = expectedSingleChecksum,
-        iterations = iterations,
+        iterations = initialCalibration.iterations,
         minimumRounds = options.warmupRounds,
+        fixedWork = options.fixedWork,
     )
-    iterations = calibrateIterations(scenario.name, prepared, expectedSingleChecksum, iterations)
+    val finalCalibration = if (options.fixedWork) initialCalibration
+        else calibrateIterations(scenario.name, prepared, expectedSingleChecksum, initialCalibration.iterations)
+    val iterations = finalCalibration.iterations
 
     val expectedChecksum = expectedSingleChecksum * iterations
     // Diagnostic collection allocates and can perturb later batches. It is opt-in,
@@ -217,7 +230,7 @@ private fun runScenario(
     val sortedSamples = samples.sorted()
 
     return BenchmarkResult(
-        runner = BenchmarkPlatform.runner,
+        runner = runner,
         runtime = BenchmarkPlatform.runtime,
         scenario = scenario.name,
         warmupRounds = options.warmupRounds,
@@ -226,6 +239,10 @@ private fun runScenario(
         measurementRounds = options.measurementRounds,
         minimumIterations = options.iterations,
         iterations = iterations,
+        fixedWork = options.fixedWork,
+        validationOperations = 1L,
+        calibrationOperations = initialCalibration.operations + finalCalibration.operations,
+        measurementOperations = options.measurementRounds.toLong() * iterations,
         minNsPerOp = sortedSamples.first(),
         medianNsPerOp = median(sortedSamples),
         p95NsPerOp = nearestRankPercentile(sortedSamples, 0.95),
@@ -242,8 +259,9 @@ private fun warmUp(
     expectedSingleChecksum: Long,
     iterations: Int,
     minimumRounds: Int,
-): AdaptiveWarmup {
-    val warmup = AdaptiveWarmup(minimumRounds)
+    fixedWork: Boolean,
+): BenchmarkWarmup {
+    val warmup = BenchmarkWarmup(minimumRounds, fixedWork)
     val expectedChecksum = expectedSingleChecksum * iterations
     while (warmup.shouldContinue) {
         val start = TimeSource.Monotonic.markNow()
@@ -258,8 +276,9 @@ private fun warmUp(
     return warmup
 }
 
-internal class AdaptiveWarmup(
+internal class BenchmarkWarmup(
     private val minimumRounds: Int,
+    fixedWork: Boolean = false,
 ) {
     init {
         require(minimumRounds >= 0) { "Minimum warmup rounds must be non-negative." }
@@ -272,7 +291,7 @@ internal class AdaptiveWarmup(
     var elapsedNanoseconds: Long = 0L
         private set
 
-    private var finalRound: Int? = if (minimumRounds == 0) 0 else null
+    private var finalRound: Int? = if (fixedWork || minimumRounds == 0) minimumRounds else null
 
     val shouldContinue: Boolean
         get() = finalRound?.let { rounds < it } ?: true
@@ -302,23 +321,27 @@ internal class AdaptiveWarmup(
                 )
 }
 
+private data class CalibrationResult(val iterations: Int, val operations: Long)
+
 private fun calibrateIterations(
     scenarioName: String,
     prepared: PreparedBenchmarkScenario,
     expectedSingleChecksum: Long,
     minimumIterations: Int,
-): Int {
+): CalibrationResult {
     var iterations = minimumIterations.coerceAtMost(MAX_CALIBRATED_ITERATIONS)
+    var operations = 0L
     repeat(MAX_CALIBRATION_STEPS) {
         val start = TimeSource.Monotonic.markNow()
         val checksum = prepared.runBatch(iterations)
         val elapsedNs = start.elapsedNow().inWholeNanoseconds.coerceAtLeast(1L)
+        operations += iterations
         val expectedChecksum = expectedSingleChecksum * iterations
         check(checksum == expectedChecksum) {
             "Scenario '$scenarioName' produced checksum $checksum during calibration; expected $expectedChecksum."
         }
         if (elapsedNs >= TARGET_BATCH_NANOSECONDS || iterations == MAX_CALIBRATED_ITERATIONS) {
-            return iterations
+            return CalibrationResult(iterations, operations)
         }
 
         val scale = ceil(TARGET_BATCH_NANOSECONDS.toDouble() / elapsedNs)
@@ -328,7 +351,7 @@ private fun calibrateIterations(
             .coerceAtMost(MAX_CALIBRATED_ITERATIONS.toLong())
             .toInt()
     }
-    return iterations
+    return CalibrationResult(iterations, operations)
 }
 
 internal fun median(sortedValues: List<Double>): Double {
@@ -372,6 +395,14 @@ private fun BenchmarkResult.toJson(): String = buildString {
     append(minimumIterations)
     append(",\"iterations\":")
     append(iterations)
+    append(",\"fixedWork\":")
+    append(fixedWork)
+    append(",\"validationOperations\":")
+    append(validationOperations)
+    append(",\"calibrationOperations\":")
+    append(calibrationOperations)
+    append(",\"measurementOperations\":")
+    append(measurementOperations)
     append(",\"minNsPerOp\":")
     append(minNsPerOp)
     append(",\"medianNsPerOp\":")

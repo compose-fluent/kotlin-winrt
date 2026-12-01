@@ -2,8 +2,8 @@ package = io.github.composefluent.winrt.runtime.nativeapi
 headers = kotlin_winrt_com.h kotlin_winrt_development.h kotlin_winrt_debug.h
 headerFilter = kotlin_winrt_com.h kotlin_winrt_development.h kotlin_winrt_debug.h
 compilerOpts = -Isrc/nativeInterop/cinterop
-linkerOpts = -lws2_32 -lbcrypt -ladvapi32
-excludedFunctions = kotlin_winrt_compare_exchange_managed_com_reference_count
+linkerOpts = -lole32 -lws2_32 -lbcrypt -ladvapi32
+excludedFunctions = kotlin_winrt_capture_create kotlin_winrt_capture_acquire_slot kotlin_winrt_capture_try_release_native kotlin_winrt_capture_try_release_slot kotlin_winrt_native_capture_return_entry kotlin_winrt_capture_return_1 kotlin_winrt_capture_return_2 kotlin_winrt_capture_return_4 kotlin_winrt_capture_return_8 kotlin_winrt_read_native_capture_payload kotlin_winrt_compare_exchange_managed_com_reference_count kotlin_winrt_initialize_managed_com_interface_records kotlin_winrt_address_bits kotlin_winrt_numeric_reference_entry kotlin_winrt_read_guid_word kotlin_winrt_write_guid_words kotlin_winrt_com_cleaner_type kotlin_winrt_create_com_cleaner AllocInstance kotlin_winrt_initialize_pointer_finalizers kotlin_winrt_pointer_finalizer_type kotlin_winrt_create_pointer_cleaner kotlin_winrt_pointer_cleaner_record kotlin_winrt_promote_pointer_cleaner kotlin_winrt_claim_pointer_cleaner kotlin_winrt_begin_pointer_finalizer kotlin_winrt_take_pointer_finalizer_state kotlin_winrt_take_pointer_finalizer_pointer kotlin_winrt_retire_pointer_finalizer kotlin_winrt_try_enter_recursive_lock kotlin_winrt_mark_recursive_lock_owner kotlin_winrt_leave_recursive_lock kotlin_winrt_publish_identity_word kotlin_winrt_cleared_identity_lanes Kotlin_native_internal_ref_dereferenceExternalRCRefOrNull
 
 ---
 /* Private bitcode leaf for ManagedComReferenceCounter.mingwX64.kt. NativePtr
@@ -14,9 +14,232 @@ excludedFunctions = kotlin_winrt_compare_exchange_managed_com_reference_count
 #if !defined(__x86_64__) || !defined(_WIN64)
 #error This managed COM counter leaf requires the mingw_x64 ABI.
 #endif
+/* C++/WinRT's slim_mutex contains a zero-initialized SRWLOCK. EventSource
+ * can reenter through COM, so keep its owning thread and extra acquisitions
+ * beside the gate. Only the owner accesses recursion. All other threads take
+ * the Windows lock before touching protected state. */
+typedef struct {
+    SRWLOCK gate;
+    uint32_t owner;
+    uint32_t recursion;
+} kotlin_winrt_recursive_lock;
+_Static_assert(sizeof(kotlin_winrt_recursive_lock) == 2 * sizeof(int64_t), "recursive lock storage");
+
+__attribute__((used))
+int32_t kotlin_winrt_try_enter_recursive_lock(int64_t address) {
+    kotlin_winrt_recursive_lock *lock = (void *)(uintptr_t)address;
+    uint32_t thread = GetCurrentThreadId();
+    if (__atomic_load_n(&lock->owner, __ATOMIC_RELAXED) == thread) {
+        ++lock->recursion;
+        return 1;
+    }
+    if (!TryAcquireSRWLockExclusive(&lock->gate)) return 0;
+    __atomic_store_n(&lock->owner, thread, __ATOMIC_RELAXED);
+    return 1;
+}
+
+__attribute__((used))
+void kotlin_winrt_mark_recursive_lock_owner(int64_t address) {
+    kotlin_winrt_recursive_lock *lock = (void *)(uintptr_t)address;
+    __atomic_store_n(&lock->owner, GetCurrentThreadId(), __ATOMIC_RELAXED);
+}
+
+__attribute__((used))
+void kotlin_winrt_leave_recursive_lock(int64_t address) {
+    kotlin_winrt_recursive_lock *lock = (void *)(uintptr_t)address;
+    if (lock->recursion) {
+        --lock->recursion;
+        return;
+    }
+    __atomic_store_n(&lock->owner, 0, __ATOMIC_RELAXED);
+    ReleaseSRWLockExclusive(&lock->gate);
+}
+
+/* One group of seven handles belongs to the locked RCW shard. Use the same
+ * Kotlin/Native weak read barrier as an individual lookup, including for
+ * permanent objects. Only a lane mask crosses back to Kotlin. */
+extern void *Kotlin_native_internal_ref_dereferenceExternalRCRefOrNull(void *handle, void **result);
+__attribute__((used))
+uint64_t kotlin_winrt_cleared_identity_lanes(const int64_t *handles, uint64_t live) {
+    uint64_t cleared = 0;
+    while (live) {
+        uint64_t bit = live & -live;
+        unsigned lane = (unsigned)__builtin_ctzll(live) / 8;
+        void *observed = NULL;
+        /* Bit 63 marks an independently owned agile COM pointer in this entry. */
+        uintptr_t handle = (uint64_t)handles[lane] & INT64_MAX;
+        Kotlin_native_internal_ref_dereferenceExternalRCRefOrNull((void *)handle, &observed);
+        if (!observed) cleared |= bit;
+        live ^= bit;
+    }
+    return cleared;
+}
+
+/* Aligned Kotlin LongArray word. Its owner is live across this nonblocking leaf. */
+__attribute__((used))
+void kotlin_winrt_publish_identity_word(int64_t *word, int64_t value) {
+    __atomic_store_n(word, value, __ATOMIC_RELEASE);
+}
+
+/* A pure Win64 representation conversion, normally eliminated by LLVM. No
+ * memory access, allocation, blocking or callbacks; zero remains a null pointer. */
+__attribute__((used))
+void *kotlin_winrt_address_bits(int64_t address) {
+    return (void *)(uintptr_t)address;
+}
+
+/* Generated scalar-capture Invoke entries prove this live CCW layout. A COM
+ * owner protects both loads against retirement/reuse; the payload is immutable
+ * until that owner returns. This is not a general foreign-pointer reader. */
+__attribute__((used))
+int64_t kotlin_winrt_read_native_capture_payload(int64_t address) {
+    const uintptr_t *self = (const uintptr_t *)(uintptr_t)address;
+    const int64_t *counter = (const int64_t *)self[2];
+    return counter[1];
+}
+
+/* Like C++/WinRT's concrete delegate<T,H>, an exact primitive-capture return
+ * needs only its immutable native payload. The compiler proves the complete body
+ * and ABI width; no Kotlin object, exception, callback, allocation or thread state
+ * is touched. memcpy preserves floating-point bits and avoids aliasing typed out
+ * buffers. The caller owns the live COM reference throughout Invoke. */
+#define KOTLIN_WINRT_CAPTURE_RETURN(bytes) \
+    static int32_t __stdcall kotlin_winrt_capture_return_##bytes(void *self, void *result) { \
+        const uintptr_t *record = (const uintptr_t *)self; \
+        const int64_t *counter = (const int64_t *)record[2]; \
+        __builtin_memcpy(result, counter + 1, bytes); \
+        return 0; \
+    }
+KOTLIN_WINRT_CAPTURE_RETURN(1)
+KOTLIN_WINRT_CAPTURE_RETURN(2)
+KOTLIN_WINRT_CAPTURE_RETURN(4)
+KOTLIN_WINRT_CAPTURE_RETURN(8)
+#undef KOTLIN_WINRT_CAPTURE_RETURN
+
+__attribute__((used))
+int64_t kotlin_winrt_native_capture_return_entry(int32_t byte_width) {
+    switch (byte_width) {
+        case 1: return (int64_t)(uintptr_t)&kotlin_winrt_capture_return_1;
+        case 2: return (int64_t)(uintptr_t)&kotlin_winrt_capture_return_2;
+        case 4: return (int64_t)(uintptr_t)&kotlin_winrt_capture_return_4;
+        case 8: return (int64_t)(uintptr_t)&kotlin_winrt_capture_return_8;
+        default: return 0; /* The factory validates its compiler-supplied width once. */
+    }
+}
+
+/* Kotlin/Native 2.4.0 Memory.h/TypeInfo.h/Cleaner.cpp and the stdlib's
+ * @NoReorderFields CleanerImpl: one ObjHeader word and one ExternalRCRef.
+ * The real stdlib prototype supplies its type information, including finalizer
+ * flags. Check this private layout once; never manufacture a separate type.
+ * A meta-object header, if installed, also starts with the real TypeInfo. */
+typedef struct {
+    const void *self;
+    const void *extended;
+    uint32_t unused;
+    int32_t instance_size;
+    const void *super_type;
+    const int32_t *object_offsets;
+    int32_t object_offsets_count;
+} kotlin_winrt_cleaner_type_prefix;
+
+typedef struct {
+    uintptr_t type_info_or_meta;
+    void *action;
+} kotlin_winrt_cleaner_record;
+
+extern void *AllocInstance(const void *type_info, void **result);
+
+__attribute__((used))
+void *kotlin_winrt_com_cleaner_type(void *prototype) {
+    uintptr_t header = __atomic_load_n((uintptr_t *)prototype, __ATOMIC_ACQUIRE);
+    header &= ~(uintptr_t)3;
+    const kotlin_winrt_cleaner_type_prefix *type;
+    __builtin_memcpy(&type, (const void *)header, sizeof(type));
+    return type->instance_size == sizeof(kotlin_winrt_cleaner_record) &&
+           type->object_offsets_count == 0 ? (void *)type : NULL;
+}
+
+/* The caller is Runnable and has retained the Function0 action. AllocInstance
+ * is RUNTIME_NOTHROW and roots its object through the OBJ_GETTER result slot.
+ * No COM calls or managed callbacks occur during this initialization. */
+__attribute__((used))
+void *kotlin_winrt_create_com_cleaner(void *type, void *action, void **result) {
+    kotlin_winrt_cleaner_record *cleaner =
+        (kotlin_winrt_cleaner_record *)AllocInstance(type, result);
+    cleaner->action = action;
+    return cleaner;
+}
+
+/* Win64 is little endian. memcpy permits GUIDs at byte or 4-byte alignment;
+ * the fixed widths compile to loads/stores, without allocation or callbacks. */
+__attribute__((used))
+int64_t kotlin_winrt_read_guid_word(int64_t address) {
+    int64_t word;
+    __builtin_memcpy(&word, (const void *)(uintptr_t)address, sizeof(word));
+    return word;
+}
+
+__attribute__((used))
+void kotlin_winrt_write_guid_words(int64_t address, int64_t low, int64_t high) {
+    unsigned char *target = (unsigned char *)(uintptr_t)address;
+    __builtin_memcpy(target, &low, sizeof(low));
+    __builtin_memcpy(target + sizeof(low), &high, sizeof(high));
+}
+
 __attribute__((used))
 int64_t kotlin_winrt_compare_exchange_managed_com_reference_count(
     void *address, int64_t expected_value, int64_t new_value) {
     return __sync_val_compare_and_swap(
         (int64_t *)address, expected_value, new_value);
 }
+
+/* The unpublished allocation is sized from the immutable type shape. All
+ * inputs point to native storage owned by the constructing host or its shape.
+ * No COM calls, Kotlin callbacks, allocation or blocking is permitted here. */
+__attribute__((used, noinline))
+void kotlin_winrt_initialize_managed_com_interface_records(
+    int64_t storage, int64_t vtables, int32_t count,
+    int64_t binding, int64_t counter, int64_t table) {
+    uint64_t *records = (uint64_t *)(uintptr_t)storage;
+    const uint64_t *type_vtables = (const uint64_t *)(uintptr_t)vtables;
+    for (int32_t index = 0; index < count; ++index) {
+        records[0] = type_vtables[index];
+        records[1] = (uint64_t)binding;
+        records[2] = (uint64_t)counter;
+        records[3] = (uint64_t)table;
+        records += 4;
+    }
+}
+
+/* Closed numeric IReference<T> values have immutable, ownership-free ABI bytes.
+ * Slot 2 points to this CCW's aligned refcount; its reserved numeric word follows.
+ * memcpy fixes the size at compile time and permits unaligned caller output. */
+#define KOTLIN_WINRT_NUMERIC_VALUE(width) \
+static int32_t numeric_value_##width(const uintptr_t *self, void *out) { \
+    if (self == NULL || out == NULL) return (int32_t)0x80004003U; \
+    const unsigned char *payload = (const unsigned char *)self[2] + sizeof(uint64_t); \
+    __builtin_memcpy(out, payload, width); \
+    return 0; \
+}
+KOTLIN_WINRT_NUMERIC_VALUE(1)
+KOTLIN_WINRT_NUMERIC_VALUE(2)
+KOTLIN_WINRT_NUMERIC_VALUE(4)
+KOTLIN_WINRT_NUMERIC_VALUE(8)
+#undef KOTLIN_WINRT_NUMERIC_VALUE
+
+__attribute__((used))
+int64_t kotlin_winrt_numeric_reference_entry(int32_t width) {
+    switch (width) {
+        case 1: return (int64_t)(uintptr_t)&numeric_value_1;
+        case 2: return (int64_t)(uintptr_t)&numeric_value_2;
+        case 4: return (int64_t)(uintptr_t)&numeric_value_4;
+        case 8: return (int64_t)(uintptr_t)&numeric_value_8;
+        default: return 0;
+    }
+}
+
+#include "kotlin_winrt_pointer_cleaner.h"
+
+#include "kotlin_winrt_weak_object.h"
+#include "kotlin_winrt_full_ccw.h"
+#include "kotlin_winrt_native_capture.h"

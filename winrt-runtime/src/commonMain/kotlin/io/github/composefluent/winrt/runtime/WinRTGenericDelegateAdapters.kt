@@ -43,66 +43,72 @@ fun <TSender, TResult> adaptWinRTTypedEventHandler(
         else -> error("Unsupported TypedEventHandler callback value: ${callback?.let { it::class }}")
     }
 
-private abstract class AdaptedEventHandler<TArgs>(
+private abstract class AdaptedEventHandler<TArgs, TCallback : Any>(
     private val descriptor: WinRTDelegateDescriptor,
-) : EventHandler<TArgs> {
+    callback: TCallback,
+) : WinRTManagedDelegate<TCallback>(callback), EventHandler<TArgs>, (List<Any?>) -> Any? {
+    override val delegateCcwFactory: WinRTDelegateFactory
+        get() = descriptor.compatibilityCcwFactory()
+
     override fun createWinRTDelegateHandle(): WinRTDelegateHandle =
-        WinRTDelegateBridge.createDelegate(descriptor) { abiArgs ->
-            @Suppress("UNCHECKED_CAST")
-            invoke(
-                abiArgs.getOrNull(0),
-                abiArgs.getOrNull(1) as TArgs,
-            )
-            Unit
-        }
+        delegateCcwFactory.create(this)
+
+    @Suppress("UNCHECKED_CAST")
+    override fun invoke(arguments: List<Any?>): Any? {
+        invoke(arguments[0], arguments[1] as TArgs)
+        return Unit
+    }
 }
 
 private class EventHandlerValueAdapter<TArgs>(
-    private val callback: EventHandler<TArgs>,
+    callback: EventHandler<TArgs>,
     descriptor: WinRTDelegateDescriptor,
-) : AdaptedEventHandler<TArgs>(descriptor) {
+) : AdaptedEventHandler<TArgs, EventHandler<TArgs>>(descriptor, callback) {
     override fun invoke(sender: Any?, args: TArgs) {
-        callback.invoke(sender, args)
+        managedDelegate.invoke(sender, args)
     }
 }
 
 private class FunctionEventHandlerValueAdapter<TArgs>(
-    private val callback: (Any?, TArgs) -> Unit,
+    callback: (Any?, TArgs) -> Unit,
     descriptor: WinRTDelegateDescriptor,
-) : AdaptedEventHandler<TArgs>(descriptor) {
+) : AdaptedEventHandler<TArgs, (Any?, TArgs) -> Unit>(descriptor, callback) {
     override fun invoke(sender: Any?, args: TArgs) {
-        callback(sender, args)
+        managedDelegate(sender, args)
     }
 }
 
-private abstract class AdaptedTypedEventHandler<TSender, TResult>(
+private abstract class AdaptedTypedEventHandler<TSender, TResult, TCallback : Any>(
     private val descriptor: WinRTDelegateDescriptor,
-) : TypedEventHandler<TSender, TResult> {
+    callback: TCallback,
+) : WinRTManagedDelegate<TCallback>(callback), TypedEventHandler<TSender, TResult>, (List<Any?>) -> Any? {
+    override val delegateCcwFactory: WinRTDelegateFactory
+        get() = descriptor.compatibilityCcwFactory()
+
     override fun createWinRTDelegateHandle(): WinRTDelegateHandle =
-        WinRTDelegateBridge.createDelegate(descriptor) { abiArgs ->
-            @Suppress("UNCHECKED_CAST")
-            invoke(
-                abiArgs.getOrNull(0) as TSender,
-                abiArgs.getOrNull(1) as TResult,
-            )
-            Unit
-        }
+        delegateCcwFactory.create(this)
+
+    @Suppress("UNCHECKED_CAST")
+    override fun invoke(arguments: List<Any?>): Any? {
+        invoke(arguments[0] as TSender, arguments[1] as TResult)
+        return Unit
+    }
 }
 
 private class TypedEventHandlerValueAdapter<TSender, TResult>(
-    private val callback: TypedEventHandler<TSender, TResult>,
+    callback: TypedEventHandler<TSender, TResult>,
     descriptor: WinRTDelegateDescriptor,
-) : AdaptedTypedEventHandler<TSender, TResult>(descriptor) {
+) : AdaptedTypedEventHandler<TSender, TResult, TypedEventHandler<TSender, TResult>>(descriptor, callback) {
     override fun invoke(sender: TSender, args: TResult) {
-        callback.invoke(sender, args)
+        managedDelegate.invoke(sender, args)
     }
 }
 
 private class FunctionTypedEventHandlerValueAdapter<TSender, TResult>(
-    private val callback: (TSender, TResult) -> Unit,
+    callback: (TSender, TResult) -> Unit,
     descriptor: WinRTDelegateDescriptor,
-) : AdaptedTypedEventHandler<TSender, TResult>(descriptor) {
+) : AdaptedTypedEventHandler<TSender, TResult, (TSender, TResult) -> Unit>(descriptor, callback) {
     override fun invoke(sender: TSender, args: TResult) {
-        callback(sender, args)
+        managedDelegate(sender, args)
     }
 }

@@ -110,13 +110,15 @@ internal class WinRTObjectSupport<K : Any, TReference : AutoCloseable>(
 // caches on each RCW. A global weak-key table with strong values can retain its key
 // through cached callbacks or tracker edges. Each cached reference already owns its
 // native-only ComPtr cleaner; no cleaner may capture this managed cache graph.
-internal class WinRTObjectState<TReference : AutoCloseable> {
+internal open class WinRTObjectState<TReference : AutoCloseable> {
     // CsWinRT 3.0 code_writers.h emits independent nullable cache fields. In
     // particular, using event/helper data must not allocate an unused QI cache
     // (including its OS lock and Cleaner on Native), or vice versa.
     private val queryInterfaces = atomic<ConcurrentCacheMap<WinRTTypeHandle, TReference>?>(null)
 
     private val typeData = atomic<ConcurrentCacheMap<WinRTTypeHandle, Any>?>(null)
+
+    fun cachedQueryInterface(type: WinRTTypeHandle): TReference? = queryInterfaces.value?.get(type)
 
     val queryInterfaceCache: ConcurrentCacheMap<WinRTTypeHandle, TReference>
         get() = queryInterfaces.value ?: initializeQueryInterfaceCache()

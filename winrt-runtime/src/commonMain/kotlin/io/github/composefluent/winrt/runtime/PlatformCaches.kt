@@ -2,6 +2,14 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlin.reflect.KClass
+
+/** One resolution cache for managed names and the borrowed UTF-16 view of an ABI TypeName. */
+internal expect class TypeNameLookupCache(resolve: (String) -> KClass<*>?) {
+    fun get(name: String): KClass<*>?
+    fun getAbiName(handle: RawAddress): KClass<*>?
+    fun clear()
+}
 
 expect class ConcurrentCacheMap<K, V>() {
     internal constructor(initialCapacity: Int)
@@ -68,6 +76,11 @@ expect class WeakValueCache<K, V : Any>() {
     internal fun enableGcReclamation()
 
     operator fun get(key: K): V?
+
+    @OptIn(ExperimentalAtomicApi::class)
+    internal fun readValue(key: K, publication: AtomicReference<WeakValueCacheReference<K, V>?>): V?
+
+    internal fun removeIfSame(key: K, expected: V): Boolean
 
     internal fun reference(key: K): WeakValueCacheReference<K, V>?
 

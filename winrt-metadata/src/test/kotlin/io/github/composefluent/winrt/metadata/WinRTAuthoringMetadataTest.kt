@@ -2,15 +2,20 @@ package io.github.composefluent.winrt.metadata
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import kotlin.io.path.readText
 
 class WinRTAuthoringMetadataTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun declaring_assembly_is_read_from_metadata_not_filename() {
         // CsWinRT WinRTTypeWriter.GetTypeReference uses the actual declaring assembly.
-        val output = Files.createTempFile("different-file-name-", ".winmd")
+        val output = Files.createTempFile(temporary.root.toPath(), "different-file-name-", ".winmd")
         WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
             assemblyName = "Actual.Assembly",
             interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
@@ -24,7 +29,7 @@ class WinRTAuthoringMetadataTest {
 
     @Test
     fun explicit_assembly_context_rejects_unresolved_external_types() {
-        val output = Files.createTempFile("missing-assembly-", ".winmd")
+        val output = Files.createTempFile(temporary.root.toPath(), "missing-assembly-", ".winmd")
         val error = runCatching {
             WinRTPortableExecutableMetadataWriter.writeAuthoredWinmd(
                 "Sample", listOf(WinRTAuthoredRuntimeClassDescriptor(
@@ -82,7 +87,7 @@ class WinRTAuthoringMetadataTest {
 
     @Test
     fun writes_deterministic_authored_metadata_descriptor() {
-        val output = Files.createTempFile("kotlin-winrt-authored-metadata-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authored-metadata-", ".tsv")
 
         WinRTAuthoredMetadataDescriptorWriter.write(
             runtimeClasses = listOf(
@@ -114,7 +119,7 @@ class WinRTAuthoringMetadataTest {
 
     @Test
     fun writes_minimal_loadable_winmd_pe_shell() {
-        val output = Files.createTempFile("kotlin-winrt-empty-", ".winmd")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-empty-", ".winmd")
 
         WinRTPortableExecutableMetadataWriter.writeEmptyWinmd(
             assemblyName = "Sample.Component",
@@ -127,7 +132,7 @@ class WinRTAuthoringMetadataTest {
 
     @Test
     fun writes_authored_runtime_class_typedefs_into_loadable_winmd() {
-        val output = Files.createTempFile("kotlin-winrt-authored-", ".winmd")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authored-", ".winmd")
 
         WinRTPortableExecutableMetadataWriter.writeAuthoredWinmd(
             assemblyName = "Sample.Component",
@@ -173,7 +178,7 @@ class WinRTAuthoringMetadataTest {
 
     @Test
     fun authored_winmd_references_external_override_interfaces_without_redefining_them() {
-        val output = Files.createTempFile("kotlin-winrt-authored-external-interfaces-", ".winmd")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authored-external-interfaces-", ".winmd")
 
         WinRTPortableExecutableMetadataWriter.writeAuthoredWinmd(
             assemblyName = "Sample.Component",
@@ -214,8 +219,8 @@ class WinRTAuthoringMetadataTest {
 
     @Test
     fun authored_dependency_winmd_with_conflicting_external_interface_identity_is_rejected() {
-        val dependencyOutput = Files.createTempFile("kotlin-winrt-authored-dependency-old-shape-", ".winmd")
-        val baseOutput = Files.createTempFile("kotlin-winrt-base-winui-", ".winmd")
+        val dependencyOutput = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authored-dependency-old-shape-", ".winmd")
+        val baseOutput = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-base-winui-", ".winmd")
 
         WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
             assemblyName = "Sample.Dependency",

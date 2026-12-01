@@ -48,4 +48,53 @@ class NativeDelegateProjectionTest {
             }
         }
     }
+
+    // C++/WinRT consume/implements_delegate: a fresh capture has one initial native owner.
+    @Test
+    fun fresh_delegate_call_preserves_reentry_failure_and_existing_delegate_ownership() {
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTProjectionSupportIntrinsic.ensureInitialized()
+            val component = ClassWithMarshalingRoutines()
+            try {
+                val throughInterface: benchmarkcomponent.IClassWithMarshalingRoutines = component
+                val throughReference = component::callForInt
+                var calls = 0
+                val callback = ProvideInt { ++calls }
+                component.callForInt(callback)
+                assertEquals(1, component.intProperty)
+                throughInterface.callForInt(callback)
+                assertEquals(2, component.intProperty)
+                throughReference(callback)
+                assertEquals(3, component.intProperty)
+                component.callForInt(ProvideInt {
+                    throughInterface.callForInt(callback)
+                    component.intProperty + 10
+                })
+                assertEquals(14, component.intProperty)
+                val failureMessage = "callback failure"
+                kotlin.test.assertFails {
+                    component.callForInt(ProvideInt { error(failureMessage) })
+                }
+                var receiverEvaluations = 0
+                fun receiver(): ClassWithMarshalingRoutines {
+                    receiverEvaluations++
+                    return component
+                }
+                receiver().callForInt(ProvideInt { 40 + receiverEvaluations })
+                assertEquals(1, receiverEvaluations)
+                assertEquals(41, component.intProperty)
+                component.callForInt(callback)
+                assertEquals(5, component.intProperty)
+                val native = assertNotNull(component.newIntDelegate)
+                try {
+                    throughReference(native)
+                    assertEquals(native(), component.intProperty)
+                } finally {
+                    (native as IWinRTObject).nativeObject.close()
+                }
+            } finally {
+                (component as IWinRTObject).nativeObject.close()
+            }
+        }
+    }
 }

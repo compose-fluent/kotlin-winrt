@@ -7,7 +7,7 @@ internal static class ReferenceScenarios
     private static object? objectResultSink;
     internal static void ClearResultSink() => Volatile.Write(ref objectResultSink, null);
 
-    internal const int ExpectedScenarioCount = 97 + 1; // Reference + supplemental workloads.
+    internal const int ExpectedScenarioCount = 97 + 10; // Reference + supplemental workloads.
 
     internal static IReadOnlyList<BenchmarkScenarioDefinition> Definitions { get; } =
         QueryInterfaceDefinitions()
@@ -47,8 +47,42 @@ internal static class ReferenceScenarios
         yield return Value<QueryInterfacePerf, int>("QueryInterfacePerf.StaticPropertyCall", Setup, value => value.StaticPropertyCall(), value => value);
         yield return Void<QueryInterfacePerf>("QueryInterfacePerf.QueryInterfaceOnManagedObject", Setup, value => value.QueryInterfaceOnManagedObject());
         yield return Void<QueryInterfacePerf>("QueryInterfacePerf.QueryNativeInterfaceOnComposedObject", Setup, value => value.QueryNativeInterfaceOnComposedObject());
+        yield return Value<ExistingObjectIdentityPerf, int>(
+            "ProjectionStressPerf.ReadAlternatingExistingObjects",
+            value => value.Setup(), value => value.ReadAlternating(), value => value,
+            expectedSingleChecksum: 2);
 
         static void Setup(QueryInterfacePerf value) => value.Setup();
+    }
+
+    private sealed class ExistingObjectIdentityPerf
+    {
+        private BenchmarkComponent.ClassWithMultipleInterfaces firstSource = null!;
+        private BenchmarkComponent.ClassWithMultipleInterfaces secondSource = null!;
+        private object expectedFirst = null!;
+        private object expectedSecond = null!;
+
+        public ExistingObjectIdentityPerf() { }
+
+        public void Setup()
+        {
+            firstSource = new();
+            secondSource = new();
+            firstSource.DefaultObjectProperty = new BenchmarkComponent.ClassWithMultipleInterfaces();
+            secondSource.DefaultObjectProperty = new BenchmarkComponent.ClassWithMultipleInterfaces();
+            expectedFirst = firstSource.DefaultObjectProperty;
+            expectedSecond = secondSource.DefaultObjectProperty;
+            if (expectedFirst is null || expectedSecond is null || ReferenceEquals(expectedFirst, expectedSecond))
+                throw new InvalidOperationException("Alternating object identities must be distinct and non-null.");
+        }
+
+        public int ReadAlternating()
+        {
+            object first = firstSource.DefaultObjectProperty;
+            object second = secondSource.DefaultObjectProperty;
+            return (ReferenceEquals(first, expectedFirst) ? 1 : 0)
+                + (ReferenceEquals(second, expectedSecond) ? 1 : 0);
+        }
     }
 
     private static IEnumerable<BenchmarkScenarioDefinition> EventDefinitions()
@@ -101,6 +135,8 @@ internal static class ReferenceScenarios
         yield return Value<ReflectionPerf, int>("ReflectionPerf.ExistingDictionaryLookup", Setup, value => value.ExistingDictionaryLookup(), value => value);
         yield return Object<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookupCached", Setup, value => value.ExistingDictionaryLookupCached());
         yield return Object<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup2", Setup, value => value.ExistingDictionaryLookup2());
+        yield return Object<ExistingDictionaryPerf>("ProjectionValuePerf.TryGetExistingDictionaryValue", null,
+            value => value.Dictionary.TryGetValue("a", out var result) ? result : null);
         yield return Object<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup3", Setup, value => value.ExistingDictionaryLookup3());
         yield return Value<ReflectionPerf, int>("ReflectionPerf.GetNullableInt", Setup, value => value.GetNullableInt(), value => value);
         yield return Void<ReflectionPerf>("ReflectionPerf.SetNullableInt", Setup, value => value.SetNullableInt());
@@ -133,8 +169,84 @@ internal static class ReferenceScenarios
             value.SetNullableBittableStruct();
             value.SetNullableTimeSpan();
         });
+        yield return Value<DelegateInputPerf, int>("ProjectionDelegatePerf.PassFreshCapture", null,
+            value => value.FreshCapture(), value => value, expectedSingleChecksum: 1);
+        yield return Value<DelegateInputPerf, int>("ProjectionDelegatePerf.PassHeldNative", null,
+            value => value.HeldNative(), value => value, expectedSingleChecksum: 4);
+        yield return Value<DelegateResultPerf, int>("ProjectionDelegatePerf.ObserveFreshResult", null,
+            value => value.ObserveFresh(), value => value, expectedSingleChecksum: 1);
+        yield return Value<DelegateResultPerf, int>("ProjectionDelegatePerf.InvokeFreshResult", null,
+            value => value.InvokeFresh(), value => value, expectedSingleChecksum: 4);
+        yield return Value<DelegateResultPerf, int>("ProjectionDelegatePerf.RetainFreshResult", null,
+            value => value.RetainFresh(), value => value, value => value.VerifyRetained(), expectedSingleChecksum: 1);
+        // Consume the same values as C++/WinRT, retaining the pinned reference source unchanged.
+        // The TestWinRT component stores 123 and {0, 42, 1729, -1} respectively.
+        yield return Value<ReflectionPerf, int>("ProjectionValuePerf.ReadExistingNullable", Setup,
+            value => (int)value.ExecuteMarshalingForExistingNullable(), value => value,
+            expectedSingleChecksum: 123);
+        yield return Value<ReflectionPerf, int>("ProjectionValuePerf.SumExistingArray", Setup,
+            value =>
+            {
+                var values = (int[])value.ExecuteMarshalingForExistingArray();
+                int sum = 0;
+                foreach (int element in values) sum += element;
+                return sum;
+            }, value => value, expectedSingleChecksum: 1770);
 
         static void Setup(ReflectionPerf value) => value.Setup();
+    }
+
+    private sealed class DelegateInputPerf
+    {
+        private readonly BenchmarkComponent.ClassWithMarshalingRoutines instance = new();
+        private readonly BenchmarkComponent.ProvideInt held;
+        private int next;
+
+        public DelegateInputPerf() => held = instance.NewIntDelegate;
+
+        public int FreshCapture()
+        {
+            next = (next + 1) & 255;
+            int value = 1000 + next;
+            instance.CallForInt(() => value);
+            if (instance.IntProperty != value) throw new InvalidOperationException("Delegate capture was not observed.");
+            return 1;
+        }
+
+        public int HeldNative()
+        {
+            instance.CallForInt(held);
+            return instance.IntProperty;
+        }
+    }
+
+    private sealed class DelegateResultPerf
+    {
+        private readonly BenchmarkComponent.ClassWithMarshalingRoutines instance = new();
+        private BenchmarkComponent.ProvideInt? previous;
+
+        public int ObserveFresh() => instance.NewIntDelegate is not null ? 1 : 0;
+        public int InvokeFresh() => instance.NewIntDelegate();
+
+        public int RetainFresh()
+        {
+            var fresh = instance.NewIntDelegate;
+            bool distinct = fresh is not null && !ReferenceEquals(fresh, previous);
+            previous = fresh;
+            return distinct ? 1 : 0;
+        }
+
+        public void VerifyRetained()
+        {
+            if (previous?.Invoke() != 4) throw new InvalidOperationException("Invalid retained delegate.");
+            previous = null;
+        }
+    }
+
+    private sealed class ExistingDictionaryPerf
+    {
+        public IDictionary<string, BenchmarkComponent.WrappedClass> Dictionary { get; } =
+            new BenchmarkComponent.ClassWithMarshalingRoutines().ExistingDictionary;
     }
 
     private static IEnumerable<BenchmarkScenarioDefinition> AsyncDefinitions()
@@ -183,7 +295,8 @@ internal static class ReferenceScenarios
         Action<TBenchmark>? setup,
         Func<TBenchmark, TResult> invoke,
         Func<TResult, long> checksum,
-        Action<TBenchmark>? cleanup = null)
+        Action<TBenchmark>? cleanup = null,
+        long? expectedSingleChecksum = null)
         where TBenchmark : new() =>
         new(
             name,
@@ -193,7 +306,7 @@ internal static class ReferenceScenarios
                 setup?.Invoke(benchmark);
                 return new PreparedBenchmarkScenario(
                     name,
-                    null,
+                    expectedSingleChecksum,
                     iterations =>
                     {
                         long result = 0;

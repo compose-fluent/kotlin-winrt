@@ -1,6 +1,12 @@
 package io.github.composefluent.winrt.runtime
 
 object WinRTDelegateBridge {
+    /** Prepares the fixed interface entries once for a generated closed delegate type. */
+    fun prepareDelegateStatic(
+        descriptor: WinRTDelegateDescriptor,
+        abiEntryPoint: RawAddress,
+    ): WinRTDelegateFactory = WinRTDelegateFactory(descriptor, abiEntryPoint)
+
     fun createUnitDelegate(
         iid: Guid,
         parameterKinds: List<WinRTDelegateValueKind>,
@@ -48,7 +54,6 @@ object WinRTDelegateBridge {
     ): WinRTDelegateHandle = createDelegateCore(
         descriptor = descriptor,
         callback = callback,
-        rawWordCallback = null,
     )
 
     /**
@@ -67,7 +72,6 @@ object WinRTDelegateBridge {
         callback = null,
         managedTarget = managedTarget,
         abiEntryPoint = abiEntryPoint,
-        rawWordCallback = null,
     )
 
     internal fun createUnitDelegateRaw(
@@ -96,13 +100,16 @@ object WinRTDelegateBridge {
         descriptor: WinRTDelegateDescriptor,
         callback: (List<Any?>) -> Unit,
         rawWordCallback: ComRawWordCallback,
-    ): WinRTDelegateHandle = createDelegateCore(
+    ): WinRTDelegateHandle = createUnitDelegateRaw(descriptor, SeparateRawDelegateCallback(callback, rawWordCallback))
+
+    internal fun createUnitDelegateRaw(
+        descriptor: WinRTDelegateDescriptor,
+        target: WinRTRawDelegateCallback,
+    ): WinRTDelegateHandle = WinRTDelegateHandle(
         descriptor = descriptor,
-        callback = { arguments ->
-            callback(arguments)
-            Unit
-        },
-        rawWordCallback = rawWordCallback,
+        callback = target,
+        managedTarget = target,
+        definitionTemplate = WinRTDelegateCcwTemplates.rawWords(descriptor),
     )
 
     internal fun createUnitDelegateStatic(
@@ -127,12 +134,19 @@ object WinRTDelegateBridge {
         descriptor: WinRTDelegateDescriptor,
         managedTarget: Any,
         abiEntryPoint: RawAddress,
-    ): WinRTDelegateHandle = createDelegateCore(
+    ): WinRTDelegateHandle = createDelegateStatic(descriptor, managedTarget, abiEntryPoint)
+
+    /** EventSource installs a final-release hook before its first ABI export. */
+    fun createEventSourceDelegate(
+        descriptor: WinRTDelegateDescriptor,
+        managedTarget: Any,
+        abiEntryPoint: RawAddress,
+    ): WinRTDelegateHandle = WinRTDelegateHandle(
         descriptor = descriptor,
         callback = null,
         managedTarget = managedTarget,
-        abiEntryPoint = abiEntryPoint,
-        rawWordCallback = null,
+        definitionTemplate = WinRTDelegateCcwTemplates.static(descriptor, abiEntryPoint),
+        needsCleanupHost = true,
     )
 
     /**
@@ -153,7 +167,6 @@ object WinRTDelegateBridge {
         },
         managedTarget = managedTarget,
         abiEntryPoint = abiEntryPoint,
-        rawWordCallback = null,
     )
 
     private fun createDelegateCore(
@@ -161,29 +174,18 @@ object WinRTDelegateBridge {
         callback: ((List<Any?>) -> Any?)?,
         managedTarget: Any = requireNotNull(callback),
         abiEntryPoint: RawAddress? = null,
-        rawWordCallback: ComRawWordCallback?,
     ): WinRTDelegateHandle {
-        val definitionTemplate = when {
-            abiEntryPoint != null -> WinRTDelegateCcwTemplates.static(
-                descriptor = descriptor,
-                abiEntryPoint = abiEntryPoint,
-            )
-            rawWordCallback == null -> WinRTDelegateCcwTemplates.compatibility(descriptor)
-            else -> null
+        val definitionTemplate = if (abiEntryPoint != null) {
+            WinRTDelegateCcwTemplates.static(descriptor, abiEntryPoint)
+        } else {
+            WinRTDelegateCcwTemplates.compatibility(descriptor)
         }
-        val comObject = WinRTDelegateComObject(
-            descriptor = descriptor,
-            callback = callback,
-            managedTarget = managedTarget,
-            abiEntryPoint = abiEntryPoint,
-            rawWordCallback = rawWordCallback,
-            definitionTemplate = definitionTemplate,
-        )
         return WinRTDelegateHandle(
             descriptor = descriptor,
             callback = callback,
             managedTarget = managedTarget,
-            comObject = comObject,
+            abiEntryPoint = abiEntryPoint,
+            definitionTemplate = definitionTemplate,
         )
     }
 
@@ -288,4 +290,17 @@ class WinRTDelegateArgumentMarshaler internal constructor(
             handle?.close()
         }
     }
+}
+
+// Both Invoke entries belong to the same per-instance capture, as in C++/WinRT.
+internal interface WinRTRawDelegateCallback : (List<Any?>) -> Unit, ComRawWordCallback
+
+private class SeparateRawDelegateCallback(
+    private val boxed: (List<Any?>) -> Unit,
+    private val words: ComRawWordCallback,
+) : WinRTRawDelegateCallback {
+    override fun invoke(arg0: Long, arg1: Long, arg2: Long, arg3: Long, arg4: Long, arg5: Long, arg6: Long): Int =
+        words.invoke(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+
+    override fun invoke(arguments: List<Any?>) = boxed(arguments)
 }

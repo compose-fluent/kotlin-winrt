@@ -1,0 +1,6 @@
+<Project>
+  <!-- BenchmarkComponent.vcxproj writes its precompiled header to this intermediate path. -->
+  <Target Name="RetireBenchmarkComponentPch" AfterTargets="Build" Condition="'$(MSBuildProjectFile)' == 'BenchmarkComponent.vcxproj'">
+    <Delete Files="$(IntDir)pch.pch" />
+  </Target>
+</Project>

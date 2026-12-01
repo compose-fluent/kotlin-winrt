@@ -28,4 +28,4 @@ fun main(args: Array<String>) {
     }
 }
 
-private const val EXPECTED_SCENARIO_COUNT: Int = 97 + 1 // Reference + supplemental workloads.
+private const val EXPECTED_SCENARIO_COUNT: Int = 97 + 10 // Reference + supplemental workloads.

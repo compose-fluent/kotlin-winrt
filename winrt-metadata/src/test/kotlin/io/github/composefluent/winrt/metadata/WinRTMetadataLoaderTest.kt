@@ -15,12 +15,18 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.junit.ClassRule
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class WinRTMetadataLoaderTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun loads_namespace_and_type_kinds_from_real_cli_metadata() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
 
         val model = WinRTMetadataLoader.load(assembly).normalized()
 
@@ -461,7 +467,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun discovers_metadata_files_from_directory_inputs() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
 
         val discovered = WinRTMetadataLoader.discoverMetadataFiles(listOf(assembly.parent))
 
@@ -470,8 +476,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun directory_metadata_inputs_match_reference_immediate_scan() {
-        val assembly = buildManagedMetadataSample()
-        val root = Files.createTempDirectory("kotlin-winrt-metadata-directory-")
+        val assembly = managedMetadataSample()
+        val root = temporary.newFolder().toPath()
         val nested = root.resolve("nested").createDirectories()
         val nestedAssembly = nested.resolve(assembly.fileName.toString())
         Files.copy(assembly, nestedAssembly)
@@ -483,7 +489,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun canonicalizes_duplicate_path_forms_and_keeps_loader_output_stable() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
         val duplicatePathForm = assembly.parent.resolve(".").resolve(assembly.fileName.toString())
 
         val discovered = WinRTMetadataLoader.discoverMetadataFiles(
@@ -525,7 +531,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_windows_sdk_platform_contract_metadata_sources() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
         val sdkRoot = buildWindowsSdkMetadataRoot(
             version = "10.0.22621.0",
             platformContracts = listOf("Sample.Foundation" to assembly),
@@ -544,7 +550,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun retains_declared_windows_sdk_contract_inventory_on_cache_and_model() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
         val sdkRoot = buildWindowsSdkMetadataRoot(
             version = "10.0.22621.0",
             platformContracts = listOf(
@@ -576,7 +582,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun normalizes_multiple_declared_windows_sdk_contract_inventories() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
         val sdk14Root = buildWindowsSdkMetadataRoot(
             version = "10.0.22000.0",
             platformContracts = listOf("Windows.Foundation.UniversalApiContract" to assembly),
@@ -603,7 +609,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun rejects_invalid_windows_sdk_contract_versions() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
 
         listOf("", "abc", "0.0.0.0").forEach { contractVersion ->
             val sdkRoot = buildWindowsSdkMetadataRoot(
@@ -626,7 +632,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_latest_windows_sdk_version_and_extension_contracts() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
         val sdkRoot = buildWindowsSdkMetadataRoot(
             version = "10.0.19041.0",
             platformContracts = listOf("Old.Contract" to assembly),
@@ -654,9 +660,9 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun expands_response_file_inputs_and_applies_reference_style_filters() {
-        val assembly = buildManagedMetadataSample()
-        val responseFile = Files.createTempFile("kotlin-winrt-metadata-inputs", ".rsp")
-        val nestedResponseFile = Files.createTempFile("kotlin-winrt-metadata-nested-inputs", ".rsp")
+        val assembly = managedMetadataSample()
+        val responseFile = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-inputs", ".rsp")
+        val nestedResponseFile = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-nested-inputs", ".rsp")
         nestedResponseFile.writeText(
             "\"C:\\metadata\\\\quoted name\"\n" +
                 "plain\\path\n",
@@ -707,8 +713,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_mixed_metadata_sources_by_source_priority_with_deterministic_in_source_order() {
-        val assembly = buildManagedMetadataSample()
-        val root = Files.createTempDirectory("kotlin-winrt-metadata-mixed-sources")
+        val assembly = managedMetadataSample()
+        val root = temporary.newFolder().toPath()
         val fileInput = root.resolve("file").resolve("Zeta.winmd")
         val directoryInput = root.resolve("directory")
         val directoryWinmd = directoryInput.resolve("Alpha.winmd")
@@ -752,12 +758,12 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun rejects_response_file_prefix_for_metadata_files_and_models_windows_sdk_discovery_boundary() {
-        val assembly = buildManagedMetadataSample()
+        val assembly = managedMetadataSample()
 
         val responseFailure = runCatching { WinRTMetadataSource.parseInputs("@$assembly") }.exceptionOrNull()
         assertTrue(responseFailure is IllegalArgumentException)
         assertEquals("'@' is reserved for response files", responseFailure?.message)
-        val responseDirectory = Files.createTempDirectory("kotlin-winrt-metadata-response-directory")
+        val responseDirectory = temporary.newFolder().toPath()
         val directoryFailure = runCatching { WinRTMetadataSource.parseInputs("@$responseDirectory") }.exceptionOrNull()
         assertTrue(directoryFailure is IllegalArgumentException)
         assertEquals("'@' is reserved for response files", directoryFailure?.message)
@@ -785,15 +791,15 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun fixture_sweep_runs_metadata_only_source_shapes_before_generator_growth() {
-        val assembly = buildManagedMetadataSample()
-        val responseFile = Files.createTempFile("kotlin-winrt-metadata-sweep", ".rsp")
+        val assembly = managedMetadataSample()
+        val responseFile = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-sweep", ".rsp")
         responseFile.writeText("\"$assembly\"")
         val sdkRoot = buildWindowsSdkMetadataRoot(
             version = "10.0.22621.0",
             platformContracts = listOf("Sample.Foundation" to assembly),
             extensionContracts = listOf("Sample.Extension" to assembly),
         )
-        val packageDir = Files.createTempDirectory("kotlin-winrt-sweep-package")
+        val packageDir = temporary.newFolder().toPath()
         val packageWinmd = packageDir.resolve("lib/net8.0/Sample.Foundation.winmd")
         packageWinmd.parent.createDirectories()
         Files.copy(assembly, packageWinmd)
@@ -873,7 +879,7 @@ class WinRTMetadataLoaderTest {
             windowsSdkContracts != null,
         )
         assumeTrue(
-            "Windows App SDK nupkg is required for Metadata Full-Parity 4.12 real package sweep",
+            "A Windows App SDK package is required for Metadata Full-Parity 4.12 real package sweep",
             windowsAppSdkPackage != null,
         )
         val sdkContracts = windowsSdkContracts!!
@@ -962,8 +968,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_nuget_package_winmd_and_resource_inventory() {
-        val assembly = buildManagedMetadataSample()
-        val packageDir = Files.createTempDirectory("kotlin-winrt-package")
+        val assembly = managedMetadataSample()
+        val packageDir = temporary.newFolder().toPath()
         val winmdPath = packageDir.resolve("lib/net8.0/Sample.Foundation.winmd")
         winmdPath.parent.createDirectories()
         Files.copy(assembly, winmdPath)
@@ -995,8 +1001,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_nuget_global_package_reference_and_dependency_closure() {
-        val assembly = buildManagedMetadataSample()
-        val globalPackagesRoot = Files.createTempDirectory("kotlin-winrt-nuget-global")
+        val assembly = managedMetadataSample()
+        val globalPackagesRoot = temporary.newFolder().toPath()
         val rootPackage = createRestoredNuGetPackage(
             globalPackagesRoot = globalPackagesRoot,
             packageId = "Sample.WinRT",
@@ -1043,7 +1049,7 @@ class WinRTMetadataLoaderTest {
     fun resolves_transitive_dependencies_from_archived_nuspec_in_nuget_install_layout() {
         // CsWinRT main.cpp consumes resolved metadata inputs. NuGet manifest
         // discovery belongs to this resolver, before projection planning.
-        val root = Files.createTempDirectory("kotlin-winrt-archived-nuspec")
+        val root = temporary.newFolder().toPath()
         fun installed(id: String, dependency: String = "") {
             val directory = Files.createDirectories(root.resolve("$id.1.0.0"))
             java.util.zip.ZipOutputStream(Files.newOutputStream(directory.resolve("$id.1.0.0.nupkg"))).use { zip ->
@@ -1071,7 +1077,7 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_only_requested_closure_from_flat_nuget_install_directories() {
-        val root = Files.createTempDirectory("kotlin-winrt-flat-nuget")
+        val root = temporary.newFolder().toPath()
         fun packageDirectory(id: String, version: String, dependency: String = "") {
             val directory = Files.createDirectories(root.resolve("$id.$version"))
             Files.writeString(directory.resolve("$id.nuspec"), """
@@ -1101,8 +1107,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun resolves_nuget_dependency_minimums_and_bounded_ranges_from_installed_versions() {
-        val assembly = buildManagedMetadataSample()
-        val globalPackagesRoot = Files.createTempDirectory("kotlin-winrt-nuget-version-range")
+        val assembly = managedMetadataSample()
+        val globalPackagesRoot = temporary.newFolder().toPath()
         createRestoredNuGetPackage(
             globalPackagesRoot = globalPackagesRoot,
             packageId = "Sample.Root",
@@ -1144,8 +1150,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun rejects_nuget_dependency_closure_that_selects_multiple_versions_of_one_package() {
-        val assembly = buildManagedMetadataSample()
-        val globalPackagesRoot = Files.createTempDirectory("kotlin-winrt-nuget-version-conflict")
+        val assembly = managedMetadataSample()
+        val globalPackagesRoot = temporary.newFolder().toPath()
         createRestoredNuGetPackage(
             globalPackagesRoot = globalPackagesRoot,
             packageId = "Sample.Root",
@@ -1195,8 +1201,8 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun reuses_nearest_nuget_dependency_version_when_later_constraint_is_satisfied() {
-        val assembly = buildManagedMetadataSample()
-        val globalPackagesRoot = Files.createTempDirectory("kotlin-winrt-nuget-nearest-version")
+        val assembly = managedMetadataSample()
+        val globalPackagesRoot = temporary.newFolder().toPath()
         createRestoredNuGetPackage(
             globalPackagesRoot = globalPackagesRoot,
             packageId = "Sample.Root",
@@ -1238,9 +1244,9 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun nuget_resolver_matches_cli_global_packages_output_and_environment_fallback() {
-        val cliGlobalPackagesRoot = Files.createTempDirectory("kotlin-winrt-nuget-cli-root")
-        val envGlobalPackagesRoot = Files.createTempDirectory("kotlin-winrt-nuget-env-root")
-        val userHome = Files.createTempDirectory("kotlin-winrt-nuget-user-home")
+        val cliGlobalPackagesRoot = temporary.newFolder().toPath()
+        val envGlobalPackagesRoot = temporary.newFolder().toPath()
+        val userHome = temporary.newFolder().toPath()
 
         assertEquals(
             listOf(cliGlobalPackagesRoot),
@@ -1268,9 +1274,9 @@ class WinRTMetadataLoaderTest {
 
     @Test
     fun nuget_resolver_keeps_each_global_packages_root_as_one_absolute_path() {
-        val explicitRoot = Files.createTempDirectory("kotlin-winrt-nuget-explicit-root")
-        val cliRoot = Files.createTempDirectory("kotlin-winrt-nuget-cli-root")
-        val environmentRoot = Files.createTempDirectory("kotlin-winrt-nuget-environment-root")
+        val explicitRoot = temporary.newFolder().toPath()
+        val cliRoot = temporary.newFolder().toPath()
+        val environmentRoot = temporary.newFolder().toPath()
             .resolve("nested")
             .resolve("packages")
 
@@ -1356,19 +1362,31 @@ class WinRTMetadataLoaderTest {
                 }
             }
             .sortedWith(compareBy<Path> { it.name }.reversed())
-            .filter(::containsXamlWinmd)
-            .firstOrNull()
+            .firstNotNullOfOrNull(::installedXamlPackage)
     }
 
-    private fun containsXamlWinmd(packagePath: Path): Boolean =
+    private fun installedXamlPackage(archive: Path): Path? =
         runCatching {
-            ZipFile(packagePath.toFile()).use { zip ->
-                zip.entries().asSequence().any { entry ->
-                    !entry.isDirectory &&
-                        entry.name.replace('\\', '/').endsWith("Microsoft.UI.Xaml.winmd", ignoreCase = true)
+            ZipFile(archive.toFile()).use { zip ->
+                val metadata = zip.entries().asSequence()
+                    .filter { !it.isDirectory && it.name.endsWith(".winmd", ignoreCase = true) }
+                    .toList()
+                if (metadata.none { it.name.substringAfterLast('/').equals("Microsoft.UI.Xaml.winmd", ignoreCase = true) }) {
+                    return null
                 }
+                val root = archive.parent
+                // A packages.config or global-packages restore already contains the inputs to the real SDK sweep.
+                val idAndVersion = archive.name.removeSuffix(".nupkg")
+                val restored = root.name.equals(idAndVersion, ignoreCase = true) ||
+                    "${root.parent?.fileName}.${root.name}".equals(idAndVersion, ignoreCase = true)
+                if (!restored) return archive
+                val hasMetadata = metadata.all { entry ->
+                    val file = root.resolve(entry.name).normalize()
+                    file.startsWith(root) && file.isRegularFile() && Files.size(file) == entry.size
+                }
+                if (hasMetadata) root else archive
             }
-        }.getOrDefault(false)
+        }.getOrNull()
 
     private fun Path.sameMetadataPathAs(other: Path): Boolean =
         toCanonicalTestPath().equals(other.toCanonicalTestPath(), ignoreCase = isWindowsHost())
@@ -1408,10 +1426,22 @@ class WinRTMetadataLoaderTest {
         return packageRoot
     }
 
+    companion object {
+        @ClassRule
+        @JvmField
+        val sharedSampleDirectory = TemporaryFolder.builder().assureDeletion().build()
+    }
+
+    private fun managedMetadataSample(): Path = synchronized(sharedSampleDirectory) {
+        val assembly = sharedSampleDirectory.root.toPath().resolve("SampleMetadata.dll")
+        if (!Files.exists(assembly)) Files.move(buildManagedMetadataSample(), assembly)
+        assembly
+    }
+
     private fun buildManagedMetadataSample(): Path {
         val dotnet = findDotnet()
         assumeTrue("dotnet CLI is required for Metadata 2.1 tests", dotnet != null)
-        val tempDir = Files.createTempDirectory("kotlin-winrt-metadata-test")
+        val tempDir = temporary.newFolder().toPath()
         val projectDir = tempDir.resolve("SampleMetadata")
         projectDir.createDirectories()
 
@@ -1778,7 +1808,7 @@ class WinRTMetadataLoaderTest {
     private fun buildAuxiliaryTableMetadataSample(): Path {
         val dotnet = findDotnet()
         assumeTrue("dotnet CLI is required for Metadata 3.2 tests", dotnet != null)
-        val tempDir = Files.createTempDirectory("kotlin-winrt-metadata-aux-test")
+        val tempDir = temporary.newFolder().toPath()
         val forwardedDir = tempDir.resolve("ForwardedTypes")
         val mainDir = tempDir.resolve("AuxiliaryMetadata")
         forwardedDir.createDirectories()
@@ -1856,7 +1886,7 @@ class WinRTMetadataLoaderTest {
     private fun buildExclusiveInterfacePropertyMetadataSample(): Path {
         val dotnet = findDotnet()
         assumeTrue("dotnet CLI is required for exclusive interface property metadata tests", dotnet != null)
-        val tempDir = Files.createTempDirectory("kotlin-winrt-exclusive-property-metadata-test")
+        val tempDir = temporary.newFolder().toPath()
         val projectDir = tempDir.resolve("ExclusivePropertyMetadata")
         projectDir.createDirectories()
 
@@ -1919,7 +1949,7 @@ class WinRTMetadataLoaderTest {
         extensionContracts: List<Pair<String, Path>> = emptyList(),
         contractVersion: String = "1.0.0.0",
     ): Path {
-        val root = Files.createTempDirectory("kotlin-winrt-sdk-test")
+        val root = temporary.newFolder().toPath()
         addWindowsSdkVersion(root, version, platformContracts, extensionContracts, contractVersion)
         return root
     }

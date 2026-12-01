@@ -6,6 +6,47 @@ import kotlin.test.assertFailsWith
 
 class ActivationMarshalingMetadataTest {
     @Test
+    fun unknown_classification_checks_the_entire_in_process_unmarshal_clsid() {
+        if (!PlatformRuntime.isWindows) return
+        val ftm = guidOf("0000033a-0000-0000-c000-000000000046")
+        var classId = ftm
+        var calls = 0
+        val method = WinRTInspectableMethodDefinition(
+            ComMethodSignature.of(
+                ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Int32,
+                ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer,
+            ),
+        ) { args ->
+            assertEquals(IID.IUnknown, PlatformAbi.readGuid(args[0] as RawAddress))
+            assertEquals(PlatformAbi.nullPointer, args[1])
+            assertEquals(WinRTMarshalingContext.InProc, args[2])
+            assertEquals(PlatformAbi.nullPointer, args[3])
+            assertEquals(WinRTMarshalingFlags.Normal, args[4])
+            classId.writeTo(args[5] as RawAddress)
+            calls++
+            KnownHResults.S_OK.value
+        }
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(
+                WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList()),
+                WinRTInspectableInterfaceDefinition(IID.IMarshal, listOf(method), baseKind = WinRTComInterfaceBaseKind.IUnknown),
+            ),
+        ).use { host ->
+            val pointer = checkNotNull(host.tryCreateDetachedReference(IID.IInspectable))
+            try {
+                for (id in listOf(ftm, guidOf("0000033b-0000-0000-c000-000000000046"), guidOf("0000033a-0000-0000-c000-000000000047"))) {
+                    classId = id
+                    assertEquals(id == ftm, ComThreadingSupport.isFreeThreaded(pointer.asRawComPtr()))
+                }
+                assertEquals(3, calls)
+            } finally {
+                WinRTPlatformApi.releaseRaw(pointer)
+            }
+            assertEquals(1, host.state.currentReferenceCount())
+        }
+    }
+
+    @Test
     fun known_classification_skips_probes_and_unknown_preserves_them() {
         if (!PlatformRuntime.isWindows) return
         // CsWinRT 3 WindowsRuntimeObjectReference.Initialization trusts class metadata
@@ -31,6 +72,19 @@ class ActivationMarshalingMetadataTest {
                         assertEquals(1, instanceHost.state.currentReferenceCount())
                     }
                 }
+                // The sealed-class result callback uses the same initialization
+                // policy without another activation or runtime agility query.
+                probes = 0
+                InspectableReference(
+                    checkNotNull(instanceHost.tryCreateDetachedReference(IID.IInspectable)).asRawComPtr(),
+                    IID.IInspectable,
+                    type,
+                ).use { reference ->
+                    assertEquals(type == WinRTObjectReferenceMarshalingType.Agile, reference.comPtr.support.callsAreFreeThreaded)
+                    assertEquals(if (type == WinRTObjectReferenceMarshalingType.Unknown) 2 else 0, probes)
+                    assertEquals(2, instanceHost.state.currentReferenceCount())
+                }
+                assertEquals(1, instanceHost.state.currentReferenceCount())
             }
         }
     }
@@ -114,6 +168,15 @@ class ActivationMarshalingMetadataTest {
                 assertEquals(1, instanceHost.state.currentReferenceCount())
                 assertEquals(1, innerHost.state.currentReferenceCount())
             }
+            val failure = assertFailsWith<WinRTRuntimeException> {
+                InspectableReference(
+                    checkNotNull(instanceHost.tryCreateDetachedReference(IID.IInspectable)).asRawComPtr(),
+                    IID.IInspectable,
+                    WinRTObjectReferenceMarshalingType.Unknown,
+                )
+            }
+            assertEquals(KnownHResults.E_FAIL, failure.hResult)
+            assertEquals(1, instanceHost.state.currentReferenceCount())
         }
     }
 

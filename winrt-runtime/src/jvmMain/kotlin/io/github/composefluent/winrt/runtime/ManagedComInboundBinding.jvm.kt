@@ -24,8 +24,14 @@ internal actual fun platformDisposeManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
     platformHandle: RawAddress,
 ) {
+    binding.weakReference?.close()
     managedComInboundBindings.remove(platformHandle.value, binding)
 }
+
+internal actual fun platformManagedComBaseTrustEntry(): RawAddress =
+    allocateWin64ExecutableCode(buildManagedComBaseTrustStub(), "the managed COM BaseTrust entry")
+
+internal actual fun platformManagedComPointerMethodEntry(index: Int, signature: ComMethodSignature): RawAddress = RawAddress.Null
 
 internal actual fun platformCreateInspectableQueryInterfaceCallback(): NativeCallbackHandle =
     ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) {
@@ -81,6 +87,11 @@ internal actual inline fun platformWinRTProjectionInboundBinding(
     return if (canonicalObjectWord == 0L) null else managedComInboundBindings[canonicalObjectWord]
 }
 
+internal actual inline fun platformReadRegisteredManagedValue(thisWord: Long, unregistered: () -> Any?): Any? {
+    val binding = platformTryWinRTProjectionInboundBinding(thisWord) ?: return unregistered()
+    return binding.get()
+}
+
 internal actual fun platformTryWinRTProjectionInboundBinding(thisWord: Long): ManagedComInboundBinding? {
     if (thisWord == 0L) return null
     managedComInboundBindings[thisWord]?.let { return it }
@@ -115,3 +126,9 @@ private fun NativeCallbackHandle.withManagedComFastPath(
         close()
         throw failure
     }
+
+@PublishedApi
+internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? {
+    val binding = platformWinRTProjectionInboundBinding(thisWord) ?: return null
+    return if (binding.publishHotEntry()) binding.get() else null
+}

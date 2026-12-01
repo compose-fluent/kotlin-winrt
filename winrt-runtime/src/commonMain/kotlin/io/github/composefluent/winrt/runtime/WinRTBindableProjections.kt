@@ -163,7 +163,7 @@ object WinRTBindableIterableProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            borrowedProjectionAbi(value, bindableIterableTypeHandle) ?: ToAbiHelper(value).detachReference()
+            acquireProjectedAbiOr(value, bindableIterableTypeHandle) { ToAbiHelper(value).detachReference() }
         }
 
     fun fromAbi(pointer: RawAddress): FromAbiHelper? =
@@ -382,7 +382,7 @@ object WinRTBindableVectorViewProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            borrowedProjectionAbi(value, bindableVectorViewTypeHandle) ?: ToAbiHelper(value).detachReference()
+            acquireProjectedAbiOr(value, bindableVectorViewTypeHandle) { ToAbiHelper(value).detachReference() }
         }
 
     fun fromAbi(pointer: RawAddress): FromAbiHelper? =
@@ -480,7 +480,7 @@ object WinRTBindableVectorProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            borrowedProjectionAbi(value, bindableVectorTypeHandle) ?: ToAbiHelper(value).detachReference()
+            acquireProjectedAbiOr(value, bindableVectorTypeHandle) { ToAbiHelper(value).detachReference() }
         }
 
     fun fromAbi(pointer: RawAddress): FromAbiHelper? =

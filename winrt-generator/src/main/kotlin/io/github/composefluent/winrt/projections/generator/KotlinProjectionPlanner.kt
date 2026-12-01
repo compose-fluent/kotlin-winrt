@@ -1668,6 +1668,7 @@ class KotlinProjectionPlanner(
             typeArguments = typeArguments,
             structFieldBindings = structFieldBindings,
             structFieldOffsets = structFieldOffsets,
+            packedStructWord = structType?.structFieldLayout(structFields) == StructFieldLayout.PackedWord,
         )
     }
 

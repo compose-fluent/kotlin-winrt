@@ -86,6 +86,10 @@ private fun consumeInboundOwnershipProjection(
     TODO("Lowered while compiling the shared inbound ownership test")
 }
 
+@WinRTProjectionCallSite(returnAbiType = INBOUND_OWNERSHIP_PROJECTION_TYPE_NAME)
+private fun readProjectedInterface(receiver: ComObjectReference, slot: Int): InboundOwnershipProjection =
+    TODO("Lowered while compiling the typed interface result")
+
 @WinRTProjectionInboundCallSite(returnAbiType = INBOUND_OWNERSHIP_PROJECTION_TYPE_NAME)
 private fun produceInboundOwnershipProjection(
     target: InboundOwnershipTarget,
@@ -155,6 +159,12 @@ class WinRTProjectionInboundOwnershipTest {
                         checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer)),
                     )
                 }
+                assertEquals(expectedInterfaceId, acquired.interfaceId)
+                assertEquals(before, checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer)))
+                // A generated typed owner shares the caller's immutable IID even after close.
+                val typed = requireNotNull(acquireBorrowedInterfaceReference(pointer, expectedInterfaceId))
+                typed.close()
+                assertSame(expectedInterfaceId, typed.interfaceId)
                 assertEquals(before, checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer)))
             }
         }
@@ -202,6 +212,7 @@ class WinRTProjectionInboundOwnershipTest {
                                     argumentSource.pointer.asRawComPtr(),
                                 ),
                             )
+                            assertEquals(INBOUND_OWNERSHIP_PROJECTION_IID, receivedReference.interfaceId)
                             assertEquals(before + 1u, argumentSource.referenceCount())
                         } finally {
                             receivedReference.close()
@@ -209,6 +220,14 @@ class WinRTProjectionInboundOwnershipTest {
                         }
 
                         assertEquals(before, argumentSource.referenceCount())
+                        val resultBefore = resultSource.referenceCount()
+                        val projected = readProjectedInterface(receiver, PRODUCE_PROJECTION_SLOT) as IWinRTObject
+                        projected.nativeObject.use { reference ->
+                            assertEquals(INBOUND_OWNERSHIP_PROJECTION_IID, reference.interfaceId)
+                            assertEquals(resultSource.pointer.asRawComPtr(), reference.pointer)
+                            assertEquals(resultBefore + 1u, resultSource.referenceCount())
+                        }
+                        assertEquals(resultBefore, resultSource.referenceCount())
                     }
                 }
             }

@@ -51,7 +51,7 @@ internal class WinRTNativeObjectLifetime private constructor(
         fun create(inner: RawComPtr, afterRelease: () -> Unit): WinRTNativeObjectLifetime {
             var owner: RawComObjectReferenceSupport? = null
             return try {
-                val support = RawComObjectReferenceSupport(
+                val support = RawComObjectReferenceSupport.create(
                     pointer = inner,
                     interfaceIdLowBits = IID.IInspectable.abiLowBits,
                     interfaceIdHighBits = IID.IInspectable.abiHighBits,

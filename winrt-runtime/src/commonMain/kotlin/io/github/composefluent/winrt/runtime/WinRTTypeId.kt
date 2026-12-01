@@ -32,6 +32,10 @@ data class WinRTRuntimeClassInfo(
 )
 
 object WinRTTypeRegistry {
+    @kotlin.concurrent.Volatile
+    internal var referenceArgumentGeneration: Any = Any()
+        private set
+
     private val byClass = mutableMapOf<KClass<*>, WinRTTypeId<*>>()
     private val byName = mutableMapOf<String, WinRTTypeId<*>>()
     private val byHelperClass = mutableMapOf<KClass<*>, WinRTTypeId<*>>()
@@ -57,6 +61,7 @@ object WinRTTypeRegistry {
             )
         }
         invalidateTypeProjectionNameCache()
+        referenceArgumentGeneration = Any()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -175,6 +180,7 @@ object WinRTTypeRegistry {
         runtimeClassInfoByName.clear()
         clearProjectionMappingsForTests()
         invalidateTypeProjectionNameCache()
+        referenceArgumentGeneration = Any()
     }
 
     private fun removeIndexes(typeId: WinRTTypeId<*>) {

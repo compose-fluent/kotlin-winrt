@@ -7,12 +7,16 @@ package io.github.composefluent.winrt.runtime
 internal object PlatformRuntimeInitialization {
     fun initializeCom(apartmentType: ApartmentType): HResult {
         if (!PlatformRuntime.isWindows) return KnownHResults.E_NOTSUPPORTED
-        return HResult(WinRTPlatformApi.coInitializeExRaw(apartmentType))
+        return RuntimeApartment.initialized(apartmentType, HResult(WinRTPlatformApi.coInitializeExRaw(apartmentType)))
     }
 
     fun uninitializeCom() {
         if (!PlatformRuntime.isWindows) return
-        WinRTPlatformApi.coUninitializeRaw()
+        try {
+            RuntimeApartment.beforeUninitialize()
+        } finally {
+            WinRTPlatformApi.coUninitializeRaw()
+        }
     }
 
     fun cleanupApplicationHostRuntime() {
@@ -38,12 +42,16 @@ internal object PlatformRuntimeInitialization {
 
     fun initializeWinRT(apartmentType: ApartmentType): HResult {
         if (!PlatformRuntime.isWindows) return KnownHResults.E_NOTSUPPORTED
-        return HResult(WinRTPlatformApi.roInitializeRaw(apartmentType))
+        return RuntimeApartment.initialized(apartmentType, HResult(WinRTPlatformApi.roInitializeRaw(apartmentType)))
     }
 
     fun uninitializeWinRT() {
         if (!PlatformRuntime.isWindows) return
-        WinRTPlatformApi.roUninitializeRaw()
+        try {
+            RuntimeApartment.beforeUninitialize()
+        } finally {
+            WinRTPlatformApi.roUninitializeRaw()
+        }
     }
 }
 

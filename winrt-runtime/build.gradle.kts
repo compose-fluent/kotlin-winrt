@@ -78,8 +78,12 @@ val verifyMingwX64RuntimeCallSiteLowering by tasks.registering(VerifyBinaryMarke
     dependsOn("compileKotlinMingwX64")
     val klibDirectory = layout.buildDirectory.dir("classes/kotlin/mingwX64/main/klib/winrt-runtime")
     binaryArtifacts.from(klibDirectory)
-    markers.set(setOf("Lowered while building winrt-runtime"))
-    requiredMarkers.set(setOf("kotlinWinRTNativeWideScalarResultThunk"))
+    markers.set(setOf(
+        "Lowered while building winrt-runtime",
+        "kotlinWinRTNativeWideScalarResultThunk_no_args",
+        "kotlinWinRTNativePackedScalarResultThunk_no_args",
+    ))
+    requiredMarkers.set(setOf("winRTWideResultNoArgs", "winRTPackedResultNoArgs"))
     artifactDescription.set("compiled mingwX64 runtime klib")
 }
 
@@ -185,5 +189,23 @@ kotlin {
             }
         }
     }
+}
+
+// Headers included from a .def body are not inferred as cinterop task inputs.
+// Track the local implementation headers so changing a native leaf cannot reuse
+// an old klib or executable from the build cache.
+tasks.named("cinteropWinrtComMingwX64") {
+    inputs.files(
+        "src/nativeInterop/cinterop/kotlin_winrt_com.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_full_ccw.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_pointer_cleaner.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_native_capture.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_weak_object.h",
+    ).withPropertyName("localComHeaders").withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
+tasks.named("cinteropWinrtStringMingwX64") {
+    inputs.file("src/nativeInterop/cinterop/kotlin_winrt_string.h")
+        .withPropertyName("localStringHeader").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 

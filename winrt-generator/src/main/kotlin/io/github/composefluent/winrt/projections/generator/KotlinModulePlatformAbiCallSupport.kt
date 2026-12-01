@@ -534,6 +534,9 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                             .addMember("type = %S", codec.abiTypeName)
                             .apply {
                                 if (codec.consumesOwnedAbi) addMember("consumesOwnedAbi = true")
+                                if (role == KotlinProjectionAbiCodecRole.CREATE_MARSHALER && codec.abiTypeName == "System.Object") {
+                                    addMember("scopedNativeInspectable = true")
+                                }
                             }
                             .build(),
                     )
@@ -688,7 +691,7 @@ private fun KotlinTypedProjectionCallSitePlan.hasSameRenderedDeclarationAs(
         parameters.map(KotlinTypedProjectionCallSiteParameter::type) ==
         other.parameters.map(KotlinTypedProjectionCallSiteParameter::type)
 
-private fun KotlinTypedProjectionCallSitePlan.callSiteAnnotationSpec(): AnnotationSpec =
+internal fun KotlinTypedProjectionCallSitePlan.callSiteAnnotationSpec(): AnnotationSpec =
     AnnotationSpec.builder(
         ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionCallSite"),
     ).apply {
@@ -709,7 +712,7 @@ private fun KotlinTypedProjectionCallSitePlan.callSiteAnnotationSpec(): Annotati
         if (metadata.returnAbiType.isNotEmpty()) addMember("returnAbiType = %S", metadata.returnAbiType)
     }.build()
 
-private fun WinRTProjectionParameterMetadata.annotationSpecOrNull(): AnnotationSpec? {
+internal fun WinRTProjectionParameterMetadata.annotationSpecOrNull(): AnnotationSpec? {
     if (direction == WinRTProjectionCallSiteParameterDirection.IN && abiType.isEmpty()) return null
     return AnnotationSpec.builder(
         ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionParameter"),
@@ -816,6 +819,9 @@ internal enum class KotlinProjectionAbiCodecRole {
     COPY_TO_ABI,
     COPY_FROM_ABI,
     DISPOSE_ABI,
+    FROM_REFERENCE_VALUE,
+    INVOKE_OWNED_GETTER,
+    INVOKE_BORROWED_SETTER,
 }
 
 internal enum class KotlinProjectionAbiTypeKind {

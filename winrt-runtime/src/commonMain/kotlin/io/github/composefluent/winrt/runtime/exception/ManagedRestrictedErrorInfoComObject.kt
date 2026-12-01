@@ -34,7 +34,7 @@ internal class ManagedRestrictedErrorInfoComObject(
     private val errorInfo: WinRTRestrictedErrorInfo,
 ) : AutoCloseable {
     private val scope = PlatformAbi.sharedScope()
-    private val state = ManagedComHostState(::cleanup)
+    private val state = ManagedComHostState.Standalone(::cleanup)
     private val interfaceEntry = createInterfaceEntry()
 
     init {

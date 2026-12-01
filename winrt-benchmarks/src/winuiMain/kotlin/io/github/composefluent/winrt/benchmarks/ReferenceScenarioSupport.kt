@@ -9,8 +9,9 @@ internal inline fun <T, R> referenceValueScenario(
     crossinline invoke: (T) -> R,
     crossinline checksum: (R) -> Long,
     crossinline cleanup: (T) -> Unit = {},
+    expectedSingleChecksum: Long? = null,
 ): BenchmarkScenario =
-    BenchmarkScenario(name, null) {
+    BenchmarkScenario(name, expectedSingleChecksum) {
         val benchmark = create()
         setup(benchmark)
         PreparedBenchmarkScenario(

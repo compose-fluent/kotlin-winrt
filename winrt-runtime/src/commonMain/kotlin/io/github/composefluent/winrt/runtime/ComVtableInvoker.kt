@@ -321,6 +321,24 @@ internal expect fun winRTCreateWideScalarResultRecipeThunk(
     floatingPointKinds: Long,
 ): RawAddress
 
+/** Native fused IReference<T> return; generated codecs prove an ownership-free value of at most eight bytes. */
+@PublishedApi
+internal expect fun winRTCreateReferenceScalarResultRecipeThunk(
+    inputCount: Int,
+    floatingPointKinds: Long,
+): RawAddress
+
+/** Capture the failing call's error information before a reentrant Release can replace it. */
+@PublishedApi
+internal fun winRTCheckReferenceScalarResultFailure(pointerBits: Long, hResult: Int) {
+    if (hResult >= 0) return
+    try {
+        WinRTPlatformApi.checkSucceededRaw(hResult)
+    } finally {
+        if (pointerBits != 0L) WinRTPlatformApi.releaseRaw(RawAddress(pointerBits))
+    }
+}
+
 @PublishedApi
 internal inline fun winRTPackedScalarResultHResult(packed: Long): Int =
     (packed ushr Int.SIZE_BITS).toInt()

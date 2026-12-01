@@ -45,6 +45,11 @@ internal data class WinRTProjectionCallSiteCallables(
     val fromAbiConsumesOwnedReference: Boolean = false,
     /** Exact generated IR entry point when overload resolution cannot be represented by name/arity. */
     val fromAbiSymbol: IrSimpleFunctionSymbol? = null,
+    /** Explicit closed IReference<T> scalar decoder; no runtime type/category lookup. */
+    val fromReferenceValueSymbol: IrSimpleFunctionSymbol? = null,
+    /** The generated codec invokes the exact ABI getter and owns its entire output. */
+    val ownedGetterSymbol: IrSimpleFunctionSymbol? = null,
+    val borrowedSetterSymbol: IrSimpleFunctionSymbol? = null,
     /** Metadata.wrap entry requiring the projected COM identity/lifetime decode path. */
     val projectedWrapSymbol: IrSimpleFunctionSymbol? = null,
     val toAbiSymbol: IrSimpleFunctionSymbol? = null,
@@ -53,6 +58,7 @@ internal data class WinRTProjectionCallSiteCallables(
     val disposeAbiSymbol: IrSimpleFunctionSymbol? = null,
     val fromAbiCarrierSymbol: IrSimpleFunctionSymbol? = null,
     val createMarshalerSymbol: IrSimpleFunctionSymbol? = null,
+    val scopedNativeInspectable: Boolean = false,
 ) {
     init {
         require(ownerFqName.isNotBlank()) { "Typed ABI callables require an owner." }
@@ -258,6 +264,11 @@ internal data class WinRTProjectionCallSiteDescriptor(
 
 internal val WinRTProjectionCallSiteRecipe.storageRecipe: WinRTProjectionCallSiteRecipe
     get() = if (kind == WinRTProjectionCallSiteRecipeKind.PROJECTION) children.single().storageRecipe else this
+
+/** Raw event/delegate ABI inputs are borrowed bits; the generated semantic decoder owns retention. */
+internal val WinRTProjectionCallSiteRecipe.isDirectInboundRawAddress: Boolean
+    get() = kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE &&
+        referenceAccess == WinRTProjectionCallSiteReferenceAccess.RAW_ADDRESS && !nullable
 
 internal val WinRTProjectionCallSiteRecipe.inboundDecodeConsumesOwnedComReference: Boolean
     get() = kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&

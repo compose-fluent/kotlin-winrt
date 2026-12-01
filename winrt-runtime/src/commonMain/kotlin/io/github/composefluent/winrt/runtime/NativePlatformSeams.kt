@@ -42,6 +42,19 @@ internal expect inline fun tryConsumeOwnedRuntimeClassRcw(
     expectedType: KClass<*>,
 ): Any?
 
+/** Owned-result lookup used only after the compiler proves a WinRTObjectBase return type. */
+@PublishedApi
+internal expect inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any?
+
+// The generated is-test proves the concrete base contract. Its final accessor has
+// no user callback; preserve the composable/uninitialized and closed states.
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun isLiveRuntimeClassRcwCandidate(value: WinRTObjectBase<*>): Boolean {
+    val reference = value.tryGetInitializedNativeObject() ?: return false
+    return !reference.isDisposed
+}
+
 @PublishedApi
 internal expect class NativeStructScratchFrame : AutoCloseable {
     val pointer: RawAddress
@@ -51,6 +64,9 @@ internal expect class NativeStructScratchFrame : AutoCloseable {
 
     /** Reads an aligned pointer field within the acquired frame's storage. */
     fun readPointerAt(offsetBytes: Long): RawAddress
+
+    /** Writes an aligned pointer field within the acquired frame's storage. */
+    fun writePointerAt(offsetBytes: Long, value: RawAddress)
 
     fun readInt8Carrier(): Byte
 
@@ -142,30 +158,20 @@ internal inline fun <R> withNativeHStringReferenceAbi(
 }
 
 /**
- * An allocation-backed view used by runtime-owned construction paths.
- *
- * The common runtime keeps the ABI address as the public currency, while a target may retain a
- * native allocation view so repeated setup/teardown writes do not rebuild a platform wrapper for
- * the same owned memory. JVM stores the original FFM MemorySegment; mingwX64 stores the pointer
- * and delegates to its existing ABI seam.
- */
-internal expect class NativeMemoryView {
-    val pointer: RawAddress
-
-    fun writePointer(offsetBytes: Long, value: RawAddress)
-
-    fun writePointer(offsetBytes: Long, value: NativeMemoryView)
-
-    fun writeInt64(offsetBytes: Long, value: Long)
-}
-
-/**
  * Low-level string views used by compiler-lowered direct HSTRING call sites. The returned
  * string is the lifetime owner for [winRTStringAddress]; lowering keeps it alive through the
  * native call with [winRTKeepAlive].
  */
 @PublishedApi
 internal expect inline fun winRTPinString(value: String, length: Int): String
+
+/** Pins a UTF-16 span for a thunk that accepts length-delimited input at every length. */
+@PublishedApi
+internal expect inline fun winRTPinStringSpan(value: String, length: Int): String
+
+/** A direct ABI thunk provides its own terminated storage for short string arguments. */
+@PublishedApi
+internal expect inline fun winRTPinRecipeString(value: String, length: Int): String
 
 @PublishedApi
 internal expect inline fun winRTStringAddress(value: String, length: Int): RawAddress
@@ -177,19 +183,45 @@ internal inline fun winRTStringLength(value: String): Int = value.length
  * A native allocation whose backing memory is owned and can be freed by closing this handle.
  * This is used when transferring ownership of heap allocations (e.g. array marshalling).
  */
-class OwnedNativeAllocation internal constructor(
-    val pointer: RawAddress,
-    internal val memory: NativeMemoryView,
-    private val allocationAddress: RawAddress,
-) : AutoCloseable {
-    override fun close() {
-        freeOwnedNativeAllocation(allocationAddress)
-    }
+expect class OwnedNativeAllocation : AutoCloseable {
+    val pointer: RawAddress
+
+    // CsWinRT writes private ABI records through their owned base pointer. Keep
+    // the target's pointer/segment on this owner instead of allocating a second
+    // managed view for each CCW. The public ABI address contract is unchanged.
+    internal fun writePointer(offsetBytes: Long, value: RawAddress)
+
+    internal fun writePointer(offsetBytes: Long, value: OwnedNativeAllocation)
+
+    internal fun writeInt64(offsetBytes: Long, value: Long)
+
+    override fun close()
 }
 
-// Like CsWinRT's MarshalerArray.Dispose, keep the allocation address on the owner
-// and release it directly. The exposed pointer may be adjusted for alignment.
-internal expect fun freeOwnedNativeAllocation(allocationAddress: RawAddress)
+/** Private ABI records must initialize every exposed field before reading or publishing them. */
+internal expect fun allocateUninitializedBytesOwned(sizeBytes: Long, alignmentBytes: Long): OwnedNativeAllocation
+
+/** Private CCW storage; the host must close its counter and binding before returning these bytes. */
+internal expect fun allocateManagedComHostMemory(sizeBytes: Long): OwnedNativeAllocation
+
+// ComputeVtables fixes these ABI words per type. A target may preserve them in
+// returned storage; instance roots and reference counters are never preserved.
+// A miss invalidates the previous layout before its first byte is overwritten.
+internal expect fun tryReuseManagedComHostLayout(
+    storage: OwnedNativeAllocation,
+    shape: ManagedComQueryInterfaceTableShape,
+    tableOffsetBytes: Long,
+    rejectUnlistedIids: Boolean,
+): Boolean
+
+internal expect fun rememberManagedComHostLayout(
+    storage: OwnedNativeAllocation,
+    shape: ManagedComQueryInterfaceTableShape,
+    tableOffsetBytes: Long,
+    rejectUnlistedIids: Boolean,
+)
+
+internal expect fun invalidateManagedComHostLayout(storage: OwnedNativeAllocation)
 
 expect class NativeCallbackHandle : AutoCloseable {
     val pointer: RawAddress
@@ -211,6 +243,20 @@ internal const val hStringBufferOffsetBytes: Long = 16L
 
 @PublishedApi
 internal const val hStringReferenceFlag: Int = 1
+
+/** Reads the contiguous ABI words of an Int32, UInt32, or Single array. */
+internal expect inline fun readPackedInt32Array(
+    data: RawAddress, length: Int, project: (Int) -> Any?,
+): Array<Any?>
+
+internal expect fun copyPackedArrayToAbi(values: ByteArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: ShortArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: IntArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: LongArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: FloatArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: DoubleArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: CharArray, destination: RawAddress)
+internal expect fun copyPackedArrayToAbi(values: BooleanArray, destination: RawAddress)
 
 expect object PlatformAbi {
     val nullPointer: RawAddress
@@ -323,8 +369,23 @@ inline fun PlatformAbi.pointerKey(pointer: RawAddress): Long = pointer.value
 @Suppress("NOTHING_TO_INLINE")
 inline fun PlatformAbi.pointerKey(pointer: RawComPtr): Long = pointer.value
 
+internal expect fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int?
+
+internal fun ComPtr.readOptionalQueriedInt32WithLease(active: RawComPtr, interfaceId: Guid, slot: Int): Int? =
+    tryWithQueryInterfacePointer(active, interfaceId) { queried ->
+        RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(queried, slot, out) }
+    }
+
 /** Queries a live COM pointer and releases the returned interface before returning. */
 internal expect fun supportsComInterface(unknown: RawAddress, interfaceId: Guid): Boolean
+
+internal expect fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?)
+
+/** The caller holds the receiver's call lease. The getter transfers any written HSTRING. */
+internal expect fun readOwnedTypeNameForActiveCall(instance: RawComPtr, slot: Int): kotlin.reflect.KClass<*>?
+
+/** Classifies a live interface using IAgileObject and the in-process free-threaded marshaler. */
+internal expect fun classifyComAgility(pointer: RawComPtr): Boolean
 
 /**
  * Returns the owned result of an optional QI, or null for any failed HRESULT.
@@ -333,34 +394,187 @@ internal expect fun supportsComInterface(unknown: RawAddress, interfaceId: Guid)
  */
 internal expect fun tryQueryComInterface(unknown: RawAddress, interfaceId: Guid): RawAddress
 
-private const val queryInterfaceScratchSizeBytes = Guid.BYTE_SIZE + Long.SIZE_BYTES
-
-internal fun queryInterfaceWithReusableScratch(
+/**
+ * QI transport for activation and caller-scoped object-reference ownership.
+ * CsWinRT keeps HRESULT and pointer local. Native inlines the temporary carrier so
+ * it can be eliminated; JVM retains its QI call boundary rather than expanding FFM
+ * scratch handling into these callers. Other QI consumers keep their existing shape.
+ */
+internal expect inline fun queryObjectReferenceInterface(
     unknown: RawAddress,
     interfaceId: Guid,
-): NativePointerResult {
-    if (PlatformAbi.isNull(unknown)) {
-        return NativePointerResult(KnownHResults.E_POINTER.value, PlatformAbi.nullPointer)
+): NativePointerResult
+
+private const val queryInterfaceScratchSizeBytes = Guid.BYTE_SIZE + Long.SIZE_BYTES
+
+/**
+ * CsWinRT's IUnknownVftbl.QueryInterfaceUnsafe exposes HRESULT and pointer
+ * separately. Keep that ABI shape for runtime consumers that need no result
+ * object. Platform temporary storage ends before the potentially reentrant consumer.
+ */
+internal expect inline fun <T> withQueryInterfaceResult(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    consume: (Int, RawAddress) -> T,
+): T
+
+/** IAgileReference and IWeakReference both resolve a REFIID into an owned pointer at slot 3. */
+internal const val COM_RESOLVE_SLOT: Int = 3
+
+internal expect inline fun <T> withResolvedInterfaceResult(
+    instance: RawComPtr,
+    interfaceId: Guid,
+    consume: (Int, RawAddress) -> T,
+): T
+
+internal fun ComObjectReference.resolveOwnedInterface(iid: Guid, operation: String): RawAddress =
+    readOwnedAbiResult { instance ->
+        withResolvedInterfaceResult(instance, iid) { hr, pointer ->
+            if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, operation)
+            pointer
+        }
     }
-    return acquireNativeStructScratchFrame(
+
+/**
+ * Canonical IUnknown identity, as in CsWinRT WindowsRuntimeMarshal.NativeReferenceEquals.
+ * The caller retains the input for this operation; the temporary QI owner is released.
+ * Preserve the RCW cache's missing-interface/null-output fallback to the input identity.
+ */
+internal expect fun queryComIdentityKey(pointer: RawAddress): Long
+
+/**
+ * CsWinRT CreateObject reads a stack HSTRING and falls back when the method fails.
+ * The caller retains a valid, non-null IInspectable for this synchronous call.
+ * A successful output is decoded and released; a failed call transfers no owner.
+ */
+internal expect fun tryReadRuntimeClassName(pointer: RawAddress): String?
+
+// A cached tear-off can return its canonical Kotlin identity before asking COM
+// for any class name. A direct IUnknown has no intervening cache lookup.
+internal expect inline fun readInspectableClassNameAfterIdentity(pointer: RawAddress, onAlias: (Long) -> Unit): String?
+
+internal inline fun readInspectableClassNameWithSeparateIdentity(pointer: RawAddress, onAlias: (Long) -> Unit): String? {
+    val key = queryComIdentityKey(pointer)
+    if (key != pointer.value) onAlias(key)
+    return tryReadRuntimeClassName(pointer)
+}
+
+@PublishedApi
+internal expect fun readReferenceScalarBits(pointer: RawAddress): Long
+
+/** Reads a parameterless ABI getter whose prepared value codec fits in one aligned word. */
+internal expect fun readScalarGetterBits(pointer: RawAddress, slot: Int): Long
+
+internal expect fun readIndexedScalarBits(instance: RawComPtr, slot: Int, index: UInt): Long
+
+internal expect fun readPlatformPropertyValue(pointer: RawAddress): Any?
+
+internal expect fun tryReadQueriedScalarArray(
+    pointer: RawAddress, interfaceId: Guid, adapter: WinRTValueAdapter<*>,
+): Array<Any?>?
+
+internal expect fun tryConsumeQueriedScalarArray(
+    pointer: RawAddress, interfaceId: Guid, adapter: WinRTValueAdapter<*>,
+): Array<Any?>?
+
+/** Calls an ABI getter that transfers a count and a CoTaskMem buffer on success. */
+internal expect inline fun <T> readVtableArrayResult(
+    instance: RawComPtr,
+    slot: Int,
+    consume: (Int, RawAddress) -> T,
+): T
+
+/** Calls a vtable slot with one cleared pointer out. The caller interprets HRESULT and ownership. */
+internal expect inline fun <T> withVtablePointerResult(
+    instance: RawComPtr,
+    slot: Int,
+    consume: (Int, RawAddress) -> T,
+): T
+
+internal expect inline fun <T> withVtablePointerResult(
+    instance: RawComPtr,
+    slot: Int,
+    index: UInt,
+    consume: (Int, RawAddress) -> T,
+): T
+
+@PublishedApi
+internal expect fun consumeReferenceScalarBits(pointer: RawAddress): Long
+
+/** Consumes one owned interface after reading a scalar, including on HRESULT failure. */
+internal expect fun consumeOwnedScalarBits(pointer: RawAddress, slot: Int): Long
+
+internal const val QUERIED_REFERENCE_VALUE_PRESENT: Long = 1L shl 32
+
+/**
+ * Queries IReference<T>, invokes get_Value into caller-owned ABI storage, and releases
+ * the temporary interface. Low 32 bits are HRESULT. [QUERIED_REFERENCE_VALUE_PRESENT]
+ * is clear only for the existing optional-QI miss/null-result contract; a get_Value
+ * failure remains present and must be propagated before reading the storage.
+ * Native batches these calls in one ordinary, reentrant cinterop transition.
+ */
+internal expect fun readQueriedReferenceValue(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    valueOut: RawAddress,
+): Long
+
+/** Same optional QI contract; the closed scalar projection has no transferred value to dispose. */
+internal expect fun <T : Any> tryReadQueriedReferenceScalar(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    reader: WinRTScalarValueReader<T>,
+): T?
+
+/** Consumes the incoming reference on success or failure. An optional QI miss leaves it owned. */
+internal expect fun <T : Any> tryConsumeQueriedReferenceScalar(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    reader: WinRTScalarValueReader<T>,
+): T?
+
+/** JVM's reusable FFM storage for the same two-field ABI result. */
+internal inline fun <T> withQueryInterfaceScratchResult(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    consume: (Int, RawAddress) -> T,
+): T {
+    if (PlatformAbi.isNull(unknown)) {
+        return consume(KnownHResults.E_POINTER.value, PlatformAbi.nullPointer)
+    }
+    return withIidResultScratch(interfaceId, { iid, out ->
+        ComVtableInvoker.invokeArgs(unknown.asRawComPtr(), IUnknownVftblSlots.QueryInterface, iid, out)
+    }, consume)
+}
+
+internal inline fun <T> withIidResultScratch(
+    interfaceId: Guid,
+    invoke: (RawAddress, RawAddress) -> Int,
+    consume: (Int, RawAddress) -> T,
+): T {
+    val scratch = acquireNativeStructScratchFrame(
         sizeBytes = queryInterfaceScratchSizeBytes.toLong(),
         alignmentBytes = Long.SIZE_BYTES.toLong(),
-    ).use { scratch ->
+        clear = false,
+    )
+    val hResult: Int
+    val result: RawAddress
+    try {
         val interfaceIdPointer = scratch.pointer
         val resultOut = PlatformAbi.slice(
             pointer = interfaceIdPointer,
             offsetBytes = Guid.BYTE_SIZE.toLong(),
             sizeBytes = Long.SIZE_BYTES.toLong(),
         )
+        // All GUID bytes are overwritten; only the out pointer needs clearing.
         scratch.writeGuid(interfaceId)
-        val hResult = ComVtableInvoker.invokeArgs(
-            instance = unknown.asRawComPtr(),
-            slot = IUnknownVftblSlots.QueryInterface,
-            arg0 = interfaceIdPointer,
-            arg1 = resultOut,
-        )
-        NativePointerResult(hResult, scratch.readPointerAt(Guid.BYTE_SIZE.toLong()))
+        scratch.writePointerAt(Guid.BYTE_SIZE.toLong(), RawAddress.Null)
+        hResult = invoke(interfaceIdPointer, resultOut)
+        result = scratch.readPointerAt(Guid.BYTE_SIZE.toLong())
+    } finally {
+        scratch.close()
     }
+    return consume(hResult, result)
 }
 
 expect object WinRTPlatformApi {
@@ -392,7 +606,10 @@ expect object WinRTPlatformApi {
 
     fun coGetContextTokenRaw(): NativePointerResult
 
+    internal inline fun <T> withContextTokenResult(consume: (Int, RawAddress) -> T): T
+
     fun coGetObjectContextRaw(interfaceId: Guid): NativePointerResult
+    internal inline fun <T> withObjectContextResult(interfaceId: Guid, consume: (Int, RawAddress) -> T): T
 
     fun setErrorInfoRaw(errorInfo: RawAddress): Int
 

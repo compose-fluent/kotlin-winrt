@@ -83,6 +83,23 @@ class WinRTEventTest {
     }
 
     @Test
+    fun repeated_token_from_a_custom_subscriber_preserves_last_owner() {
+        val token = EventRegistrationToken(17)
+        val calls = mutableListOf<String>()
+        val event = WinRTEvent<String>(
+            subscribe = { token },
+            unsubscribe = { calls += "token" },
+            unsubscribeHandler = { calls += it },
+        )
+        event.add("first")
+        event.add("second")
+        event.remove(token)
+        assertTrue(event.remove("first"))
+        assertFalse(event.remove("second"))
+        assertEquals(listOf("second", "token"), calls)
+    }
+
+    @Test
     fun reentrant_removal_preserves_the_new_subscription_for_single_and_multiple_handlers() {
         for (multiple in listOf(false, true)) {
             var nextToken = 1L

@@ -1,19 +1,6 @@
+@file:Suppress("NOTHING_TO_INLINE", "OVERRIDE_BY_INLINE")
+
 package io.github.composefluent.winrt.runtime
-
-private fun readFloatField(
-    source: RawAddress,
-    layout: NativeStructLayout,
-    fieldName: String,
-): Float = PlatformAbi.readFloat(layout.slice(source, fieldName))
-
-private fun writeFloatField(
-    destination: RawAddress,
-    layout: NativeStructLayout,
-    fieldName: String,
-    value: Float,
-) {
-    PlatformAbi.writeFloat(layout.slice(destination, fieldName), value)
-}
 
 @WindowsRuntimeType("struct(Windows.Foundation.Numerics.Vector2;f4;f4)")
 data class Vector2(
@@ -27,23 +14,23 @@ data class Vector2(
                 NativeScalarFieldSpec("y", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Vector2 =
+        override inline fun read(source: RawAddress): Vector2 =
             Vector2(
-                x = readFloatField(source, layout, "x"),
-                y = readFloatField(source, layout, "y"),
+                x = readFloatField(source, 0),
+                y = readFloatField(source, 4),
             )
 
-        override fun write(
+        override inline fun write(
             value: Vector2,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "x", value.x)
-            writeFloatField(destination, layout, "y", value.y)
+            writeFloatField(destination, 0, value.x)
+            writeFloatField(destination, 4, value.y)
         }
 
-        fun fromAbi(source: RawAddress): Vector2 = read(source)
+        inline fun fromAbi(source: RawAddress): Vector2 = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Vector2,
             destination: RawAddress,
         ) {
@@ -66,25 +53,25 @@ data class Vector3(
                 NativeScalarFieldSpec("z", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Vector3 =
+        override inline fun read(source: RawAddress): Vector3 =
             Vector3(
-                x = readFloatField(source, layout, "x"),
-                y = readFloatField(source, layout, "y"),
-                z = readFloatField(source, layout, "z"),
+                x = readFloatField(source, 0),
+                y = readFloatField(source, 4),
+                z = readFloatField(source, 8),
             )
 
-        override fun write(
+        override inline fun write(
             value: Vector3,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "x", value.x)
-            writeFloatField(destination, layout, "y", value.y)
-            writeFloatField(destination, layout, "z", value.z)
+            writeFloatField(destination, 0, value.x)
+            writeFloatField(destination, 4, value.y)
+            writeFloatField(destination, 8, value.z)
         }
 
-        fun fromAbi(source: RawAddress): Vector3 = read(source)
+        inline fun fromAbi(source: RawAddress): Vector3 = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Vector3,
             destination: RawAddress,
         ) {
@@ -109,27 +96,27 @@ data class Vector4(
                 NativeScalarFieldSpec("w", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Vector4 =
+        override inline fun read(source: RawAddress): Vector4 =
             Vector4(
-                x = readFloatField(source, layout, "x"),
-                y = readFloatField(source, layout, "y"),
-                z = readFloatField(source, layout, "z"),
-                w = readFloatField(source, layout, "w"),
+                x = readFloatField(source, 0),
+                y = readFloatField(source, 4),
+                z = readFloatField(source, 8),
+                w = readFloatField(source, 12),
             )
 
-        override fun write(
+        override inline fun write(
             value: Vector4,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "x", value.x)
-            writeFloatField(destination, layout, "y", value.y)
-            writeFloatField(destination, layout, "z", value.z)
-            writeFloatField(destination, layout, "w", value.w)
+            writeFloatField(destination, 0, value.x)
+            writeFloatField(destination, 4, value.y)
+            writeFloatField(destination, 8, value.z)
+            writeFloatField(destination, 12, value.w)
         }
 
-        fun fromAbi(source: RawAddress): Vector4 = read(source)
+        inline fun fromAbi(source: RawAddress): Vector4 = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Vector4,
             destination: RawAddress,
         ) {
@@ -148,27 +135,27 @@ data class Quaternion(
     companion object Metadata : NativeStructAdapter<Quaternion> {
         override val layout: NativeStructLayout = Vector4.Metadata.layout
 
-        override fun read(source: RawAddress): Quaternion =
+        override inline fun read(source: RawAddress): Quaternion =
             Quaternion(
-                x = readFloatField(source, layout, "x"),
-                y = readFloatField(source, layout, "y"),
-                z = readFloatField(source, layout, "z"),
-                w = readFloatField(source, layout, "w"),
+                x = readFloatField(source, 0),
+                y = readFloatField(source, 4),
+                z = readFloatField(source, 8),
+                w = readFloatField(source, 12),
             )
 
-        override fun write(
+        override inline fun write(
             value: Quaternion,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "x", value.x)
-            writeFloatField(destination, layout, "y", value.y)
-            writeFloatField(destination, layout, "z", value.z)
-            writeFloatField(destination, layout, "w", value.w)
+            writeFloatField(destination, 0, value.x)
+            writeFloatField(destination, 4, value.y)
+            writeFloatField(destination, 8, value.z)
+            writeFloatField(destination, 12, value.w)
         }
 
-        fun fromAbi(source: RawAddress): Quaternion = read(source)
+        inline fun fromAbi(source: RawAddress): Quaternion = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Quaternion,
             destination: RawAddress,
         ) {
@@ -197,31 +184,31 @@ data class Matrix3x2(
                 NativeScalarFieldSpec("m32", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Matrix3x2 =
+        override inline fun read(source: RawAddress): Matrix3x2 =
             Matrix3x2(
-                m11 = readFloatField(source, layout, "m11"),
-                m12 = readFloatField(source, layout, "m12"),
-                m21 = readFloatField(source, layout, "m21"),
-                m22 = readFloatField(source, layout, "m22"),
-                m31 = readFloatField(source, layout, "m31"),
-                m32 = readFloatField(source, layout, "m32"),
+                m11 = readFloatField(source, 0),
+                m12 = readFloatField(source, 4),
+                m21 = readFloatField(source, 8),
+                m22 = readFloatField(source, 12),
+                m31 = readFloatField(source, 16),
+                m32 = readFloatField(source, 20),
             )
 
-        override fun write(
+        override inline fun write(
             value: Matrix3x2,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "m11", value.m11)
-            writeFloatField(destination, layout, "m12", value.m12)
-            writeFloatField(destination, layout, "m21", value.m21)
-            writeFloatField(destination, layout, "m22", value.m22)
-            writeFloatField(destination, layout, "m31", value.m31)
-            writeFloatField(destination, layout, "m32", value.m32)
+            writeFloatField(destination, 0, value.m11)
+            writeFloatField(destination, 4, value.m12)
+            writeFloatField(destination, 8, value.m21)
+            writeFloatField(destination, 12, value.m22)
+            writeFloatField(destination, 16, value.m31)
+            writeFloatField(destination, 20, value.m32)
         }
 
-        fun fromAbi(source: RawAddress): Matrix3x2 = read(source)
+        inline fun fromAbi(source: RawAddress): Matrix3x2 = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Matrix3x2,
             destination: RawAddress,
         ) {
@@ -270,51 +257,51 @@ data class Matrix4x4(
                 NativeScalarFieldSpec("m44", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Matrix4x4 =
+        override inline fun read(source: RawAddress): Matrix4x4 =
             Matrix4x4(
-                m11 = readFloatField(source, layout, "m11"),
-                m12 = readFloatField(source, layout, "m12"),
-                m13 = readFloatField(source, layout, "m13"),
-                m14 = readFloatField(source, layout, "m14"),
-                m21 = readFloatField(source, layout, "m21"),
-                m22 = readFloatField(source, layout, "m22"),
-                m23 = readFloatField(source, layout, "m23"),
-                m24 = readFloatField(source, layout, "m24"),
-                m31 = readFloatField(source, layout, "m31"),
-                m32 = readFloatField(source, layout, "m32"),
-                m33 = readFloatField(source, layout, "m33"),
-                m34 = readFloatField(source, layout, "m34"),
-                m41 = readFloatField(source, layout, "m41"),
-                m42 = readFloatField(source, layout, "m42"),
-                m43 = readFloatField(source, layout, "m43"),
-                m44 = readFloatField(source, layout, "m44"),
+                m11 = readFloatField(source, 0),
+                m12 = readFloatField(source, 4),
+                m13 = readFloatField(source, 8),
+                m14 = readFloatField(source, 12),
+                m21 = readFloatField(source, 16),
+                m22 = readFloatField(source, 20),
+                m23 = readFloatField(source, 24),
+                m24 = readFloatField(source, 28),
+                m31 = readFloatField(source, 32),
+                m32 = readFloatField(source, 36),
+                m33 = readFloatField(source, 40),
+                m34 = readFloatField(source, 44),
+                m41 = readFloatField(source, 48),
+                m42 = readFloatField(source, 52),
+                m43 = readFloatField(source, 56),
+                m44 = readFloatField(source, 60),
             )
 
-        override fun write(
+        override inline fun write(
             value: Matrix4x4,
             destination: RawAddress,
         ) {
-            writeFloatField(destination, layout, "m11", value.m11)
-            writeFloatField(destination, layout, "m12", value.m12)
-            writeFloatField(destination, layout, "m13", value.m13)
-            writeFloatField(destination, layout, "m14", value.m14)
-            writeFloatField(destination, layout, "m21", value.m21)
-            writeFloatField(destination, layout, "m22", value.m22)
-            writeFloatField(destination, layout, "m23", value.m23)
-            writeFloatField(destination, layout, "m24", value.m24)
-            writeFloatField(destination, layout, "m31", value.m31)
-            writeFloatField(destination, layout, "m32", value.m32)
-            writeFloatField(destination, layout, "m33", value.m33)
-            writeFloatField(destination, layout, "m34", value.m34)
-            writeFloatField(destination, layout, "m41", value.m41)
-            writeFloatField(destination, layout, "m42", value.m42)
-            writeFloatField(destination, layout, "m43", value.m43)
-            writeFloatField(destination, layout, "m44", value.m44)
+            writeFloatField(destination, 0, value.m11)
+            writeFloatField(destination, 4, value.m12)
+            writeFloatField(destination, 8, value.m13)
+            writeFloatField(destination, 12, value.m14)
+            writeFloatField(destination, 16, value.m21)
+            writeFloatField(destination, 20, value.m22)
+            writeFloatField(destination, 24, value.m23)
+            writeFloatField(destination, 28, value.m24)
+            writeFloatField(destination, 32, value.m31)
+            writeFloatField(destination, 36, value.m32)
+            writeFloatField(destination, 40, value.m33)
+            writeFloatField(destination, 44, value.m34)
+            writeFloatField(destination, 48, value.m41)
+            writeFloatField(destination, 52, value.m42)
+            writeFloatField(destination, 56, value.m43)
+            writeFloatField(destination, 60, value.m44)
         }
 
-        fun fromAbi(source: RawAddress): Matrix4x4 = read(source)
+        inline fun fromAbi(source: RawAddress): Matrix4x4 = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Matrix4x4,
             destination: RawAddress,
         ) {
@@ -335,23 +322,23 @@ data class Plane(
                 NativeScalarFieldSpec("d", NativeStructScalarKind.FLOAT32),
             )
 
-        override fun read(source: RawAddress): Plane =
+        override inline fun read(source: RawAddress): Plane =
             Plane(
-                normal = Vector3.Metadata.read(layout.slice(source, "normal")),
-                d = readFloatField(source, layout, "d"),
+                normal = Vector3.Metadata.read(source),
+                d = readFloatField(source, 12),
             )
 
-        override fun write(
+        override inline fun write(
             value: Plane,
             destination: RawAddress,
         ) {
-            Vector3.Metadata.write(value.normal, layout.slice(destination, "normal"))
-            writeFloatField(destination, layout, "d", value.d)
+            Vector3.Metadata.write(value.normal, destination)
+            writeFloatField(destination, 12, value.d)
         }
 
-        fun fromAbi(source: RawAddress): Plane = read(source)
+        inline fun fromAbi(source: RawAddress): Plane = read(source)
 
-        fun copyTo(
+        inline fun copyTo(
             value: Plane,
             destination: RawAddress,
         ) {

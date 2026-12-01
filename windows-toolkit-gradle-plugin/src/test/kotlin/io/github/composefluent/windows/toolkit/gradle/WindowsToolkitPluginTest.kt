@@ -52,6 +52,8 @@ import java.util.Base64
 import java.util.jar.JarEntry
 import java.util.jar.JarFile
 import java.util.jar.JarOutputStream
+import kotlin.io.path.ExperimentalPathApi
+import kotlin.io.path.deleteRecursively
 
 class WindowsToolkitPluginTest {
     @Test
@@ -896,6 +898,11 @@ class WindowsToolkitPluginTest {
         assertEquals("demand", project.configurations.getByName("mingwX64MainWinRTLink")
             .attributes.getAttribute(WINRT_NATIVE_PROJECTION_ARTIFACT))
         assertTrue(project.tasks.getByName("releaseExecutableWinRTDemandImplementation") is BuildWinRTNativeDemandTask)
+        val testDemand = project.tasks.getByName("debugTestWinRTDemandImplementation") as BuildWinRTNativeDemandTask
+        val localUses = testDemand.localUses.files.map { it.invariantSeparatorsPath }
+        assertTrue(localUses.any { it.contains("/compileKotlinMingwX64/") })
+        assertTrue(localUses.any { it.contains("/compileTestKotlinMingwX64/") })
+        assertFalse(localUses.any { it.contains("/compileWinRTProjectionReferenceKotlinMingwX64/") })
     }
 
     @Test
@@ -2863,8 +2870,12 @@ class WindowsToolkitPluginTest {
         Files.writeString(authoringRoot.resolve("authored.tsv"), "className\nsample.LocalTypeDetails\n")
         task.additionalLocalCompilerSupportManifests.from(authoringRoot.resolve("compiler-support.tsv"))
 
+        val oldExtraction = task.temporaryDir.resolve("dependency-compiler-support")
+        oldExtraction.mkdirs()
+        oldExtraction.resolve("obsolete.tsv").writeText("old table")
         task.merge()
 
+        assertFalse(oldExtraction.exists())
         val manifest = Files.readString(outputRoot.resolve("compiler-support.tsv"))
         val projectionSupport = Files.readString(outputRoot.resolve("projection-registrar.tsv"))
         val genericSupport = Files.readString(outputRoot.resolve("generic-instantiations.tsv"))
@@ -14111,11 +14122,18 @@ class WindowsToolkitPluginTest {
     }
 
     @Test
+    @OptIn(ExperimentalPathApi::class)
     fun multiplatform_mingw_application_package_stages_release_executable_at_root() {
         val fixtureRoot = repositoryRoot().resolve("windows-toolkit-gradle-plugin/build/test-fixtures")
         Files.createDirectories(fixtureRoot)
         val projectDir = Files.createTempDirectory(fixtureRoot, "kotlin-winrt-mingw-package-test-")
-        val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
+        AutoCloseable { projectDir.deleteRecursively() }.use {
+            verifyMingwApplicationPackageLayout(projectDir)
+        }
+    }
+
+    private fun verifyMingwApplicationPackageLayout(projectDir: Path) {
+        val runtimeClasspath = requireNotNull(System.getProperty("winrt.test.mingwRuntime"))
         writeGradleFile(
             projectDir.resolve("settings.gradle.kts"),
             """
@@ -14141,6 +14159,8 @@ class WindowsToolkitPluginTest {
             org.gradle.daemon=false
             org.gradle.workers.max=1
             kotlin.compiler.execution.strategy=in-process
+            kotlin.native.disableCompilerDaemon=true
+            kotlin.native.jvmArgs=-Xmx3g
             """.trimIndent(),
         )
         writeGradleFile(
@@ -14160,7 +14180,7 @@ class WindowsToolkitPluginTest {
                 sourceSets {
                     commonMain {
                         dependencies {
-                            implementation files("$runtimeJar", "${runtimeContractsJarPath()}")
+                            implementation files(providers.gradleProperty("packageRuntime").get().split(File.pathSeparator))
                         }
                     }
                 }
@@ -14197,35 +14217,12 @@ class WindowsToolkitPluginTest {
             }
             """.trimIndent(),
         )
-        writeGradleFile(
-            projectDir.resolve("src/commonMain/kotlin/io/github/composefluent/winrt/runtime/WindowsAppSdkBootstrap.kt"),
-            """
-            package io.github.composefluent.winrt.runtime
-
-            const val WINRT_PROJECTION_RUNTIME_ABI_VERSION: Int = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}
-            const val WINRT_RUNTIME_IMPLEMENTATION_ABI_VERSION: Int = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}
-            enum class WinAppPackageIdentity { Packaged, Unpackaged }
-            enum class WindowsAppSdkDeploymentMode { None, FrameworkDependent, SelfContained, ExternallyInitialized }
-            data class WinAppHostConfiguration(
-                val packageIdentity: WinAppPackageIdentity,
-                val windowsAppSdkDeployment: WindowsAppSdkDeploymentMode,
-            ) {
-                companion object {
-                    fun fromStagedRuntimeAssets(runtimeAssetsRoot: Any? = null) = WinAppHostConfiguration(WinAppPackageIdentity.Packaged, WindowsAppSdkDeploymentMode.None)
-                }
-            }
-            object WinAppHostScope {
-                fun initialize(configuration: WinAppHostConfiguration): AutoCloseable =
-                    AutoCloseable {
-                    }
-            }
-            """.trimIndent(),
-        )
-
         val result = GradleRunner.create()
             .withProjectDir(projectDir.toFile())
             .withPluginClasspath()
-            .withArguments("verifyMingwApplicationPackageLayout", "--stacktrace")
+            // The TestKit daemon can retain project-cache handles after the build returns on Windows.
+            .withArguments("verifyMingwApplicationPackageLayout", "-PpackageRuntime=$runtimeClasspath",
+                "--project-cache-dir", projectDir.resolveSibling("mingw-package-gradle-cache").toString(), "--stacktrace")
             .forwardOutput()
             .build()
 

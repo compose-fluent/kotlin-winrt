@@ -24,3 +24,13 @@ data class ComMethodSignature(
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun ComMethodSignature.callbackParameterKinds(): List<ComAbiValueKind> =
     listOf(ComAbiValueKind.Pointer) + explicitParameterKinds
+
+internal fun ComMethodSignature.supportsRawWordCallback(): Boolean =
+    explicitParameterKinds.size <= 6 && explicitParameterKinds.none { it is ComAbiValueKind.Struct }
+
+/** A closed HRESULT call. The caller supplies fresh writable ABI words matching the prepared signature. */
+internal fun interface PreparedComMethodCall {
+    fun invoke(instance: RawComPtr, slot: Int, words: LongArray): Int
+}
+
+internal expect fun prepareComMethodCall(signature: ComMethodSignature): PreparedComMethodCall

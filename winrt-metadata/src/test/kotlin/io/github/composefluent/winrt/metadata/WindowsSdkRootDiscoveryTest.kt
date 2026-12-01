@@ -5,14 +5,19 @@ import java.nio.file.Path
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class WindowsSdkRootDiscoveryTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun registry_root_is_selected_before_environment_and_default_roots() {
-        val registryRoot = Files.createTempDirectory("kotlin-winrt-registry-sdk-")
-        val environmentRoot = Files.createTempDirectory("kotlin-winrt-environment-sdk-")
-        val defaultParent = Files.createTempDirectory("kotlin-winrt-default-sdk-")
+        val registryRoot = temporary.newFolder().toPath()
+        val environmentRoot = temporary.newFolder().toPath()
+        val defaultParent = temporary.newFolder().toPath()
         val environment = mapOf(
             WindowsSdkRootDiscovery.environmentVariable to environmentRoot.toString(),
             "ProgramFiles(x86)" to defaultParent.toString(),
@@ -34,7 +39,7 @@ class WindowsSdkRootDiscoveryTest {
 
     @Test
     fun environment_root_is_used_when_registry_root_is_unavailable() {
-        val environmentRoot = Files.createTempDirectory("kotlin-winrt-environment-sdk-")
+        val environmentRoot = temporary.newFolder().toPath()
         val missingRegistryRoot = environmentRoot.resolve("missing-registry-root")
 
         assertEquals(
@@ -66,10 +71,10 @@ class WindowsSdkRootDiscoveryTest {
 
     @Test
     fun expandable_registry_root_is_resolved_with_environment_values() {
-        val registryRoot = Files.createTempDirectory("kotlin-winrt-expandable-sdk-")
+        val registryRoot = temporary.newFolder().toPath()
         val environment = mapOf(
             "SDK_ROOT" to registryRoot.toString(),
-            "ProgramFiles(x86)" to Files.createTempDirectory("kotlin-winrt-default-sdk-").toString(),
+            "ProgramFiles(x86)" to temporary.newFolder().toPath().toString(),
         )
 
         assertEquals(
@@ -83,7 +88,7 @@ class WindowsSdkRootDiscoveryTest {
 
     @Test
     fun environment_lookup_is_case_insensitive_for_fallback_candidates() {
-        val environmentRoot = Files.createTempDirectory("kotlin-winrt-environment-sdk-")
+        val environmentRoot = temporary.newFolder().toPath()
 
         assertEquals(
             environmentRoot.toAbsolutePath().normalize(),
@@ -96,7 +101,7 @@ class WindowsSdkRootDiscoveryTest {
 
     @Test
     fun default_root_accepts_a_quoted_program_files_value() {
-        val programFiles = Files.createTempDirectory("kotlin-winrt-program-files-")
+        val programFiles = temporary.newFolder().toPath()
         val defaultRoot = programFiles.resolve("Windows Kits").resolve("10")
         Files.createDirectories(defaultRoot)
 

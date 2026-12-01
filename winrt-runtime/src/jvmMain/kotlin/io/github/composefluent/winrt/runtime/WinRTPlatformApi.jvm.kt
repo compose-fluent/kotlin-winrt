@@ -453,7 +453,7 @@ actual object WinRTPlatformApi {
         unknown: RawAddress,
         interfaceId: Guid,
     ): NativePointerResult =
-        queryInterfaceWithReusableScratch(unknown, interfaceId)
+        withQueryInterfaceResult(unknown, interfaceId, ::NativePointerResult)
 
     actual fun addRefRaw(unknown: RawAddress): UInt =
         invokeUnknownRefCountMethod(unknown, IUnknownVftblSlots.AddRef)
@@ -523,8 +523,20 @@ actual object WinRTPlatformApi {
     actual fun coGetContextTokenRaw(): NativePointerResult =
         coGetContextToken().toNativePointerResult()
 
+    internal actual inline fun <T> withContextTokenResult(consume: (Int, RawAddress) -> T): T {
+        val result = coGetContextTokenRaw()
+        return consume(result.hResultValue, result.pointer)
+    }
+
     actual fun coGetObjectContextRaw(interfaceId: Guid): NativePointerResult =
-        coGetObjectContext(interfaceId).toNativePointerResult()
+        withObjectContextResult(interfaceId, ::NativePointerResult)
+
+    internal actual inline fun <T> withObjectContextResult(interfaceId: Guid, consume: (Int, RawAddress) -> T): T {
+        ensureWindows()
+        return withIidResultScratch(interfaceId, { iid, out ->
+            coGetObjectContextHandle.invokeExact(iid.asMemorySegment(), out.asMemorySegment()) as Int
+        }, consume)
+    }
 
     actual fun setErrorInfoRaw(errorInfo: RawAddress): Int =
         setErrorInfo(errorInfo.asMemorySegment()).value
@@ -718,19 +730,8 @@ actual object WinRTPlatformApi {
         }
     }
 
-    internal fun coGetObjectContext(interfaceId: Guid): PointerResult {
-        ensureWindows()
-        Arena.ofConfined().use { arena ->
-            val interfaceIdMemory = arena.allocate(ValueLayout.JAVA_BYTE, 16)
-            writeGuidTo(interfaceId, interfaceIdMemory)
-            val resultOut = arena.allocate(ValueLayout.ADDRESS)
-            val hr = coGetObjectContextHandle.invokeWithArguments(
-                interfaceIdMemory,
-                resultOut,
-            ) as Int
-            return PointerResult(HResult(hr), resultOut.get(ValueLayout.ADDRESS, 0))
-        }
-    }
+    internal fun coGetObjectContext(interfaceId: Guid): PointerResult =
+        withObjectContextResult(interfaceId) { hr, pointer -> PointerResult(HResult(hr), pointer.asMemorySegment()) }
 
     fun setErrorInfo(errorInfo: MemorySegment): HResult {
         ensureWindows()
@@ -1043,6 +1044,213 @@ actual object WinRTPlatformApi {
 }
 
 internal val WindowsRuntimePlatform = WinRTPlatformApi
+
+@Suppress("NOTHING_TO_INLINE")
+internal actual inline fun queryObjectReferenceInterface(
+    unknown: RawAddress,
+    interfaceId: Guid,
+): NativePointerResult = WinRTPlatformApi.queryInterfaceRaw(unknown, interfaceId)
+
+internal actual inline fun <T> withQueryInterfaceResult(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    consume: (Int, RawAddress) -> T,
+): T = withQueryInterfaceScratchResult(unknown, interfaceId, consume)
+
+internal actual inline fun <T> withResolvedInterfaceResult(
+    instance: RawComPtr,
+    interfaceId: Guid,
+    consume: (Int, RawAddress) -> T,
+): T = withIidResultScratch(interfaceId, { iid, out ->
+    ComVtableInvoker.invokeArgs(instance, COM_RESOLVE_SLOT, iid, out)
+}, consume)
+
+private val inProcFreeThreadedMarshaler = guidOf("0000033A-0000-0000-C000-000000000046")
+
+internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
+    if (!hasQueryInterface(pointer)) {
+        return true
+    }
+
+    if (supportsComInterface(pointer.asRawAddress(), IID.IAgileObject)) {
+        return true
+    }
+
+    return withQueryInterfaceResult(pointer.asRawAddress(), IID.IMarshal) { hr, marshal ->
+        if (hr < 0 || PlatformAbi.isNull(marshal)) return@withQueryInterfaceResult false
+        try {
+            matchesInProcMarshaler(marshal, inProcFreeThreadedMarshaler)
+        } finally {
+            WinRTPlatformApi.releaseRaw(marshal)
+        }
+    }
+}
+
+private fun hasQueryInterface(pointer: RawComPtr): Boolean {
+    val vtable = PlatformAbi.readPointerAt(pointer.asRawAddress(), 0)
+    return !PlatformAbi.isNull(vtable) &&
+        !PlatformAbi.isNull(PlatformAbi.readPointerAt(vtable, IUnknownVftblSlots.QueryInterface))
+}
+
+private fun matchesInProcMarshaler(marshal: RawAddress, expected: Guid): Boolean =
+    withWinRTStructStorage(2L * Guid.BYTE_SIZE, Long.SIZE_BYTES.toLong()) { iid ->
+        IID.IUnknown.writeTo(iid)
+        val result = PlatformAbi.slice(iid, Guid.BYTE_SIZE.toLong(), Guid.BYTE_SIZE.toLong())
+        HResult(ComVtableInvoker.invokeArgs(
+            marshal.asRawComPtr(), MarshalInterfaceVftbl.GetUnmarshalClass, iid,
+            PlatformAbi.nullPointer, WinRTMarshalingContext.InProc, PlatformAbi.nullPointer,
+            WinRTMarshalingFlags.Normal, result,
+        )).requireSuccess("IMarshal.GetUnmarshalClass")
+        PlatformAbi.readGuid(result) == expected
+    }
+
+internal actual fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?) {
+    TypeProjection.createInputMarshaler(value).use { input ->
+        WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, input.abi))
+    }
+}
+
+internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int? =
+    withCallPointer { active -> readOptionalQueriedInt32WithLease(active, interfaceId, slot) }
+
+internal actual fun readOwnedTypeNameForActiveCall(instance: RawComPtr, slot: Int): kotlin.reflect.KClass<*>? =
+    withWinRTStructStorage(TypeProjection.LAYOUT.sizeBytes, TypeProjection.LAYOUT.alignmentBytes) { result ->
+        try {
+            WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, result))
+            TypeProjection.fromAbi(result)
+        } finally {
+            TypeProjection.disposeAbi(result)
+        }
+    }
+
+internal actual fun queryComIdentityKey(pointer: RawAddress): Long =
+    withQueryInterfaceResult(pointer, IID.IUnknown) { hResult, identity ->
+        if (hResult == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(identity)) {
+            return@withQueryInterfaceResult PlatformAbi.pointerKey(pointer)
+        }
+        WinRTPlatformApi.checkSucceededRaw(hResult)
+        try {
+            PlatformAbi.pointerKey(identity)
+        } finally {
+            WinRTPlatformApi.releaseRaw(identity)
+        }
+    }
+
+// Preserve the original JVM expansion; only Native needs the fixed ABI transport.
+internal actual inline fun readInspectableClassNameAfterIdentity(pointer: RawAddress, onAlias: (Long) -> Unit): String? =
+    readInspectableClassNameWithSeparateIdentity(pointer, onAlias)
+
+internal actual inline fun tryReadRuntimeClassName(pointer: RawAddress): String? =
+    InspectableReferenceSupport.getRuntimeClassName(
+        noThrow = true,
+        invokeGetRuntimeClassName = { output ->
+            ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), IInspectableVftblSlots.GetRuntimeClassName, output)
+        },
+    )
+
+@PublishedApi
+internal actual fun readReferenceScalarBits(pointer: RawAddress): Long = readScalarGetterBits(pointer, 6)
+
+internal actual fun readPlatformPropertyValue(pointer: RawAddress): Any? =
+    ValueBoxingInterop.readPropertyValue(pointer, ValueBoxingInterop.readPropertyType(pointer.asRawComPtr()))
+
+internal actual fun readScalarGetterBits(pointer: RawAddress, slot: Int): Long =
+    acquireNativeScalarScratchFrame().use { frame ->
+        WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), slot, frame.pointer))
+        frame.readInt64()
+    }
+
+internal actual fun readIndexedScalarBits(instance: RawComPtr, slot: Int, index: UInt): Long =
+    acquireNativeScalarScratchFrame().use { frame ->
+        WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultUInt32Address(instance, slot, index, frame.pointer))
+        frame.readInt64()
+    }
+
+internal actual fun tryReadQueriedScalarArray(
+    pointer: RawAddress, interfaceId: Guid, adapter: WinRTValueAdapter<*>,
+): Array<Any?>? = WinRTValueBoxing.withQueriedInterface(pointer, interfaceId) { reference ->
+    ValueBoxingInterop.readReferenceArrayValue(adapter, reference)
+}
+
+internal actual fun tryConsumeQueriedScalarArray(
+    pointer: RawAddress, interfaceId: Guid, adapter: WinRTValueAdapter<*>,
+): Array<Any?>? = consumeIfProjected(pointer) { tryReadQueriedScalarArray(pointer, interfaceId, adapter) }
+
+internal actual inline fun <T> readVtableArrayResult(
+    instance: RawComPtr,
+    slot: Int,
+    consume: (Int, RawAddress) -> T,
+): T = acquireNativeStructScratchFrame(
+    sizeBytes = 2L * NativeAbiLayout.ADDRESS.byteSize,
+    alignmentBytes = NativeAbiLayout.ADDRESS.byteAlignment,
+).use { frame ->
+    val countOut = frame.pointer
+    val dataOut = PlatformAbi.slice(frame.pointer, NativeAbiLayout.ADDRESS.byteSize, NativeAbiLayout.ADDRESS.byteSize)
+    WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, countOut, dataOut))
+    consume(PlatformAbi.readInt32(countOut), PlatformAbi.readPointer(dataOut))
+}
+
+internal actual inline fun <T> withVtablePointerResult(
+    instance: RawComPtr,
+    slot: Int,
+    consume: (Int, RawAddress) -> T,
+): T = withWinRTScalarResult { resultOut ->
+    val hr = ComVtableInvoker.invokeArgs(instance, slot, resultOut)
+    consume(hr, PlatformAbi.readPointer(resultOut))
+}
+
+internal actual inline fun <T> withVtablePointerResult(
+    instance: RawComPtr,
+    slot: Int,
+    index: UInt,
+    consume: (Int, RawAddress) -> T,
+): T = withWinRTScalarResult { resultOut ->
+    val hr = ComVtableInvoker.invokeArgs(instance, slot, index, resultOut)
+    consume(hr, PlatformAbi.readPointer(resultOut))
+}
+
+@PublishedApi
+internal actual fun consumeReferenceScalarBits(pointer: RawAddress): Long = consumeOwnedScalarBits(pointer, 6)
+
+internal actual fun consumeOwnedScalarBits(pointer: RawAddress, slot: Int): Long = try {
+    readScalarGetterBits(pointer, slot)
+} finally {
+    WinRTPlatformApi.releaseRaw(pointer)
+}
+
+internal actual fun <T : Any> tryReadQueriedReferenceScalar(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    reader: WinRTScalarValueReader<T>,
+): T? = acquireNativeScalarScratchFrame().use { frame ->
+    val status = readQueriedReferenceValue(unknown, interfaceId, frame.pointer)
+    if (status and QUERIED_REFERENCE_VALUE_PRESENT == 0L) return null
+    WinRTPlatformApi.checkSucceededRaw(status.toInt())
+    reader.fromBits(frame.readInt64())
+}
+
+internal actual fun <T : Any> tryConsumeQueriedReferenceScalar(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    reader: WinRTScalarValueReader<T>,
+): T? = consumeIfProjected(unknown) { tryReadQueriedReferenceScalar(unknown, interfaceId, reader) }
+
+internal actual fun readQueriedReferenceValue(
+    unknown: RawAddress,
+    interfaceId: Guid,
+    valueOut: RawAddress,
+): Long = withQueryInterfaceResult(unknown, interfaceId) { queryResult, reference ->
+    if (queryResult == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(reference)) {
+        queryResult.toLong() and 0xffffffffL
+    } else {
+        val valueResult = if (queryResult < 0) queryResult else try {
+            ComVtableInvoker.invokeArgs(reference.asRawComPtr(), 6, valueOut)
+        } finally {
+            WinRTPlatformApi.releaseRaw(reference)
+        }
+        QUERIED_REFERENCE_VALUE_PRESENT or (valueResult.toLong() and 0xffffffffL)
+    }
+}
 
 internal actual fun supportsComInterface(unknown: RawAddress, interfaceId: Guid): Boolean {
     val pointer = tryQueryComInterface(unknown, interfaceId)

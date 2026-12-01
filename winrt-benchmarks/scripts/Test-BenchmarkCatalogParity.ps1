@@ -99,7 +99,18 @@ if ($referenceSourceDifference.Count -ne 0) {
 }
 
 # Preserve the 97 pinned reference operations and check supplemental workloads separately.
-$supplemental = @('ProjectionStressPerf.SetMixedNullableValues')
+$supplemental = @(
+    'ProjectionDelegatePerf.InvokeFreshResult'
+    'ProjectionDelegatePerf.ObserveFreshResult'
+    'ProjectionDelegatePerf.PassFreshCapture'
+    'ProjectionDelegatePerf.PassHeldNative'
+    'ProjectionDelegatePerf.RetainFreshResult'
+    'ProjectionStressPerf.ReadAlternatingExistingObjects'
+    'ProjectionStressPerf.SetMixedNullableValues'
+    'ProjectionValuePerf.ReadExistingNullable'
+    'ProjectionValuePerf.SumExistingArray'
+    'ProjectionValuePerf.TryGetExistingDictionaryValue'
+)
 $expected = @($expected) + $supplemental
 
 $catalogs = [ordered]@{

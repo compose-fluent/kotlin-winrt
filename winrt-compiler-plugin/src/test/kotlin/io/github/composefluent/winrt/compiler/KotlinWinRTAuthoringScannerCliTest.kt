@@ -12,19 +12,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 class KotlinWinRTAuthoringScannerCliTest {
+    @get:Rule
+    val temporary = TemporaryFolder.builder().assureDeletion().build()
+
     @Test
     fun xaml_application_items_follow_resolved_sdk_inheritance_for_both_frameworks() {
         // XAMLC SourceFileManager sets IsApplication from XamlApplications. The Kotlin
         // header scanner supplies that MSBuild item classification, including local bases.
         for ((framework, namespace) in listOf("uwp" to "Windows.UI.Xaml", "winui" to "Microsoft.UI.Xaml")) {
-            val root = Files.createTempDirectory("kotlin-winrt-$framework-application-items-")
+            val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-$framework-application-items-")
             val kotlinNamespace = namespace.lowercase()
             root.resolve("ApplicationBase.kt").writeText("package sample\nopen class ApplicationBase : $kotlinNamespace.Application()")
             root.resolve("CustomApplication.kt").writeText("package sample\nclass CustomApplication : ApplicationBase()")
@@ -66,7 +71,7 @@ class KotlinWinRTAuthoringScannerCliTest {
     @Test
     fun uwp_xaml_pages_export_both_versioned_component_connector_interfaces() {
         // Windows SDK markup.h owns IComponentConnector.Connect and IComponentConnector2.GetBindingConnector.
-        val root = Files.createTempDirectory("kotlin-winrt-uwp-authoring-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-uwp-authoring-")
         root.resolve("MainPage.kt").writeText("package sample\nclass MainPage : windows.ui.xaml.controls.Page()")
         val index = root.resolve("index.tsv")
         index.writeText("Windows.UI.Xaml.Controls.Page\tRuntimeClass\tWindows.UI.Xaml.Controls.IPageOverrides\n" +
@@ -136,7 +141,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun uwp_development_sources_use_core_window_and_the_system_dispatcher() {
-        val root = Files.createTempDirectory("kotlin-winrt-uwp-inspector-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-uwp-inspector-")
         io.github.composefluent.winrt.compiler.xaml.writeXamlVisualInspectorSource(root, "preview", true, emptyList(), XamlFramework.UWP)
         val host = root.resolve("io/github/composefluent/winrt/generated/xaml/KotlinWinUIXamlPreviewHost.kt").readText()
         val inspector = root.resolve("io/github/composefluent/winrt/generated/xaml/KotlinXamlVisualInspector_preview.kt").readText()
@@ -161,7 +166,7 @@ class KotlinWinRTAuthoringScannerCliTest {
     fun generated_preview_application_participates_in_application_override_authoring() {
         // Like CsWinRT's Application subclass, the generated design host needs
         // an authored IApplicationOverrides so native OnLaunched reaches Kotlin.
-        val root = Files.createTempDirectory("kotlin-winrt-preview-authoring-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-preview-authoring-")
         io.github.composefluent.winrt.compiler.xaml.writeXamlVisualInspectorSource(root, "preview", true, emptyList())
         // WinUI UIElement.RasterizationScale affects subtree rasterization, not
         // layout. Preserve the authored value across successful and failed capture.
@@ -191,7 +196,7 @@ class KotlinWinRTAuthoringScannerCliTest {
     fun xaml_pages_share_the_authored_candidate_and_validate_the_declared_base() {
         // XamlCompiler's generated C# partial adds IComponentConnector to the page itself;
         // the source scanner must predict the same interface as our FIR extension.
-        val root = Files.createTempDirectory("kotlin-winrt-xaml-authoring-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-xaml-authoring-")
         root.resolve("MainPage.kt").writeText("package sample\nclass MainPage : microsoft.ui.xaml.controls.Page()")
         root.resolve("OtherPage.kt").writeText("package sample\nclass OtherPage : microsoft.ui.xaml.controls.Page()")
         val index = root.resolve("index.tsv")
@@ -219,7 +224,7 @@ class KotlinWinRTAuthoringScannerCliTest {
     fun xaml_header_ignores_object_expressions_outside_classes() {
         // An object expression is an unnamed OBJECT_DECLARATION node. Inside a class it is skipped
         // as a nested declaration; in a top-level property or function it is not nested.
-        val root = Files.createTempDirectory("kotlin-winrt-xaml-header-object-expression-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-xaml-header-object-expression-")
         root.resolve("Model.kt").writeText(
             """
             package sample
@@ -252,7 +257,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_missing_authoring_metadata_index() {
-        val missingIndex = Files.createTempDirectory("kotlin-winrt-missing-authoring-index-")
+        val missingIndex = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-missing-authoring-index-")
             .resolve("metadata-index.tsv")
 
         val error = runCatching { readAuthoringMetadataIndex(missingIndex) }.exceptionOrNull()
@@ -267,7 +272,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_malformed_authoring_metadata_index_rows() {
-        val metadataIndex = Files.createTempFile("kotlin-winrt-malformed-metadata-index-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-malformed-metadata-index-", ".tsv")
         metadataIndex.writeText("Microsoft.UI.Xaml.Application\n")
 
         val error = runCatching { readAuthoringMetadataIndex(metadataIndex) }.exceptionOrNull()
@@ -282,7 +287,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_duplicate_authoring_metadata_index_rows() {
-        val metadataIndex = Files.createTempFile("kotlin-winrt-duplicate-metadata-index-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-duplicate-metadata-index-", ".tsv")
         metadataIndex.writeText(
             """
             Windows.Foundation.IStringable	Interface
@@ -302,7 +307,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_blank_authoring_metadata_index_list_elements() {
-        val metadataIndex = Files.createTempFile("kotlin-winrt-blank-list-metadata-index-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-blank-list-metadata-index-", ".tsv")
         metadataIndex.writeText(
             "Microsoft.UI.Xaml.Application\tRuntimeClass\tMicrosoft.UI.Xaml.IApplicationOverrides;;Microsoft.UI.Xaml.IApplicationOverrides2\n",
         )
@@ -319,7 +324,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_unknown_authoring_metadata_index_kinds() {
-        val metadataIndex = Files.createTempFile("kotlin-winrt-unknown-kind-metadata-index-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-unknown-kind-metadata-index-", ".tsv")
         metadataIndex.writeText("Windows.Foundation.IStringable\tNotAWinRTKind\n")
 
         val error = runCatching { readAuthoringMetadataIndex(metadataIndex) }.exceptionOrNull()
@@ -334,7 +339,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_authoring_metadata_index_rows_with_extra_columns() {
-        val metadataIndex = Files.createTempFile("kotlin-winrt-extra-column-metadata-index-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-extra-column-metadata-index-", ".tsv")
         metadataIndex.writeText("Windows.Foundation.IStringable\tInterface\t\t\t11111111-1111-1111-1111-111111111111\textra\n")
 
         val error = runCatching { readAuthoringMetadataIndex(metadataIndex) }.exceptionOrNull()
@@ -349,7 +354,7 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun reads_authoring_metadata_index_interface_iid_column() {
-        val metadataIndex = Files.createTempFile("kotlin-winrt-iid-metadata-index-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-iid-metadata-index-", ".tsv")
         metadataIndex.writeText("Windows.Foundation.IStringable\tInterface\t\t\t96369F54-8EB6-48F0-ABCE-C1B211E627C3\n")
 
         val type = readAuthoringMetadataIndex(metadataIndex).getValue("Windows.Foundation.IStringable")
@@ -359,10 +364,10 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_missing_authoring_source_roots() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-missing-root-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-missing-root-")
         val missingSourceRoot = root.resolve("missing")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         metadataIndex.writeText("Windows.Foundation.IStringable\tInterface\n")
 
         val error = runCatching {
@@ -402,9 +407,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_public_runtime_class_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -458,9 +463,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun resolves_projection_packages_against_winmd_namespace_casing() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-case-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-case-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-case-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-case-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-case-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-case-candidates-", ".tsv")
         root.resolve("Managed.kt").writeText(
             """
             package sample
@@ -497,9 +502,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_leaf_runtime_class_candidates_through_source_application_base() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-indirect-application-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-indirect-application-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Base.kt").writeText(
             """
             package sample
@@ -542,9 +547,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_nested_authored_runtime_class_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-nested-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-nested-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -581,9 +586,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun skips_existing_projection_metadata_types() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-projection-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-projection-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package windows.foundation
@@ -616,9 +621,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun keeps_source_authored_type_when_metadata_index_already_contains_same_runtime_class() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-source-runtime-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-source-runtime-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package Sample
@@ -655,9 +660,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_generic_authored_runtime_class_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-generic-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-generic-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -692,9 +697,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_non_class_authored_runtime_class_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-interface-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-interface-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -729,9 +734,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_value_class_authored_runtime_class_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-value-class-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-value-class-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -767,9 +772,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_unsealed_authored_runtime_class_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-unsealed-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-unsealed-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -804,9 +809,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_public_authored_runtime_class_candidates_without_default_constructor() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-constructor-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-constructor-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -841,13 +846,13 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_duplicate_authored_type_candidates() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-duplicate-scan-")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-duplicate-scan-")
         val sourceRootA = root.resolve("a")
         val sourceRootB = root.resolve("b")
         Files.createDirectories(sourceRootA)
         Files.createDirectories(sourceRootB)
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         val source = """
             package sample
 
@@ -884,9 +889,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_internal_winui_runtime_class_for_local_type_details() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-scan-internal-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-scan-internal-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -924,9 +929,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_authored_runtime_class_annotation_metadata_without_runtime_reflection() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-annotation-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-annotation-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -972,9 +977,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_multiple_authored_runtime_class_annotations_with_projection_style_metadata_names() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-multiple-annotation-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-multiple-annotation-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1048,9 +1053,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_fixture_shaped_authored_runtime_class_annotations() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-fixture-shaped-annotation-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-fixture-shaped-annotation-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1139,9 +1144,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_fixture_shaped_annotations_next_to_inherited_winui_authored_class() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-fixture-source-root-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-fixture-source-root-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("NativeClosableThing.kt").writeText(
             """
             package sample
@@ -1395,8 +1400,8 @@ class KotlinWinRTAuthoringScannerCliTest {
         val root = Path.of("..", "winrt-authoring", "native-component-fixture", "src", "winuiMain", "kotlin")
             .toAbsolutePath()
             .normalize()
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         metadataIndex.writeText(
             """
             Microsoft.UI.Xaml.Controls.ContentControl	RuntimeClass	Microsoft.UI.Xaml.Controls.IContentControlOverrides	Microsoft.UI.Xaml.Controls.Control
@@ -1444,9 +1449,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_authored_runtime_class_annotation_positional_metadata() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-annotation-positional-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-annotation-positional-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1488,9 +1493,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun ignores_unresolved_local_authored_runtime_class_annotation_names() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-local-annotation-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-local-annotation-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1521,9 +1526,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_authored_runtime_class_annotation_unknown_metadata_type() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-annotation-missing-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-annotation-missing-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1559,9 +1564,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_authored_runtime_class_annotation_metadata_kind_mismatches() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-annotation-kind-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-annotation-kind-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1602,9 +1607,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_authored_runtime_class_annotation_metadata_resolved_only_by_source_imports() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-annotation-import-only-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-annotation-import-only-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1641,9 +1646,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_blank_authored_runtime_class_annotation_metadata_elements() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-annotation-blank-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-annotation-blank-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1679,9 +1684,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun scans_inherited_winui_overridable_interfaces_for_grid_subclass() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-scan-grid-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-scan-grid-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample
@@ -1734,9 +1739,9 @@ class KotlinWinRTAuthoringScannerCliTest {
 
     @Test
     fun rejects_authoring_metadata_index_missing_inherited_base_type() {
-        val root = Files.createTempDirectory("kotlin-winrt-authoring-missing-base-scan-")
-        val metadataIndex = Files.createTempFile("kotlin-winrt-metadata-index-", ".tsv")
-        val output = Files.createTempFile("kotlin-winrt-authoring-candidates-", ".tsv")
+        val root = Files.createTempDirectory(temporary.root.toPath(), "kotlin-winrt-authoring-missing-base-scan-")
+        val metadataIndex = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-metadata-index-", ".tsv")
+        val output = Files.createTempFile(temporary.root.toPath(), "kotlin-winrt-authoring-candidates-", ".tsv")
         root.resolve("Sample.kt").writeText(
             """
             package sample

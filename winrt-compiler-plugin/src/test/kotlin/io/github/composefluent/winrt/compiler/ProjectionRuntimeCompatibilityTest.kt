@@ -1,10 +1,15 @@
 package io.github.composefluent.winrt.compiler
 
+import io.github.composefluent.winrt.runtime.Guid
+import io.github.composefluent.winrt.runtime.GuidGenerator
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
 import org.jetbrains.kotlin.cli.common.ExitCode
 import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
+import org.jetbrains.org.objectweb.asm.ClassReader
+import org.jetbrains.org.objectweb.asm.tree.ClassNode
+import org.jetbrains.org.objectweb.asm.tree.MethodInsnNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -37,6 +42,40 @@ class ProjectionRuntimeCompatibilityTest {
             val compatible = contracts == 1 && implementation == 1
             assertEquals(diagnostics, if (compatible) ExitCode.OK else ExitCode.COMPILATION_ERROR, exit)
             if (!compatible) assertTrue(diagnostics, diagnostics.contains("Incompatible resolved Kotlin/WinRT runtime", ignoreCase = true))
+        }
+    }
+
+    @Test fun bootstrap_compiles_closed_iids_and_preserves_dynamic_type_arguments() {
+        // C++/WinRT guid_of<IVectorView<hstring>> resolves the complete signature at compile time.
+        val root = temporary.newFolder()
+        val source = root.resolve("Closed.kt").apply {
+            writeText("""
+                import io.github.composefluent.winrt.runtime.*
+                import kotlin.reflect.KClass
+                fun closed() = GuidGenerator.createIID(Guid("BBE1FA4C-B0E3-4583-BAEF-1F1B2E483E56"), String::class)
+                fun dynamic(type: KClass<*>) = GuidGenerator.createIID(Guid("BBE1FA4C-B0E3-4583-BAEF-1F1B2E483E56"), type)
+            """.trimIndent())
+        }
+        val classes = listOf(Unit::class.java, Guid::class.java, GuidGenerator::class.java)
+        val classpath = classes.map { File(it.protectionDomain.codeSource.location.toURI()).path }
+            .distinct().joinToString(File.pathSeparator)
+        val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator).joinToString(",")
+        val output = root.resolve("consumer")
+        val (exit, diagnostics) = compile(listOf("-classpath", classpath, "-Xplugin=$plugins", "-d", output.path, source.path))
+        assertEquals(diagnostics, ExitCode.OK, exit)
+        val owner = ClassNode().apply { ClassReader(output.resolve("ClosedKt.class").readBytes()).accept(this, 0) }
+        fun runtimeCalls(name: String) = owner.methods.single { it.name == name }.instructions.toArray()
+            .filterIsInstance<MethodInsnNode>().count { it.name == "createIID" }
+        assertEquals(0, runtimeCalls("closed"))
+        assertEquals(1, runtimeCalls("dynamic"))
+        java.net.URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use { loader ->
+            val consumer = loader.loadClass("ClosedKt")
+            val expected = Guid("2F13C006-A03A-5F69-B090-75A43E33423E")
+            val closed = consumer.getMethod("closed")
+            val first = closed.invoke(null)
+            assertEquals(expected, first)
+            org.junit.Assert.assertNotSame(first, closed.invoke(null))
+            assertEquals(expected, consumer.getMethod("dynamic", kotlin.reflect.KClass::class.java).invoke(null, String::class))
         }
     }
 

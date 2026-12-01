@@ -16,7 +16,7 @@ class ManagedComHostStateTest {
         // CsWinRT ComWrappers tracks COM and tracker ownership independently.
         // Concurrent tracker mutations must not lose counts or release the COM baseline.
         var cleanupCalls = 0
-        val state = ManagedComHostState { cleanupCalls++ }
+        val state = ManagedComHostState.Standalone { cleanupCalls++ }
         try {
             val start = CompletableDeferred<Unit>()
             val workers = List(4) {
@@ -42,7 +42,7 @@ class ManagedComHostStateTest {
     @Test
     fun `queryInterface success increments ref count`() {
         var cleaned = 0
-        val state = ManagedComHostState { cleaned += 1 }
+        val state = ManagedComHostState.Standalone { cleaned += 1 }
 
         val result = state.queryInterface(IID.IInspectable) { requested ->
             if (requested == IID.IInspectable) "inspectable" else null
@@ -58,7 +58,7 @@ class ManagedComHostStateTest {
     @Test
     fun `queryInterface failure does not increment ref count`() {
         var cleaned = 0
-        val state = ManagedComHostState { cleaned += 1 }
+        val state = ManagedComHostState.Standalone { cleaned += 1 }
 
         val result = state.queryInterface(IID.IActivationFactory) { null }
 
@@ -71,7 +71,7 @@ class ManagedComHostStateTest {
     @Test
     fun `cleanup only runs once`() {
         var cleaned = 0
-        val state = ManagedComHostState { cleaned += 1 }
+        val state = ManagedComHostState.Standalone { cleaned += 1 }
 
         assertEquals(2, state.addReference())
         assertEquals(1, state.releaseReference())
@@ -82,7 +82,7 @@ class ManagedComHostStateTest {
     @Test
     fun `try add reference does not resurrect a cleaned host`() {
         var cleaned = 0
-        val state = ManagedComHostState { cleaned += 1 }
+        val state = ManagedComHostState.Standalone { cleaned += 1 }
 
         assertEquals(0, state.releaseReference())
         assertNull(state.tryAddReference())
@@ -93,7 +93,7 @@ class ManagedComHostStateTest {
     @Test
     fun `root is pinned and unpinned only across the one-reference boundary`() {
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root)
 
         assertEquals(2, state.addReference())
         assertEquals(1, root.pinCalls)
@@ -109,7 +109,7 @@ class ManagedComHostStateTest {
     @Test
     fun `failed root pin restores the live baseline reference`() {
         val root = RecordingRootReference(canPin = false)
-        val state = ManagedComHostState(cleanup = {}, rootReference = root)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root)
 
         assertEquals(0, state.addReference())
         assertEquals(1, state.currentReferenceCount())
@@ -125,7 +125,7 @@ class ManagedComHostStateTest {
 
     @Test
     fun `queryInterface does not resurrect a cleaned host`() {
-        val state = ManagedComHostState {}
+        val state = ManagedComHostState.Standalone {}
 
         assertEquals(0, state.releaseReference())
         val result = state.queryInterface(IID.IInspectable) { "stale" }
@@ -137,7 +137,7 @@ class ManagedComHostStateTest {
     @Test
     fun `tracker add does not resurrect a cleaned host`() {
         var cleaned = 0
-        val state = ManagedComHostState { cleaned += 1 }
+        val state = ManagedComHostState.Standalone { cleaned += 1 }
 
         assertEquals(0, state.releaseReference())
         assertEquals(0, state.addTrackerReference())
@@ -166,7 +166,7 @@ class ManagedComHostStateTest {
     fun `reference tracker references keep host alive until tracker release`() {
         var cleaned = 0
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = { cleaned += 1 }, rootReference = root)
+        val state = ManagedComHostState.Standalone(cleanup = { cleaned += 1 }, rootReference = root)
 
         assertEquals(1, state.addTrackerReference())
         assertEquals(1, root.pinCalls)
@@ -181,7 +181,7 @@ class ManagedComHostStateTest {
     @Test
     fun `transient borrowed query does not pin the managed root`() {
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root, borrowReady = true)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root, borrowReady = true)
         val managedValue = Any()
 
         assertTrue(state.tryBeginBorrowedCall(managedValue))
@@ -199,7 +199,7 @@ class ManagedComHostStateTest {
     fun `escaped borrowed query pins until its final release`() {
         var cleaned = 0
         val root = RecordingRootReference()
-        val state = ManagedComHostState(
+        val state = ManagedComHostState.Standalone(
             cleanup = { cleaned += 1 },
             rootReference = root,
             borrowReady = true,
@@ -222,7 +222,7 @@ class ManagedComHostStateTest {
     @Test
     fun `overlapping balanced borrowed calls return to the unpinned baseline`() {
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root, borrowReady = true)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root, borrowReady = true)
         val managedValue = Any()
 
         assertTrue(state.tryBeginBorrowedCall(managedValue))
@@ -243,7 +243,7 @@ class ManagedComHostStateTest {
     @Test
     fun `an overlapping call is conservatively pinned when another call finishes first`() {
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root, borrowReady = true)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root, borrowReady = true)
         val managedValue = Any()
 
         assertTrue(state.tryBeginBorrowedCall(managedValue))
@@ -265,7 +265,7 @@ class ManagedComHostStateTest {
     @Test
     fun `borrowed call entered from pinned state keeps the existing root`() {
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root, borrowReady = true)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root, borrowReady = true)
         val managedValue = Any()
 
         assertEquals(2, state.addReference(managedValue))
@@ -284,7 +284,7 @@ class ManagedComHostStateTest {
     @Test
     fun `external release during a borrowed call returns to its borrow-ready baseline`() {
         val root = RecordingRootReference()
-        val state = ManagedComHostState(cleanup = {}, rootReference = root, borrowReady = true)
+        val state = ManagedComHostState.Standalone(cleanup = {}, rootReference = root, borrowReady = true)
         val managedValue = Any()
 
         assertEquals(2, state.addReference(managedValue))
@@ -304,7 +304,7 @@ class ManagedComHostStateTest {
     fun `baseline release during borrowed call preserves escaped ownership`() {
         var cleaned = 0
         val root = RecordingRootReference()
-        val state = ManagedComHostState(
+        val state = ManagedComHostState.Standalone(
             cleanup = { cleaned += 1 },
             rootReference = root,
             borrowReady = true,
@@ -328,7 +328,7 @@ class ManagedComHostStateTest {
     fun `quiescent borrow-ready baseline release cleans up immediately`() {
         var cleaned = 0
         val root = RecordingRootReference()
-        val state = ManagedComHostState(
+        val state = ManagedComHostState.Standalone(
             cleanup = { cleaned += 1 },
             rootReference = root,
             borrowReady = true,

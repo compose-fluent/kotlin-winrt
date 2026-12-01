@@ -46,6 +46,116 @@ class WinRTReferenceReadbackTest {
     }
 
     @Test
+    fun scalar_result_preserves_bits_across_reentrant_reads() {
+        // WindowsRuntimeValueTypeMarshaller.UnboxToManaged<T>(void*) borrows the
+        // interface and stores T in the current call frame, including on reentry.
+        assertNull(WinRTReferenceProjection.fromScalarAbi(RawAddress.Null) { error("null has no value") })
+        if (!PlatformRuntime.isWindows) return
+        val bits = 0xfff8123456789abcUL.toLong()
+        val inner = WinRTReferenceProjection.createMarshaler(Double.fromBits(bits), IID.NullableDouble)!!
+        inner.use {
+            val outer = WinRTInspectableInterfaceDefinition(
+                interfaceId = IID.NullableInt,
+                methods = listOf(WinRTInspectableMethodDefinition(
+                    signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
+                    handler = { out ->
+                        PlatformAbi.writeInt32(out[0] as RawAddress, Int.MIN_VALUE)
+                        assertEquals(bits, WinRTReferenceProjection.fromScalarAbi(inner.abi) { it })
+                        KnownHResults.S_OK.value
+                    },
+                )),
+            )
+            WinRTInspectableComObject(listOf(outer), defaultInterfaceId = IID.NullableInt).use { host ->
+                val pointer = host.borrowCachedInterfacePointer(IID.NullableInt)
+                assertEquals(Int.MIN_VALUE, WinRTReferenceProjection.fromScalarAbi(pointer) { it.toInt() })
+                assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            }
+        }
+    }
+
+    @Test
+    fun owned_scalar_releases_once_on_success_getter_failure_and_decoder_failure() {
+        assertNull(WinRTReferenceProjection.fromOwnedScalarAbi(RawAddress.Null) { error("null has no value") })
+        if (!PlatformRuntime.isWindows) return
+        var result = KnownHResults.S_OK
+        val definition = WinRTInspectableInterfaceDefinition(
+            interfaceId = IID.NullableInt,
+            methods = listOf(WinRTInspectableMethodDefinition(
+                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
+            ) { out ->
+                PlatformAbi.writeInt32(out.single() as RawAddress, Int.MIN_VALUE)
+                result.value
+            }),
+        )
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = IID.NullableInt).use { host ->
+            val pointer = host.borrowCachedInterfacePointer(IID.NullableInt)
+            val baseline = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+            fun transfer(): RawAddress = pointer.also { WinRTPlatformApi.addRefRaw(it) }
+            assertEquals(Int.MIN_VALUE, WinRTReferenceProjection.fromOwnedScalarAbi(transfer()) { it.toInt() })
+            assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertFailsWith<IllegalStateException> {
+                WinRTReferenceProjection.fromOwnedScalarAbi(transfer()) { error("decoder failed") }
+            }
+            assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            result = KnownHResults.E_FAIL
+            val failure = assertFailsWith<WinRTRuntimeException> {
+                WinRTReferenceProjection.fromOwnedScalarAbi(transfer()) { error("failed getter must not decode") }
+            }
+            assertEquals(result, failure.hResult)
+            assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        }
+    }
+
+    @Test
+    fun erased_scalar_keeps_the_owned_inspectable_only_on_a_query_miss() {
+        if (!PlatformRuntime.isWindows) return
+        // C++/WinRT unbox_value queries the closed interface while the source
+        // inspectable is live. A failed get_Value is distinct from absent QI.
+        var getterResult = KnownHResults.S_OK
+        val definition = WinRTInspectableInterfaceDefinition(
+            interfaceId = IID.NullableInt,
+            methods = listOf(WinRTInspectableMethodDefinition(
+                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
+            ) { out ->
+                PlatformAbi.writeInt32(out.single() as RawAddress, Int.MIN_VALUE)
+                getterResult.value
+            }),
+        )
+        val reader = object : WinRTScalarValueReader<Int> {
+            var fail = false
+            override fun read(source: RawAddress): Int = PlatformAbi.readInt32(source)
+            override fun fromArgument(argument: Any?): Int = fromBits((argument as Int).toLong())
+            override fun fromBits(bits: Long): Int {
+                check(!fail) { "decoder failed" }
+                return bits.toInt()
+            }
+        }
+        WinRTInspectableComObject(
+            listOf(definition), defaultInterfaceId = IID.NullableInt,
+            runtimeClassName = "Windows.Foundation.IReference`1<Int32>",
+        ).use { host ->
+            val pointer = host.borrowCachedInterfacePointer(IID.IInspectable)
+            fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            fun transfer() = pointer.also { WinRTPlatformApi.addRefRaw(it) }
+            val initial = count()
+            assertEquals(Int.MIN_VALUE, ComWrappersSupport.createRcwForOwnedComObject(transfer(), tryUseCache = false))
+            assertEquals(initial, count())
+            assertNull(tryConsumeQueriedReferenceScalar(transfer(), IID.NullableDouble, reader))
+            assertEquals(initial + 1u, count())
+            WinRTPlatformApi.releaseRaw(pointer)
+            reader.fail = true
+            assertFailsWith<IllegalStateException> { tryConsumeQueriedReferenceScalar(transfer(), IID.NullableInt, reader) }
+            assertEquals(initial, count())
+            getterResult = KnownHResults.E_NOINTERFACE
+            val failure = assertFailsWith<WinRTRuntimeException> {
+                tryConsumeQueriedReferenceScalar(transfer(), IID.NullableInt, reader)
+            }
+            assertEquals(getterResult, failure.hResult)
+            assertEquals(initial, count())
+        }
+    }
+
+    @Test
     fun typed_readback_disposes_non_blittable_output_when_conversion_fails() {
         if (!PlatformRuntime.isWindows) return
         // CsWinRT code_writers.h separates the ABI struct and its conversion.
@@ -104,6 +214,10 @@ class WinRTReferenceReadbackTest {
                 )
             }
             assertEquals(KnownHResults.E_FAIL, failure.hResult)
+            val scalarFailure = assertFailsWith<WinRTRuntimeException> {
+                WinRTReferenceProjection.fromScalarAbi(pointer) { conversions++; it }
+            }
+            assertEquals(KnownHResults.E_FAIL, scalarFailure.hResult)
             assertEquals(0, conversions)
             assertEquals(0, disposals)
             assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))

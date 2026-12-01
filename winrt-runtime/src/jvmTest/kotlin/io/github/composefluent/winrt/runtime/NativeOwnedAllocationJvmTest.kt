@@ -13,9 +13,9 @@ class NativeOwnedAllocationJvmTest {
         val allocation = PlatformAbi.allocateBytesOwned(sizeBytes = 64L, alignmentBytes = 32L)
         assertEquals(0L, allocation.pointer.value % 32L)
         assertEquals(0L, PlatformAbi.readInt64(allocation.pointer))
-        assertSame(Arena.global().scope(), allocation.memory.segment.scope())
+        assertSame(Arena.global().scope(), allocation.segment.scope())
 
-        allocation.memory.writeInt64(offsetBytes = 8L, value = 0x1020304050607080L)
+        allocation.writeInt64(offsetBytes = 8L, value = 0x1020304050607080L)
         assertEquals(
             0x1020304050607080L,
             PlatformAbi.readInt64(RawAddress(allocation.pointer.value + 8L)),

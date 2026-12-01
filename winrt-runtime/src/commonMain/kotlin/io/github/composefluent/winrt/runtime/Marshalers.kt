@@ -14,13 +14,43 @@ enum class WinRTAbiCategory {
 class WinRTAbiArray internal constructor(
     val length: Int,
     val data: RawAddress,
-    private val cleanup: (() -> Unit)? = null,
+    private val cleanup: AutoCloseable? = null,
 ) : AutoCloseable {
     override fun close() {
-        cleanup?.invoke()
+        cleanup?.close()
+    }
+
+    /** Copies a WinMD fill-array back into the caller's existing array. */
+    fun copyUInt8To(destination: Array<in UByte>) {
+        if (PlatformAbi.isNull(data)) return
+        require(destination.size <= length)
+        WinRTScalarReaders.uint8.readInto(destination, data, 1L)
     }
 
     companion object {
+        /** Pass/fill-array storage for a statically typed UInt8 signature. */
+        fun fromUInt8Array(values: Array<out UByte?>?): WinRTAbiArray? {
+            if (values == null) return null
+            val array = allocateInput(values.size, 1, 1)
+            return try {
+                values.forEachIndexed { index, value ->
+                    PlatformAbi.writeInt8(PlatformAbi.slice(array.data, index.toLong(), 1L), value?.toByte() ?: 0)
+                }
+                array
+            } catch (failure: Throwable) {
+                array.close()
+                throw failure
+            }
+        }
+
+        /** Copies borrowed UInt8 elements into an independently mutable projected array. */
+        fun readUInt8Array(length: Int, data: RawAddress): Array<UByte> {
+            val values = arrayOfNulls<UByte>(length)
+            WinRTScalarReaders.uint8.readInto(values, data, 1L)
+            @Suppress("UNCHECKED_CAST")
+            return values as Array<UByte>
+        }
+
         /** Allocates the contiguous caller-owned storage used by pass/fill-array ABI calls. */
         fun allocateInput(
             length: Int,
@@ -39,7 +69,7 @@ class WinRTAbiArray internal constructor(
                     sizeBytes = elementSizeBytes.toLong() * length.toLong(),
                     alignmentBytes = elementAlignmentBytes.toLong(),
                 )
-                WinRTAbiArray(length, data, scope::close)
+                WinRTAbiArray(length, data, scope)
             } catch (error: Throwable) {
                 scope.close()
                 throw error
@@ -163,204 +193,257 @@ class Marshaler<T> internal constructor(
 }
 
 object MarshalBlittable {
-    fun int8(): Marshaler<Byte> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT8,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Byte -> abi
-                is UByte -> abi.toByte()
-                is RawAddress -> PlatformAbi.readInt8(abi)
-                else -> error("Expected ABI Int8, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt8(destination, value) },
-    )
+    fun int8(): Marshaler<Byte> = Int8Descriptor.value
 
-    fun uint8(): Marshaler<UByte> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT8,
-        toAbi = { it.toByte() },
-        fromAbi = { abi ->
-            when (abi) {
-                is Byte -> abi.toUByte()
-                is UByte -> abi
-                is RawAddress -> PlatformAbi.readInt8(abi).toUByte()
-                else -> error("Expected ABI UInt8, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt8(destination, value.toByte()) },
-    )
+    private object Int8Descriptor {
+        val value: Marshaler<Byte> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT8,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Byte -> abi
+                    is UByte -> abi.toByte()
+                    is RawAddress -> PlatformAbi.readInt8(abi)
+                    else -> error("Expected ABI Int8, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt8(destination, value ?: 0) },
+        )
+    }
 
-    fun int16(): Marshaler<Short> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT16,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Short -> abi
-                is UShort -> abi.toShort()
-                is RawAddress -> PlatformAbi.readInt16(abi)
-                else -> error("Expected ABI Int16, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt16(destination, value) },
-    )
+    fun uint8(): Marshaler<UByte> = Uint8Descriptor.value
 
-    fun uint16(): Marshaler<UShort> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT16,
-        toAbi = { it.toShort() },
-        fromAbi = { abi ->
-            when (abi) {
-                is Short -> abi.toUShort()
-                is UShort -> abi
-                is RawAddress -> PlatformAbi.readInt16(abi).toUShort()
-                else -> error("Expected ABI UInt16, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt16(destination, value.toShort()) },
-    )
+    private object Uint8Descriptor {
+        val value: Marshaler<UByte> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT8,
+            toAbi = { it.toByte() },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Byte -> abi.toUByte()
+                    is UByte -> abi
+                    is RawAddress -> PlatformAbi.readInt8(abi).toUByte()
+                    else -> error("Expected ABI UInt8, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt8(destination, value?.toByte() ?: 0) },
+        )
+    }
 
-    fun boolean(): Marshaler<Boolean> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT8,
-        toAbi = BooleanMarshaller::toAbi,
-        fromAbi = { abi ->
-            when (abi) {
-                is Byte -> BooleanMarshaller.fromAbi(abi)
-                is RawAddress -> BooleanMarshaller.readFrom(abi)
-                else -> error("Expected ABI Boolean byte, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = BooleanMarshaller::copyTo,
-    )
+    fun int16(): Marshaler<Short> = Int16Descriptor.value
 
-    fun char16(): Marshaler<Char> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.CHAR16,
-        toAbi = CharMarshaller::toAbi,
-        fromAbi = { abi ->
-            when (abi) {
-                is Short -> CharMarshaller.fromAbi(abi)
-                is Char -> abi
-                is RawAddress -> CharMarshaller.readFrom(abi)
-                else -> error("Expected ABI char16, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = CharMarshaller::copyTo,
-    )
+    private object Int16Descriptor {
+        val value: Marshaler<Short> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT16,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Short -> abi
+                    is UShort -> abi.toShort()
+                    is RawAddress -> PlatformAbi.readInt16(abi)
+                    else -> error("Expected ABI Int16, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt16(destination, value ?: 0) },
+        )
+    }
 
-    fun int32(): Marshaler<Int> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT32,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Int -> abi
-                is UInt -> abi.toInt()
-                is RawAddress -> PlatformAbi.readInt32(abi)
-                else -> error("Expected ABI Int32, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt32(destination, value) },
-    )
+    fun uint16(): Marshaler<UShort> = Uint16Descriptor.value
 
-    fun uint32(): Marshaler<UInt> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT32,
-        toAbi = { it.toInt() },
-        fromAbi = { abi ->
-            when (abi) {
-                is Int -> abi.toUInt()
-                is UInt -> abi
-                is RawAddress -> PlatformAbi.readInt32(abi).toUInt()
-                else -> error("Expected ABI UInt32, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt32(destination, value.toInt()) },
-    )
+    private object Uint16Descriptor {
+        val value: Marshaler<UShort> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT16,
+            toAbi = { it.toShort() },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Short -> abi.toUShort()
+                    is UShort -> abi
+                    is RawAddress -> PlatformAbi.readInt16(abi).toUShort()
+                    else -> error("Expected ABI UInt16, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt16(destination, value?.toShort() ?: 0) },
+        )
+    }
 
-    fun int64(): Marshaler<Long> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT64,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Long -> abi
-                is ULong -> abi.toLong()
-                is RawAddress -> PlatformAbi.readInt64(abi)
-                else -> error("Expected ABI Int64, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt64(destination, value) },
-    )
+    fun boolean(): Marshaler<Boolean> = BooleanDescriptor.value
 
-    fun uint64(): Marshaler<ULong> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.INT64,
-        toAbi = { it.toLong() },
-        fromAbi = { abi ->
-            when (abi) {
-                is Long -> abi.toULong()
-                is ULong -> abi
-                is RawAddress -> PlatformAbi.readInt64(abi).toULong()
-                else -> error("Expected ABI UInt64, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeInt64(destination, value.toLong()) },
-    )
+    private object BooleanDescriptor {
+        val value: Marshaler<Boolean> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT8,
+            toAbi = BooleanMarshaller::toAbi,
+            fromAbi = { abi ->
+                when (abi) {
+                    is Byte -> BooleanMarshaller.fromAbi(abi)
+                    is RawAddress -> BooleanMarshaller.readFrom(abi)
+                    else -> error("Expected ABI Boolean byte, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> BooleanMarshaller.copyTo(value ?: false, destination) },
+        )
+    }
 
-    fun float32(): Marshaler<Float> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.FLOAT32,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Float -> abi
-                is RawAddress -> PlatformAbi.readFloat(abi)
-                else -> error("Expected ABI Float32, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeFloat(destination, value) },
-    )
+    fun char16(): Marshaler<Char> = Char16Descriptor.value
 
-    fun float64(): Marshaler<Double> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.DOUBLE,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Double -> abi
-                is RawAddress -> PlatformAbi.readDouble(abi)
-                else -> error("Expected ABI Float64, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = { value, destination -> PlatformAbi.writeDouble(destination, value) },
-    )
+    private object Char16Descriptor {
+        val value: Marshaler<Char> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.CHAR16,
+            toAbi = CharMarshaller::toAbi,
+            fromAbi = { abi ->
+                when (abi) {
+                    is Short -> CharMarshaller.fromAbi(abi)
+                    is Char -> abi
+                    is RawAddress -> CharMarshaller.readFrom(abi)
+                    else -> error("Expected ABI char16, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> CharMarshaller.copyTo(value ?: '\u0000', destination) },
+        )
+    }
 
-    fun guid(): Marshaler<Guid> = scalar(
-        category = WinRTAbiCategory.BLITTABLE,
-        abiKind = NativeStructScalarKind.GUID,
-        toAbi = { it },
-        fromAbi = { abi ->
-            when (abi) {
-                is Guid -> abi
-                is RawAddress -> GuidMarshaller.readFrom(abi)
-                else -> error("Expected ABI GUID, got '${abiTypeName(abi)}'.")
-            }
-        },
-        copyManaged = GuidMarshaller::copyTo,
-    )
+    fun int32(): Marshaler<Int> = Int32Descriptor.value
+
+    private object Int32Descriptor {
+        val value: Marshaler<Int> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT32,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Int -> abi
+                    is UInt -> abi.toInt()
+                    is RawAddress -> PlatformAbi.readInt32(abi)
+                    else -> error("Expected ABI Int32, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt32(destination, value ?: 0) },
+        )
+    }
+
+    fun uint32(): Marshaler<UInt> = Uint32Descriptor.value
+
+    private object Uint32Descriptor {
+        val value: Marshaler<UInt> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT32,
+            toAbi = { it.toInt() },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Int -> abi.toUInt()
+                    is UInt -> abi
+                    is RawAddress -> PlatformAbi.readInt32(abi).toUInt()
+                    else -> error("Expected ABI UInt32, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt32(destination, value?.toInt() ?: 0) },
+        )
+    }
+
+    fun int64(): Marshaler<Long> = Int64Descriptor.value
+
+    private object Int64Descriptor {
+        val value: Marshaler<Long> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT64,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Long -> abi
+                    is ULong -> abi.toLong()
+                    is RawAddress -> PlatformAbi.readInt64(abi)
+                    else -> error("Expected ABI Int64, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt64(destination, value ?: 0L) },
+        )
+    }
+
+    fun uint64(): Marshaler<ULong> = Uint64Descriptor.value
+
+    private object Uint64Descriptor {
+        val value: Marshaler<ULong> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.INT64,
+            toAbi = { it.toLong() },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Long -> abi.toULong()
+                    is ULong -> abi
+                    is RawAddress -> PlatformAbi.readInt64(abi).toULong()
+                    else -> error("Expected ABI UInt64, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeInt64(destination, value?.toLong() ?: 0L) },
+        )
+    }
+
+    fun float32(): Marshaler<Float> = Float32Descriptor.value
+
+    private object Float32Descriptor {
+        val value: Marshaler<Float> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.FLOAT32,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Float -> abi
+                    is RawAddress -> PlatformAbi.readFloat(abi)
+                    else -> error("Expected ABI Float32, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeFloat(destination, value ?: 0f) },
+        )
+    }
+
+    fun float64(): Marshaler<Double> = Float64Descriptor.value
+
+    private object Float64Descriptor {
+        val value: Marshaler<Double> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.DOUBLE,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Double -> abi
+                    is RawAddress -> PlatformAbi.readDouble(abi)
+                    else -> error("Expected ABI Float64, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> PlatformAbi.writeDouble(destination, value ?: 0.0) },
+        )
+    }
+
+    fun guid(): Marshaler<Guid> = GuidDescriptor.value
+
+    private object GuidDescriptor {
+        private val zero = Guid.fromLittleEndianBytes(ByteArray(Guid.BYTE_SIZE))
+        val value: Marshaler<Guid> = scalar(
+            category = WinRTAbiCategory.BLITTABLE,
+            abiKind = NativeStructScalarKind.GUID,
+            toAbi = { it },
+            fromAbi = { abi ->
+                when (abi) {
+                    is Guid -> abi
+                    is RawAddress -> GuidMarshaller.readFrom(abi)
+                    else -> error("Expected ABI GUID, got '${abiTypeName(abi)}'.")
+                }
+            },
+            copyManaged = { value, destination -> GuidMarshaller.copyTo(value ?: zero, destination) },
+        )
+    }
 
     @Suppress("UNCHECKED_CAST")
-    private fun <T, ABI : Any> scalar(
+    private inline fun <T, ABI : Any> scalar(
         category: WinRTAbiCategory,
         abiKind: NativeStructScalarKind,
-        toAbi: (T) -> ABI,
-        fromAbi: (Any?) -> T,
-        copyManaged: (T, RawAddress) -> Unit,
+        crossinline toAbi: (T) -> ABI,
+        crossinline fromAbi: (Any?) -> T,
+        crossinline copyManaged: (T?, RawAddress) -> Unit,
     ): Marshaler<T> =
         Marshaler(
             abiCategory = category,
@@ -374,21 +457,8 @@ object MarshalBlittable {
             },
             fromAbiImpl = { abi -> abi?.let(fromAbi) },
             fromManagedImpl = { value -> value?.let(toAbi) },
-            copyAbiImpl = { abi, destination ->
-                val typed = abi?.let(fromAbi)
-                if (typed == null) {
-                    writeZeroValue(abiKind, destination)
-                } else {
-                    copyManaged(typed, destination)
-                }
-            },
-            copyManagedImpl = { value, destination ->
-                if (value == null) {
-                    writeZeroValue(abiKind, destination)
-                } else {
-                    copyManaged(value, destination)
-                }
-            },
+            copyAbiImpl = { abi, destination -> copyManaged(abi?.let(fromAbi), destination) },
+            copyManagedImpl = { value, destination -> copyManaged(value, destination) },
             disposeMarshalerImpl = {},
             disposeAbiImpl = {},
             createMarshalerArrayImpl = { values ->
@@ -401,7 +471,7 @@ object MarshalBlittable {
                 createBlittableArray(values, abiKind, copyManaged)
             },
             copyManagedArrayImpl = { values, destination ->
-                copyBlittableArray(values, destination, abiKind, copyManaged)
+                copyBlittableArray(values, destination, abiKind.sizeBytes, copyManaged)
             },
             disposeMarshalerArrayImpl = { array -> array?.close() },
             disposeAbiArrayImpl = { _, _ -> },
@@ -409,7 +479,9 @@ object MarshalBlittable {
 }
 
 object MarshalString {
-    fun marshaler(): Marshaler<String> =
+    fun marshaler(): Marshaler<String> = descriptor
+
+    private val descriptor: Marshaler<String> =
         pointerMarshaler(
             category = WinRTAbiCategory.STRING,
             nullFromAbi = { NativeStringMarshaller.fromAbi(PlatformAbi.nullPointer) },
@@ -468,7 +540,7 @@ object MarshalInterface {
             fromManagedPointer = { value ->
                 when (value) {
                     null -> PlatformAbi.nullPointer
-                    else -> ComWrappersSupport.createCCWForObject(value, typeHandle.interfaceId).useAndGetRef()
+                    else -> ComWrappersSupport.acquireOwnedCcwForObject(value, typeHandle.interfaceId)
                 }
             },
             disposeMarshaler = { value -> (value as? ComObjectReference)?.close() },
@@ -506,31 +578,35 @@ object MarshalInspectable {
             fromManagedPointer = { value ->
                 when (value) {
                     null -> PlatformAbi.nullPointer
-                    else -> ComWrappersSupport.createCCWForObject(value, IID.IInspectable).useAndGetRef()
+                    else -> ComWrappersSupport.acquireOwnedCcwForObject(value, IID.IInspectable)
                 }
             },
             disposeMarshaler = { value -> (value as? ComObjectReference)?.close() },
             disposeAbiPointer = ::disposeComAbi,
         )
 
-    fun any(): Marshaler<Any?> =
-        pointerMarshaler(
-            category = WinRTAbiCategory.INSPECTABLE,
-            createMarshaler = WinRTObjectMarshaller::createMarshaler,
-            getAbiPointer = { value ->
-                when (value) {
-                    null -> PlatformAbi.nullPointer
-                    is WinRTObjectMarshaler -> value.abi
-                    is ComObjectReference -> value.pointer.asRawAddress()
-                    is RawAddress -> value
-                    else -> error("Expected inspectable marshaler, got '${abiTypeName(value)}'.")
-                }
-            },
-            fromAbiPointer = WinRTObjectMarshaller::fromAbi,
-            fromManagedPointer = WinRTObjectMarshaller::fromManaged,
-            disposeMarshaler = { value -> (value as? AutoCloseable)?.close() },
-            disposeAbiPointer = ::disposeComAbi,
-        )
+    fun any(): Marshaler<Any?> = AnyDescriptor.value
+
+    private object AnyDescriptor {
+        val value: Marshaler<Any?> =
+            pointerMarshaler(
+                category = WinRTAbiCategory.INSPECTABLE,
+                createMarshaler = WinRTObjectMarshaller::createMarshaler,
+                getAbiPointer = { value ->
+                    when (value) {
+                        null -> PlatformAbi.nullPointer
+                        is WinRTObjectMarshaler -> value.abi
+                        is ComObjectReference -> value.pointer.asRawAddress()
+                        is RawAddress -> value
+                        else -> error("Expected inspectable marshaler, got '${abiTypeName(value)}'.")
+                    }
+                },
+                fromAbiPointer = WinRTObjectMarshaller::fromAbi,
+                fromManagedPointer = WinRTObjectMarshaller::fromManaged,
+                disposeMarshaler = { value -> (value as? AutoCloseable)?.close() },
+                disposeAbiPointer = ::disposeComAbi,
+            )
+    }
 
     fun array(elementType: KClass<*>): Marshaler<Any?> =
         pointerMarshaler(
@@ -553,7 +629,11 @@ object MarshalInspectable {
 }
 
 object MarshalGenericParameter {
-    fun <T> of(): Marshaler<T> =
+    // The ABI operations project the runtime value. The descriptor itself stores no T.
+    @Suppress("UNCHECKED_CAST")
+    fun <T> of(): Marshaler<T> = descriptor as Marshaler<T>
+
+    private val descriptor: Marshaler<Any?> =
         pointerMarshaler(
             category = WinRTAbiCategory.INSPECTABLE,
             createMarshaler = WinRTObjectMarshaller::createMarshaler,
@@ -623,16 +703,93 @@ object MarshalDelegate {
         if (value == null) return PlatformAbi.nullPointer
         // CsWinRT 3 WindowsRuntimeDelegateMarshaller + ObjectReferenceValue.DetachThisPtrUnsafe:
         // transfer the owned CCW reference without registering a temporary object wrapper.
-        return value.tryAcquireMarshalingReference()
-            ?: throw WinRTObjectDisposedException("Delegate handle is already closed.")
+        val pointer = value.tryAcquireMarshalingReference()
+        if (PlatformAbi.isNull(pointer)) throw WinRTObjectDisposedException("Delegate handle is already closed.")
+        return pointer
     }
 
     fun fromProjected(value: WinRTProjectedDelegate?): RawAddress {
-        ComWrappersSupport.tryUnwrapObject(value)?.use { reference ->
+        if (value == null) return PlatformAbi.nullPointer
+        // CsWinRT WindowsRuntimeDelegateMarshaller accesses the existing reference
+        // directly. Retain exactly one ABI owner without a temporary RCW clone.
+        nativeCallReference(value)?.let { reference ->
             return reference.acquireOwnedPointer().asRawAddress()
         }
-        return value?.let { ProjectedDelegateCcwCache.acquireMarshalingReference(it) }
-            ?: PlatformAbi.nullPointer
+        return ProjectedDelegateCcwCache.acquireMarshalingReference(value)
+    }
+
+    // CsWinRT WindowsRuntimeDelegateMarshaller.ConvertToUnmanaged keeps an AsValue
+    // lease on a native RCW's exact interface. Non-owning Kotlin references need
+    // a separate COM reference: their external owner can disappear during the call.
+    @PublishedApi
+    internal fun nativeCallReference(value: WinRTProjectedDelegate?): ComObjectReference? =
+        WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)
+
+    @PublishedApi
+    internal fun acquireFallbackCallAbi(value: WinRTProjectedDelegate?, native: ComObjectReference?): RawAddress {
+        if (native == null) return if (value == null) RawAddress.Null else ProjectedDelegateCcwCache.acquireMarshalingReference(value)
+        if (native.borrowsNativePointer) return native.acquireOwnedPointer().asRawAddress()
+        val state = native.beginCallWithState()
+        // Compact owners have a fixed agile address for the whole call lease.
+        if (state == null) return native.pointerForCallState(null).asRawAddress()
+        try {
+            return state.pointerForCurrentContext().asRawAddress()
+        } catch (failure: Throwable) {
+            native.endCallWithState(state)
+            throw failure
+        }
+    }
+
+    @PublishedApi
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun releaseFallbackCallAbi(native: ComObjectReference?, abi: RawAddress) {
+        if (native != null && !native.borrowsNativePointer) native.endCall()
+        else disposeComAbi(abi)
+    }
+
+    // A Kotlin local carries CsWinRT ObjectReferenceValue ownership without a heap wrapper.
+    // A non-null token owns one reference to the host's immutable primary interface.
+    @PublishedApi
+    internal fun tryAcquireLocalCallReference(value: WinRTProjectedDelegate?): WinRTInspectableComObject? {
+        if (value !is WinRTManagedDelegateStorage) return null
+        if (nativeCallReference(value) != null) return null
+        return ProjectedDelegateCcwCache.acquireCallReference(value)
+    }
+
+    /** Only emitted for a fresh generated adapter with no alias before this ABI call. */
+    @PublishedApi
+    internal fun acquireFreshCallReference(value: WinRTProjectedDelegate): WinRTInspectableComObject =
+        ProjectedDelegateCcwCache.acquireFreshCallReference(value)
+
+    @PublishedApi
+    internal fun acquireNativeCaptureCallReference(
+        factory: WinRTNativeCaptureFactory,
+        bits: Long,
+    ): WinRTInspectableComObject = ProjectedDelegateCcwCache.acquireNativeCaptureCallReference(factory, bits)
+
+    /** Generated scalar captures transfer one native owner without a managed host token. */
+    @PublishedApi
+    internal fun acquireOwnedNativeCaptureCallReference(
+        factory: WinRTNativeCaptureFactory, bits: Long,
+    ): RawAddress = acquireOwnedNativeCapture(factory, bits)
+
+    @PublishedApi
+    internal fun disposeOwnedNativeCaptureCallReference(pointer: RawAddress) {
+        releaseOwnedNativeCapture(pointer)
+    }
+
+    @PublishedApi
+    internal fun localCallReferenceAbi(owner: WinRTInspectableComObject): RawAddress = owner.initialPrimaryReference()
+
+    @PublishedApi
+    internal fun disposeLocalCallReference(owner: WinRTInspectableComObject) {
+        owner.releaseCallReference()
+    }
+
+    /** Paired only with compiler-generated immutable native capture ownership. */
+    @PublishedApi
+    internal fun disposeNativeCaptureCallReference(owner: WinRTInspectableComObject) {
+        owner.releaseNativeCaptureCallReference()
     }
 
     fun disposeMarshaler(value: WinRTDelegateReference?) {
@@ -730,29 +887,23 @@ private fun <T> pointerMarshaler(
         },
     )
 
-private fun <T> createBlittableArray(
+private inline fun <T> createBlittableArray(
     values: Array<out T?>?,
     abiKind: NativeStructScalarKind,
-    copyManaged: (T, RawAddress) -> Unit,
+    copyManaged: (T?, RawAddress) -> Unit,
 ): WinRTAbiArray? {
     if (values == null) {
         return null
     }
 
+    val stride = abiKind.sizeBytes
     val array = WinRTAbiArray.allocateInput(
         length = values.size,
-        elementSizeBytes = abiKind.sizeBytes.toInt(),
+        elementSizeBytes = stride.toInt(),
         elementAlignmentBytes = abiKind.alignmentBytes.toInt(),
     )
     return try {
-        values.forEachIndexed { index, value ->
-            val slice = array.data.elementSlice(index, abiKind.sizeBytes)
-            if (value == null) {
-                writeZeroValue(abiKind, slice)
-            } else {
-                copyManaged(value, slice)
-            }
-        }
+        copyBlittableArray(values, array.data, stride, copyManaged)
         array
     } catch (error: Throwable) {
         array.close()
@@ -760,7 +911,7 @@ private fun <T> createBlittableArray(
     }
 }
 
-private fun <T> decodeBlittableArray(
+private inline fun <T> decodeBlittableArray(
     length: Int,
     data: RawAddress,
     abiKind: NativeStructScalarKind,
@@ -769,27 +920,25 @@ private fun <T> decodeBlittableArray(
     if (PlatformAbi.isNull(data)) {
         return null
     }
+    val stride = abiKind.sizeBytes
     return List(length) { index ->
-        fromAbi(data.elementSlice(index, abiKind.sizeBytes))
+        fromAbi(data.elementSlice(index, stride))
     }
 }
 
-private fun <T> copyBlittableArray(
+private inline fun <T> copyBlittableArray(
     values: Array<out T?>?,
     destination: RawAddress,
-    abiKind: NativeStructScalarKind,
-    copyManaged: (T, RawAddress) -> Unit,
+    stride: Long,
+    copyManaged: (T?, RawAddress) -> Unit,
 ) {
     if (values == null) {
         return
     }
-    values.forEachIndexed { index, value ->
-        val slice = destination.elementSlice(index, abiKind.sizeBytes)
-        if (value == null) {
-            writeZeroValue(abiKind, slice)
-        } else {
-            copyManaged(value, slice)
-        }
+    var offset = 0L
+    for (value in values) {
+        copyManaged(value, PlatformAbi.slice(destination, offset, stride))
+        offset += stride
     }
 }
 
@@ -815,10 +964,11 @@ private fun <T> createPointerArrayFromMarshallers(
         WinRTAbiArray(
             length = values.size,
             data = data,
-        ) {
-            marshalers.forEach(disposeMarshaler)
-            scope.close()
-        }
+            cleanup = AutoCloseable {
+                marshalers.forEach(disposeMarshaler)
+                scope.close()
+            },
+        )
     } catch (error: Throwable) {
         marshalers.forEach(disposeMarshaler)
         scope.close()
@@ -847,10 +997,11 @@ private fun <T> createPointerArrayFromAbiValues(
         WinRTAbiArray(
             length = values.size,
             data = data,
-        ) {
-            ownedPointers.forEach(disposeAbiPointer)
-            scope.close()
-        }
+            cleanup = AutoCloseable {
+                ownedPointers.forEach(disposeAbiPointer)
+                scope.close()
+            },
+        )
     } catch (error: Throwable) {
         ownedPointers.forEach(disposeAbiPointer)
         scope.close()
@@ -942,22 +1093,3 @@ private fun <T : Any> KClass<T>.castProjected(value: Any?): T {
     }
     throw IllegalStateException("Expected projected value assignable to ${typeDisplayName()}, got ${abiTypeName(value)}.")
 }
-
-private fun writeZeroValue(
-    abiKind: NativeStructScalarKind,
-    destination: RawAddress,
-) {
-    when (abiKind) {
-        NativeStructScalarKind.ADDRESS -> PlatformAbi.writePointer(destination, PlatformAbi.nullPointer)
-        NativeStructScalarKind.INT8 -> PlatformAbi.writeInt8(destination, 0)
-        NativeStructScalarKind.INT16 -> PlatformAbi.writeInt16(destination, 0)
-        NativeStructScalarKind.INT32 -> PlatformAbi.writeInt32(destination, 0)
-        NativeStructScalarKind.INT64 -> PlatformAbi.writeInt64(destination, 0L)
-        NativeStructScalarKind.DOUBLE -> PlatformAbi.writeDouble(destination, 0.0)
-        NativeStructScalarKind.FLOAT32 -> PlatformAbi.writeFloat(destination, 0f)
-        NativeStructScalarKind.CHAR16 -> PlatformAbi.writeChar16(destination, '\u0000')
-        NativeStructScalarKind.GUID -> PlatformAbi.writeGuid(destination, ZERO_GUID)
-    }
-}
-
-private val ZERO_GUID = Guid.fromLittleEndianBytes(ByteArray(Guid.BYTE_SIZE))

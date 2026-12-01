@@ -3,14 +3,133 @@ package io.github.composefluent.winrt.runtime
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalAtomicApi::class)
 class ManagedComInboundBindingTest {
+
     @Test
-    fun hot_entry_tracks_the_exact_interface_pointer_and_is_cleared_on_close() {
+    fun shared_callbacks_select_the_receivers_interface_even_when_hosts_order_it_differently() {
+        if (!PlatformRuntime.isWindows) return
+        // CsWinRT ComputeVtables fixes a method entry by interface; GetInstance resolves its own receiver.
+        val shared = Guid("b36b1c54-97c2-4bb0-b86b-c8a69c84b1be")
+        val other = Guid("2ba4f4ea-3120-4d49-b06b-8ab3d966b292")
+        fun definition(iid: Guid, offset: Int) = WinRTInspectableInterfaceDefinition(
+            iid,
+            listOf(
+                WinRTInspectableMethodDefinition(
+                    ComMethodSignature.of(ComAbiValueKind.Int32),
+                    managedRawWordHandler = ManagedComRawWordCallback { value, n, _, _, _, _, _ ->
+                        (value as Int) + offset + n.toInt()
+                    },
+                ),
+                WinRTInspectableMethodDefinition(
+                    ComMethodSignature.of(ComAbiValueKind.Double),
+                    managedHandler = { value, args -> (value as Int) + offset + (args.single() as Double).toInt() },
+                ),
+            ),
+        )
+        val first = listOf(definition(shared, 2), definition(other, 4))
+        val second = listOf(definition(other, 8), definition(shared, 16))
+        WinRTInspectableComObject(first, defaultInterfaceId = shared, managedValue = 100).use { a ->
+            WinRTInspectableComObject(second, defaultInterfaceId = other, managedValue = 200).use { b ->
+                val p = a.borrowCachedInterfacePointer(shared)
+                val q = b.borrowCachedInterfacePointer(shared)
+                assertEquals(PlatformAbi.readPointer(p), PlatformAbi.readPointer(q))
+                for ((ptr, value) in listOf(p to 102, q to 216, a.borrowCachedInterfacePointer(other) to 104)) {
+                    assertEquals(value + 3, ComVtableInvoker.invokeArgs(ptr.asRawComPtr(), 6, 3))
+                    assertEquals(value + 7, ComVtableInvoker.invokeGeneric(
+                        ptr.asRawComPtr(), 7, ComMethodSignature.of(ComAbiValueKind.Double), longArrayOf(7.25.toBits()),
+                    ))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shared_cleanup_releases_its_state_even_when_an_earlier_hook_throws() {
+        // CsWinRT ComWrappers destruction releases identity bookkeeping with the
+        // CCW. A Kotlin cleanup extension must not strand that bookkeeping.
+        val target = Any()
+        val owner = Any()
+        var cleaned = 0
+        val host = WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+            managedValue = target,
+            cleanupAction = { error("cleanup extension failed") },
+        )
+        val binding = assertNotNull(winRTProjectionInboundBinding(host.borrowCachedInterfacePointer(IID.IInspectable).value))
+        host.setCleanupState(owner) { state, value ->
+            assertSame(owner, state)
+            assertSame(target, value)
+            assertNull(binding.strongValue)
+            assertTrue(managedComInboundHotEntry.load() !== binding)
+            cleaned++
+        }
+        assertFailsWith<IllegalStateException> { host.close() }
+        host.close()
+        assertEquals(1, cleaned)
+    }
+
+    @Test
+    fun final_native_release_cleans_a_deferred_target_without_allocating_weak_storage() {
+        // CsWinRT ComWrappers holds the target while native references own the CCW.
+        // A delegate handle supplies the first target; terminal cleanup needs no weak root.
+        val target = Any()
+        var cleanupTarget: Any? = null
+        val host = WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+            managedValue = target,
+            weakManagedValue = true,
+            deferManagedWeakReference = true,
+            cleanupAction = { cleanupTarget = it },
+        )
+        val binding = assertNotNull(winRTProjectionInboundBinding(host.borrowCachedInterfacePointer(IID.IInspectable).value))
+        assertNull(binding.weakReference)
+        host.createReferenceForKnownManagedValue(IID.IInspectable, target).use {
+            host.releaseInitialReference()
+            assertSame(target, binding.get())
+        }
+        assertSame(target, cleanupTarget)
+        assertNull(binding.strongValue)
+        assertNull(binding.weakReference)
+    }
+
+    @Test
+    fun tracker_owned_idle_delegate_materializes_a_weak_target_for_later_native_references() {
+        // ComWrappers COM and tracker ownership remain independent. An idle tracker
+        // must not force a permanent COM root or prevent a later native AddRef.
+        val target = Any()
+        val host = WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+            managedValue = target,
+            weakManagedValue = true,
+            deferManagedWeakReference = true,
+        )
+        val binding = assertNotNull(winRTProjectionInboundBinding(host.borrowCachedInterfacePointer(IID.IInspectable).value))
+        host.createReferenceForKnownManagedValue(IID.IInspectable, target).use {
+            host.releaseInitialReference()
+            assertEquals(1, host.state.addTrackerReference())
+        }
+        try {
+            assertNull(binding.strongValue)
+            assertNotNull(binding.weakReference)
+            assertNotNull(host.tryCreateReference(IID.IInspectable)).use {
+                assertSame(target, binding.strongValue)
+            }
+            assertNull(binding.strongValue)
+        } finally {
+            assertEquals(0, host.state.releaseTrackerReference())
+        }
+    }
+
+    @Test
+    fun hot_binding_recognizes_only_its_interface_records_and_is_cleared_on_close() {
         val primaryInterfaceId = Guid("dbb1bb41-c88c-4011-8ed6-2e90560942c7")
         val secondaryInterfaceId = Guid("465c1f08-b859-4186-8e43-c649318dc742")
         val managedValue = Any()
@@ -30,22 +149,25 @@ class ManagedComInboundBindingTest {
 
             binding = checkNotNull(winRTProjectionInboundBinding(primaryPointer.value))
             assertSame(managedValue, winRTProjectionInboundManagedValue(primaryPointer.value))
-            assertEquals(primaryPointer.value, managedComInboundHotEntry.load()?.thisWord)
-            assertSame(binding, managedComInboundHotEntry.load()?.binding)
+            assertSame(binding, managedComInboundHotEntry.load())
+            assertTrue(binding.containsInterfacePointer(primaryPointer.value))
+            assertTrue(binding.containsInterfacePointer(secondaryPointer.value))
+            assertFalse(binding.containsInterfacePointer(primaryPointer.value - managedComInterfaceObjectSizeBytes))
+            assertFalse(binding.containsInterfacePointer(secondaryPointer.value + managedComInterfaceObjectSizeBytes))
+            assertFalse(binding.containsInterfacePointer(primaryPointer.value + 1L))
+            assertFalse(binding.containsInterfacePointer(0L))
 
             assertSame(binding, winRTProjectionInboundBinding(secondaryPointer.value))
-            assertEquals(secondaryPointer.value, managedComInboundHotEntry.load()?.thisWord)
-            assertSame(binding, managedComInboundHotEntry.load()?.binding)
+            assertSame(binding, managedComInboundHotEntry.load())
         } finally {
             host.close()
         }
 
-        assertTrue(managedComInboundHotEntry.load()?.binding !== binding)
+        assertTrue(managedComInboundHotEntry.load() !== binding)
     }
 
     @Test
-    fun close_invalidates_by_binding_identity_when_a_pointer_key_is_reused() {
-        val pointerWord = 0x1234_5678L
+    fun closing_an_older_binding_does_not_clear_another_hot_host() {
         val firstHost = WinRTInspectableComObject.inspectableBox("first")
         val secondHost = WinRTInspectableComObject.inspectableBox("second")
         val firstBinding = checkNotNull(
@@ -56,18 +178,17 @@ class ManagedComInboundBindingTest {
         )
 
         try {
-            assertTrue(firstBinding.publishHotEntry(pointerWord))
-            assertTrue(secondBinding.publishHotEntry(pointerWord))
+            assertTrue(firstBinding.publishHotEntry())
+            assertTrue(secondBinding.publishHotEntry())
             firstHost.close()
 
-            assertSame(secondBinding, managedComInboundHotEntry.load()?.binding)
-            assertEquals(pointerWord, managedComInboundHotEntry.load()?.thisWord)
+            assertSame(secondBinding, managedComInboundHotEntry.load())
         } finally {
             firstHost.close()
             secondHost.close()
         }
 
-        assertTrue(managedComInboundHotEntry.load()?.binding !== secondBinding)
+        assertTrue(managedComInboundHotEntry.load() !== secondBinding)
     }
 
     @Test

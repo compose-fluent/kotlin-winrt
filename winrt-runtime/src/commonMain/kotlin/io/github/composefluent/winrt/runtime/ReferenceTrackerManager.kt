@@ -13,13 +13,10 @@ package io.github.composefluent.winrt.runtime
 internal object ReferenceTrackerManager {
     private val lock = PlatformLock()
     private val trackers = linkedMapOf<Long, TrackerEntry>()
-    private val registrations = mutableMapOf<Long, TrackerEntry>()
-    private var nextRegistrationKey = 1L
     private val targets = mutableSetOf<ManagedComHostState>()
     private val disconnectedReleases = mutableListOf<() -> Unit>()
     private val finalizerReleases = mutableListOf<() -> Unit>()
-    @kotlin.concurrent.Volatile
-    private var collecting = false
+    internal val isCollecting: Boolean get() = PlatformFinalization.tracking
     private var currentSources: List<ReferenceTrackerSource>? = null
     private var managerPointer: RawComPtr = PlatformAbi.nullComPtr
 
@@ -35,14 +32,12 @@ internal object ReferenceTrackerManager {
         lock.withLock { targets -= target }
     }
 
-    fun attach(
-        trackerPointer: RawComPtr,
-        source: PlatformManagedWeakReference<ReferenceTrackerSource>,
-    ): Long {
+    fun attach(registration: ReferenceTrackerRegistration) {
+        val trackerPointer = registration.pointer
         ensureManager(trackerPointer)
         val key = PlatformAbi.pointerKey(trackerPointer.asRawAddress())
         var connect = false
-        val registrationKey = lock.withLock {
+        lock.withLock {
             val entry = trackers.getOrPut(key) {
                 TrackerEntry(pointer = trackerPointer, contextTokenKey = currentContextTokenKey())
             }
@@ -50,29 +45,22 @@ internal object ReferenceTrackerManager {
                 entry.connected = true
                 connect = true
             }
-            val registration = nextRegistrationKey++
-            entry.sources[registration] = source
-            registrations[registration] = entry
-            registration
+            entry.registrations.add(registration)
         }
         if (connect) invokeTracker(trackerPointer, ReferenceTrackerVftblSlots.ConnectFromTrackerSource)
-        return registrationKey
     }
 
     fun detach(
-        registrationKey: Long,
+        registration: ReferenceTrackerRegistration,
         disconnectedRelease: () -> Unit,
     ): Boolean {
-        if (registrationKey == 0L) {
-            return false
-        }
+        val key = PlatformAbi.pointerKey(registration.pointer.asRawAddress())
         val entry = lock.withLock {
-            val entry = registrations.remove(registrationKey) ?: return@withLock null
-            entry.sources.remove(registrationKey)
-            if (entry.sources.isNotEmpty()) {
+            val entry = trackers[key] ?: return@withLock null
+            if (!entry.registrations.remove(registration) || entry.registrations.isNotEmpty()) {
                 return@withLock null
             }
-            trackers.remove(PlatformAbi.pointerKey(entry.pointer.asRawAddress()))
+            trackers.remove(key)
             disconnectedReleases += disconnectedRelease
             entry
         } ?: return false
@@ -99,14 +87,22 @@ internal object ReferenceTrackerManager {
         failure?.let { throw it }
     }
 
-    internal fun deferFinalizerRelease(release: () -> Unit): Boolean {
+    internal fun deferFinalizerRelease(release: () -> Unit): Boolean = enqueueRelease { release }
+
+    internal fun deferOwnerRelease(
+        owner: RawComObjectReferenceSupport,
+        context: ObjectReferenceContext?,
+        deferContextRelease: Boolean,
+    ): Boolean = enqueueRelease { { owner.releaseInContext(context, deferContextRelease) } }
+
+    private inline fun enqueueRelease(createAction: () -> () -> Unit): Boolean {
         // The decision linearizes at this read, just as the old locked false read
         // did: actual Release always runs outside the manager lock. Most objects
         // close outside a XAML tracking walk and need not serialize here at all.
-        if (!collecting) return false
+        if (!isCollecting) return false
         return lock.withLock {
-            if (!collecting) return@withLock false
-            finalizerReleases += release
+            if (!isCollecting) return@withLock false
+            finalizerReleases += createAction()
             true
         }
     }
@@ -120,7 +116,6 @@ internal object ReferenceTrackerManager {
                 }
             }
             trackers.clear()
-            registrations.clear()
             if (!PlatformAbi.isNull(managerPointer)) {
                 WinRTPlatformApi.releaseRaw(managerPointer.asRawAddress())
                 managerPointer = PlatformAbi.nullComPtr
@@ -173,8 +168,8 @@ internal object ReferenceTrackerManager {
 
     internal fun collect() {
         val manager = lock.withLock {
-            if (collecting || PlatformAbi.isNull(managerPointer)) return
-            collecting = true
+            if (isCollecting || PlatformAbi.isNull(managerPointer)) return
+            PlatformFinalization.tracking = true
             managerPointer
         }
         if (PlatformAbi.isNull(manager)) {
@@ -215,7 +210,7 @@ internal object ReferenceTrackerManager {
             }
         } finally {
             val releases = lock.withLock {
-                collecting = false
+                PlatformFinalization.tracking = false
                 finalizerReleases.toList().also { finalizerReleases.clear() }
             }
             // A failed release must not strand the other references queued by this collection.
@@ -239,8 +234,8 @@ internal object ReferenceTrackerManager {
         val snapshot = lock.withLock { trackers.values.filter(TrackerEntry::connected) }
         findReferenceTargetsCallback.createReference(IID.IFindReferenceTargetsCallback).use { callback ->
             for (entry in snapshot) {
-                val sources = lock.withLock { entry.sources.values.mapNotNull { it.get() } }
-                sources.forEach { it.targets.clear() }
+                val sources = lock.withLock { entry.registrations.mapNotNull { it.source.get() } }
+                sources.forEach { it.clear() }
                 currentSources = sources
                 try {
                     if (ComVtableInvoker.invokeArgs(
@@ -260,7 +255,7 @@ internal object ReferenceTrackerManager {
 
     private fun disconnectCollectedSources() {
         val snapshot = lock.withLock {
-            trackers.values.filter { entry -> entry.connected && entry.sources.values.none { it.get() != null } }
+            trackers.values.filter { entry -> entry.connected && entry.registrations.none { it.source.get() != null } }
         }
         for (entry in snapshot) {
             invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
@@ -378,7 +373,7 @@ internal object ReferenceTrackerManager {
                                 if (target == null) {
                                     KnownHResults.S_FALSE.value
                                 } else {
-                                    currentSources?.forEach { it.targets += target }
+                                    currentSources?.forEach { it.add(target) }
                                     KnownHResults.S_OK.value
                                 }
                             }
@@ -402,14 +397,18 @@ internal object ReferenceTrackerManager {
         val contextTokenKey: Long,
         var connected: Boolean = false,
     ) {
-        val sources = linkedMapOf<Long, PlatformManagedWeakReference<ReferenceTrackerSource>>()
+        val registrations = linkedSetOf<ReferenceTrackerRegistration>()
     }
 }
 
-/** Kotlin counterpart of a ComWrappers dependent-handle source, owned only by its RCW. */
-internal class ReferenceTrackerSource {
-    val targets = mutableListOf<Any>()
-    // One weak registration identity per strong RCW source; neither support nor its cleaner
-    // owns the graph edges. CsWinRT's CLR ComWrappers owns the corresponding dependent handles.
-    val weakReference = PlatformManagedWeakReference(this)
+/** Shared by the manager and the RCW cleaner. Only the RCW itself may retain the source's target graph. */
+internal class ReferenceTrackerRegistration(
+    val pointer: RawComPtr,
+    val source: PlatformManagedWeakReference<ReferenceTrackerSource>,
+    val ownsPointer: Boolean,
+) {
+    var releaseSourceOnDispose = false
 }
+
+/** The managed targets a live RCW retains during reference tracking. */
+internal typealias ReferenceTrackerSource = MutableList<Any>

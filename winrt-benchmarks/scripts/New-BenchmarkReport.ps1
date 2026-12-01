@@ -12,6 +12,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'BenchmarkStatistics.ps1')
 
 $runnerFiles = [ordered]@{
     "cppwinrt" = "cppwinrt.jsonl"
@@ -36,7 +37,7 @@ foreach ($entry in $runnerFiles.GetEnumerator()) {
         throw "Benchmark result '$path' contains no records."
     }
     foreach ($record in $records) {
-        if ([int]$record.schemaVersion -ne 3) {
+        if ([int]$record.schemaVersion -notin @(3, 4)) {
             throw "Unsupported benchmark schema version '$($record.schemaVersion)' in '$path'."
         }
         if ([string]$record.runner -ne $entry.Key) {
@@ -46,6 +47,7 @@ foreach ($entry in $runnerFiles.GetEnumerator()) {
         if ($median -le 0 -or [double]::IsNaN($median) -or [double]::IsInfinity($median)) {
             throw "Runner '$($entry.Key)' reported an invalid median for '$($record.scenario)': $median ns/op."
         }
+        $null = Get-BenchmarkMeanNsPerOp $record
     }
     $recordsByRunner[$entry.Key] = $records
 }
@@ -58,6 +60,7 @@ if ($uniqueScenarios.Count -ne $scenarioOrder.Count) {
 }
 
 $referenceConfiguration = $referenceRecords[0]
+$fixedWork = Get-BenchmarkFixedWork $referenceConfiguration
 $recordsByScenario = [ordered]@{}
 foreach ($runner in $runnerFiles.Keys) {
     $runnerRecords = @($recordsByRunner[$runner])
@@ -74,10 +77,11 @@ foreach ($runner in $runnerFiles.Keys) {
     foreach ($record in $runnerRecords) {
         if ([int]$record.warmupRounds -ne [int]$referenceConfiguration.warmupRounds -or
             [int]$record.measurementRounds -ne [int]$referenceConfiguration.measurementRounds -or
-            [int]$record.minimumIterations -ne [int]$referenceConfiguration.minimumIterations) {
+            [int]$record.minimumIterations -ne [int]$referenceConfiguration.minimumIterations -or
+            (Get-BenchmarkFixedWork $record) -ne $fixedWork) {
             throw "Runner '$runner' used benchmark parameters that differ from C++/WinRT."
         }
-        if ([int]$record.iterations -lt [int]$record.minimumIterations) {
+        if (-not $fixedWork -and [int]$record.iterations -lt [Math]::Min(100000, [int]$record.minimumIterations)) {
             throw "Runner '$runner' calibrated '$($record.scenario)' below the requested minimum iteration count."
         }
         if ([int]$record.actualWarmupRounds -lt [int]$record.warmupRounds) {
@@ -118,19 +122,25 @@ foreach ($scenario in $scenarioOrder) {
         throw "Scenario '$scenario' produced different checksums across projections."
     }
 
-    $cppMedian = [double]$cpp.medianNsPerOp
-    $csMedian = [double]$cs.medianNsPerOp
-    $nativeMedian = [double]$kotlinNative.medianNsPerOp
-    $jvmMedian = [double]$kotlinJvm.medianNsPerOp
+    $cppMean = Get-BenchmarkMeanNsPerOp $cpp
+    $csMean = Get-BenchmarkMeanNsPerOp $cs
+    $nativeMean = Get-BenchmarkMeanNsPerOp $kotlinNative
+    $jvmMean = Get-BenchmarkMeanNsPerOp $kotlinJvm
     $rows += [ordered]@{
         scenario = $scenario
-        cppWinRTNsPerOp = $cppMedian
-        csWinRTNsPerOp = $csMedian
-        kotlinNativeNsPerOp = $nativeMedian
-        kotlinJvmNsPerOp = $jvmMedian
-        kotlinNativeVsCppWinRT = $nativeMedian / $cppMedian
-        kotlinJvmVsCsWinRT = $jvmMedian / $csMedian
-        csWinRTVsCppWinRT = $csMedian / $cppMedian
+        cppWinRTNsPerOp = $cppMean
+        csWinRTNsPerOp = $csMean
+        kotlinNativeNsPerOp = $nativeMean
+        kotlinJvmNsPerOp = $jvmMean
+        kotlinNativeVsCppWinRT = $nativeMean / $cppMean
+        kotlinJvmVsCsWinRT = $jvmMean / $csMean
+        csWinRTVsCppWinRT = $csMean / $cppMean
+        batchDiagnostics = [ordered]@{
+            cppwinrt = @{ medianNsPerOp = $cpp.medianNsPerOp; p95NsPerOp = $cpp.p95NsPerOp }
+            cswinrt = @{ medianNsPerOp = $cs.medianNsPerOp; p95NsPerOp = $cs.p95NsPerOp }
+            'kotlin-native' = @{ medianNsPerOp = $kotlinNative.medianNsPerOp; p95NsPerOp = $kotlinNative.p95NsPerOp }
+            'kotlin-jvm' = @{ medianNsPerOp = $kotlinJvm.medianNsPerOp; p95NsPerOp = $kotlinJvm.p95NsPerOp }
+        }
         checksum = [long]$cpp.checksum
     }
 }
@@ -141,17 +151,20 @@ foreach ($runner in $runnerFiles.Keys) {
 }
 
 $report = [ordered]@{
-    schemaVersion = 3
+    schemaVersion = 4
+    metric = 'meanNsPerOp'
+    sampleScope = 'Total measured batch time / measured operations; batch median/p95 are not per-call percentiles. Deferred cleanup is outside measured batches.'
     generatedAtUtc = [DateTime]::UtcNow.ToString("O", [System.Globalization.CultureInfo]::InvariantCulture)
     configuration = [ordered]@{
+        fixedWork = $fixedWork
         warmupRounds = [int]$referenceConfiguration.warmupRounds
         measurementRounds = [int]$referenceConfiguration.measurementRounds
         minimumIterations = [int]$referenceConfiguration.minimumIterations
-        targetBatchMilliseconds = 5
-        minimumAdaptiveWarmupOperations = 100000
-        minimumAdaptiveWarmupMilliseconds = 500
-        maximumAdaptiveWarmupMilliseconds = 1000
-        warmupSettleRounds = 5
+        targetBatchMilliseconds = $(if ($fixedWork) { $null } else { 5 })
+        minimumAdaptiveWarmupOperations = $(if ($fixedWork) { $null } else { 100000 })
+        minimumAdaptiveWarmupMilliseconds = $(if ($fixedWork) { $null } else { 500 })
+        maximumAdaptiveWarmupMilliseconds = $(if ($fixedWork) { $null } else { 1000 })
+        warmupSettleRounds = $(if ($fixedWork) { 0 } else { 5 })
     }
     runtimes = $runtimes
     results = $rows
@@ -160,12 +173,13 @@ $report = [ordered]@{
 $markdown = @(
     "# WinRT Projection Benchmark",
     "",
-    "All runners execute the selected scenarios from the 97-method .cswinrt/src/Benchmarks reference catalog and the documented supplemental catalog in x64 Release mode. Each runner calibrates every scenario toward an approximately 5 ms batch, capped at 100,000 operations. Warmup is adaptive so managed runners reach steady-state code before measurement, while a one-second threshold caps slow scenarios. Values are median nanoseconds per operation; lower is better.",
+    "All runners execute the selected scenarios from the 97-method .cswinrt/src/Benchmarks reference catalog and the documented supplemental catalog in x64 Release mode. Values are total measured batch time divided by measured operations (mean ns/op); lower is better. Batch median/p95 remain in JSON as diagnostics and do not measure individual-call latency. Deferred cleanup requires separate lifecycle measurements.",
     "",
-    "- Minimum warmup rounds: $($referenceConfiguration.warmupRounds)",
-    "- Adaptive warmup: at least 100,000 operations and 500 ms, or 1,000 ms for slow scenarios, followed by 5 settling batches",
+    "- Fixed work: $fixedWork",
+    "- Requested warmup rounds: $($referenceConfiguration.warmupRounds)",
+    $(if ($fixedWork) { "- Exact requested batches; one validation operation; no calibration or adaptive warmup" } else { "- Adaptive mode: calibration targets 5 ms, capped at 100,000 operations; warmup reaches 100,000 operations and 500 ms, or 1,000 ms, then 5 settling batches. This does not guarantee JIT stabilization or equal lifecycle work." }),
     "- Measurement rounds: $($referenceConfiguration.measurementRounds)",
-    "- Minimum iterations per calibrated batch: $($referenceConfiguration.minimumIterations)",
+    "- Requested iterations per batch (exact in fixed mode, minimum subject to the cap in adaptive mode): $($referenceConfiguration.minimumIterations)",
     "",
     "| Scenario | C++/WinRT ns/op | CsWinRT ns/op | Kotlin/Native ns/op | Kotlin/JVM ns/op | K/N vs C++ | K/JVM vs Cs |",
     "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"

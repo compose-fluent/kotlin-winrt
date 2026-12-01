@@ -8,9 +8,145 @@ import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class WeakReferenceInteropTest {
+
+    @Test
+    fun get_weak_reference_checks_output_and_clears_it_for_a_missing_target() {
+        if (!PlatformRuntime.isWindows) return
+        val target = ManagedWeakReferenceTarget("weak source ABI")
+        ComWrappersSupport.createCCWForObject(target, IID.IWeakReferenceSource).use { source ->
+            assertEquals(KnownHResults.E_POINTER.value,
+                ComVtableInvoker.invokeArgs(source.pointer, WeakReferenceSourceVftblSlots.GetWeakReference, RawAddress.Null))
+            PlatformAbi.confinedScope().use { scope ->
+                val out = PlatformAbi.allocatePointerSlot(scope)
+                PlatformAbi.writePointer(out, source.pointer.asRawAddress())
+                assertEquals(KnownHResults.E_POINTER.value, getManagedWeakReferenceAtAbi(0L, out.value))
+                assertEquals(RawAddress.Null, PlatformAbi.readPointer(out))
+            }
+        }
+    }
+
+    @Test
+    fun managed_weak_resolve_returns_one_owned_requested_interface_and_clears_misses() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        // WinRT.Runtime2/InteropServices/WeakReferences/ManagedWeakReference.cs:
+        // Resolve owns its returned requested interface; a failed QI returns no reference.
+        val target = ManagedWeakReferenceTarget("resolve requested interface")
+        ComWrappersSupport.createCCWForObject(target, IID.IUnknown).use { owner ->
+            owner.queryInterface(IID.IWeakReferenceSource).getOrThrow().use { source ->
+                assertNotNull(owner.tryGetWeakReference()).use { weak ->
+                    fun ownerCount(): UInt {
+                        val pointer = owner.pointer.asRawAddress()
+                        WinRTPlatformApi.addRefRaw(pointer)
+                        return WinRTPlatformApi.releaseRaw(pointer)
+                    }
+                    val count = ownerCount()
+                    assertNotNull(weak.resolve(IID.IWeakReferenceSource)).use { acquired ->
+                        assertEquals(source.pointer, acquired.pointer)
+                        assertEquals(count + 1u, ownerCount())
+                    }
+                    assertEquals(count, ownerCount())
+                    PlatformAbi.confinedScope().use { scope ->
+                        val iid = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE.toLong(), 4)
+                        PlatformAbi.writeGuid(iid, Guid("8C00EE22-A156-4BB8-A0BE-A0AEF1A30AA7"))
+                        val out = PlatformAbi.allocatePointerSlot(scope)
+                        PlatformAbi.writePointer(out, owner.pointer.asRawAddress())
+                        assertEquals(KnownHResults.E_NOINTERFACE.value,
+                            ComVtableInvoker.invokeArgs(weak.pointer, COM_RESOLVE_SLOT, iid, out))
+                        assertEquals(RawAddress.Null, PlatformAbi.readPointer(out))
+                    }
+                    assertEquals(count, ownerCount())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun resolving_a_weak_native_wrapper_preserves_identity_and_reference_balance() {
+        if (!PlatformRuntime.isWindows) return
+        // A weak target may itself be a projected wrapper. Use its native identity before
+        // considering a managed host, exactly as for an ordinary input marshaler.
+        FakeWeakReferenceHost.create().use { host ->
+            val target = host.createProjectedTarget()
+            try {
+                val before = host.targetOwnedBalance
+                WeakReferenceReference(createManagedWeakReferencePointer(target)).use { weak ->
+                    for (requested in listOf(IID.IInspectable, IID.IUnknown)) {
+                        assertNotNull(weak.resolve(requested)).use { owned ->
+                            assertEquals(target.nativeObject.pointer, owned.pointer)
+                            assertEquals(before + 1, host.targetOwnedBalance)
+                        }
+                        assertEquals(before, host.targetOwnedBalance)
+                    }
+                }
+            } finally {
+                target.nativeObject.close()
+            }
+        }
+    }
+
+    @Test
+    fun native_weak_object_owns_its_initial_reference_but_not_the_target() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        // IWeakReferenceSourceImpl.GetWeakReference transfers one independently releasable object.
+        val weak = weakReferenceAfterTargetScope()
+        val pointer = weak.pointer.asRawAddress()
+        // Use the public ABI, so this also validates weak objects without a managed host.
+        val retained = WinRTPlatformApi.addRefRaw(pointer)
+        try {
+            assertEquals(2u, retained)
+            for (iid in listOf(IID.IUnknown, IID.IWeakReference)) {
+                weak.queryInterface(iid).getOrThrow().use { assertTrue(it.sameIdentity(weak)) }
+            }
+            // A caller can supply a GUID in a packed ABI buffer, even for canonical IUnknown.
+            PlatformAbi.confinedScope().use { scope ->
+                val bytes = PlatformAbi.allocateBytes(scope, 24, 8)
+                val result = PlatformAbi.allocatePointerSlot(scope)
+                for (offset in listOf(1L, 4L)) {
+                    val iid = PlatformAbi.slice(bytes, offset, Guid.BYTE_SIZE.toLong())
+                    PlatformAbi.writeGuid(iid, IID.IUnknown)
+                    assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeArgs(weak.pointer, 0, iid, result))
+                    val acquired = PlatformAbi.readPointer(result)
+                    try {
+                        assertEquals(pointer, acquired)
+                    } finally {
+                        WinRTPlatformApi.releaseRaw(acquired)
+                    }
+                }
+            }
+            val unexpected = weak.tryQueryInterface(IID.IInspectable)
+            unexpected?.close()
+            assertNull(unexpected)
+            for (attempt in 1..10) {
+                PlatformFinalization.drain()
+                val resolved = weak.resolve(IID.IUnknown) ?: break
+                resolved.close()
+            }
+            val unexpectedlyAlive = weak.resolve(IID.IUnknown)
+            unexpectedlyAlive?.close()
+            assertNull(unexpectedlyAlive)
+        } finally {
+            weak.close()
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
+    }
+
+    private fun weakReferenceAfterTargetScope(): WeakReferenceReference {
+        val target = ManagedWeakReferenceTarget("weak owner only")
+        return ComWrappersSupport.createCCWForObject(target, IID.IInspectable).use { owner ->
+            assertNotNull(owner.tryGetWeakReference()).also { weak ->
+                assertNotNull(weak.resolve(IID.IUnknown)).use { resolved ->
+                    assertTrue(resolved.sameIdentity(owner))
+                }
+            }
+        }
+    }
+
     @Test
     fun event_cache_liveness_probe_releases_owned_output_and_handles_expired_target() {
         // CsWinRT 3 EventSourceCache.GetState/Update resolve and release IUnknown directly.
@@ -57,33 +193,92 @@ class WeakReferenceInteropTest {
     fun set_target_preserves_shared_native_weak_reference_ownership() {
         // CsWinRT WeakReference.SetTarget replaces its shared IWeakReference RCW field.
         // It must not dispose the RCW while another managed owner still holds it.
-        FakeWeakReferenceHost.create().use { host ->
-            val target = host.createProjectedTarget()
-            var replacement: ProjectedWeakReferenceTarget? = null
-            var retained: NativeWeakReferenceHandle? = null
-            var weakReference: WeakReference<ProjectedWeakReferenceTarget>? = null
-            try {
-                replacement = host.createProjectedTarget()
-                retained = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
-                weakReference = WeakReference(target)
-                weakReference.setTarget(replacement)
-                weakReference.setTarget(null)
+        FakeWeakReferenceHost.create().use(::retargetWithSharedNativeOwner)
+    }
 
-                assertEquals(1, host.weakReferenceOwnedBalance)
-                // Only the initial cache miss needs the balanced canonical IUnknown QI.
-                assertEquals(1, host.weakReferenceQueryInterfaceCalls)
-                assertNotNull(retained.resolve(IID.IUnknown)).use { resolved ->
-                    assertTrue(PlatformAbi.samePointer(resolved.pointer.asRawAddress(), target.nativeObject.pointer.asRawAddress()))
-                }
-            } finally {
-                weakReference?.setTarget(null)
-                retained?.close()
-                replacement?.nativeObject?.close()
-                target.nativeObject.close()
-            }
-            // FakeWeakReferenceHost.close drains cleanup before freeing its ABI callbacks.
+    private fun retargetWithSharedNativeOwner(host: FakeWeakReferenceHost) {
+        val target = host.createProjectedTarget()
+        var replacement: ProjectedWeakReferenceTarget? = null
+        var weakReference: WeakReference<ProjectedWeakReferenceTarget>? = null
+        try {
+            replacement = host.createProjectedTarget()
+            val retained = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+            weakReference = WeakReference(target)
+            weakReference.setTarget(replacement)
+            weakReference.setTarget(null)
+
+            assertEquals(1, host.weakReferenceOwnedBalance)
+            // Only the initial cache miss needs the balanced canonical IUnknown QI.
+            assertEquals(1, host.weakReferenceQueryInterfaceCalls)
+            ComWrappersSupport.registerRuntimeClassWrapper(target, target.nativeObject)
+            assertTrue(WeakReferenceInterop.resolveNativeWeakReference(retained) === target)
+        } finally {
+            weakReference?.setTarget(null)
+            replacement?.nativeObject?.close()
+            target.nativeObject.close()
         }
     }
+
+    @Test
+    fun expired_managed_only_reference_can_acquire_a_native_fallback_on_retarget() {
+        if (!PlatformRuntime.isWindows) return
+        // As with CsWinRT WeakReference.SetTarget, the new target supplies its own weak COM source.
+        fun newManagedWeak(): Pair<WeakReference<Any>, PlatformManagedWeakReference<Any>> {
+            val target = Any()
+            return WeakReference(target) to PlatformManagedWeakReference(target)
+        }
+        fun replaceTarget(weak: WeakReference<Any>, host: FakeWeakReferenceHost): PlatformManagedWeakReference<ProjectedWeakReferenceTarget> {
+            val target = host.createProjectedTarget()
+            weak.setTarget(target)
+            return PlatformManagedWeakReference(target)
+        }
+        val (weak, first) = newManagedWeak()
+        repeat(10) { PlatformFinalization.drain() }
+        assertNull(first.get())
+        repeat(2) { assertNull(weak.tryGetTarget()) }
+        FakeWeakReferenceHost.create().use { host ->
+            val second = replaceTarget(weak, host)
+            repeat(10) { PlatformFinalization.drain() }
+            assertNull(second.get())
+            val projection = host.createProjectedTarget()
+            try {
+                ComWrappersSupport.registerRuntimeClassWrapper(projection, projection.nativeObject)
+                assertTrue(weak.tryGetTarget() === projection)
+            } finally {
+                weak.setTarget(null)
+                projection.nativeObject.close()
+            }
+        }
+    }
+
+    @Test
+    fun reentrant_native_resolve_keeps_the_replacement_target() {
+        if (!PlatformRuntime.isWindows) return
+        FakeWeakReferenceHost.create().use { host ->
+            val (weak, observed) = weakOwnerWithoutManagedTarget(host)
+            repeat(10) { PlatformFinalization.drain() }
+            assertNull(observed.get())
+            val projection = host.createProjectedTarget()
+            try {
+                ComWrappersSupport.registerRuntimeClassWrapper(projection, projection.nativeObject)
+                val replacement = Any()
+                host.beforeResolve = { weak.setTarget(replacement) }
+                assertTrue(weak.tryGetTarget() === projection)
+                assertTrue(weak.tryGetTarget() === replacement)
+            } finally {
+                host.beforeResolve = null
+                weak.setTarget(null)
+                projection.nativeObject.close()
+            }
+        }
+    }
+
+    private fun weakOwnerWithoutManagedTarget(host: FakeWeakReferenceHost):
+        Pair<WeakReference<Any>, PlatformManagedWeakReference<ProjectedWeakReferenceTarget>> {
+        val target = host.createProjectedTarget()
+        return WeakReference<Any>(target) to PlatformManagedWeakReference(target)
+    }
+
 
     @Test
     fun failed_native_weak_reference_source_releases_written_owned_output() {
@@ -92,9 +287,10 @@ class WeakReferenceInteropTest {
         FakeWeakReferenceHost.create(getWeakReferenceResult = KnownHResults.E_FAIL).use { host ->
             val target = host.createProjectedTarget()
             try {
-                val projectedFailure = assertFailsWith<WinRTRuntimeException> {
-                    WeakReferenceInterop.tryCreateNativeWeakReference(target)
-                }
+                val original = Any()
+                val weak = WeakReference(original)
+                val projectedFailure = assertFailsWith<WinRTRuntimeException> { weak.setTarget(target) }
+                assertTrue(weak.tryGetTarget() === original)
                 assertEquals(KnownHResults.E_FAIL, projectedFailure.hResult)
                 assertEquals(0, host.weakReferenceOwnedBalance)
                 assertEquals(1, host.weakReferenceReleaseCalls)
@@ -118,41 +314,117 @@ class WeakReferenceInteropTest {
     fun failed_native_weak_reference_resolve_releases_written_owned_output() {
         // CsWinRT's current Resolve starts its DisposeAbi finally after ThrowForHR. Keep
         // GetWeakReference's cleared owned-output contract when native Resolve writes +1 then fails.
-        FakeWeakReferenceHost.create(resolveResult = KnownHResults.E_FAIL).use { host ->
-            val target = host.createProjectedTarget()
-            var shared: NativeWeakReferenceHandle? = null
-            var exclusive: WeakReferenceReference? = null
-            try {
-                // The fixture baseline and this live projected target each own one reference.
-                assertEquals(1, host.targetOwnedBalance)
-                val sharedReference = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
-                shared = sharedReference
-                val sharedFailure = assertFailsWith<WinRTRuntimeException> {
-                    sharedReference.resolve(IID.IUnknown)
-                }
-                assertEquals(KnownHResults.E_FAIL, sharedFailure.hResult)
-                assertEquals(1, host.targetOwnedBalance)
+        FakeWeakReferenceHost.create(resolveResult = KnownHResults.E_FAIL).use(::checkFailedWeakResolve)
+    }
 
-                val exclusiveReference = assertNotNull(target.nativeObject.tryGetWeakReference())
-                exclusive = exclusiveReference
-                assertEquals(2, host.weakReferenceOwnedBalance)
-                val exclusiveFailure = assertFailsWith<WinRTRuntimeException> {
-                    exclusiveReference.resolve(IID.IUnknown)
-                }
-                assertEquals(KnownHResults.E_FAIL, exclusiveFailure.hResult)
+    private fun checkFailedWeakResolve(host: FakeWeakReferenceHost) {
+        val target = host.createProjectedTarget()
+        var exclusive: WeakReferenceReference? = null
+        try {
+            // The fixture baseline and this live projected target each own one reference.
+            assertEquals(1, host.targetOwnedBalance)
+            val sharedReference = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+            val sharedFailure = assertFailsWith<WinRTRuntimeException> {
+                WeakReferenceInterop.resolveNativeWeakReference(sharedReference)
+            }
+            assertEquals(KnownHResults.E_FAIL, sharedFailure.hResult)
+            assertEquals(1, host.targetOwnedBalance)
+
+            val exclusiveReference = assertNotNull(target.nativeObject.tryGetWeakReference())
+            exclusive = exclusiveReference
+            assertEquals(2, host.weakReferenceOwnedBalance)
+            val exclusiveFailure = assertFailsWith<WinRTRuntimeException> {
+                exclusiveReference.resolve(IID.IUnknown)
+            }
+            assertEquals(KnownHResults.E_FAIL, exclusiveFailure.hResult)
+            assertEquals(1, host.targetOwnedBalance)
+            val probeFailure = assertFailsWith<WinRTRuntimeException> {
+                exclusiveReference.isTargetAlive()
+            }
+            assertEquals(KnownHResults.E_FAIL, probeFailure.hResult)
+            assertEquals(1, host.targetOwnedBalance)
+        } finally {
+            exclusive?.close()
+            target.nativeObject.close()
+        }
+        assertEquals(0, host.targetOwnedBalance)
+    }
+
+    @Test
+    fun resolved_unknown_without_inspectable_or_cached_projection_releases_its_reference() {
+        // IWeakReference.Resolve(IUnknown) guarantees three vtable slots. A cold
+        // target can decline IInspectable, even when its weak source is available.
+        FakeWeakReferenceHost.create().use { host ->
+            host.supportsInspectable = false
+            val target = host.createProjectedTarget()
+            try {
+                val weak = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                assertNull(WeakReferenceInterop.resolveNativeWeakReference(weak))
                 assertEquals(1, host.targetOwnedBalance)
-                val probeFailure = assertFailsWith<WinRTRuntimeException> {
-                    exclusiveReference.isTargetAlive()
-                }
-                assertEquals(KnownHResults.E_FAIL, probeFailure.hResult)
+                host.targetAlive = false
+                assertNull(WeakReferenceInterop.resolveNativeWeakReference(weak))
                 assertEquals(1, host.targetOwnedBalance)
+                weak.nativeObject.close()
             } finally {
-                exclusive?.close()
-                shared?.close()
                 target.nativeObject.close()
             }
-            assertEquals(0, host.targetOwnedBalance)
-            // Host.close drains the shared RCW, then checks both balances before callbacks free.
+        }
+    }
+
+    @Test
+    fun weak_getter_balances_the_output_when_reentrant_receiver_cleanup_throws() {
+        if (!PlatformRuntime.isWindows) return
+        for (hr in listOf(KnownHResults.S_OK, KnownHResults.E_FAIL)) {
+            FakeWeakReferenceHost.create(getWeakReferenceResult = hr).use { host ->
+                host.createProjectedTarget().nativeObject.use { target ->
+                    val cleanupFailure = IllegalStateException("weak source cleanup")
+                    val lifetime = WinRTNativeObjectLifetime.create(target.comPtr.acquireOwnedPointer()) { throw cleanupFailure }
+                    val receiver = lifetime.use {
+                        IUnknownReference(ComPtr.create(
+                            target.comPtr.acquireOwnedPointer(), IID.IUnknown, nativeObjectLifetime = it,
+                        ))
+                    }
+                    host.beforeGetWeakReference = receiver::close
+                    if (hr == KnownHResults.S_OK) {
+                        assertSame(cleanupFailure, assertFailsWith<IllegalStateException> { receiver.tryGetProjectedWeakReference() })
+                    } else {
+                        val failure = assertFailsWith<WinRTRuntimeException> { receiver.tryGetProjectedWeakReference() }
+                        assertEquals(hr, failure.hResult)
+                        assertTrue(cleanupFailure in failure.suppressedExceptions)
+                    }
+                    assertEquals(0, host.weakReferenceOwnedBalance)
+                    assertEquals(0, host.weakReferenceQueryInterfaceCalls)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun resolve_balances_the_target_when_reentrant_receiver_cleanup_throws() {
+        if (!PlatformRuntime.isWindows) return
+        for (hr in listOf(KnownHResults.S_OK, KnownHResults.E_FAIL)) {
+            FakeWeakReferenceHost.create(resolveResult = hr).use { host ->
+                host.createProjectedTarget().nativeObject.use { target ->
+                    assertNotNull(target.tryGetWeakReference()).use { weak ->
+                        val cleanupFailure = IllegalStateException("weak receiver cleanup")
+                        val lifetime = WinRTNativeObjectLifetime.create(weak.comPtr.acquireOwnedPointer()) { throw cleanupFailure }
+                        val receiver = lifetime.use {
+                            WeakReferenceReference(ComPtr.create(
+                                weak.comPtr.acquireOwnedPointer(), IID.IWeakReference, nativeObjectLifetime = it,
+                            ))
+                        }
+                        host.beforeResolve = receiver::close
+                        if (hr == KnownHResults.S_OK) {
+                            assertSame(cleanupFailure, assertFailsWith<IllegalStateException> { receiver.resolve(IID.IUnknown) })
+                        } else {
+                            val failure = assertFailsWith<WinRTRuntimeException> { receiver.resolve(IID.IUnknown) }
+                            assertEquals(hr, failure.hResult)
+                            assertSame(cleanupFailure, failure.suppressedExceptions.single())
+                        }
+                        assertEquals(1, host.targetOwnedBalance)
+                    }
+                }
+            }
         }
     }
 
@@ -201,15 +473,13 @@ class WeakReferenceInteropTest {
             val weakReference = WeakReferenceInterop.tryCreateNativeWeakReference(target)
             assertNotNull(weakReference)
 
-            weakReference.use { reference ->
-                val resolved = WeakReferenceInterop.resolveNativeWeakReference(reference) as? IWinRTObject
-                assertNotNull(resolved)
-                try {
-                    assertTrue(resolved.nativeObject.sameIdentity(target.nativeObject))
-                } finally {
-                    if (resolved !== target) {
-                        resolved.nativeObject.close()
-                    }
+            val resolved = WeakReferenceInterop.resolveNativeWeakReference(weakReference) as? IWinRTObject
+            assertNotNull(resolved)
+            try {
+                assertTrue(resolved.nativeObject.sameIdentity(target.nativeObject))
+            } finally {
+                if (resolved !== target) {
+                    resolved.nativeObject.close()
                 }
             }
         } finally {
@@ -302,6 +572,9 @@ class WeakReferenceInteropTest {
         private val weakReferenceReleases = AtomicInt(0)
         private val weakReferenceQueries = AtomicInt(0)
         var targetAlive = true
+        var supportsInspectable = true
+        var beforeResolve: (() -> Unit)? = null
+        var beforeGetWeakReference: (() -> Unit)? = null
 
         val weakReferenceReleaseCalls: Int
             get() = weakReferenceReleases.load()
@@ -346,7 +619,7 @@ class WeakReferenceInteropTest {
             val resolved =
                 when {
                     PlatformAbi.samePointer(thisPointer, targetPointer) &&
-                        (interfaceId == IID.IUnknown || interfaceId == IID.IInspectable) -> targetPointer
+                        (interfaceId == IID.IUnknown || supportsInspectable && interfaceId == IID.IInspectable) -> targetPointer
                     PlatformAbi.samePointer(thisPointer, targetPointer) && interfaceId == IID.IWeakReferenceSource ->
                         weakReferenceSourcePointer
                     PlatformAbi.samePointer(thisPointer, weakReferenceSourcePointer) &&
@@ -387,12 +660,14 @@ class WeakReferenceInteropTest {
         }
 
         private fun getWeakReference(args: List<Any?>): Int {
+            beforeGetWeakReference?.invoke()
             addRef(listOf(weakReferencePointer)) // GetWeakReference returns an owned out reference.
             PlatformAbi.writePointer(args[1] as RawAddress, weakReferencePointer)
             return getWeakReferenceResult.value
         }
 
         private fun resolveWeakReference(args: List<Any?>): Int {
+            beforeResolve?.invoke()
             val interfaceId = PlatformAbi.readGuid(args[1] as RawAddress)
             val supported = interfaceId == IID.IUnknown || interfaceId == IID.IInspectable
             val resolved = if (supported && targetAlive) targetPointer else PlatformAbi.nullPointer
@@ -443,7 +718,7 @@ class WeakReferenceInteropTest {
                 )
                 PlatformAbi.writePointerAt(
                     PlatformAbi.readPointer(weakReferencePointer),
-                    WeakReferenceVftblSlots.Resolve,
+                    COM_RESOLVE_SLOT,
                     resolveWeakReferenceCallback.pointer,
                 )
 

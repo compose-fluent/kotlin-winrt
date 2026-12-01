@@ -1,12 +1,25 @@
 package io.github.composefluent.winrt.runtime
 
-import kotlin.concurrent.atomics.AtomicInt
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.reflect.KClass
+
+/** One registration per generated type. Other factory consumers can still supply their owned inspectable. */
+internal class GeneratedSealedRuntimeClassFactory(
+    val type: WinRTTypeHandle,
+    val marshalingType: WinRTObjectReferenceMarshalingType,
+    val construct: (IInspectableReference, Boolean) -> IWinRTObject,
+) : (IInspectableReference) -> Any {
+    override fun invoke(instance: IInspectableReference): Any = construct(instance, true)
+}
+
+internal class DynamicRcwProjectionPlan(
+    val factory: ((IInspectableReference) -> Any)?,
+    val valuePlan: WinRTValueBoxing.RuntimeClassProjectionPlan?,
+)
 
 internal object RcwProjectionFactoryRegistry {
     private val typedRcwFactories = ConcurrentCacheMap<WinRTTypeHandle, (IInspectableReference) -> Any>()
     private val runtimeClassFactories = ConcurrentCacheMap<String, (IInspectableReference) -> Any>()
+    private val dynamicProjectionPlans = MetadataResolutionCache<String, DynamicRcwProjectionPlan>()
     private val interfaceProjectionFactoriesByHandle = ConcurrentCacheMap<WinRTTypeHandle, (IUnknownReference) -> Any>()
     /**
      * Generated metadata and the Kotlin projection use different casing for
@@ -27,7 +40,30 @@ internal object RcwProjectionFactoryRegistry {
     fun registerRuntimeClassFactory(
         runtimeClassName: String,
         factory: (IInspectableReference) -> Any,
-    ): Boolean = runtimeClassFactories.putIfAbsent(runtimeClassName, factory) == null
+    ): Boolean {
+        val registered = runtimeClassFactories.putIfAbsent(runtimeClassName, factory) == null
+        if (registered) invalidateDynamicProjectionPlans()
+        return registered
+    }
+
+    // CsWinRT Runtime2 TryGetMostDerivedInfo caches the selected marshalling info.
+    // Resolve factory precedence and the closed-value adapter once. Unlike its
+    // fixed metadata set, Kotlin can register names later, so do not cache misses.
+    fun resolveDynamicProjectionPlan(runtimeClassName: String?): DynamicRcwProjectionPlan? {
+        if (runtimeClassName.isNullOrEmpty()) return null
+        return dynamicProjectionPlans.getOrResolve(runtimeClassName) {
+            if (runtimeClassName.isBlank()) return@getOrResolve null
+            val factory = runtimeClassFactories[runtimeClassName]
+            val valuePlan = if (factory == null) WinRTValueBoxing.resolveRuntimeClassProjectionPlan(runtimeClassName) else null
+            if (factory == null && valuePlan == null) return@getOrResolve null
+            DynamicRcwProjectionPlan(
+                factory = factory,
+                valuePlan = valuePlan,
+            )
+        }
+    }
+
+    fun invalidateDynamicProjectionPlans() = dynamicProjectionPlans.invalidate()
 
     fun registerInterfaceProjectionFactory(
         typeHandle: WinRTTypeHandle,
@@ -111,6 +147,7 @@ internal object RcwProjectionFactoryRegistry {
     fun clearForTests() {
         typedRcwFactories.clear()
         runtimeClassFactories.clear()
+        invalidateDynamicProjectionPlans()
         interfaceProjectionFactoriesByHandle.clear()
         interfaceProjectionFactoriesByIid.clear()
         interfaceProjectionFactoriesByTypeName.clear()
@@ -230,21 +267,91 @@ internal class CcwRegistrationSource internal constructor(
 
 internal class CcwRegistrationResolution internal constructor(
     internal val sources: List<CcwRegistrationSource>,
+    value: Any,
+    val implementationType: KClass<*>,
 ) {
+    private val syntheticInterfaces = syntheticInterfaceDefinitions(value)
+    @kotlin.concurrent.Volatile
+    private var unregisteredInterfaceLayout: WinRTCcwDefinition? = null
     internal val factories: List<(Any) -> WinRTCcwDefinition> = sources.mapNotNull { it.factory }
     internal val staticDefinitions: List<WinRTCcwDefinition> = sources.mapNotNull { it.staticDefinition }
-    internal val augmentedStaticDefinition: WinRTCcwDefinition? =
+    private val preparedStaticDefinition: WinRTCcwDefinition? =
         staticDefinitions
             .takeIf { definitions -> definitions.isNotEmpty() && factories.isEmpty() }
             ?.let(::mergeCcwDefinitions)
             ?.let(::augmentCcwDefinition)
+            ?.let { definition ->
+                when {
+                    syntheticInterfaces.isEmpty() -> definition.also { it.hasSharedInterfaceLayout = true }
+                    definition.runtimeClassName != null ->
+                        mergeSyntheticInterfaces(definition, definition.runtimeClassName)
+                    else -> null // The class-name fallback can depend on the current projection mappings.
+                }
+            }
+
+    internal val augmentedStaticDefinition: WinRTCcwDefinition?
+        get() {
+            val definition = preparedStaticDefinition ?: return null
+            if (syntheticInterfaces.isEmpty()) return definition
+            // Reuse the merged interface list while letting the normal augmentation
+            // cache select the current XAML provider and feature-switch settings.
+            // Merging the static and synthetic interfaces produced private lists.
+            return augmentFixedLayout(definition).asSharedLayout()
+        }
+
+    fun augmentUnregisteredDefinition(definition: WinRTCcwDefinition): WinRTCcwDefinition {
+        // Both the boxed-value factory and syntheticInterfaceDefinitions supply fixed lists.
+        val augmented = augmentFixedLayout(definition)
+        // A remapping may have retired the type-owned native template.
+        return if (definition === unregisteredInterfaceLayout) augmented.asSharedLayout() else augmented
+    }
+
+    private fun augmentFixedLayout(definition: WinRTCcwDefinition): WinRTCcwDefinition =
+        InteropRuntimeHooks.augmentFixedInterfaceDefinition(
+            XamlSystemProjectionRuntimeHooks.augmentFixedInspectableDefinition(definition),
+        )
+
+    private fun WinRTCcwDefinition.asSharedLayout(): WinRTCcwDefinition {
+        if (!hasSharedInterfaceLayout) hasSharedInterfaceLayout = true
+        return this
+    }
+
+    fun unregisteredInterfaceLayoutFor(value: Any): WinRTCcwDefinition? {
+        if (syntheticInterfaces.isEmpty()) return null
+        return unregisteredLayout(value)
+    }
+
+    fun defaultInspectableDefinition(value: Any): WinRTCcwDefinition =
+        augmentUnregisteredDefinition(unregisteredLayout(value))
+
+    private fun unregisteredLayout(value: Any): WinRTCcwDefinition {
+        // Interface implementations follow the concrete Kotlin type. A late
+        // projection mapping can still change the name reported by GetRuntimeClassName.
+        val name = platformRuntimeClassNameFor(value)
+        val current = unregisteredInterfaceLayout
+        if (current != null && current.runtimeClassName == name) return current
+        val interfaces = syntheticInterfaces.ifEmpty { defaultInspectableInterfaces }
+        return syntheticInterfaceCcwDefinition(interfaces, name).also { unregisteredInterfaceLayout = it }
+    }
+
+    fun withSyntheticInterfaces(definition: WinRTCcwDefinition, value: Any): WinRTCcwDefinition =
+        if (syntheticInterfaces.isEmpty()) definition else {
+            val name = definition.runtimeClassName ?: defaultInspectableRuntimeClassNameFor(value)
+            augmentCcwDefinition(mergeSyntheticInterfaces(definition, name))
+        }
+
+    private fun mergeSyntheticInterfaces(definition: WinRTCcwDefinition, runtimeClassName: String?): WinRTCcwDefinition {
+        val synthetic = syntheticInterfaceCcwDefinition(syntheticInterfaces, runtimeClassName)
+        return mergeCcwDefinitions(listOf(definition, synthetic))
+    }
 }
+
+private val defaultInspectableInterfaces =
+    listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, methods = emptyList()))
 
 internal object CcwFactoryRegistry {
     private val ccwRegistrations = ConcurrentCacheMap<KClass<*>, CcwRegistrationSource>()
-    private val resolvedRegistrations = ConcurrentCacheMap<KClass<*>, ResolvedCcwRegistrations>()
-    @OptIn(ExperimentalAtomicApi::class)
-    private val resolutionGeneration = AtomicInt(0)
+    private val resolvedRegistrations = MetadataResolutionCache<KClass<*>, CcwRegistrationResolution>()
 
     init {
         registerBuiltInFactories()
@@ -260,7 +367,7 @@ internal object CcwFactoryRegistry {
             CcwRegistrationSource(factory = factory),
         ) == null
         if (registered) {
-            invalidateResolvedFactories()
+            resolvedRegistrations.invalidate()
         }
         return registered
     }
@@ -275,28 +382,23 @@ internal object CcwFactoryRegistry {
             CcwRegistrationSource(staticDefinition = definition),
         ) == null
         if (registered) {
-            invalidateResolvedFactories()
+            resolvedRegistrations.invalidate()
         }
         return registered
     }
 
-    @OptIn(ExperimentalAtomicApi::class)
     fun findRegistration(value: Any): CcwRegistrationResolution {
-        val implementationType = value::class
-        while (true) {
-            val generation = resolutionGeneration.load()
-            resolvedRegistrations[implementationType]
-                ?.takeIf { resolved -> resolved.generation == generation }
-                ?.let { resolved -> return resolved.resolution }
-
-            val resolution = resolveRegistrations(value)
-            if (resolutionGeneration.load() != generation) {
-                continue
-            }
-            resolvedRegistrations[implementationType] = ResolvedCcwRegistrations(generation, resolution)
-            if (resolutionGeneration.load() == generation) {
-                return resolution
-            }
+        // CsWinRT ComputeVtables accepts known marshalling metadata before GetType.
+        // Native's dynamic value::class allocates a KClass wrapper; a compiler-owned
+        // final implementation can supply its class literal instead. Open/legacy
+        // owners keep the dynamic path, and registration generations still apply.
+        val implementationType =
+            (value as? WinRTManagedProjectionTypeOwner)?.winRTManagedProjectionImplementationType()
+                ?: value::class
+        // A late registration can change the implemented interface set. Retry an
+        // in-flight miss that crossed that boundary; a hit already has its layout.
+        return resolvedRegistrations.getOrResolveCurrent(implementationType) {
+            resolveRegistrations(value, implementationType)
         }
     }
 
@@ -309,29 +411,18 @@ internal object CcwFactoryRegistry {
     fun clearForTests() {
         ccwRegistrations.clear()
         registerBuiltInFactories()
-        invalidateResolvedFactories()
+        resolvedRegistrations.invalidate()
     }
 
-    private fun resolveRegistrations(value: Any): CcwRegistrationResolution {
-        ccwRegistrations[value::class]?.let { return CcwRegistrationResolution(listOf(it)) }
+    private fun resolveRegistrations(value: Any, implementationType: KClass<*>): CcwRegistrationResolution {
+        ccwRegistrations[implementationType]?.let { return CcwRegistrationResolution(listOf(it), value, implementationType) }
         val sources = ccwRegistrations.entries
             .asSequence()
             .filter { (type, _) -> type.isInstance(value) }
             .sortedBy { (type, _) -> type.qualifiedName.orEmpty() }
             .map { (_, source) -> source }
             .toList()
-        return CcwRegistrationResolution(sources)
-    }
-
-    @OptIn(ExperimentalAtomicApi::class)
-    private fun invalidateResolvedFactories() {
-        while (true) {
-            val current = resolutionGeneration.load()
-            if (resolutionGeneration.compareAndSet(current, current + 1)) {
-                resolvedRegistrations.clear()
-                return
-            }
-        }
+        return CcwRegistrationResolution(sources, value, implementationType)
     }
 
     private fun registerBuiltInFactories() {
@@ -341,11 +432,6 @@ internal object CcwFactoryRegistry {
             },
         )
     }
-
-    private class ResolvedCcwRegistrations(
-        val generation: Int,
-        val resolution: CcwRegistrationResolution,
-    )
 }
 
 internal object RuntimeRegistryResetSupport {

@@ -143,6 +143,26 @@ class UWPXamlRuntimeTest {
         assertSame(application, XamlSystemProjectionRuntimeHooks.augmentInspectableDefinition(application))
     }
 
+    @Test
+    fun fixed_interface_membership_observes_the_selected_xaml_abi_and_mapping_switch() {
+        val iid = WinUIXamlInterfaceIds.IApplicationOverrides
+        val application = WinRTCcwDefinition(listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())), iid)
+        withFramework(XamlFramework.UWP) {
+            InteropRuntimeHooks.augmentFixedInterfaceDefinition(application)
+            repeat(2) {
+                assertSame(application, XamlSystemProjectionRuntimeHooks.augmentFixedInspectableDefinition(application))
+            }
+        }
+        withFramework(XamlFramework.WinUI) {
+            val mappings = FeatureSwitches.EnableDefaultCustomTypeMappingsPropertyName
+            FeatureSwitches.overrideForTests(mappings, false)
+            assertSame(application, XamlSystemProjectionRuntimeHooks.augmentFixedInspectableDefinition(application))
+            FeatureSwitches.overrideForTests(mappings, true)
+            val augmented = XamlSystemProjectionRuntimeHooks.augmentFixedInspectableDefinition(application)
+            assertEquals(1, augmented.interfaceDefinitions.count { it.interfaceId == XamlInterfaceIds.IXamlMetadataProvider })
+        }
+    }
+
     private fun withFramework(framework: XamlFramework, block: () -> Unit) {
         FeatureSwitches.clearForTests()
         XamlRuntime.initialize(framework)

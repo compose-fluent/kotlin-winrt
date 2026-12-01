@@ -36,7 +36,7 @@ public fun <T : AutoCloseable> publishWinRTObjectReference(
         return candidate
     }
     val published = checkNotNull(cachedReference.load())
-    candidate.close()
+    if (candidate !== published) candidate.close()
     return published
 }
 
@@ -49,8 +49,8 @@ internal val generatedObjectReferencePublicationLock = WinRTProjectionLock()
  * Generated runtime classes keep the hot cache value directly on the object, matching
  * CsWinRT's nullable `IObjectReference` fields without allocating one atomic box per
  * implemented interface. Candidate creation remains outside the shared cold lock so a
- * reentrant QI cannot deadlock; a racing loser is closed under the same ownership rule
- * as the atomic-cache overload above.
+ * reentrant QI cannot deadlock. Release a distinct loser after leaving the lock:
+ * closing an interface can run arbitrary COM callbacks.
  */
 public inline fun <T : AutoCloseable> publishGeneratedWinRTObjectReference(
     candidate: T,
@@ -58,18 +58,13 @@ public inline fun <T : AutoCloseable> publishGeneratedWinRTObjectReference(
     crossinline writeCachedReference: (T) -> Unit,
 ): T {
     generatedObjectReferencePublicationLock.enter()
-    return try {
-        val published = readCachedReference()
-        if (published != null) {
-            candidate.close()
-            published
-        } else {
-            writeCachedReference(candidate)
-            candidate
-        }
+    val winner = try {
+        readCachedReference() ?: candidate.also { writeCachedReference(it) }
     } finally {
         generatedObjectReferencePublicationLock.exit()
     }
+    if (winner !== candidate) candidate.close()
+    return winner
 }
 
 /**

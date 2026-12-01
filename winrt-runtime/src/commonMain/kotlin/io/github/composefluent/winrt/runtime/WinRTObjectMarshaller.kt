@@ -6,64 +6,107 @@ interface WinRTProjectedDelegate {
     fun createWinRTDelegateHandle(): WinRTDelegateHandle
 }
 
+/** The generated synchronous System.Object call owns this QI reference until its finally block. */
+fun tryAcquireWinRTNativeInspectableInput(value: Any?): RawAddress {
+    if (value !is WinRTNativeProjectionInput || value is WinRTManagedProjectionStateOwner ||
+        value is WinRTComposableObject || value is WinRTProjectedDelegate || value is ComObjectReference ||
+        !value.hasUnwrappableNativeObject
+    ) return RawAddress.Null
+    return value.nativeObject.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable)
+}
+
+fun releaseWinRTNativeInspectableInput(pointer: RawAddress, value: Any?) {
+    try {
+        disposeComAbi(pointer)
+    } finally {
+        winRTKeepAlive(value)
+    }
+}
+
 class WinRTObjectMarshaler internal constructor(
     val abi: RawAddress,
-    private val cleanup: () -> Unit = {},
+    private val owner: AutoCloseable?,
 ) : AutoCloseable {
+    internal constructor(abi: RawAddress) : this(abi, owner = null)
+
+    // Keep the callback constructor available to existing compiled callers.
+    internal constructor(abi: RawAddress, cleanup: () -> Unit = {}) : this(abi, AutoCloseable(cleanup))
+
     override fun close() {
-        cleanup()
+        owner?.close()
     }
 }
 
 object WinRTObjectMarshaller {
-    /**
-     * Most inbound object callbacks repeat the same borrowed COM identity (notably an event
-     * sender). Keep one weak, lock-free entry so the steady path does not re-enter the general
-     * RCW identity map. The entry is populated only after the normal managed-CCW probe, so a
-     * managed pointer always keeps its existing identity precedence.
-     */
-    @kotlin.concurrent.Volatile
-    private var hotInboundRcw: HotInboundRcw? = null
-
-    private fun isLiveCachedValue(value: Any): Boolean = ComWrappersSupport.hasLiveRcwIdentity(value)
-
     fun createMarshaler(
         value: Any?,
         declaredReferenceArrayElementType: KClass<*>? = null,
+    ): WinRTObjectMarshaler = createMarshaler(value, declaredReferenceArrayElementType, scopedCall = false)
+
+    /**
+     * Generated synchronous input only: the caller must close exactly once in its finally block.
+     * Like CsWinRT WindowsRuntimeObjectReferenceValue, an eligible RCW or managed delegate
+     * owns only a temporary COM reference, with no per-call Cleaner. Public createMarshaler
+     * keeps abandonment recovery.
+     */
+    fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
+        createMarshaler(value, declaredReferenceArrayElementType = null, scopedCall = true)
+
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun createMarshaler(
+        value: Any?,
+        declaredReferenceArrayElementType: KClass<*>?,
+        scopedCall: Boolean,
     ): WinRTObjectMarshaler =
         when (value) {
             null -> WinRTObjectMarshaler(PlatformAbi.nullPointer)
             is WinRTProjectedDelegate -> if (value is IWinRTObject) {
-                ComWrappersSupport.tryUnwrapObject(value)?.let(::createUnwrappedInspectableMarshaler)
-                    ?: createMarshalerCore(value, declaredReferenceArrayElementType)
+                WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let(::createInspectableMarshaler)
+                    ?: createMarshalerCore(value, declaredReferenceArrayElementType, scopedCall)
             } else {
-                createDelegateMarshaler(value)
+                if (scopedCall) createDelegateInputMarshaler(value) else createDelegateMarshaler(value)
             }
-            else -> tryCreateUnwrappedInspectableMarshaler(value)
+            else -> tryCreateUnwrappedInspectableMarshaler(value, scopedCall)
                 ?: createManagedInspectableLeaseMarshaler(value)
-                ?: createMarshalerCore(value, declaredReferenceArrayElementType)
+                ?: createMarshalerCore(value, declaredReferenceArrayElementType, scopedCall)
         }
 
     /** Uses the existing projected-object unwrap rules without creating temporary RCW wrappers. */
-    private fun tryCreateUnwrappedInspectableMarshaler(value: Any): WinRTObjectMarshaler? {
-        // Raw carriers and composable identity keep their existing owned-reference path.
-        if (value is ComObjectReference || value is WinRTComposableObject) {
-            return ComWrappersSupport.tryUnwrapObject(value)?.let(::createUnwrappedInspectableMarshaler)
-        }
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun tryCreateUnwrappedInspectableMarshaler(value: Any, scopedCall: Boolean): WinRTObjectMarshaler? {
         val reference = WinRTBorrowedReferenceSupport.tryGetReference(
             value = value,
             interfaceType = null,
         ) ?: return null
+        if (value is ComObjectReference || value is WinRTComposableObject) return createInspectableMarshaler(reference)
+        if (scopedCall) {
+            val pointer = reference.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable)
+            if (PlatformAbi.isNull(pointer)) {
+                return createInspectableMarshaler(reference)
+            }
+            return try {
+                WinRTObjectMarshaler(pointer, AutoCloseable {
+                    try {
+                        disposeComAbi(pointer)
+                    } finally {
+                        winRTKeepAlive(value)
+                    }
+                })
+            } catch (failure: Throwable) {
+                disposeComAbi(pointer)
+                throw failure
+            }
+        }
         val lease = reference.comPtr.tryAcquireScopedQueryInterfaceLease(IID.IInspectable)
-            ?: return createUnwrappedInspectableMarshaler(cloneComReference(reference))
+            ?: return createInspectableMarshaler(reference)
         return try {
-            WinRTObjectMarshaler(lease.abi) {
+            WinRTObjectMarshaler(lease.abi, AutoCloseable {
                 try {
                     lease.close()
                 } finally {
                     winRTKeepAlive(value)
                 }
-            }
+            })
         } catch (error: Throwable) {
             lease.close()
             throw error
@@ -81,12 +124,13 @@ object WinRTObjectMarshaller {
         if (value is IWinRTObject) return null
         val lease = ComWrappersSupport.tryAcquireCachedCCWCallLease(value, IID.IInspectable)
             ?: return null
-        return WinRTObjectMarshaler(lease.abi) { lease.close() }
+        return WinRTObjectMarshaler(lease.abi, lease)
     }
 
     private fun createMarshalerCore(
         value: Any,
         declaredReferenceArrayElementType: KClass<*>?,
+        scopedCall: Boolean,
     ): WinRTObjectMarshaler =
         when (value) {
             is WinRTProjectedDelegate -> createDelegateMarshaler(value)
@@ -97,8 +141,14 @@ object WinRTObjectMarshaller {
                 value = value,
                 interfaceId = IID.IInspectable,
                 declaredReferenceArrayElementType = declaredReferenceArrayElementType,
+                callScoped = scopedCall,
             ).let { marshaler ->
-                WinRTObjectMarshaler(marshaler.abi, marshaler::close)
+                try {
+                    WinRTObjectMarshaler(marshaler.abi, marshaler)
+                } catch (failure: Throwable) {
+                    marshaler.close()
+                    throw failure
+                }
             }
         }
 
@@ -107,140 +157,180 @@ object WinRTObjectMarshaller {
             return null
         }
 
-        val pointerKey = PlatformAbi.pointerKey(pointer)
-        hotInboundRcw?.let { hot ->
-            if (hot.pointerKey == pointerKey) {
-                hot.reference.get()?.let { cached ->
-                    if (isLiveCachedValue(cached)) {
-                        return cached
-                    }
-                }
-            }
-        }
+        // Reuse the identity cache's existing weak hot entry. An unboxed value does
+        // not wrap its source IReference and must never become a cached alias of it.
+        ComWrappersSupport.findHotCachedRcwForComObject(pointer)?.let { return it }
 
         // Preserve the managed CCW identity probe before creating or reusing an RCW.
         WinRTInspectableComObject.findManagedValue(pointer)?.let { return it }
-        return ComWrappersSupport.createRcwForComObject(pointer)?.also { rcw ->
-            if (ComWrappersSupport.canCacheRcwIdentity(rcw))
-                hotInboundRcw = HotInboundRcw(pointerKey, PlatformManagedWeakReference(rcw))
-        }
+        return ComWrappersSupport.createRcwForComObject(pointer)
     }
 
     /**
      * Decodes an ABI-owned `System.Object` result and consumes its reference exactly once.
      * Borrowed callback/event arguments must continue using [fromAbi].
      */
-    fun fromOwnedAbi(pointer: RawAddress): Any? {
-        if (PlatformAbi.isNull(pointer)) {
-            return null
-        }
-
-        val pointerKey = PlatformAbi.pointerKey(pointer)
-        hotInboundRcw?.let { hot ->
-            if (hot.pointerKey == pointerKey) {
-                hot.reference.get()?.let { cached ->
-                    if (isLiveCachedValue(cached)) {
-                        WinRTPlatformApi.releaseRaw(pointer)
-                        return cached
-                    }
-                }
-            }
-        }
-
-        // A native object returned repeatedly by an owned System.Object slot normally already has
-        // an RCW identity. Consume the duplicate ABI reference before probing the managed CCW
-        // registry; the latter is only needed when the direct cache misses.
-        ComWrappersSupport.tryConsumeCachedRcwForOwnedComObject(pointer)?.let { return it }
-
-        // Preserve the managed CCW identity probe before creating or reusing an RCW.
-        WinRTInspectableComObject.findManagedValue(pointer)?.let { managed ->
-            WinRTPlatformApi.releaseRaw(pointer)
-            return managed
-        }
-        return ComWrappersSupport.createRcwForOwnedComObject(pointer)?.also { rcw ->
-            if (ComWrappersSupport.canCacheRcwIdentity(rcw))
-                hotInboundRcw = HotInboundRcw(pointerKey, PlatformManagedWeakReference(rcw))
-        }
-    }
-
-    private class HotInboundRcw(
-        val pointerKey: Long,
-        val reference: PlatformManagedWeakReference<Any>,
-    )
+    fun fromOwnedAbi(pointer: RawAddress): Any? =
+        ComWrappersSupport.projectOwnedInspectable(pointer, tryUseCache = true, unwrapManaged = true)
 
     fun fromManaged(
         value: Any?,
         declaredReferenceArrayElementType: KClass<*>? = null,
-    ): RawAddress =
-        when (value) {
-            null -> PlatformAbi.nullPointer
-            is WinRTProjectedDelegate -> if (value is IWinRTObject) {
-                ComWrappersSupport.tryUnwrapObject(value)?.use { reference ->
-                    reference.asInspectable().useAndGetRef()
-                } ?: fromManagedCore(value, declaredReferenceArrayElementType)
-            } else {
+    ): RawAddress {
+        if (value == null) return PlatformAbi.nullPointer
+        return when (value) {
+            is WinRTProjectedDelegate -> {
+                if (value is IWinRTObject) {
+                    WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let {
+                        return it.acquireOwnedInterfaceAbi(IID.IInspectable)
+                    }
+                }
                 fromManagedDelegate(value)
             }
-            else -> ComWrappersSupport.tryUnwrapObject(value)?.use { reference ->
-                reference.asInspectable().useAndGetRef()
-            } ?: fromManagedCore(value, declaredReferenceArrayElementType)
-        }
-
-    private fun fromManagedCore(
-        value: Any,
-        declaredReferenceArrayElementType: KClass<*>?,
-    ): RawAddress =
-        when (value) {
-            is WinRTProjectedDelegate -> fromManagedDelegate(value)
             is RawAddress -> value
             is RawComPtr -> value.asRawAddress()
-            is ComObjectReference -> value.asInspectable().useAndGetRef()
-            else -> ComWrappersSupport.createCCWForObject(value, IID.IInspectable, declaredReferenceArrayElementType).useAndGetRef()
+            else -> ComWrappersSupport.acquireOwnedCcwForObject(value, IID.IInspectable, declaredReferenceArrayElementType)
         }
-
-    private fun createInspectableMarshaler(reference: ComObjectReference): WinRTObjectMarshaler {
-        val inspectableReference = reference.asInspectable()
-        return WinRTObjectMarshaler(inspectableReference.pointer.asRawAddress(), inspectableReference::close)
     }
 
-    private fun createUnwrappedInspectableMarshaler(reference: ComObjectReference): WinRTObjectMarshaler =
-        reference.use(::createInspectableMarshaler)
+    private fun createInspectableMarshaler(reference: ComObjectReference): WinRTObjectMarshaler {
+        val owned = copyComReference(reference, IID.IInspectable)
+        return ComWrappersSupport.withProjectionFailureCleanup(owned) {
+            WinRTObjectMarshaler(owned.pointer.asRawAddress(), owned)
+        }
+    }
 
     private fun createDelegateMarshaler(value: WinRTProjectedDelegate): WinRTObjectMarshaler {
         // CsWinRT 3 WindowsRuntimeObjectMarshaller requests IInspectable directly from the CCW.
         // Keep one owned wrapper here so the public marshaler retains its finalization fallback.
         val reference = ProjectedDelegateCcwCache.createReference(value, IID.IInspectable)
-        return WinRTObjectMarshaler(reference.pointer.asRawAddress(), reference::close)
+        return WinRTObjectMarshaler(reference.pointer.asRawAddress(), reference)
+    }
+
+    private fun createDelegateInputMarshaler(value: WinRTProjectedDelegate): WinRTObjectMarshaler {
+        // WindowsRuntimeObjectReferenceValue holds one CCW reference for the call.
+        // Keep its exact host so reentrant cache replacement cannot change the owner
+        // released by the generated finally block. Native AddRef owners outlive it.
+        val host = ProjectedDelegateCcwCache.acquireCallReference(value)
+        return try {
+            WinRTObjectMarshaler(host.initialInspectableReference(), AutoCloseable { host.releaseCallReference() })
+        } catch (failure: Throwable) {
+            host.releaseCallReference()
+            throw failure
+        }
     }
 
     private fun fromManagedDelegate(value: WinRTProjectedDelegate): RawAddress =
-        ProjectedDelegateCcwCache.acquireMarshalingReference(value, IID.IInspectable)
+        ProjectedDelegateCcwCache.acquireInspectableMarshalingReference(value)
 }
 
 internal object ProjectedDelegateCcwCache {
     private val handles = WeakKeyStateMap<WinRTProjectedDelegate, WinRTDelegateHandle>()
+    @kotlin.concurrent.Volatile
+    internal var generation = Any()
+        private set
 
     /**
      * Acquires one owned ABI reference from the managed CCW, as in CsWinRT's
      * WindowsRuntimeObjectReferenceValue. The caller either releases it after a synchronous
      * call or transfers ownership to an ABI result; another owner must acquire its own reference.
      */
-    fun acquireMarshalingReference(
+    fun acquireMarshalingReference(value: WinRTProjectedDelegate): RawAddress {
+        val host = tryAcquireGeneratedHost(value)
+        if (host != null) return host.initialPrimaryReference()
+        return acquireMarshalingReference(value, { it.tryAcquireMarshalingReference() }) { _, reference -> reference }
+    }
+
+    fun acquireInspectableMarshalingReference(value: WinRTProjectedDelegate): RawAddress {
+        val host = tryAcquireGeneratedHost(value)
+        if (host != null) return host.initialInspectableReference()
+        return acquireMarshalingReference(value, { it.tryAcquireInspectableMarshalingReference() }) { _, reference -> reference }
+    }
+
+    fun acquireCallReference(value: WinRTProjectedDelegate): WinRTInspectableComObject =
+        tryAcquireGeneratedHost(value)
+            ?: acquireMarshalingReference(value, { it.tryAcquireMarshalingReference() }) { handle, _ -> handle.host }
+
+    // C++/WinRT make_delegate publishes a new concrete capture directly. The
+    // compiler proves that this generated adapter has not escaped before entry.
+    // Publish normal cache identity before calling native code: a callback may
+    // return the delegate to Kotlin or start another marshaling operation.
+    fun acquireFreshCallReference(value: WinRTProjectedDelegate): WinRTInspectableComObject {
+        val storage = value as WinRTManagedDelegateStorage
+        val factory = storage.preparedCcwFactory()!!
+        val currentGeneration = generation
+        val host = factory.createNativeOwnedHost(value)
+        host.setGeneratedDelegateCacheGeneration(currentGeneration)
+        storage.cachedDelegateCcw = host
+        return host
+    }
+
+    fun acquireNativeCaptureCallReference(factory: WinRTNativeCaptureFactory, bits: Long): WinRTInspectableComObject {
+        val currentGeneration = generation
+        return factory.createNativeOwnedHost(bits).also { it.setGeneratedDelegateCacheGeneration(currentGeneration) }
+    }
+
+    private fun tryAcquireGeneratedHost(value: WinRTProjectedDelegate): WinRTInspectableComObject? {
+        if (value !is WinRTManagedDelegateStorage) return null
+        val currentGeneration = generation
+        var candidate: WinRTInspectableComObject? = null
+        try {
+            while (true) {
+                val previous = value.cachedDelegateCcw
+                if (previous is WinRTInspectableComObject) {
+                    // Hold a native owner before inspecting publication metadata or removing
+                    // an obsolete entry. A retired host can be reused; a pointer-only CAS
+                    // after a failed acquisition would otherwise permit an ABA replacement.
+                    if (!PlatformAbi.isNull(previous.tryAcquirePrimaryReference(value))) {
+                        if (previous.generatedDelegateCacheGeneration === currentGeneration) return previous
+                        try {
+                            value.clearCachedDelegateCcw(previous)
+                        } finally {
+                            previous.releaseKnownLocalReference()
+                        }
+                    }
+                    continue
+                }
+                // Compatibility adapters keep their existing handle ownership path.
+                if (previous != null) return null
+                val ready = candidate ?: run {
+                    val factory = value.preparedCcwFactory() ?: return null
+                    factory.createNativeOwnedHost(value).also {
+                        candidate = it
+                        it.setGeneratedDelegateCacheGeneration(currentGeneration)
+                    }
+                }
+                // C++/WinRT's generated delegate shape needs no global publication lock.
+                // Kotlin additionally preserves managed adapter identity: publish one fully
+                // initialized host, and release a losing candidate through normal ownership.
+                if (value.publishDelegateCcwIfAbsent(ready)) {
+                    candidate = null
+                    return ready
+                }
+            }
+        } finally {
+            candidate?.releaseCallReference()
+        }
+    }
+
+    private inline fun <T> acquireMarshalingReference(
         value: WinRTProjectedDelegate,
-        interfaceId: Guid? = null,
-    ): RawAddress {
+        acquire: (WinRTDelegateHandle) -> RawAddress,
+        result: (WinRTDelegateHandle, RawAddress) -> T,
+    ): T {
         while (true) {
             val handle = getOrCreate(value)
-            handle.tryAcquireMarshalingReference(interfaceId ?: handle.descriptor.interfaceId)?.let { reference ->
+            val reference = acquire(handle)
+            if (!PlatformAbi.isNull(reference)) {
                 try {
                     handle.releaseManagedReferenceForNativeOwnership()
                 } catch (failure: Throwable) {
                     WinRTPlatformApi.releaseRaw(reference)
                     throw failure
                 }
-                return reference
+                return result(handle, reference)
             }
-            handles.remove(value, handle)
+            remove(value, handle)
         }
     }
 
@@ -248,6 +338,9 @@ internal object ProjectedDelegateCcwCache {
         value: WinRTProjectedDelegate,
         interfaceId: Guid? = null,
     ): ComObjectReference {
+        tryAcquireGeneratedHost(value)?.let { host ->
+            return host.createReferenceFromOwnedPrimary(interfaceId ?: host.primaryInterfaceId)
+        }
         while (true) {
             val handle = getOrCreate(value)
             handle.tryCreateInterfaceReference(interfaceId ?: handle.descriptor.interfaceId)?.let { reference ->
@@ -259,28 +352,49 @@ internal object ProjectedDelegateCcwCache {
                 }
                 return reference
             }
+            remove(value, handle)
+        }
+    }
+
+    private fun getOrCreate(value: WinRTProjectedDelegate): WinRTDelegateHandle {
+        if (value !is WinRTManagedDelegateStorage) return handles.getOrPut(value) { createHandle(value) }
+        val currentGeneration = generation
+        if (value.delegateCacheGeneration === currentGeneration) {
+            (value.cachedDelegateCcw as? WinRTDelegateHandle)?.let { return it }
+        }
+        return withObjectReferenceLock(value) {
+            if (value.delegateCacheGeneration === currentGeneration) {
+                (value.cachedDelegateCcw as? WinRTDelegateHandle)?.let { return@withObjectReferenceLock it }
+            }
+            createHandle(value).also {
+                value.cachedDelegateCcw = it
+                value.delegateCacheGeneration = currentGeneration
+            }
+        }
+    }
+
+    internal fun remove(value: WinRTProjectedDelegate, handle: WinRTDelegateHandle) {
+        if (value is WinRTManagedDelegateStorage) {
+            value.clearCachedDelegateCcw(handle)
+        } else {
             handles.remove(value, handle)
         }
     }
 
-    private fun getOrCreate(value: WinRTProjectedDelegate): WinRTDelegateHandle =
-        handles.getOrPut(value) {
-            value.createWinRTDelegateHandle().also { handle ->
-                // Native ownership is represented by the CCW's COM/tracker roots. The
-                // identity cache and cleanup callback must not themselves keep the delegate alive.
-                val weakHandle = PlatformManagedWeakReference(handle)
-                val weakValue = PlatformManagedWeakReference(value)
-                handle.addCleanupAction {
-                    weakHandle.get()?.let { liveHandle ->
-                        liveHandle.markClosedAfterNativeCleanup()
-                        weakValue.get()?.let { liveValue -> handles.remove(liveValue, liveHandle) }
-                    }
-                }
-            }
+    private fun createHandle(value: WinRTProjectedDelegate): WinRTDelegateHandle {
+        val handle = value.createWinRTDelegateHandle()
+        try {
+            handle.registerCacheCleanup(value)
+            return handle
+        } catch (failure: Throwable) {
+            handle.close()
+            throw failure
         }
+    }
 
     fun clearForTests() {
         handles.clear()
+        generation = Any()
     }
 }
 

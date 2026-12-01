@@ -8,8 +8,63 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class RuntimeScopeJvmTest {
+    @Test
+    fun owned_apartment_shares_its_callback_until_the_last_capture_is_released() {
+        if (!PlatformRuntime.isWindows) return
+        for (initialize in listOf(
+            RuntimeScope.Companion::initializeSingleThreaded,
+            RuntimeScope.Companion::initializeMultithreaded,
+        )) {
+            runOnFreshPlatformThread {
+                val outer = initialize()
+                val inner = initialize()
+                val apartment = checkNotNull(currentRuntimeApartment)
+                val first = checkNotNull(Context.tryCapture { callback, _ -> callback })
+                val second = checkNotNull(Context.tryCapture { callback, _ -> callback })
+                try {
+                    assertSame(first, second)
+                    outer.close()
+                    assertSame(apartment, currentRuntimeApartment)
+                    first.releaseCapture()
+                    assertFalse(second.comPtr.isDisposed)
+                    inner.close()
+                    assertNull(currentRuntimeApartment)
+                    assertFalse(second.comPtr.isDisposed)
+                } finally {
+                    outer.close()
+                    inner.close()
+                    second.releaseCapture()
+                }
+                assertTrue(second.comPtr.isDisposed)
+            }
+        }
+    }
+
+    @Test
+    fun externally_initialized_apartment_keeps_ownership_of_its_teardown() {
+        if (!PlatformRuntime.isWindows) return
+        for ((type, initialize) in listOf(
+            ApartmentType.SingleThreaded to RuntimeScope.Companion::initializeSingleThreaded,
+            ApartmentType.MultiThreaded to RuntimeScope.Companion::initializeMultithreaded,
+        )) {
+            runOnFreshPlatformThread {
+                assertEquals(KnownHResults.S_OK.value, WinRTPlatformApi.coInitializeExRaw(type))
+                try {
+                    initialize().use {
+                        assertNull(currentRuntimeApartment)
+                        Context.tryCapture { callback, _ -> callback.releaseCapture() }
+                    }
+                    Context.getContextToken()
+                } finally {
+                    WinRTPlatformApi.coUninitializeRaw()
+                }
+            }
+        }
+    }
+
     @Test
     fun application_model_selects_the_entry_apartment_and_preserves_conflicts() {
         if (!PlatformRuntime.isWindows) return

@@ -8,9 +8,11 @@ import java.nio.file.Path
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
+private const val PREPARED_METADATA_MANIFEST_HEADER = "kotlin-winrt-prepared-metadata-v1"
+
 internal fun readPreparedMetadataCache(path: Path): WinRTMetadataCache {
     val lines = Files.readAllLines(path)
-    require(lines.firstOrNull() == "kotlin-winrt-prepared-metadata-v1") {
+    require(lines.firstOrNull() == PREPARED_METADATA_MANIFEST_HEADER) {
         "Prepared WinRT metadata manifest $path has an unexpected header."
     }
     val resolvedFiles = mutableListOf<io.github.composefluent.winrt.metadata.WinRTResolvedMetadataFile>()
@@ -26,14 +28,15 @@ internal fun readPreparedMetadataCache(path: Path): WinRTMetadataCache {
                     throw GradleException("Prepared WinRT metadata manifest $path has unknown source kind '${parts[1]}'.")
                 }
                 val sourceDescription = decodePreparedMetadataField(parts[2])
-                val file = Path.of(decodePreparedMetadataField(parts[3])).toAbsolutePath().normalize()
+                val location = decodePreparedMetadataField(parts[3])
+                val file = path.toAbsolutePath().parent.resolve(location).normalize()
                 require(Files.isRegularFile(file)) {
                     "Prepared WinRT metadata manifest $path references missing metadata file $file."
                 }
                 resolvedFiles += io.github.composefluent.winrt.metadata.WinRTResolvedMetadataFile(
                     file = file,
                     sourceKind = sourceKind,
-                    sourceDescription = sourceDescription,
+                    sourceDescription = if (sourceDescription == location) file.toString() else sourceDescription,
                 )
             }
             "sdk" -> {
@@ -71,6 +74,47 @@ internal fun readPreparedMetadataCache(path: Path): WinRTMetadataCache {
         windowsSdkSelections = sdkSelections,
     )
 }
+
+internal fun writePreparedMetadataCache(path: Path, cache: WinRTMetadataCache) {
+    val manifestDirectory = path.toAbsolutePath().normalize().parent
+    Files.createDirectories(manifestDirectory)
+    val lines = buildList {
+        add(PREPARED_METADATA_MANIFEST_HEADER)
+        cache.resolvedFiles
+            .sortedBy { resolved -> resolved.file.toString().lowercase() }
+            .forEach { resolved ->
+                val file = resolved.file.toAbsolutePath().normalize()
+                val location = if (file.startsWith(manifestDirectory)) {
+                    manifestDirectory.relativize(file).joinToString("/")
+                } else file.toString()
+                val description = if (resolved.sourceDescription == file.toString()) location else resolved.sourceDescription
+                add(
+                    listOf(
+                        "file",
+                        resolved.sourceKind.name,
+                        encodePreparedMetadataValue(description),
+                        encodePreparedMetadataValue(location),
+                    ).joinToString("\t"),
+                )
+            }
+        cache.windowsSdkSelections
+            .sortedBy { selection -> selection.version }
+            .forEach { selection ->
+                val contracts = selection.contracts
+                    .sortedWith(compareBy({ it.name }, { it.version }))
+                    .joinToString(";") { contract ->
+                        "${encodePreparedMetadataValue(contract.name)}=${encodePreparedMetadataValue(contract.version)}"
+                    }
+                add(
+                    listOf("sdk", selection.version, contracts).joinToString("\t"),
+                )
+            }
+    }
+    GradleFileOperations.writeStringIfChanged(path, lines.joinToString(separator = "\n", postfix = "\n"))
+}
+
+private fun encodePreparedMetadataValue(value: String): String =
+    Base64.getUrlEncoder().withoutPadding().encodeToString(value.toByteArray(StandardCharsets.UTF_8))
 
 private fun decodePreparedMetadataField(value: String): String =
     String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8)

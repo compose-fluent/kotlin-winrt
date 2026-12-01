@@ -20,7 +20,29 @@ object WinRTValueBoxingRegistration {
         signature: String,
         adapter: NativeStructAdapter<T>,
         arrayType: KClass<*>? = null,
+    ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = false)
+
+    /** Generated for immutable structs whose 1, 2, 4 or 8 ABI bytes are all value fields. */
+    fun <T : Any> registerPackedStruct(
+        type: KClass<T>,
+        projectedTypeName: String,
+        signature: String,
+        adapter: NativeStructAdapter<T>,
+        arrayType: KClass<*>,
+    ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = true)
+
+    private fun <T : Any> registerStruct(
+        type: KClass<T>,
+        projectedTypeName: String,
+        signature: String,
+        adapter: NativeStructAdapter<T>,
+        arrayType: KClass<*>?,
+        packed: Boolean,
     ) {
+        if (packed) {
+            val width = adapter.layout.sizeBytes
+            require(width in 1L..8L && width.countOneBits() == 1) { "Packed struct must fit one ABI word." }
+        }
         val known = knownStructBoxingDescriptors[projectedTypeName]
         val nullableInterfaceId =
             known?.nullableInterfaceId ?: ParameterizedInterfaceId.createFromSignature(
@@ -30,6 +52,28 @@ object WinRTValueBoxingRegistration {
             known?.referenceArrayInterfaceId ?: ParameterizedInterfaceId.createFromSignature(
                 "pinterface({${IREFERENCE_ARRAY_GENERIC_INTERFACE.lowercase()}};$signature)",
             )
+        val valueAdapter = directValueAdapter(
+            projectedClass = type,
+            nullableInterfaceId = nullableInterfaceId,
+            referenceArrayInterfaceId = referenceArrayInterfaceId,
+            propertyType = known?.propertyType,
+            propertyTypeArray = known?.propertyTypeArray,
+            abiLayout = adapter.layout.abiLayout,
+            exactUnbox = { value ->
+                if (!type.isInstance(value)) {
+                    throw WinRTInvalidCastException(
+                        "Expected projected value assignable to ${type.typeDisplayName()}.",
+                        HResult(TYPE_E_TYPEMISMATCH),
+                    )
+                }
+                @Suppress("UNCHECKED_CAST")
+                value as T
+            },
+            readOwnedValue = adapter::read,
+            writeTransferredValue = adapter::write,
+            disposeTransferredValue = adapter::disposeAbi,
+        )
+        ValueBoxingInterop.registerAdapter(valueAdapter)
         val metadata = WinRTValueTypeMetadata(
             projectedClass = type,
             nullableInterfaceId = nullableInterfaceId,
@@ -37,32 +81,9 @@ object WinRTValueBoxingRegistration {
             propertyType = known?.propertyType,
             propertyTypeArray = known?.propertyTypeArray,
             projectedTypeName = projectedTypeName,
+            packedStructWriter = if (packed) valueAdapter else null,
         )
         ValueBoxingMetadata.registerDescriptor(metadata)
-        ValueBoxingInterop.registerAdapter(
-            directValueAdapter(
-                projectedClass = type,
-                nullableInterfaceId = nullableInterfaceId,
-                referenceArrayInterfaceId = referenceArrayInterfaceId,
-                propertyType = known?.propertyType,
-                propertyTypeArray = known?.propertyTypeArray,
-                abiLayout = adapter.layout.abiLayout,
-                exactUnbox = { value ->
-                    if (!type.isInstance(value)) {
-                        throw WinRTInvalidCastException(
-                            "Expected projected value assignable to ${type.typeDisplayName()}.",
-                            HResult(TYPE_E_TYPEMISMATCH),
-                        )
-                    }
-                    @Suppress("UNCHECKED_CAST")
-                    value as T
-                },
-                readOwnedValue = adapter::read,
-                writeTransferredValue = adapter::write,
-                disposeTransferredValue = adapter::disposeAbi,
-            ),
-        )
-        WinRTValueBoxing.clearRuntimeClassProjectionPlans()
         Projections.registerCustomAbiTypeMapping(
             publicType = type,
             helperType = type,
@@ -76,6 +97,9 @@ object WinRTValueBoxingRegistration {
             isWindowsRuntimeType = true,
         )
         arrayType?.let { TypeNameSupport.registerReferenceArrayType(type, it) }
+        // Publish invalidation after every descriptor/name/adapter update. A resolver
+        // already in flight can finish, but cannot populate the next generation.
+        WinRTValueBoxing.clearRuntimeClassProjectionPlans()
     }
 
     /**

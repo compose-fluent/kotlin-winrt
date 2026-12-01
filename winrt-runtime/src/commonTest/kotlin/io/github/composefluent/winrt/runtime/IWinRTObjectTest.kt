@@ -9,6 +9,44 @@ import kotlin.test.assertFailsWith
 
 class IWinRTObjectTest {
     @Test
+    fun generated_interface_input_shares_the_member_reference_and_respects_an_explicit_cache() {
+        // The C++/WinRT consumer takes a const interface reference. Kotlin's owned
+        // interface field also has to support explicit close and the public QI cache.
+        val primary = Guid("12345678-1234-1234-1234-1234567890b2")
+        val secondary = WinRTTypeHandle("test.ISecondary", Guid("12345678-1234-1234-1234-1234567890b3"))
+        val missing = WinRTTypeHandle("test.IMissing", Guid("12345678-1234-1234-1234-1234567890b4"))
+        val host = WinRTInspectableComObject(
+            listOf(primary, secondary.interfaceId).map { WinRTInspectableInterfaceDefinition(it, emptyList()) },
+            defaultInterfaceId = primary,
+        )
+        try {
+            host.createPrimaryReference().use { owner ->
+                val wrapper = object : WinRTObjectBase<ComObjectReference>(owner, null) {
+                    var secondaryField: IUnknownReference? = null
+                    override fun resolveInterfaceForMarshaling(type: WinRTTypeHandle): ComObjectReference? =
+                        borrowGeneratedInterface(type, { if (type === secondary) secondaryField else null }, { secondaryField = it })
+                }
+                fun borrow(type: WinRTTypeHandle) = WinRTBorrowedReferenceSupport.tryGetReference(wrapper, type)
+                val field = requireNotNull(borrow(secondary))
+                assertSame<ComObjectReference?>(field, wrapper.secondaryField)
+                assertSame(field, borrow(secondary))
+                assertEquals(null, borrow(missing))
+                requireNotNull(owner.tryQueryInterface(secondary.interfaceId)).use { explicit ->
+                    wrapper.queryInterfaceCache[secondary] = explicit
+                    assertSame(explicit, borrow(secondary))
+                    wrapper.queryInterfaceCache.remove(secondary)
+                }
+                assertSame(field, borrow(secondary))
+                owner.close()
+                assertTrue(field.isDisposed)
+                assertFailsWith<WinRTObjectDisposedException> { borrow(secondary) }
+            }
+        } finally {
+            host.close()
+        }
+    }
+
+    @Test
     fun cached_interfaces_follow_owner_close_but_independent_queries_do_not() {
         // CsWinRT code_writers.h/write_class_objrefs_definition keeps lazy QI
         // references in the RCW graph. Kotlin deterministic close must cover the

@@ -11,11 +11,13 @@ import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.declarations.addField
 import org.jetbrains.kotlin.ir.builders.declarations.addFunction
+import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irGetField
 import org.jetbrains.kotlin.ir.builders.irReturn
+import org.jetbrains.kotlin.ir.builders.irSetField
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
@@ -23,6 +25,7 @@ import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
@@ -90,13 +93,39 @@ internal fun lowerWinRTManagedProjectionStateOwners(
         )
         return
     }
+    val typeOwnerClass = pluginContext.findManagedProjectionClass(WINRT_MANAGED_PROJECTION_TYPE_OWNER_CLASS_ID, lookupFile)
+    val implementationTypeMethod = typeOwnerClass?.owner?.declarations
+        ?.filterIsInstance<IrSimpleFunction>()
+        ?.singleOrNull { it.name.asString() == WINRT_MANAGED_PROJECTION_IMPLEMENTATION_TYPE_METHOD_NAME }
+        ?.symbol
+    if (typeOwnerClass != null && implementationTypeMethod == null) {
+        pluginContext.reportManagedProjectionStateError("requires a managed projection implementation type method")
+        return
+    }
+
+    // Older runtime binaries still use the weak identity cache. Only emit the
+    // lifetime field when the runtime exposes the matching ownership contract.
+    val lifetimeOwnerClass = pluginContext.findManagedProjectionClass(WINRT_MANAGED_PROJECTION_LIFETIME_OWNER_CLASS_ID, lookupFile)
+    val attachFinalizationMethod = lifetimeOwnerClass?.owner?.declarations
+        ?.filterIsInstance<IrSimpleFunction>()
+        ?.singleOrNull { it.name.asString() == WINRT_MANAGED_PROJECTION_FINALIZATION_METHOD_NAME }
+        ?.symbol
+    if (lifetimeOwnerClass != null && attachFinalizationMethod == null) {
+        pluginContext.reportManagedProjectionStateError("requires a managed projection finalization attachment method")
+        return
+    }
 
     val depths = mutableMapOf<IrClassSymbol, Int>()
     candidates
         .sortedBy { candidate -> candidate.inheritanceDepth(depths, mutableSetOf()) }
         .forEach { candidate ->
             if (!candidate.hasSupertype(WINRT_MANAGED_PROJECTION_STATE_OWNER_FQ_NAME)) {
-                injectManagedProjectionState(candidate, ownerClass, accessMethod, stateClass, stateConstructor, pluginContext)
+                injectManagedProjectionState(candidate, ownerClass, accessMethod, stateClass, stateConstructor,
+                    lifetimeOwnerClass, attachFinalizationMethod, pluginContext)
+            }
+            if (candidate.modality == Modality.FINAL && typeOwnerClass != null && implementationTypeMethod != null &&
+                !candidate.hasSupertype(WINRT_MANAGED_PROJECTION_TYPE_OWNER_FQ_NAME)) {
+                injectManagedProjectionImplementationType(candidate, typeOwnerClass, implementationTypeMethod, pluginContext)
             }
         }
 }
@@ -116,17 +145,15 @@ private fun IrClass.isManagedProjectionStateCandidate(): Boolean {
     }
 }
 
+internal fun IrClass.isDeclaredWinRTInterface(): Boolean =
+    kind == ClassKind.INTERFACE && annotations.any { it.type.classFqName == WINRT_PROJECTED_INTERFACE_ANNOTATION_FQ_NAME }
+
 private fun IrClassSymbol.hasProjectedInterface(visited: MutableSet<IrClassSymbol>): Boolean {
     if (!visited.add(this)) {
         return false
     }
     val declaration = owner
-    if (
-        declaration.kind == ClassKind.INTERFACE &&
-        declaration.annotations.any { annotation ->
-            annotation.type.classFqName == WINRT_PROJECTED_INTERFACE_ANNOTATION_FQ_NAME
-        }
-    ) {
+    if (declaration.isDeclaredWinRTInterface()) {
         return true
     }
     return declaration.superTypes.any { type ->
@@ -172,6 +199,8 @@ private fun injectManagedProjectionState(
     accessMethod: IrSimpleFunctionSymbol,
     stateClass: IrClassSymbol,
     stateConstructor: IrConstructorSymbol,
+    lifetimeOwnerClass: IrClassSymbol?,
+    attachFinalizationMethod: IrSimpleFunctionSymbol?,
     pluginContext: IrPluginContext,
 ) {
     val conflictingMethod = klass.declarations
@@ -194,6 +223,18 @@ private fun injectManagedProjectionState(
         return
     }
 
+    if (attachFinalizationMethod != null && klass.declarations.any { declaration ->
+            declaration is IrSimpleFunction &&
+                declaration.origin != IrDeclarationOrigin.FAKE_OVERRIDE &&
+                declaration.name.asString() == WINRT_MANAGED_PROJECTION_FINALIZATION_METHOD_NAME
+        }) {
+        pluginContext.reportManagedProjectionStateError(
+            "cannot inject finalization into ${klass.fqNameWhenAvailable}: " +
+                "$WINRT_MANAGED_PROJECTION_FINALIZATION_METHOD_NAME is reserved for generated ownership",
+        )
+        return
+    }
+
     klass.declarations.removeAll { declaration ->
         declaration is IrSimpleFunction &&
             declaration.origin == IrDeclarationOrigin.FAKE_OVERRIDE &&
@@ -201,7 +242,10 @@ private fun injectManagedProjectionState(
             declaration.parameters.none { parameter -> parameter.kind == IrParameterKind.Regular }
     }
 
-    klass.superTypes = klass.superTypes + ownerClass.owner.defaultType
+    klass.superTypes = klass.superTypes + (lifetimeOwnerClass ?: ownerClass).owner.defaultType
+    if (attachFinalizationMethod != null) {
+        injectManagedProjectionFinalization(klass, attachFinalizationMethod, pluginContext)
+    }
     val field = klass.addField {
         startOffset = klass.startOffset
         endOffset = klass.endOffset
@@ -249,6 +293,78 @@ private fun injectManagedProjectionState(
     }
 }
 
+private fun injectManagedProjectionImplementationType(
+    klass: IrClass,
+    ownerClass: IrClassSymbol,
+    typeMethod: IrSimpleFunctionSymbol,
+    pluginContext: IrPluginContext,
+) {
+    if (klass.declarations.any { declaration ->
+            declaration is IrSimpleFunction && declaration.origin != IrDeclarationOrigin.FAKE_OVERRIDE &&
+                declaration.name == typeMethod.owner.name
+        }) {
+        pluginContext.reportManagedProjectionStateError(
+            "cannot inject implementation type into ${klass.fqNameWhenAvailable}: " +
+                "$WINRT_MANAGED_PROJECTION_IMPLEMENTATION_TYPE_METHOD_NAME is reserved for generated metadata",
+        )
+        return
+    }
+    // A class fact needs no per-instance field. A final subclass can expose its
+    // exact type even when it inherits its state from an open base.
+    klass.superTypes = klass.superTypes + ownerClass.owner.defaultType
+    val function = klass.addFunction(
+        name = WINRT_MANAGED_PROJECTION_IMPLEMENTATION_TYPE_METHOD_NAME,
+        returnType = typeMethod.owner.returnType,
+        modality = Modality.FINAL,
+        visibility = DescriptorVisibilities.PUBLIC,
+        origin = IrDeclarationOrigin.DEFINED,
+        startOffset = klass.startOffset,
+        endOffset = klass.endOffset,
+    )
+    function.overriddenSymbols = listOf(typeMethod)
+    val builder = DeclarationIrBuilder(pluginContext, function.symbol, klass.startOffset, klass.endOffset)
+    function.body = builder.irBlockBody {
+        +irReturn(IrClassReferenceImpl(
+            startOffset = klass.startOffset,
+            endOffset = klass.endOffset,
+            type = typeMethod.owner.returnType,
+            symbol = klass.symbol,
+            classType = klass.defaultType,
+        ))
+    }
+}
+
+private fun injectManagedProjectionFinalization(
+    klass: IrClass,
+    attachMethod: IrSimpleFunctionSymbol,
+    pluginContext: IrPluginContext,
+) {
+    val field = klass.addField {
+        startOffset = klass.startOffset
+        endOffset = klass.endOffset
+        origin = IrDeclarationOrigin.DEFINED
+        name = Name.identifier("__kotlinWinRTManagedProjectionFinalization")
+        type = pluginContext.irBuiltIns.anyNType
+        visibility = DescriptorVisibilities.PRIVATE
+        isFinal = false
+    }
+    val function = klass.addFunction(
+        name = WINRT_MANAGED_PROJECTION_FINALIZATION_METHOD_NAME,
+        returnType = pluginContext.irBuiltIns.unitType,
+        modality = Modality.FINAL,
+        visibility = DescriptorVisibilities.PUBLIC,
+        origin = IrDeclarationOrigin.DEFINED,
+        startOffset = klass.startOffset,
+        endOffset = klass.endOffset,
+    )
+    function.overriddenSymbols = listOf(attachMethod)
+    val registration = function.addValueParameter("registration", pluginContext.irBuiltIns.anyType)
+    val builder = DeclarationIrBuilder(pluginContext, function.symbol, klass.startOffset, klass.endOffset)
+    function.body = builder.irBlockBody {
+        +irSetField(irGet(requireNotNull(function.dispatchReceiverParameter)), field, irGet(registration))
+    }
+}
+
 private fun IrPluginContext.findManagedProjectionClass(
     classId: ClassId,
     fromFile: IrFile?,
@@ -273,6 +389,8 @@ private val WINRT_MANAGED_PROJECTION_STATE_ACCESS_FQ_NAME =
     FqName("io.github.composefluent.winrt.runtime.WinRTManagedProjectionStateAccess")
 private val WINRT_MANAGED_PROJECTION_STATE_OWNER_FQ_NAME =
     FqName("io.github.composefluent.winrt.runtime.WinRTManagedProjectionStateOwner")
+private val WINRT_MANAGED_PROJECTION_TYPE_OWNER_FQ_NAME =
+    FqName("io.github.composefluent.winrt.runtime.WinRTManagedProjectionTypeOwner")
 private val WINRT_IWINRT_OBJECT_FQ_NAME =
     FqName("io.github.composefluent.winrt.runtime.IWinRTObject")
 private val WINRT_MANAGED_PROJECTION_STATE_CLASS_ID =
@@ -281,5 +399,12 @@ private val WINRT_MANAGED_PROJECTION_STATE_ACCESS_CLASS_ID =
     ClassId.topLevel(WINRT_MANAGED_PROJECTION_STATE_ACCESS_FQ_NAME)
 private val WINRT_MANAGED_PROJECTION_STATE_OWNER_CLASS_ID =
     ClassId.topLevel(WINRT_MANAGED_PROJECTION_STATE_OWNER_FQ_NAME)
+private val WINRT_MANAGED_PROJECTION_TYPE_OWNER_CLASS_ID =
+    ClassId.topLevel(WINRT_MANAGED_PROJECTION_TYPE_OWNER_FQ_NAME)
+private const val WINRT_MANAGED_PROJECTION_IMPLEMENTATION_TYPE_METHOD_NAME = "winRTManagedProjectionImplementationType"
 private const val WINRT_MANAGED_PROJECTION_STATE_METHOD_NAME = "winRTManagedProjectionState"
 private const val WINRT_MANAGED_PROJECTION_STATE_FIELD_NAME = "__kotlinWinRTManagedProjectionState"
+
+private val WINRT_MANAGED_PROJECTION_LIFETIME_OWNER_CLASS_ID =
+    ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinRTManagedProjectionLifetimeOwner"))
+private const val WINRT_MANAGED_PROJECTION_FINALIZATION_METHOD_NAME = "winRTAttachManagedProjectionFinalization"
