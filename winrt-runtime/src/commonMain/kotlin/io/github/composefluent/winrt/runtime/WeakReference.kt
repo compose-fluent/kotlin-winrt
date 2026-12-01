@@ -31,11 +31,16 @@ class WeakReference<T : Any>(
 
     /** CsWinRT EventSourceCache resolves IUnknown directly for identity/liveness.
      * Comparing a live projection does not require resurrecting another typed RCW. */
-    internal fun matchesTarget(target: Any): Boolean = lock.withWeakReferenceLock {
-        if (managedWeakReference?.get() === target) return@withWeakReferenceLock true
-        val current = ComWrappersSupport.tryUnwrapObject(target) ?: return@withWeakReferenceLock false
+    internal fun matchesTarget(target: Any): Boolean = withTargetAccess {
+        if (managedTarget.get() === target) return@withTargetAccess true
+        val native = nativeWeakReference ?: return@withTargetAccess false
+        val current = ComWrappersSupport.tryUnwrapObject(target) ?: return@withTargetAccess false
         current.use { reference ->
-            nativeWeakReference?.resolve(IID.IUnknown)?.use { it.sameIdentity(reference) } == true
+            native.withResolvedProjectedWeakReference(IID.IUnknown) { pointer ->
+                if (PlatformAbi.isNull(pointer)) false
+                else createReferenceForOwnedInterfaceResult(pointer, IID.IUnknown) { IUnknownReference(it) }
+                    .use { it.sameIdentity(reference) }
+            }
         }
     }
 
