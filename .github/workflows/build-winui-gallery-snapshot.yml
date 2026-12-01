@@ -184,6 +184,7 @@ jobs:
           }
           $certificate = $privateCertificates[0]
           Add-Content -Path $env:GITHUB_ENV -Value "WINUI_GALLERY_SIGNING_CERTIFICATE_THUMBPRINT=$($certificate.Thumbprint)"
+          Add-Content -Path $env:GITHUB_ENV -Value "GALLERY_SIGNER_SHA256=$($certificate.GetCertHashString('SHA256'))"
 
           $manifestPath = Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_MANIFEST
           [xml]$manifest = Get-Content -Raw $manifestPath
@@ -226,12 +227,25 @@ jobs:
           & .\gradlew.bat ":winui-gallery:$env:GALLERY_TASK" @galleryOptions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $signedPackages = @(Get-ChildItem -Path $packageRoot -Filter '*-signed.msix' -File -Recurse)
-          if ($signedPackages.Count -ne 1) {
-            throw "Expected one signed Gallery package; found $($signedPackages.Count) under $packageRoot."
-          }
-          $fileName = '{0}-{1}-{2}.msix' -f $env:GALLERY_FILE_PREFIX, $env:WINUI_GALLERY_PACKAGE_VERSION, $env:GALLERY_TARGET
-          Copy-Item $signedPackages[0].FullName (Join-Path $artifactRoot $fileName)
-          Copy-Item $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE (Join-Path $artifactRoot 'winui-gallery-signing.cer')
+          $winApp = ./.github/scripts/resolve-winapp.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'winapp-cli')
+          "GALLERY_WINAPP=$winApp" >> $env:GITHUB_ENV
+          $base = '{0}-{1}-{2}' -f $env:GALLERY_FILE_PREFIX, $env:WINUI_GALLERY_PACKAGE_VERSION, $env:GALLERY_TARGET
+          ./.github/scripts/stage-gallery-packages.ps1 -Packages $signedPackages -WinApp $winApp -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $env:GALLERY_MANIFEST -Directory $artifactRoot -BaseName $base
+          "GALLERY_MSIX=$(Join-Path $artifactRoot "$base.msix")" >> $env:GITHUB_ENV
+
+      - name: Exercise Gallery navigation with WinApp UI Automation
+        if: matrix.framework == '3'
+        shell: pwsh
+        run: |
+          ./.github/scripts/test-gallery-ui.ps1 -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock (Join-Path $env:GALLERY_BUILD_DIR 'generated/kotlin-winrt/winapp/.winapp/winmds.lock.json')
+
+      - name: Upload Gallery UI failure evidence
+        if: failure() && matrix.framework == '3'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-ui-${{ matrix.variant }}
+          path: ${{ runner.temp }}/gallery-ui/*
+          if-no-files-found: ignore
 
       - name: Upload Gallery package
         uses: actions/upload-artifact@v4

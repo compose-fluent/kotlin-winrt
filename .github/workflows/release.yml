@@ -33,6 +33,7 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       asset_commit: ${{ steps.release.outputs.asset_commit }}
       reuse_contracts: ${{ steps.release.outputs.reuse_contracts }}
+      gallery_signer: ${{ steps.release.outputs.gallery_signer }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,6 +77,12 @@ jobs:
             if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Missing secret: $name" }
           }
           $assetCommit = $commit
+          $certs = [Security.Cryptography.X509Certificates.X509Certificate2Collection]::new()
+          $certs.Import([Convert]::FromBase64String($env:WINUI_GALLERY_SIGNING_PFX_BASE64), $env:WINUI_GALLERY_SIGNING_PFX_PASSWORD, 'EphemeralKeySet')
+          $leaf = @($certs | Where-Object HasPrivateKey)
+          if ($leaf.Count -ne 1) { throw 'Expected exactly one Gallery signing key.' }
+          "gallery_signer=$($leaf[0].GetCertHashString('SHA256'))" >> $env:GITHUB_OUTPUT
+          foreach ($cert in $certs) { $cert.Dispose() }
           $reuseContracts = $false
           if ($env:ASSETS_RUN_ID) {
             if ($env:ASSETS_RUN_ID -notmatch '^\d+$') { throw 'Expected a numeric Release run ID.' }
@@ -186,7 +193,8 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_COMMIT: ${{ needs.prepare.outputs.asset_commit }}
-        run: ./.github/scripts/verify-release-assets.ps1 -Directory packages -Version $env:RELEASE_VERSION -Commit $env:RELEASE_COMMIT
+          GALLERY_SIGNER: ${{ needs.prepare.outputs.gallery_signer }}
+        run: ./.github/scripts/verify-release-assets.ps1 -Directory packages -Version $env:RELEASE_VERSION -Commit $env:RELEASE_COMMIT -ExpectedSignerSha256 $env:GALLERY_SIGNER
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets
@@ -353,8 +361,8 @@ jobs:
           RELEASE_COMMIT: ${{ needs.prepare.outputs.asset_commit }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
-          ./.github/scripts/verify-release-assets.ps1 -Directory packages -Version $env:RELEASE_VERSION -Commit $env:RELEASE_COMMIT
-          $assets = @(Get-ChildItem packages -File | Where-Object { $_.Extension -in @('.msix', '.zip', '.cer') } | ForEach-Object FullName)
+          ./.github/scripts/verify-release-assets.ps1 -Directory packages -Version $env:RELEASE_VERSION -Commit $env:RELEASE_COMMIT -ExpectedSignerSha256 '${{ needs.prepare.outputs.gallery_signer }}'
+          $assets = @(Get-ChildItem packages -File | Where-Object { $_.Extension -in @('.msix', '.msixbundle', '.zip', '.cer') } | ForEach-Object FullName)
           $assets += (Resolve-Path packages/SHA256SUMS.txt).Path
           gh release create $env:RELEASE_TAG @assets --verify-tag --title "Kotlin/WinRT $env:RELEASE_VERSION" --notes-file release-notes.md
           if ($LASTEXITCODE -ne 0) { throw 'GitHub Release publication failed.' }
