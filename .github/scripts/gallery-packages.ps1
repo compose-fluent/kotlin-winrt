@@ -76,13 +76,15 @@ function Confirm-GallerySignature([string] $WinApp, [string] $Package, [string] 
     $store = $null
     $added = $false
     try {
-        # Hosted signing jobs use a pinned self-signed publisher. Scope its trust to this verification.
+        # Adding a current-user root opens a Windows confirmation dialog. Hosted Windows runners
+        # are disposable administrators. Trust only the pinned public certificate during SignTool verification.
         if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted' -and $env:GITHUB_ACTIONS -eq 'true' -and
             $cert.Subject -ceq 'CN=ComposeFluent' -and $cert.Subject -ceq $cert.Issuer) {
-            $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+            $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
             $store.Open('ReadWrite')
             if (!$store.Certificates.Contains($cert)) { $store.Add($cert); $added = $true }
         }
+        Write-Host "Checking the Authenticode signature on $([IO.Path]::GetFileName($Package))."
         & (Join-Path $PSScriptRoot '../../windows-toolkit-gradle-plugin/src/main/resources/Verify-WinAppSignature.ps1') -WinApp $WinApp -Package $Package -ExpectedSigner $ExpectedSha256
     } finally {
         if ($added) { $store.Remove($cert) }

@@ -208,9 +208,6 @@ jobs:
         run: |
           # Standalone/manual runs stay snapshots; the release caller supplies an explicit tag.
           $env:GITHUB_REF_TYPE = 'branch'
-          $packageRoot = Join-Path (Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_BUILD_DIR) 'kotlin-winrt/packages'
-          $artifactRoot = Join-Path $env:RUNNER_TEMP 'winui-gallery-snapshot-artifacts'
-          New-Item -ItemType Directory -Path $artifactRoot -Force | Out-Null
           $galleryOptions = @('--no-daemon', '--no-configuration-cache', '--max-workers=1',
             "-PkotlinWinRT.gallery.winuiVersion=$env:GALLERY_FRAMEWORK")
           if ($env:RELEASE_TAG) { $galleryOptions += "-Pwinrt.releaseTag=$env:RELEASE_TAG" }
@@ -224,20 +221,37 @@ jobs:
               '-Pkotlin.native.disableCompilerDaemon=true',
               '-Pkotlin.native.jvmArgs=-Xmx12g -XX:+UseG1GC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:G1PeriodicGCInterval=30000')
           }
-          & .\gradlew.bat ":winui-gallery:$env:GALLERY_TASK" @galleryOptions
+          & .\gradlew.bat ":winui-gallery:$env:GALLERY_TASK" :winui-gallery:resolveWinAppCli @galleryOptions
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Resolve pinned WinApp CLI
+        shell: pwsh
+        run: |
+          $receipt = Join-Path $env:GALLERY_BUILD_DIR 'kotlin-winrt/tools/winapp-cli.txt'
+          $winApp = Get-Item -LiteralPath (Get-Content -LiteralPath $receipt -Raw).Trim()
+          "GALLERY_WINAPP=$($winApp.FullName)" >> $env:GITHUB_ENV
+          $lock = Get-Content -LiteralPath (Join-Path $env:GALLERY_BUILD_DIR 'generated/kotlin-winrt/winapp/.winapp/winmds.lock.json') -Raw | ConvertFrom-Json
+          "NUGET_PACKAGES=$($lock.nuget_cache_dir)" >> $env:GITHUB_ENV
+
+      - name: Verify and stage signed Gallery packages
+        shell: pwsh
+        working-directory: ${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
+        timeout-minutes: 10
+        run: |
+          $packageRoot = Join-Path (Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_BUILD_DIR) 'kotlin-winrt/packages'
           $signedPackages = @(Get-ChildItem -Path $packageRoot -Filter '*-signed.msix' -File -Recurse)
-          $winApp = ./.github/scripts/resolve-winapp.ps1 -Directory (Join-Path $env:RUNNER_TEMP 'winapp-cli')
-          "GALLERY_WINAPP=$winApp" >> $env:GITHUB_ENV
+          $artifactRoot = Join-Path $env:RUNNER_TEMP 'winui-gallery-snapshot-artifacts'
           $base = '{0}-{1}-{2}' -f $env:GALLERY_FILE_PREFIX, $env:WINUI_GALLERY_PACKAGE_VERSION, $env:GALLERY_TARGET
-          ./.github/scripts/stage-gallery-packages.ps1 -Packages $signedPackages -WinApp $winApp -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $env:GALLERY_MANIFEST -Directory $artifactRoot -BaseName $base
+          $manifest = Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_MANIFEST
+          & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/stage-gallery-packages.ps1') -Packages $signedPackages -WinApp $env:GALLERY_WINAPP -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $manifest -Directory $artifactRoot -BaseName $base
           "GALLERY_MSIX=$(Join-Path $artifactRoot "$base.msix")" >> $env:GITHUB_ENV
 
       - name: Exercise Gallery navigation with WinApp UI Automation
         if: matrix.framework == '3'
         shell: pwsh
+        working-directory: ${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
         run: |
-          ./.github/scripts/test-gallery-ui.ps1 -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock (Join-Path $env:GALLERY_BUILD_DIR 'generated/kotlin-winrt/winapp/.winapp/winmds.lock.json')
+          & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/test-gallery-ui.ps1') -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock '.winapp/winmds.lock.json'
 
       - name: Upload Gallery UI failure evidence
         if: failure() && matrix.framework == '3'
