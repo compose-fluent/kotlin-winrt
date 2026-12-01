@@ -67,7 +67,14 @@ jobs:
             :winrt-compiler-plugin:compiler-kotlin-2-4-0:assemble \
             :winrt-compiler-plugin:compiler-kotlin-2-4-20:assemble \
             :winrt-projections:assemble \
+            :winrt-samples:restoreWinAppDependencies \
             --no-configuration-cache
+
+      - name: Select the restored WinUI metadata fixture
+        shell: pwsh
+        run: |
+          $package = ./.github/scripts/resolve-metadata-test-package.ps1
+          "KOTLIN_WINRT_WINDOWS_APP_SDK_NUGET=$package" >> $env:GITHUB_ENV
 
       - name: Test
         shell: bash
@@ -90,7 +97,6 @@ jobs:
             :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20:test \
             :winrt-projections:jvmTest \
             :winrt-projections:mingwX64Test \
-            -Pwinmd.nugetComponents=Microsoft.WindowsAppSDK@2.5.1 \
             --no-configuration-cache
 
       - name: Test Kotlin compiler compatibility

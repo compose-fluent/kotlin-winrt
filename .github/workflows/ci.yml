@@ -74,12 +74,13 @@ jobs:
             :winrt-samples:assemble \
             --no-configuration-cache
 
+      - name: Select the restored WinUI metadata fixture
+        shell: pwsh
+        run: |
+          $package = ./.github/scripts/resolve-metadata-test-package.ps1
+          "KOTLIN_WINRT_WINDOWS_APP_SDK_NUGET=$package" >> $env:GITHUB_ENV
+
       - name: Test
-        # Pass winmd.nugetComponents so that:
-        #   - :generated-winrt-bindings:restoreNuGetWinMdPackages restores Microsoft.WindowsAppSDK
-        #   - :sample-jvm-winui3:collectWinUIRuntimeAssets stages the runtime DLLs for tests
-        # WINDOWS_KITS_10_DIR lets WindowsSdkReferences.discoverReferencesRoot() find the SDK
-        # installed by the step above through the env-var fallback path.
         shell: bash
         env:
           WINDOWS_KITS_10_DIR: C:\Program Files (x86)\Windows Kits\10
@@ -102,7 +103,6 @@ jobs:
             :winrt-projections:mingwX64Test \
             :winrt-samples:winuiJvmTest \
             :winrt-samples:mingwX64Test \
-            -Pwinmd.nugetComponents=Microsoft.WindowsAppSDK@2.5.1 \
             --no-configuration-cache
 
       - name: Test Kotlin compiler compatibility
