@@ -60,19 +60,14 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Build
-        shell: bash
+        shell: pwsh
         run: |
-          ./gradlew \
-            :winrt-runtime:assemble \
-            :winrt-metadata:assemble \
-            :winrt-generator:assemble \
-            :winrt-authoring:assemble \
-            :winrt-compiler-plugin:assemble \
-            :winrt-compiler-plugin:compiler-kotlin-2-4-0:assemble \
-            :winrt-compiler-plugin:compiler-kotlin-2-4-20:assemble \
-            :winrt-projections:assemble \
-            :winrt-samples:assemble \
-            --no-configuration-cache
+          ./.github/scripts/invoke-native-ci-build.ps1 -GradleArguments @(
+            ':winrt-runtime:assemble', ':winrt-metadata:assemble', ':winrt-generator:assemble',
+            ':winrt-authoring:assemble', ':winrt-compiler-plugin:assemble',
+            ':winrt-compiler-plugin:compiler-kotlin-2-4-0:assemble', ':winrt-compiler-plugin:compiler-kotlin-2-4-20:assemble',
+            ':winrt-projections:assemble', ':winrt-samples:assemble', '--no-configuration-cache')
+          exit $LASTEXITCODE
 
       - name: Select the restored WinUI metadata fixture
         shell: pwsh

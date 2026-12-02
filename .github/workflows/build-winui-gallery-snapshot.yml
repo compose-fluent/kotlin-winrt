@@ -221,8 +221,9 @@ jobs:
               '-Pkotlin.native.disableCompilerDaemon=true',
               '-Pkotlin.native.jvmArgs=-Xmx12g -XX:+UseG1GC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:G1PeriodicGCInterval=30000')
           }
-          & .\gradlew.bat ":winui-gallery:$env:GALLERY_TASK" :winui-gallery:resolveWinAppCli @galleryOptions
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $tasks = @(":winui-gallery:$env:GALLERY_TASK", ':winui-gallery:resolveWinAppCli')
+          ./.github/scripts/invoke-native-ci-build.ps1 -GradleArguments ($tasks + $galleryOptions)
+          exit $LASTEXITCODE
 
       - name: Resolve pinned WinApp CLI
         shell: pwsh
