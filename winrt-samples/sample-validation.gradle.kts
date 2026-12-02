@@ -80,8 +80,8 @@ val verifyWinRTSampleIdentity by tasks.registering(VerifyWinRTSampleIdentityTask
 val verifyWinRTSampleRuntimeAssets by tasks.registering(VerifyWinRTSampleRuntimeAssetsTask::class) {
     group = "verification"
     description = "Verifies the sample application stages local WinRT component runtime assets."
-    dependsOn("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
-    runtimeAssetsDirectory.set(layout.buildDirectory.dir("kotlin-winrt/application-layout/winuiJvm_main/runtime-assets"))
+    runtimeAssetsDirectory = layout.dir(tasks.named("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
+        .map { it.outputs.files.singleFile })
 }
 
 val verifyWinRTSampleRun by tasks.registering {

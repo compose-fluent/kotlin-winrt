@@ -799,6 +799,9 @@ internal fun winAppTaskSuffix(variant: WinAppVariant): String =
         listOfNotNull(variant.targetName, variant.compilationName, variant.executableName).joinToString("-"),
     )
 
+private fun Project.winAppDeployments(variant: Provider<String>): Provider<Directory> =
+    layout.buildDirectory.dir(variant.map { "kotlin-winrt/deployments/${it.toSafeDirectoryName()}" })
+
 private fun Project.registerWinAppHostRunTask(
     name: String,
     applicationHostTask: TaskProvider<BuildWinAppHostTask>,
@@ -816,13 +819,13 @@ private fun Project.registerWinAppHostRunTask(
             task.hostExecutable.set(applicationHostExecutable)
             task.workingDirectory.set(applicationHostTask.flatMap { it.outputDirectory })
             task.developmentBuildTask.set(applicationHostTask.name)
-            task.deploymentDirectory.set(layout.buildDirectory.dir(applicationHostTask.flatMap { it.applicationVariant }
-                .zip(task.designPreview) { variant, preview ->
-                    "kotlin-winrt/application-${if (preview) "preview" else "run"}/${variant.toSafeDirectoryName()}/Unpackaged"
-                }))
-            task.previewHostExecutable.set(layout.buildDirectory.dir(applicationHostTask.flatMap { it.applicationVariant }
-                .map { "kotlin-winrt/application-preview/${it.toSafeDirectoryName()}/Unpackaged" })
-                .zip(applicationHostExecutable) { directory, executable -> directory.file(executable.asFile.name) })
+            val deployments = winAppDeployments(applicationHostTask.flatMap { it.applicationVariant })
+            task.deploymentDirectory.set(deployments.zip(task.designPreview) { root, preview ->
+                root.dir(if (preview) "preview/Unpackaged" else "run/Unpackaged")
+            })
+            task.previewHostExecutable.set(deployments.zip(applicationHostExecutable) { root, executable ->
+                root.file("preview/Unpackaged/${executable.asFile.name}")
+            })
             task.supportsXamlHotReload.set(applicationHostTask.flatMap { it.packageType }.map { it == WindowsPackageType.None.name })
             task.dependsOn(applicationHostTask)
             task.onlyIf {
@@ -856,6 +859,13 @@ private fun configureWinAppTasks(
         return
     }
     val unpackagedMode = options.packageType.map { it == WindowsPackageType.None }
+    val variantName = selectedVariant.map { it.id.toSafeDirectoryName() }
+    val packages = project.layout.buildDirectory.dir("kotlin-winrt/packages")
+    val loosePackages = packages.zip(variantName) { root, variant -> root.dir("$variant/loose") }
+    val deployments = project.winAppDeployments(selectedVariant.map { it.id })
+    val intermediates = project.layout.buildDirectory.dir(variantName.map { "kotlin-winrt/intermediates/$it" })
+    fun formatIntermediates(format: WinAppPackagingFormat?) =
+        if (format == null) intermediates else intermediates.map { it.dir(format.directoryName) }
     val identityDependencies = project.configurations.create(
         identityConfigurationName,
         Action { configuration ->
@@ -1050,11 +1060,6 @@ private fun configureWinAppTasks(
             task.dependencyIdentityFiles.from(dependencyIdentityFiles)
         },
     )
-    val runtimeAssetsDirectory = project.layout.buildDirectory.dir(
-        project.provider {
-            "kotlin-winrt/application-layout/${selectedVariant.get().id.toSafeDirectoryName()}/runtime-assets"
-        },
-    )
     val buildAuthoringHostTask = project.tasks.register(
         taskName("buildWinRTAuthoringHost"),
         BuildWinRTAuthoringHostTask::class.java,
@@ -1137,9 +1142,7 @@ private fun configureWinAppTasks(
             task.group = "windows-package"
             task.applicationCompilationTasks.set(selectedVariant.map { it.compilationTaskNames(project) })
             task.description = "Stages WinRT NuGet runtime and resource assets for application execution."
-            task.outputDirectory.set(if (format == null) runtimeAssetsDirectory else project.layout.buildDirectory.dir(
-                selectedVariant.map { "kotlin-winrt/application-layout/${it.id.toSafeDirectoryName()}/${format.directoryName}/runtime-assets" },
-            ))
+            task.outputDirectory.set(formatIntermediates(format).map { it.dir("runtime-assets") })
             task.nugetPackages.set(
                 project.provider {
                     allNuGetPackageSpecs(extension.packageReferences)
@@ -1274,13 +1277,7 @@ private fun configureWinAppTasks(
             task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
             task.sourceImage.set(options.jvmRuntimeImage)
             task.modules.set(options.jvmRuntimeModules)
-            task.outputDirectory.set(
-                project.provider {
-                    project.layout.buildDirectory
-                        .dir("kotlin-winrt/application-layout/${selectedVariant.get().id.toSafeDirectoryName()}/jvm-runtime")
-                        .get()
-                },
-            )
+            task.outputDirectory.set(intermediates.map { it.dir("jvm-runtime") })
             task.onlyIf {
                 selectedVariant.get().kind == WinAppVariantKind.Jvm &&
                     task.runtimeMode.get() == WinAppJvmRuntimeMode.Bundled.name
@@ -1342,7 +1339,7 @@ private fun configureWinAppTasks(
         task.lightImage.set(options.lightVisualAssetSource)
         task.manifests.from(options.appxManifestFiles, defaultAppxManifestFiles)
         configureWinAppSdkTools(task.winAppCli, lock = null)
-        val base = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/visual-assets/${it.id.toSafeDirectoryName()}" })
+        val base = intermediates.map { it.dir("visual-assets") }
         task.outputDirectory.set(base.map { it.dir("payload") })
         task.launcherIconFile.set(base.map { it.file("launcher.ico") })
     }
@@ -1367,23 +1364,15 @@ private fun configureWinAppTasks(
             })
             task.applicationModel.set(options.applicationModel)
             task.xamlFramework.set(extension.xaml.framework)
-            task.outputDirectory.set(
-                project.provider {
-                    project.layout.buildDirectory
-                        .dir("kotlin-winrt/application-layout/${selectedVariant.get().id.toSafeDirectoryName()}/" +
-                            (format?.let { "${it.directoryName}/package" } ?: "package"))
-                        .get()
-                },
-            )
+            val packageInput = formatIntermediates(format).map { it.dir("package") }
+            task.outputDirectory.set(when (format?.packageType) {
+                WindowsPackageType.None -> loosePackages.map { it.dir(format.directoryName) }
+                WindowsPackageType.Packaged -> packageInput
+                null -> selectedVariant.zip(unpackagedMode) { variant, loose -> loose && variant.kind == WinAppVariantKind.MingwX64 }
+                    .flatMap { loose -> if (loose) loosePackages.map { it.dir("default") } else packageInput }
+            })
             task.applicationVariant.set(selectedVariant.map { it.id })
-            task.resourceResolutionReport.set(
-                project.provider {
-                    project.layout.buildDirectory.file(
-                        "kotlin-winrt/reports/${selectedVariant.get().id.toSafeDirectoryName()}/" +
-                            (format?.let { "${it.directoryName}/" } ?: "") + "appx-resource-resolution.json",
-                    ).get()
-                },
-            )
+            task.resourceResolutionReport.set(formatIntermediates(format).map { it.file("appx-resource-resolution.json") })
             task.generateProjectPri.set(options.generateProjectPri)
             task.minWindowsVersion.set(options.minWindowsVersion.orElse(""))
             task.maxVersionTested.set(options.maxVersionTested.orElse(""))
@@ -1510,11 +1499,7 @@ private fun configureWinAppTasks(
             configureWinAppSdkTools(task.winAppSdkTools, effectiveLauncherIcon.flatMap { sdkLock })
             task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
             task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
-            task.outputFile.set(project.layout.buildDirectory.file(
-                selectedVariant.map { variant ->
-                    "kotlin-winrt/application-icon/${variant.id.toSafeDirectoryName()}/launcher.res"
-                },
-            ))
+            task.outputFile.set(intermediates.map { it.file("launcher/launcher.res") })
         },
     )
     configureMingwApplicationEntry(
@@ -1544,20 +1529,8 @@ private fun configureWinAppTasks(
             task.launcherIconResource.set(effectiveLauncherIcon.flatMap {
                 launcherIconTask.flatMap { icon -> icon.outputFile }
             })
-            task.outputDirectory.set(
-                project.layout.buildDirectory.dir(
-                    selectedVariant.map { variant ->
-                        "kotlin-winrt/application-launcher/${variant.id.toSafeDirectoryName()}"
-                    },
-                ),
-            )
-            task.generatedSourceDirectory.set(
-                project.layout.buildDirectory.dir(
-                    selectedVariant.map { variant ->
-                        "kotlin-winrt/application-launcher/${variant.id.toSafeDirectoryName()}/src"
-                    },
-                ),
-            )
+            task.outputDirectory.set(intermediates.map { it.dir("launcher/bin") })
+            task.generatedSourceDirectory.set(intermediates.map { it.dir("launcher/src") })
             task.applicationVariant.set(selectedVariant.map { it.id })
             task.console.set(options.console)
             task.executableBaseName.set(executableBaseName)
@@ -1602,20 +1575,11 @@ private fun configureWinAppTasks(
         Action<BuildWinAppHostTask> { task ->
             task.group = "windows-package"
             task.description = "Builds the native Kotlin/WinRT JVM application host with Windows App SDK deployment initialization."
-            task.outputDirectory.set(
-                project.provider {
-                    project.layout.buildDirectory
-                        .dir("kotlin-winrt/application-layout/${selectedVariant.get().id.toSafeDirectoryName()}/jvm-host")
-                        .get()
-                },
-            )
+            task.outputDirectory.set(unpackagedMode.flatMap { loose ->
+                if (loose) loosePackages.map { it.dir("default") } else intermediates.map { it.dir("jvm-host") }
+            })
             task.applicationVariant.set(selectedVariant.map { it.id })
-            task.generatedSourceDirectory.set(
-                project.provider {
-                    project.layout.buildDirectory.get()
-                        .dir("kotlin-winrt/application-host/${selectedVariant.get().id.toSafeDirectoryName()}/src")
-                },
-            )
+            task.generatedSourceDirectory.set(intermediates.map { it.dir("jvm-host-source") })
             task.packageType.set(project.provider { options.packageType.get().name })
             task.windowsAppSdkDeployment.set(resolvedWindowsAppSdkDeployment)
             task.applicationModel.set(options.applicationModel)
@@ -1681,12 +1645,9 @@ private fun configureWinAppTasks(
             }
         }
     }
-    val applicationPackageDirectory = project.provider {
-        if (selectedVariant.get().kind == WinAppVariantKind.MingwX64) {
-            stageApplicationPackageTask.get().outputDirectory.get()
-        } else {
-            applicationHostTask.get().outputDirectory.get()
-        }
+    val applicationPackageDirectory = selectedVariant.flatMap { variant ->
+        if (variant.kind == WinAppVariantKind.MingwX64) stageApplicationPackageTask.flatMap { it.outputDirectory }
+        else applicationHostTask.flatMap { it.outputDirectory }
     }
     fun configureIdentityLayout(task: StageWinAppPackageTask) {
         task.packageIdentity.set(WinAppPackageIdentity.Packaged)
@@ -1723,17 +1684,16 @@ private fun configureWinAppTasks(
     val developmentPackageTask = registerApplicationPackageStage("stageWinAppDevelopmentPackage")
     val designPreview = project.providers.environmentVariable(io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ENVIRONMENT)
         .map { it == "1" }.orElse(false)
+    val developmentMode = designPreview.map { if (it) "preview" else "run" }
     developmentPackageTask.configure { task ->
         configureIdentityLayout(task)
         task.description = "Stages an isolated development identity and regenerates its application PRI."
         task.developmentIdentity.set(true)
         task.developmentIdentitySuffix.set(designPreview.map { if (it) "preview" else "dev" })
-        task.outputDirectory.set(project.layout.buildDirectory.dir(
-            selectedVariant.zip(designPreview) { variant, preview -> "kotlin-winrt/application-${if (preview) "preview" else "run"}/${variant.id.toSafeDirectoryName()}/input" },
-        ))
-        task.resourceResolutionReport.set(project.layout.buildDirectory.file(
-            selectedVariant.map { "kotlin-winrt/reports/${it.id.toSafeDirectoryName()}/development-appx-resource-resolution.json" },
-        ))
+        task.outputDirectory.set(intermediates.zip(developmentMode) { root, mode -> root.dir("development/$mode/package") })
+        task.resourceResolutionReport.set(intermediates.zip(developmentMode) { root, mode ->
+            root.file("development/$mode/resource-resolution.json")
+        })
     }
     // Launch tasks are concrete-only: variants can share a package identity and cannot be
     // registered concurrently by an aggregate run task.
@@ -1765,12 +1725,12 @@ private fun configureWinAppTasks(
                     kotlinWinRTCompilerPluginClasspath(project, native = true), kotlinWinRTGeneratorWorkerClasspath(project))
             }
         })
-        task.deploymentDirectory.set(project.layout.buildDirectory.dir(selectedVariant.zip(task.designPreview) { variant, preview ->
-            "kotlin-winrt/application-${if (preview) "preview" else "run"}/${variant.id.toSafeDirectoryName()}/Unpackaged"
-        }))
-        task.previewHostExecutable.set(project.layout.buildDirectory.dir(selectedVariant.map {
-            "kotlin-winrt/application-preview/${it.id.toSafeDirectoryName()}/Unpackaged"
-        }).flatMap { directory -> executableBaseName.map { directory.file("$it.exe") } })
+        task.deploymentDirectory.set(deployments.zip(task.designPreview) { root, preview ->
+            root.dir(if (preview) "preview/Unpackaged" else "run/Unpackaged")
+        })
+        task.previewHostExecutable.set(deployments.zip(executableBaseName) { root, exe ->
+            root.file("preview/Unpackaged/$exe.exe")
+        })
         task.environmentVariables.put("KOTLIN_WINRT_RUNTIME_ASSETS_ROOT",
             stageApplicationPackageTask.flatMap { it.outputDirectory }.map { it.asFile.absolutePath })
         task.dependsOn(stageApplicationPackageTask)
@@ -1791,11 +1751,7 @@ private fun configureWinAppTasks(
             task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
             task.developmentBuildTask.set(developmentPackageTask.name)
             task.packageDirectory.set(developmentPackageTask.flatMap { it.outputDirectory })
-            task.deploymentDirectory.set(
-                project.layout.buildDirectory.dir(
-                    selectedVariant.zip(designPreview) { variant, preview -> "kotlin-winrt/application-${if (preview) "preview" else "run"}/${variant.id.toSafeDirectoryName()}/AppX" },
-                ),
-            )
+            task.deploymentDirectory.set(deployments.zip(developmentMode) { root, mode -> root.dir("$mode/AppX") })
             task.packageType.set(options.packageType.map { it.name })
             task.selfContained.set(resolvedWindowsAppSdkDeployment.map {
                 it == WindowsAppSdkDeployment.SelfContained
@@ -1824,9 +1780,7 @@ private fun configureWinAppTasks(
             task.supportsXamlPreview.set(selectedVariant.zip(nativeProjectPreview) { variant, nativePreview ->
                 variant.supportsXamlDevelopment && (variant.kind == WinAppVariantKind.Jvm || nativePreview)
             })
-            task.previewHostExecutable.set(project.layout.buildDirectory.dir(
-                selectedVariant.map { "kotlin-winrt/application-preview/${it.id.toSafeDirectoryName()}/AppX" }
-            ).flatMap { directory -> applicationHostTask.flatMap { it.executableBaseName }.map { directory.file("$it.exe") } })
+            task.previewHostExecutable.set(deployments.zip(executableBaseName) { root, exe -> root.file("preview/AppX/$exe.exe") })
             task.winAppCliExecutable.set(extension.winAppCliExecutable)
             task.winAppCliCacheDirectory.set(
                 project.layout.dir(project.provider {
@@ -1853,12 +1807,13 @@ private fun configureWinAppTasks(
         val packageType = project.provider { format?.packageType ?: options.packageType.get() }
         val deployment = project.provider { format?.deployment ?: resolvedWindowsAppSdkDeployment.get() }
         val generatePackage = project.provider { format != null || options.generatePackage.get() }
-        val artifactName = selectedVariant.map { variant ->
-            "${project.name}-${variant.id.toSafeDirectoryName()}" + (format?.let { "-${it.directoryName}" } ?: "")
+        val projectName = project.name
+        val artifactName = variantName.map { variant ->
+            "$projectName-$variant" + (format?.let { "-${it.directoryName}" } ?: "")
         }
-        val verificationPath = selectedVariant.map { variant ->
-            "${variant.id.toSafeDirectoryName()}" + (format?.let { "/${it.directoryName}" } ?: "")
-        }
+        val verification = formatIntermediates(format).map { it.dir("verification") }
+        val unsignedOutput = packages.zip(artifactName) { root, name -> root.file("$name.msix") }
+        val signedOutput = packages.zip(artifactName) { root, name -> root.file("$name-signed.msix") }
         val packageApplicationTask = project.tasks.register(
             taskName("packageWinApp"),
             PackageWinAppTask::class.java,
@@ -1867,11 +1822,7 @@ private fun configureWinAppTasks(
                 task.description = "Packages the staged WinApp payload into an AppX/MSIX package."
                 task.applicationVariant.set(selectedVariant.map { it.id })
                 task.packageDirectory.set(packageDirectory)
-                task.outputFile.set(
-                    if (format == null) options.packageOutputFile.orElse(
-                        project.layout.buildDirectory.file(artifactName.map { "kotlin-winrt/packages/$it.msix" }),
-                    ) else project.layout.buildDirectory.file(artifactName.map { "kotlin-winrt/packages/$it.msix" }),
-                )
+                task.outputFile.set(if (format == null) options.packageOutputFile.orElse(unsignedOutput) else unsignedOutput)
                 task.generatePackage.set(generatePackage)
                 task.packageType.set(packageType.map { it.name })
                 task.selfContained.set(deployment.map {
@@ -1912,16 +1863,8 @@ private fun configureWinAppTasks(
                 task.applicationVariant.set(selectedVariant.map { it.id })
                 task.packageFile.set(packageApplicationTask.flatMap { it.outputFile })
                 task.resourceResolutionReport.set(packageStage.flatMap { it.resourceResolutionReport })
-                task.markerFile.set(
-                    project.layout.buildDirectory.file(
-                            artifactName.map { "kotlin-winrt/packages/$it.verify.marker" },
-                    ),
-                )
-                task.unpackDirectory.set(
-                    project.layout.buildDirectory.dir(
-                            verificationPath.map { "kotlin-winrt/package-verification/${project.name}/$it" },
-                    ),
-                )
+                task.markerFile.set(verification.map { it.file("verified.marker") })
+                task.unpackDirectory.set(verification.map { it.dir("unpacked") })
                 task.verifyPackage.set(options.verifyPackage)
                 task.packageType.set(packageType.map { it.name })
                 task.generatePackage.set(generatePackage)
@@ -1961,11 +1904,7 @@ private fun configureWinAppTasks(
                 task.group = "windows-package"
                 task.description = "Signs the WinApp AppX/MSIX package."
                 task.inputPackageFile.set(packageApplicationTask.flatMap { it.outputFile })
-                task.outputFile.set(
-                    if (format == null) options.signedPackageOutputFile.orElse(
-                        project.layout.buildDirectory.file(artifactName.map { "kotlin-winrt/packages/$it-signed.msix" }),
-                    ) else project.layout.buildDirectory.file(artifactName.map { "kotlin-winrt/packages/$it-signed.msix" }),
-                )
+                task.outputFile.set(if (format == null) options.signedPackageOutputFile.orElse(signedOutput) else signedOutput)
                 task.configureSigning(options)
                 task.packageType.set(packageType.map { it.name })
                 configureWinAppSdkTools(task.winAppSdkTools)
@@ -2031,7 +1970,8 @@ private fun configureWinAppTasks(
         )
     }
     val defaultPackageTasks = registerPackagedTasks(null, stageApplicationPackageTask, applicationPackageDirectory)
-    val debugOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/debug-identity/${it.id.toSafeDirectoryName()}" })
+    val debugOutput = deployments.map { it.dir("debug") }
+    val debugInputs = intermediates.map { it.dir("debug") }
     val debugResources = registerApplicationPackageStage("stageWinAppDebugIdentityResources")
     debugResources.configure { task ->
         configureIdentityLayout(task)
@@ -2040,8 +1980,8 @@ private fun configureWinAppTasks(
             val location = directory.asFile.absolutePath.lowercase(java.util.Locale.ROOT)
             "debug-" + java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(location.toByteArray())).take(10)
         })
-        task.outputDirectory.set(debugOutput.map { it.dir("resources") })
-        task.resourceResolutionReport.set(debugOutput.map { it.file("resource-resolution.json") })
+        task.outputDirectory.set(debugInputs.map { it.dir("package") })
+        task.resourceResolutionReport.set(debugInputs.map { it.file("resource-resolution.json") })
     }
     val debugIdentity = project.tasks.register(taskName("prepareWinAppDebugIdentity"), PrepareWinAppDebugIdentityTask::class.java) { task ->
         task.group = "windows-package"
@@ -2049,33 +1989,42 @@ private fun configureWinAppTasks(
         task.applicationModel.set(options.applicationModel)
         task.executableName.set(executableBaseName.map { "$it.exe" })
         task.applicationLayout.set(debugResources.flatMap { it.outputDirectory })
-        task.outputDirectory.set(debugOutput.map { it.dir("prepared") })
+        task.outputDirectory.set(debugOutput)
         configureWinAppSdkTools(task.winAppCli)
     }
     project.tasks.register(taskName("registerWinAppDebugIdentity"), org.gradle.api.tasks.Exec::class.java) { task ->
         task.group = "windows-package"
         task.description = "Registers the prepared debug identity for this variant's external desktop launcher."
         task.dependsOn(debugIdentity)
-        task.workingDir(debugOutput.get().dir("prepared").asFile)
+        task.workingDir(debugIdentity.get().outputDirectory.get().asFile)
         task.commandLine(options.installPowerShellExecutable.get(), "-NoProfile", "-NonInteractive", "-Command",
             "Add-AppxPackage -Register -Path (Resolve-Path '.winapp/debug/appxmanifest.xml') -ExternalLocation (Resolve-Path 'external') -ErrorAction Stop")
     }
-    val registeredManifests = mapOf(
-        "unregisterWinAppPackage" to selectedVariant.map { "kotlin-winrt/application-run/${it.id.toSafeDirectoryName()}/AppX/AppxManifest.xml" },
-        "unregisterWinAppDebugIdentity" to selectedVariant.map { "kotlin-winrt/debug-identity/${it.id.toSafeDirectoryName()}/prepared/.winapp/debug/appxmanifest.xml" },
-    )
-    for ((action, relative) in registeredManifests) project.tasks.register(taskName(action), WinAppCliTask::class.java) { task ->
-        task.group = "windows-package"
-        task.description = "Unregisters this variant's local development layout."
-        configureWinAppSdkTools(task.winAppCli, lock = null)
-        task.arguments.set(project.layout.buildDirectory.file(relative).map { listOf("unregister", "--manifest", it.asFile.absolutePath, "--json") })
+    fun registerUnregisterTask(name: String, manifest: Provider<RegularFile>, previousManifest: Provider<String>) {
+        project.tasks.register(taskName(name), UnregisterWinAppDevelopmentTask::class.java) { task ->
+            task.group = "windows-package"
+            task.description = "Unregisters this variant's local development layout."
+            task.stagedManifests.from(manifest, project.layout.buildDirectory.file(previousManifest))
+            configureWinAppSdkTools(task.winAppCli, lock = null)
+        }
     }
-    val sparseOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/sparse/${it.id.toSafeDirectoryName()}" })
+    registerUnregisterTask(
+        "unregisterWinAppPackage",
+        runApplicationPackageTask.flatMap { it.deploymentDirectory.file("AppxManifest.xml") },
+        variantName.zip(developmentMode) { variant, mode -> "kotlin-winrt/application-$mode/$variant/AppX/AppxManifest.xml" },
+    )
+    registerUnregisterTask(
+        "unregisterWinAppDebugIdentity",
+        debugIdentity.flatMap { it.registrationManifest },
+        variantName.map { "kotlin-winrt/debug-identity/$it/prepared/${PrepareWinAppDebugIdentityTask.REGISTRATION_MANIFEST}" },
+    )
+    val sparseOutput = packages.zip(variantName) { root, variant -> root.dir("$variant/sparse") }
+    val sparseInputs = intermediates.map { it.dir("sparse") }
     val sparseLayout = registerApplicationPackageStage("stageWinAppSparseLayout")
     sparseLayout.configure { task ->
         configureIdentityLayout(task)
-        task.outputDirectory.set(sparseOutput.map { it.dir("input") })
-        task.resourceResolutionReport.set(sparseOutput.map { it.file("resource-resolution.json") })
+        task.outputDirectory.set(sparseInputs.map { it.dir("package") })
+        task.resourceResolutionReport.set(sparseInputs.map { it.file("resource-resolution.json") })
     }
     val sparse = project.tasks.register(taskName("assembleWinAppSparse"), AssembleWinAppSparseTask::class.java) { task ->
         task.group = "windows-package"
@@ -2164,17 +2113,6 @@ private fun configureWinAppTasks(
                     "application.externalJvmHome was not configured.",
             )
         }
-    }
-    packageApplicationTask.configure { task ->
-        task.dependsOn(
-            project.provider {
-                if (selectedVariant.get().kind == WinAppVariantKind.Jvm) {
-                    listOf(applicationHostTask)
-                } else {
-                    emptyList<Any>()
-                }
-            },
-        )
     }
     project.plugins.withId("application") {
         project.extensions.configure(JavaApplication::class.java, Action<JavaApplication> { application ->
@@ -2335,9 +2273,8 @@ private fun configureMingwApplicationEntry(
     applicationModel: Provider<WindowsApplicationModel>,
 ) {
     val kotlinExtension = project.extensions.findByType(KotlinMultiplatformExtension::class.java) ?: return
-    val applicationLayoutDirectory = project.layout.buildDirectory.dir(
-        selectedVariant.map { "kotlin-winrt/application-layout/${it.id.toSafeDirectoryName()}/package" },
-    ).map { it.asFile }
+    val primaryStage = stageApplicationPackageTasks.first()
+    val applicationLayoutDirectory = project.provider { primaryStage.get().outputDirectory.get().asFile }
     project.afterEvaluate {
         val variant = selectedVariant.get()
         if (variant.kind != WinAppVariantKind.MingwX64) return@afterEvaluate
@@ -2391,7 +2328,7 @@ private fun configureMingwApplicationEntry(
         }
         executable.runTaskProvider?.configure { task ->
             task.dependsOn(stageRuntimeAssetsTask)
-            task.dependsOn(stageApplicationPackageTasks.first())
+            task.dependsOn(primaryStage)
             task.workingDir(applicationLayoutDirectory.get())
             task.executable(applicationLayoutDirectory.get().resolve(executableOutputName.get()).absolutePath)
             val launcherPath = applicationLayoutDirectory.zip(executableOutputName) { directory, name ->
@@ -2403,7 +2340,7 @@ private fun configureMingwApplicationEntry(
             task.doFirst { run -> (run as org.gradle.api.tasks.Exec).executable(launcherPath.get()) }
             task.environment(
                 "KOTLIN_WINRT_RUNTIME_ASSETS_ROOT",
-                stageApplicationPackageTasks.first().flatMap { it.outputDirectory }.get().asFile.absolutePath,
+                applicationLayoutDirectory.get().absolutePath,
             )
         }
     }

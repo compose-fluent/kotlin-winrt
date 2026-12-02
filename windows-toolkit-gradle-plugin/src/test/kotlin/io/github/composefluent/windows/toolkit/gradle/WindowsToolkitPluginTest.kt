@@ -4117,8 +4117,8 @@ class WindowsToolkitPluginTest {
         val javaRunDependencies = taskDependencyNames(javaRunTask)
         val developmentRun = runHostTask as RunWinAppHostTask
         assertEquals("buildWinAppHostJvmMain", developmentRun.developmentBuildTask.get())
-        assertTrue(developmentRun.deploymentDirectory.get().asFile.invariantSeparatorsPath.contains("application-run/"))
-        assertTrue(developmentRun.previewHostExecutable.get().asFile.invariantSeparatorsPath.contains("application-preview/"))
+        assertTrue(developmentRun.deploymentDirectory.get().asFile.invariantSeparatorsPath.endsWith("/deployments/jvm_main/run/Unpackaged"))
+        assertTrue(developmentRun.previewHostExecutable.get().asFile.invariantSeparatorsPath.endsWith("/deployments/jvm_main/preview/Unpackaged/${developmentRun.hostExecutable.get().asFile.name}"))
         assertTrue(developmentRun.workingDirectory.get().asFile != developmentRun.deploymentDirectory.get().asFile)
 
         assertTrue("runWinAppHost dependencies: $runHostDependencies", "buildWinAppHostJvmMain" in runHostDependencies)
@@ -4250,7 +4250,7 @@ class WindowsToolkitPluginTest {
             ?.substringAfter("runtimeAssetsRoot=")
             ?.let { Path.of(it).toAbsolutePath().normalize() }
         val expectedRuntimeAssetsRoot = projectDir
-            .resolve("build/kotlin-winrt/application-layout/jvm_main/package")
+            .resolve("build/kotlin-winrt/intermediates/jvm_main/package")
             .toAbsolutePath()
             .normalize()
         assertTrue(
@@ -14200,7 +14200,7 @@ class WindowsToolkitPluginTest {
             tasks.register("verifyMingwApplicationPackageLayout") {
                 dependsOn("stageWinAppPackageMingwX64MainReleaseExecutable")
                 doLast {
-                    def packageRoot = layout.buildDirectory.dir("kotlin-winrt/application-layout/mingwX64_main_releaseExecutable/package").get().asFile
+                    def packageRoot = layout.buildDirectory.dir("kotlin-winrt/intermediates/mingwX64_main_releaseExecutable/package").get().asFile
                     def executable = new File(packageRoot, "kotlin-winrt-mingw-package-test.exe")
                     if (!executable.isFile()) {
                         throw new GradleException("Expected staged release executable at package root: " + executable)
@@ -14235,7 +14235,7 @@ class WindowsToolkitPluginTest {
         assertEquals(TaskOutcome.SUCCESS, result.task(":verifyMingwApplicationPackageLayout")?.outcome)
         assertEquals(
             2,
-            readPeSubsystem(projectDir.resolve("build/kotlin-winrt/application-layout/mingwX64_main_releaseExecutable/package/kotlin-winrt-mingw-package-test.exe")),
+            readPeSubsystem(projectDir.resolve("build/kotlin-winrt/intermediates/mingwX64_main_releaseExecutable/package/kotlin-winrt-mingw-package-test.exe")),
         )
     }
 }

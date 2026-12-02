@@ -12,6 +12,7 @@ import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.options.Option
 import org.gradle.process.ExecOperations
 import org.gradle.work.DisableCachingByDefault
+import java.io.File
 import javax.inject.Inject
 
 @DisableCachingByDefault(because = "Runs an explicitly selected WinApp CLI command.")
@@ -38,10 +39,12 @@ abstract class WinAppCliTask @Inject constructor(
     }
 
     @TaskAction
-    fun run() {
-        val commandArguments = arguments.get()
+    fun run() = runCommands()
+
+    protected open fun runCommands() = runCommand(arguments.get(), workingDirectory.get().asFile)
+
+    protected fun runCommand(commandArguments: List<String>, workspace: File) {
         val cli = winAppCli.cliSupport(logger).resolve(commandArguments)
-        val workspace = workingDirectory.get().asFile
         execOperations.exec { spec ->
             spec.commandLine(winAppCliCommandLine(cli.command, commandArguments))
             spec.workingDir = workspace

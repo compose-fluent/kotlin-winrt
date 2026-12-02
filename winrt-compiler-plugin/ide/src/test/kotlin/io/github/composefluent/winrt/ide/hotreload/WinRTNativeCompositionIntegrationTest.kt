@@ -19,7 +19,7 @@ class WinRTNativeCompositionIntegrationTest {
         val configured = System.getProperty("winrt.ide.nativeRestartProject")
         assumeTrue(configured != null || sdkSession != null)
         val project = configured?.let { Path.of(it).toAbsolutePath().normalize() }
-        val executable = project?.resolve("app/build/kotlin-winrt/application-layout/mingwX64_main_debugExecutable/package/native-project-preview.exe")
+        val executable = project?.resolve("app/build/kotlin-winrt/packages/mingwX64_main_debugExecutable/loose/default/native-project-preview.exe")
         if (sdkSession == null) require(Files.isRegularFile(requireNotNull(executable)))
         val directory = sdkSession ?: Files.createTempDirectory(requireNotNull(project).resolve("app/build"), "theme-acceptance-")
         val process = if (sdkSession != null) null else ProcessBuilder(requireNotNull(executable).toString(), "--kotlin-winrt-xaml-preview").directory(executable.parent.toFile()).apply {
@@ -115,7 +115,7 @@ class WinRTNativeCompositionIntegrationTest {
         val configured = System.getProperty("winrt.ide.nativeRestartProject")
         assumeTrue(configured != null || uwpSession != null)
         val project = configured?.let { Path.of(it).toAbsolutePath().normalize() }
-        val executable = project?.resolve("app/build/kotlin-winrt/application-layout/mingwX64_main_debugExecutable/package/native-project-preview.exe")
+        val executable = project?.resolve("app/build/kotlin-winrt/packages/mingwX64_main_debugExecutable/loose/default/native-project-preview.exe")
         if (uwpSession == null) require(Files.isRegularFile(requireNotNull(executable)))
         val directory = uwpSession ?: Files.createTempDirectory(requireNotNull(project).resolve("app/build"), "composition-acceptance-")
         val process = if (uwpSession != null) null else ProcessBuilder(requireNotNull(executable).toString(), "--kotlin-winrt-xaml-preview").directory(executable.parent.toFile()).apply {

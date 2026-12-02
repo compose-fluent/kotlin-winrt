@@ -47,7 +47,7 @@ class WinRTApplicationRestartIntegrationTest : BasePlatformTestCase() {
                 runConfigurators = false; createModule = false
             })!!
         }
-        val deployment = app.resolve("build/kotlin-winrt/application-run/jvm_main/Unpackaged")
+        val deployment = app.resolve("build/kotlin-winrt/deployments/jvm_main/run/Unpackaged")
         val launch = WinUIXamlHotReloadLaunchData("runWinAppHostJvmMain", deployment.resolve("jvm-project-preview.exe").toString(),
             deployment.toString(), developmentBuildTask = "buildWinAppHostJvmMain")
         val module = WinRTModuleData(":app", app.toString(), app.resolve("build").toString(), WinRTBundledToolchain.KOTLIN_VERSION, "10.0.26100.0",

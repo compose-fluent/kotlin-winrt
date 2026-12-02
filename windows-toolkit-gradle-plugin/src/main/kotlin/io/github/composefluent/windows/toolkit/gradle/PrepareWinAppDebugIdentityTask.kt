@@ -17,6 +17,11 @@ abstract class PrepareWinAppDebugIdentityTask @Inject constructor(private val fi
     @get:Input abstract val applicationModel: Property<WindowsApplicationModel>
     @get:Nested abstract val winAppCli: WinAppSdkTools
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+    @get:Internal val registrationManifest get() = outputDirectory.file(REGISTRATION_MANIFEST)
+
+    internal companion object {
+        const val REGISTRATION_MANIFEST = ".winapp/debug/appxmanifest.xml"
+    }
 
     @TaskAction fun prepare() {
         require(applicationModel.get() == WindowsApplicationModel.Desktop) { "A debug identity requires a desktop launcher." }
@@ -40,7 +45,7 @@ abstract class PrepareWinAppDebugIdentityTask @Inject constructor(private val fi
             val env = winAppWorkspaceEnvironment(next)
             cli.run(listOf("create-debug-identity", external.resolve(exe).toString(), "--manifest", manifest.toString(),
                 "--no-install", "--keep-identity"), next, env, "prepare the desktop debug identity")
-            val sparse = local.resolve("debug/appxmanifest.xml")
+            val sparse = next.resolve(REGISTRATION_MANIFEST)
             check(Files.isRegularFile(sparse)) { "WinApp did not generate the debug registration manifest." }
             val sidecar = external.resolve("$exe.manifest")
             if (Files.isRegularFile(sidecar)) cli.run(listOf("embed-identity", sidecar.toString(), "--manifest", sparse.toString()),
