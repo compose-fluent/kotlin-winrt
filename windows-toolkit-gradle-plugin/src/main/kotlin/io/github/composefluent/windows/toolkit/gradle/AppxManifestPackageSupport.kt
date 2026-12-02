@@ -230,13 +230,15 @@ internal object AppxManifestPackageSupport {
     }
 
     fun useDevelopmentIdentity(manifest: Path, suffix: String = "dev"): String {
-        require(suffix in setOf("dev", "preview")) { "Unsupported development identity suffix" }
+        val debugVariant = suffix.matches(Regex("debug-[a-f0-9]{10}"))
+        require(debugVariant || suffix in setOf("dev", "preview")) { "Unsupported development identity suffix" }
         val document = requireNotNull(readXml(manifest)) { "Cannot read development package manifest: $manifest" }
         val identity = requireNotNull(document.documentElement.childElements("Identity").firstOrNull()) {
             "Development package manifest must declare Identity: $manifest"
         }
         val originalName = identity.getAttribute("Name")
-        val developmentName = "$originalName.$suffix"
+        val prefix = if (debugVariant) originalName.take(49 - suffix.length).trimEnd('.', '-') else originalName
+        val developmentName = "$prefix.$suffix"
         require(originalName.isNotBlank() && developmentName.length <= 50) {
             "Package Identity Name must contain 1 to ${49 - suffix.length} characters to append the development suffix '.$suffix': $originalName"
         }

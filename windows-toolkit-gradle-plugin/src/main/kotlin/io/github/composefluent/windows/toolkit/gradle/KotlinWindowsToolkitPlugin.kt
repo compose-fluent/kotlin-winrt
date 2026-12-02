@@ -2025,6 +2025,49 @@ private fun configureWinAppTasks(
         )
     }
     val defaultPackageTasks = registerPackagedTasks(null, stageApplicationPackageTask, applicationPackageDirectory)
+    val debugOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/debug-identity/${it.id.toSafeDirectoryName()}" })
+    val debugResources = registerApplicationPackageStage("stageWinAppDebugIdentityResources")
+    debugResources.configure { task ->
+        task.developmentIdentity.set(true)
+        task.developmentIdentitySuffix.set(debugOutput.map { directory ->
+            val location = directory.asFile.absolutePath.lowercase(java.util.Locale.ROOT)
+            "debug-" + java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(location.toByteArray())).take(10)
+        })
+        task.outputDirectory.set(debugOutput.map { it.dir("resources") })
+        task.resourceResolutionReport.set(debugOutput.map { it.file("resource-resolution.json") })
+    }
+    val debugIdentity = project.tasks.register(taskName("prepareWinAppDebugIdentity"), PrepareWinAppDebugIdentityTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Prepares a private copy of the desktop launcher with a checkout-specific package identity."
+        task.applicationModel.set(options.applicationModel)
+        task.executableName.set(executableBaseName.map { "$it.exe" })
+        task.runtimeLayout.set(resolvedWindowsAppSdkDeployment.flatMap { deployment ->
+            val format = if (deployment == WindowsAppSdkDeployment.SelfContained) WinAppPackagingFormat.UnpackagedSelfContained
+                else WinAppPackagingFormat.UnpackagedFrameworkDependent
+            formatStages.getValue(format).flatMap { it.outputDirectory }
+        })
+        task.identityLayout.set(debugResources.flatMap { it.outputDirectory })
+        task.outputDirectory.set(debugOutput.map { it.dir("prepared") })
+        configureWinAppSdkTools(task.winAppCli)
+    }
+    project.tasks.register(taskName("registerWinAppDebugIdentity"), org.gradle.api.tasks.Exec::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Registers the prepared debug identity for this variant's external desktop launcher."
+        task.dependsOn(debugIdentity)
+        task.workingDir(debugOutput.get().dir("prepared").asFile)
+        task.commandLine(options.installPowerShellExecutable.get(), "-NoProfile", "-NonInteractive", "-Command",
+            "Add-AppxPackage -Register -Path (Resolve-Path '.winapp/debug/appxmanifest.xml') -ExternalLocation (Resolve-Path 'external') -ErrorAction Stop")
+    }
+    val registeredManifests = mapOf(
+        "unregisterWinAppPackage" to selectedVariant.map { "kotlin-winrt/application-run/${it.id.toSafeDirectoryName()}/AppX/AppxManifest.xml" },
+        "unregisterWinAppDebugIdentity" to selectedVariant.map { "kotlin-winrt/debug-identity/${it.id.toSafeDirectoryName()}/prepared/.winapp/debug/appxmanifest.xml" },
+    )
+    for ((action, relative) in registeredManifests) project.tasks.register(taskName(action), WinAppCliTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Unregisters this variant's local development layout."
+        configureWinAppSdkTools(task.winAppCli, lock = null)
+        task.arguments.set(project.layout.buildDirectory.file(relative).map { listOf("unregister", "--manifest", it.asFile.absolutePath, "--json") })
+    }
     val sparseOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/sparse/${it.id.toSafeDirectoryName()}" })
     val sparse = project.tasks.register(taskName("assembleWinAppSparse"), AssembleWinAppSparseTask::class.java) { task ->
         task.group = "windows-package"

@@ -875,6 +875,15 @@ Run `generateWinAppVisualAssetsWinuiJvmMain` to inspect the images under `build/
 .\gradlew.bat :app:verifyWinAppBundleSignature "--expected-signer=$fingerprint"
 ```
 
+For APIs that require package identity during loose desktop development, use `prepareWinAppDebugIdentity<Variant>`. It copies the unpackaged launcher and its runtime into `build/kotlin-winrt/debug-identity/<variant>/prepared/external`. The copy gets a checkout- and variant-specific identity and the matching application PRI. Register the copy explicitly, run its executable, then unregister the development manifest when finished.
+
+```powershell
+.\gradlew.bat :app:registerWinAppDebugIdentityWinuiJvmMain
+.\gradlew.bat :app:unregisterWinAppDebugIdentityWinuiJvmMain
+```
+
+Use `unregisterWinAppPackage<Variant>` to remove a detached packaged development run using its own deployed manifest.
+
 For a desktop installer that supplies the application's external location, run `assembleWinAppSparseWinuiJvmMain` or `assembleWinAppSparseMingwX64MainReleaseExecutable`. Each produces `build/kotlin-winrt/sparse/<variant>/external/` and `identity.msix`. The task embeds the staged manifest's identity into the copied launcher and its side-by-side manifest. The variant's deployment setting selects its loose runtime. Enable `sparseTrustedLaunch.set(true)` to require Windows build 26100 and include an external executable catalog. Configure signing and run `signWinAppSparse<variant>` to produce `identity-signed.msix`. An installer registers the signed identity with the final external directory using `Add-AppxPackage -Path <identity-signed.msix> -ExternalLocation <external-directory>`. [Microsoft sparse packaging guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/sparse.md)
 
 Trusted Launch signing uses WinApp with SDK BuildTools `10.0.28000.2705` in its own signing workspace. The signing task verifies the merged catalog's signature and checks that it contains every external catalog member before publishing the signed file. A custom `signToolExecutable` must also produce that catalog. Use `verifyWinAppSparseSignature<variant> --expected-signer=<fingerprint>` to check Windows trust and your expected publisher.
