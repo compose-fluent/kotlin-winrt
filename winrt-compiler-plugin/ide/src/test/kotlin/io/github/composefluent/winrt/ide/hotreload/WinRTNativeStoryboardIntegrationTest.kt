@@ -17,7 +17,7 @@ class WinRTNativeStoryboardIntegrationTest {
         val configured = System.getProperty("winrt.ide.nativeRestartProject")
         assumeNotNull(configured)
         val project = Path.of(configured).toAbsolutePath().normalize()
-        val executable = project.resolve("app/build/kotlin-winrt/application-layout/mingwX64_main_debugExecutable/package/native-project-preview.exe")
+        val executable = project.resolve("app/build/kotlin-winrt/packages/mingwX64_main_debugExecutable/loose/default/native-project-preview.exe")
         require(Files.isRegularFile(executable))
         val directory = Files.createTempDirectory(project.resolve("app/build"), "storyboard-acceptance-")
         val process = ProcessBuilder(executable.toString(), "--kotlin-winrt-xaml-preview").directory(executable.parent.toFile()).apply {

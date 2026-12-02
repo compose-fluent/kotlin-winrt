@@ -34,7 +34,8 @@ internal enum class AppxManifestAssetKind(val title: String, val element: String
     }
 }
 internal data class AppxManifestAssetRequest(val application: Int, val source: String, val target: String, val kinds: Set<AppxManifestAssetKind>,
-    val scales: Set<Int>, val interpolation: String, val padding: Boolean, val lightTheme: Boolean, val overwrite: Boolean)
+    val scales: Set<Int>, val interpolation: String, val padding: Boolean, val lightTheme: Boolean, val overwrite: Boolean,
+    val useWinApp: Boolean = false, val lightSource: String = "")
 
 @Composable
 internal fun AppxManifestVisualAssets(snapshot: WinRTXmlSnapshot, application: Int, onEdit: (WinRTXmlField, String) -> Unit,
@@ -116,6 +117,8 @@ internal fun AppxManifestVisualAssets(snapshot: WinRTXmlSnapshot, application: I
 private fun ManifestAssetGenerator(application: Int, onGenerate: (AppxManifestAssetRequest) -> Unit, onSource: ((String) -> Unit) -> Unit, generating: Boolean) {
     val source = remember { TextFieldState() }
     val target = remember { TextFieldState("Assets") }
+    val lightSource = remember { TextFieldState() }
+    var winApp by remember { mutableStateOf(false) }
     var kinds by remember { mutableStateOf(AppxManifestAssetKind.entries.filter { it != AppxManifestAssetKind.Badge }.toSet()) }
     var scales by remember { mutableStateOf(setOf(100, 125, 150, 200, 400)) }
     var interpolation by remember { mutableStateOf("Bicubic") }
@@ -123,10 +126,24 @@ private fun ManifestAssetGenerator(application: Int, onGenerate: (AppxManifestAs
     var light by remember { mutableStateOf(false) }
     var overwrite by remember { mutableStateOf(false) }
     Text("Asset Generator", fontWeight = FontWeight.SemiBold)
+    WinRTComboBox("Renderer", listOf("custom" to "Choose assets and scales", "winapp" to "WinApp CLI · manifest images and launcher ICO"),
+        if (winApp) "winapp" else "custom", Modifier.fillMaxWidth()) { winApp = it == "winapp" }
     Text("Select a source image of at least 400 × 400 pixels to create Windows scale assets.")
     ManifestFormRow("Source") {
         TextField(source, modifier = Modifier.weight(1f))
         OutlinedButton(onClick = { onSource { path -> source.edit { replace(0, length, path) } } }) { Text("Browse…") }
+    }
+    if (winApp) {
+        ManifestFormRow("Light theme source (optional)") {
+            TextField(lightSource, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = { onSource { path -> lightSource.edit { replace(0, length, path) } } }) { Text("Browse…") }
+        }
+        CheckboxRow("Replace existing generated assets", overwrite, { overwrite = it })
+        DefaultButton(enabled = !generating && source.text.isNotBlank(), onClick = {
+            onGenerate(AppxManifestAssetRequest(application, source.text.toString(), "", emptySet(), emptySet(), "", false,
+                false, overwrite, useWinApp = true, lightSource = lightSource.text.toString()))
+        }) { Text(if (generating) "Generating…" else "Generate with WinApp") }
+        return
     }
     ManifestFormRow("Target directory") { TextField(target, modifier = Modifier.fillMaxWidth()) }
     ManifestFormRow("Assets") { FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

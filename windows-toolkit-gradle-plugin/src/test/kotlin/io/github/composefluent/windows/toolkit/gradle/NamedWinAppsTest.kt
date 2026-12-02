@@ -36,6 +36,27 @@ class NamedWinAppsTest {
     }
 
     @Test
+    fun sparse_and_debug_hosts_resolve_frameworks_through_their_registered_identity() {
+        val project = ProjectBuilder.builder().withName("external-host").build()
+        project.pluginManager.apply("java")
+        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        project.extensions.getByType(WindowsExtension::class.java).application { app ->
+            app.packageType.set(WindowsPackageType.None)
+            app.frameworkDependent()
+            app.variants.create("desktop") { it.variant("jvm:main") }
+        }
+        val debug = project.tasks.named("prepareWinAppDebugIdentityDesktop", PrepareWinAppDebugIdentityTask::class.java).get()
+        val sparse = project.tasks.named("assembleWinAppSparseDesktop", AssembleWinAppSparseTask::class.java).get()
+        for ((stageName, input) in listOf("stageWinAppDebugIdentityResourcesDesktop" to debug.applicationLayout,
+                "stageWinAppSparseLayoutDesktop" to sparse.applicationLayout)) {
+            val stage = project.tasks.named(stageName, StageWinAppPackageTask::class.java).get()
+            assertEquals(stage.outputDirectory.get(), input.get())
+            assertEquals(WindowsPackageType.Packaged.hostPackageIdentity(), stage.packageIdentity.get())
+            assertTrue(stage.includeFrameworkPackageDependencies.get())
+        }
+    }
+
+    @Test
     fun named_applications_inherit_defaults_and_bind_their_own_run_tasks() {
         val project = ProjectBuilder.builder().withName("named-apps").build()
         project.pluginManager.apply("java")
@@ -258,14 +279,18 @@ class NamedWinAppsTest {
         ))
         val initial = runner(root, "packageWinApp$suffix").build()
         assertEquals(TaskOutcome.SUCCESS, initial.task(":linkAppDebugExecutableDesktop")?.outcome)
-        val layout = root.resolve("build/kotlin-winrt/application-layout/$variantId")
-        val originalExe = layout.resolve("package/native-format-repack.exe")
+        val work = root.resolve("build/kotlin-winrt")
+        val originalExe = work.resolve("packages/$variantId/loose/default/native-format-repack.exe")
         val originalHash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(originalExe)).toList()
         for (format in WinAppPackagingFormat.entries) {
             val result = runner(root, "packageWinApp${format.name}$suffix").build()
             assertEquals(result.output, TaskOutcome.UP_TO_DATE, result.task(":compileKotlinDesktop")?.outcome)
             assertEquals(result.output, TaskOutcome.UP_TO_DATE, result.task(":linkAppDebugExecutableDesktop")?.outcome)
-            val packageRoot = layout.resolve("${format.directoryName}/package")
+            val packageRoot = if (format.packageType == WindowsPackageType.Packaged) {
+                work.resolve("intermediates/$variantId/${format.directoryName}/package")
+            } else {
+                work.resolve("packages/$variantId/loose/${format.directoryName}")
+            }
             assertEquals(originalHash, java.security.MessageDigest.getInstance("SHA-256")
                 .digest(Files.readAllBytes(packageRoot.resolve("native-format-repack.exe"))).toList())
             val configuration = Files.readString(packageRoot.resolve("kotlin-winrt-host.properties"))
@@ -280,9 +305,9 @@ class NamedWinAppsTest {
             }
         }
         assertEquals(script, Files.readString(root.resolve("build.gradle")))
-        val repeated = runner(root, "packageWinAppUnpackagedSelfContained$suffix").build()
-        assertEquals(TaskOutcome.UP_TO_DATE, repeated.task(":stageWinAppPackageUnpackagedSelfContained$suffix")?.outcome)
-        assertEquals(TaskOutcome.UP_TO_DATE, repeated.task(":linkAppDebugExecutableDesktop")?.outcome)
+        val repeated = runner(root, "packageWinAppUnpackagedSelfContained$suffix", "--info").build()
+        assertEquals(repeated.output, TaskOutcome.UP_TO_DATE, repeated.task(":stageWinAppPackageUnpackagedSelfContained$suffix")?.outcome)
+        assertEquals(repeated.output, TaskOutcome.UP_TO_DATE, repeated.task(":linkAppDebugExecutableDesktop")?.outcome)
     }
 
     @Test
@@ -324,7 +349,7 @@ class NamedWinAppsTest {
         """.trimIndent())
         val result = runner(root, "buildWinAppHostJvmMain").build()
         assertEquals(TaskOutcome.SUCCESS, result.task(":compileWinAppLauncherJvmMain")?.outcome)
-        val packageRoot = root.resolve("build/kotlin-winrt/application-layout/jvm_main/jvm-host")
+        val packageRoot = root.resolve("build/kotlin-winrt/packages/jvm_main/loose/default")
         val outputFile = root.resolve("launcher.log").toFile()
         val process = ProcessBuilder(packageRoot.resolve("staged-jvm-host.exe").toString())
             .directory(packageRoot.toFile()).redirectErrorStream(true).redirectOutput(outputFile).start()
@@ -417,7 +442,7 @@ class NamedWinAppsTest {
                 assertTrue(zip.getEntry("Assets/Logo.png") != null)
                 assertFalse(zip.entries().asSequence().any { it.name.startsWith("appxResources/") })
             }
-            val executable = root.resolve("build/kotlin-winrt/application-layout/$id/package/native-${name.lowercase()}.exe")
+            val executable = root.resolve("build/kotlin-winrt/intermediates/$id/package/native-${name.lowercase()}.exe")
             val process = ProcessBuilder(executable.toString()).directory(root.toFile()).redirectErrorStream(true).start()
             try {
                 assertTrue(process.waitFor(20, TimeUnit.SECONDS))

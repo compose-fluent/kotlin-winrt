@@ -120,7 +120,7 @@ class WinRTIdeModelBuilderTest {
         assertEquals(run.deploymentDirectory.file("packaged-app.exe").get().asFile.absolutePath, launch.executable)
         assertEquals(run.deploymentDirectory.get().asFile.absolutePath, launch.workingDirectory)
         assertNotEquals("A design session must discover its independent package process", launch.executable, launch.previewExecutable)
-        assertEquals(project.layout.buildDirectory.file("kotlin-winrt/application-preview/desktop_main/AppX/packaged-app.exe").get().asFile.absolutePath,
+        assertEquals(project.layout.buildDirectory.file("kotlin-winrt/deployments/desktop_main/preview/AppX/packaged-app.exe").get().asFile.absolutePath,
             launch.previewExecutable)
         application.selfContained()
         assertTrue(builder.buildAll(WinRTIdeModel::class.java.name, project).hotReloadLaunches.isEmpty())

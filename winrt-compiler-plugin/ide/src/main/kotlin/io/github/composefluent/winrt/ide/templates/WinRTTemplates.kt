@@ -66,8 +66,10 @@ object WinRTTemplates {
             "org.gradle.caching=true\norg.gradle.configuration-cache=true\n" +
             "kotlin.compiler.execution.strategy=in-process"
     /** Normal projects resolve the packaged Maven toolchain without a source checkout. */
-    fun project(options: WinRTTemplateOptions): Map<String, ByteArray> {
+    @JvmOverloads
+    fun project(options: WinRTTemplateOptions, checkout: Path? = null, winAppExecutable: Path? = null): Map<String, ByteArray> {
         options.validate()
+        if (checkout != null) return projectFromCheckout(options, checkout, winAppExecutable)
         val module = primaryModule(options.kind)
         val repository = "${WinRTBundledToolchain.DIRECTORY}/repository"
         val groups = listOf("io.github.compose-fluent", "io.github.compose-fluent.windows-toolkit", "io.github.composefluent.winrt")
@@ -104,7 +106,7 @@ object WinRTTemplates {
             """.trimIndent())
             text("gradle.properties", projectGradleProperties(options))
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
-            module(options.copy(name = module, projectionModule = ":winrt-projections")).forEach { (path, bytes) -> put("$module/$path", bytes) }
+            module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
             if (module != "winrt-projections") module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
                 dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
@@ -117,8 +119,7 @@ object WinRTTemplates {
         }
     }
 
-    fun project(options: WinRTTemplateOptions, checkout: Path): Map<String, ByteArray> {
-        options.validate()
+    private fun projectFromCheckout(options: WinRTTemplateOptions, checkout: Path, winAppExecutable: Path?): Map<String, ByteArray> {
         validateToolchain(checkout)
         val toolkit = kotlinString(checkout.toAbsolutePath().normalize().resolve("windows-toolkit-gradle-plugin").toString().replace('\\', '/'))
         val module = primaryModule(options.kind)
@@ -149,13 +150,14 @@ object WinRTTemplates {
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             listOf("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties")
                 .forEach { put(it, Files.readAllBytes(checkout.resolve(it))) }
-            module(options.copy(name = module, projectionModule = ":winrt-projections")).forEach { (path, bytes) -> put("$module/$path", bytes) }
+            module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
             if (module != "winrt-projections") module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
                 dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
     }
 
-    fun module(options: WinRTTemplateOptions): Map<String, ByteArray> {
+    @JvmOverloads
+    fun module(options: WinRTTemplateOptions, winAppExecutable: Path? = null): Map<String, ByteArray> {
         options.validate()
         val root = "src/${options.mainSourceSet}/kotlin/${options.packageName.replace('.', '/')}"
         val resources = "src/${options.mainSourceSet}/appxResources"
@@ -274,10 +276,11 @@ object WinRTTemplates {
                 WinRTTemplateKind.ProjectionLibrary -> Unit
             }
             if (options.kind.application) {
+                val generated = WinAppWizardManifest.files(options, winAppExecutable)
+                generated.forEach { (path, bytes) -> put("$resources/$path", bytes) }
                 val assets = applicationAssets()
                 assets.forEach { (path, bytes) -> put("$resources/$path", bytes) }
                 put("$resources/Assets/Application.ico", launcherIcon(assets))
-                text("$resources/AppxManifest.xml", manifest(options))
             }
         }
     }
@@ -360,33 +363,6 @@ object WinRTTemplates {
         appendLine("    }")
         appendLine("}")
     }
-
-    private fun manifest(options: WinRTTemplateOptions) = """
-        <?xml version="1.0" encoding="utf-8"?>
-        <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
-                 xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
-                 xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-                 IgnorableNamespaces="uap rescap">
-            <Identity Name="${options.packageName}" Publisher="CN=Developer" Version="1.0.0.0" ProcessorArchitecture="x64" />
-            <Properties>
-                <DisplayName>${xml(options.displayName)}</DisplayName>
-                <PublisherDisplayName>Developer</PublisherDisplayName>
-                <Logo>Assets\StoreLogo.png</Logo>
-            </Properties>
-            <Resources><Resource Language="en-US" /></Resources>
-            <Dependencies><TargetDeviceFamily Name="Windows.Desktop" /></Dependencies>
-            <Applications>
-                <Application Id="App" Executable="${options.name}.exe" EntryPoint="Windows.FullTrustApplication">
-                    <uap:VisualElements DisplayName="${xml(options.displayName)}" Description="${xml(options.displayName)}"
-                                        BackgroundColor="transparent" Square150x150Logo="Assets\MedTile.png" Square44x44Logo="Assets\AppList.png">
-                        <uap:DefaultTile Wide310x150Logo="Assets\WideTile.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" />
-                        <uap:SplashScreen Image="Assets\SplashScreen.png" />
-                    </uap:VisualElements>
-                </Application>
-            </Applications>
-            <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
-        </Package>
-    """.trimIndent()
 
     private fun applicationAssets(): Map<String, ByteArray> = buildMap {
         val resource = requireNotNull(WinRTTemplates::class.java.getResourceAsStream("/templates/application-assets.zip")) {

@@ -160,6 +160,7 @@ abstract class VerifyWinAppPackageTask : DefaultTask() {
     }
 
     private fun unpackWithWinAppCli(source: Path, unpackRoot: Path) {
+        val workspace = winAppWorkspace.orNull?.asFile?.toPath() ?: unpackRoot.parent
         winAppCli().run(
             arguments = listOf(
                 "tool",
@@ -171,7 +172,8 @@ abstract class VerifyWinAppPackageTask : DefaultTask() {
                 unpackRoot.toString(),
                 "/o",
             ),
-            workingDirectory = winAppWorkspace.orNull?.asFile?.toPath() ?: unpackRoot.parent,
+            workingDirectory = workspace,
+            environment = winAppWorkspaceEnvironment(workspace),
             description = "unpack application package $source for verification",
         )
     }

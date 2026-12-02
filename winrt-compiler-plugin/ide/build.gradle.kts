@@ -137,6 +137,7 @@ tasks.named<PatchPluginXmlTask>("patchPluginXml") {
 }
 
 tasks.processResources {
+    from("../../windows-toolkit-gradle-plugin/src/main/resources/winapp-cli.properties")
     if (!androidStudioSdk) exclude("META-INF/kotlin-winrt-android-studio.xml")
 }
 

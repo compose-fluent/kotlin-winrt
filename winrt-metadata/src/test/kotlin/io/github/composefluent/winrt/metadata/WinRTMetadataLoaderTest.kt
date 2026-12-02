@@ -930,24 +930,17 @@ class WinRTMetadataLoaderTest {
     }
 
     private fun findWindowsSdkFoundationContracts(): List<Path>? {
-        val roots = WindowsSdkRootDiscovery.candidateRootsWithRegistry()
-            .filter { it.isDirectory() }
-        return roots.asSequence()
-            .flatMap { root ->
-                val references = root.resolve("References")
-                if (!references.isDirectory()) {
-                    emptySequence()
-                } else {
-                    Files.walk(references, 5).use { stream ->
-                        stream
-                            .filter(Files::isRegularFile)
-                            .filter {
-                                it.name.equals("Windows.Foundation.FoundationContract.winmd", ignoreCase = true) ||
-                                    it.name.equals("Windows.Foundation.UniversalApiContract.winmd", ignoreCase = true)
-                            }
-                            .toList()
-                            .asSequence()
-                    }
+        val configuredVersion = System.getenv("KOTLIN_WINRT_WINDOWS_WINMD")?.takeIf(String::isNotBlank)
+            ?.let(Path::of)?.parent?.takeIf { it.parent?.fileName?.toString().equals("UnionMetadata", ignoreCase = true) }
+        val referenceRoots = configuredVersion?.let { listOf(it.parent.parent.resolve("References").resolve(it.fileName)) }
+            ?: WindowsSdkRootDiscovery.candidateRootsWithRegistry().map { it.resolve("References") }
+        val contracts = referenceRoots.asSequence().filter { it.isDirectory() }
+            .flatMap { references ->
+                Files.walk(references, 5).use { stream ->
+                    stream.filter(Files::isRegularFile).filter {
+                        it.name.equals("Windows.Foundation.FoundationContract.winmd", ignoreCase = true) ||
+                            it.name.equals("Windows.Foundation.UniversalApiContract.winmd", ignoreCase = true)
+                    }.toList().asSequence()
                 }
             }
             .groupBy { sdkContractVersionKey(it) }
@@ -958,6 +951,8 @@ class WinRTMetadataLoaderTest {
                     paths.any { it.name.equals("Windows.Foundation.UniversalApiContract.winmd", ignoreCase = true) }
             }
             ?.sortedBy { it.name }
+        check(configuredVersion == null || contracts != null) { "Missing Windows SDK contracts under ${referenceRoots.single()}." }
+        return contracts
     }
 
     private fun sdkContractVersionKey(path: Path): String {

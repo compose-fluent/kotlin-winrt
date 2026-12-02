@@ -75,6 +75,9 @@ internal fun AppxManifestDesigner(
     onRemoveAssetVariant: (WinRTXmlField, Int) -> Unit = { _, _ -> },
     onChooseAssetSource: ((String) -> Unit) -> Unit = {},
     generatingAssets: Boolean = false,
+    onWinAppAlias: ((String, String) -> Unit)? = null,
+    onDevelopmentCertificate: ((Boolean) -> Unit)? = null,
+    certificateInfo: String = "",
 ) {
     var page by remember { mutableStateOf(AppxManifestPage.Application) }
     var application by remember { mutableIntStateOf(0) }
@@ -142,8 +145,27 @@ internal fun AppxManifestDesigner(
                     }
                 }
                 when (page) {
-                    AppxManifestPage.Application -> ManifestRotations(snapshot, application, onSelection)
-                    AppxManifestPage.Packaging -> ManifestFamilyName(snapshot)
+                    AppxManifestPage.Application -> {
+                        ManifestRotations(snapshot, application, onSelection)
+                        val appId = applicationIds.firstOrNull { it.path.last().index == application }?.value
+                        if (appId != null && onWinAppAlias != null) {
+                            val alias = remember(appId) { TextFieldState() }
+                            ManifestFormRow("Execution alias") {
+                                TextField(alias, modifier = Modifier.weight(1f))
+                                OutlinedButton(enabled = alias.text.isNotBlank() && !generatingAssets, onClick = {
+                                    onWinAppAlias(appId, alias.text.toString().trim())
+                                }) { Text("Add alias") }
+                            }
+                        }
+                    }
+                    AppxManifestPage.Packaging -> {
+                        ManifestFamilyName(snapshot)
+                        if (onDevelopmentCertificate != null) ManifestFormRow("Development certificate") {
+                            Link("Create", enabled = !generatingAssets, onClick = { onDevelopmentCertificate(true) })
+                            Link("Inspect", enabled = !generatingAssets, onClick = { onDevelopmentCertificate(false) })
+                        }
+                        if (certificateInfo.isNotBlank()) Text(certificateInfo)
+                    }
                     AppxManifestPage.ContentUris -> ManifestNewContentUri(application, snapshot.applicationCount > 0, onContentUri)
                     else -> Unit
                 }

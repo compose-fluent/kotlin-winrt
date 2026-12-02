@@ -7,6 +7,11 @@ import java.nio.file.Path
  * creating the VM. No token or development setting is written into the package. */
 internal const val WINAPP_HOT_RELOAD_ARGUMENT = "--kotlin-winrt-hot-reload-directory="
 
+internal fun parseWinAppDevToolsMode(value: String): WinAppDevToolsMode =
+    requireNotNull(WinAppDevToolsMode.entries.firstOrNull { it.name.equals(value, ignoreCase = true) }) {
+        "Choose on, headless, or off for --devtools."
+    }
+
 /** Preserve the inner CommandLineToArgvW string through ProcessImpl's outer
  * Windows argument. Backslash runs before literal quotes need 2*n+1 slashes. */
 internal fun winAppRunArgumentsOption(arguments: String): String = "--args=" + buildString {
@@ -24,14 +29,19 @@ internal fun winAppRunArgumentsOption(arguments: String): String = "--args=" + b
 
 internal fun winAppDevelopmentArguments(arguments: String, sessionDirectory: String?): String {
     if (sessionDirectory.isNullOrBlank()) return arguments
-    val directory = Path.of(sessionDirectory)
-    require(directory.isAbsolute) { "The development session directory must be absolute." }
-    val argument = WINAPP_HOT_RELOAD_ARGUMENT + directory.normalize()
-    require(argument.none { it == '\u0000' || it == '\r' || it == '\n' || it == '"' }) {
-        "The development session directory contains invalid characters."
-    }
+    val argument = WINAPP_HOT_RELOAD_ARGUMENT + normalizeWinAppHotReloadDirectory(sessionDirectory)
     // CommandLineToArgvW/CRT quoting: double trailing backslashes before the closing quote.
     val trailing = argument.takeLastWhile { it == '\\' }.length
     val quoted = "\"$argument${"\\".repeat(trailing)}\""
     return if (arguments.isBlank()) quoted else "$quoted $arguments"
+}
+
+internal fun normalizeWinAppHotReloadDirectory(value: String): String {
+    val directory = Path.of(value)
+    require(directory.isAbsolute) { "The development session directory must be absolute." }
+    val normalized = directory.normalize().toString()
+    require(normalized.none { it == '\u0000' || it == '\r' || it == '\n' || it == '"' }) {
+        "The development session directory contains invalid characters."
+    }
+    return normalized
 }

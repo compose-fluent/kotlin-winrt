@@ -49,7 +49,7 @@ class WinRTNativeRestartIntegrationTest : BasePlatformTestCase() {
                 runConfigurators = false; createModule = false
             })!!
         }
-        val deployment = app.resolve("build/kotlin-winrt/application-run/mingwX64_main_debugExecutable/Unpackaged")
+        val deployment = app.resolve("build/kotlin-winrt/deployments/mingwX64_main_debugExecutable/run/Unpackaged")
         val launch = WinUIXamlHotReloadLaunchData("runWinAppNativeMingwX64MainDebugExecutable",
             deployment.resolve("native-project-preview.exe").toString(), deployment.toString(),
             nativeCompilerHome = System.getProperty("winrt.ide.nativeDebugKonanHome")

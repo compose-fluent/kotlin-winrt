@@ -1,6 +1,5 @@
 package io.github.composefluent.windows.toolkit.gradle
 
-import org.gradle.api.logging.Logger
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
@@ -9,14 +8,13 @@ import kotlin.streams.asSequence
 
 internal object ProjectPriGenerator {
     fun generateApplicationPri(
-        makePri: Path,
+        makePri: MakePriRunner,
         outputRoot: Path,
         projectPriRoot: Path,
         configRoot: Path,
         indexName: String,
         defaultQualifiers: List<Pair<String, String>>,
         items: Set<ApplicationPackageItem>,
-        logger: Logger,
     ): Boolean {
         GradleFileOperations.cleanDirectory(configRoot)
         Files.createDirectories(configRoot)
@@ -24,29 +22,25 @@ internal object ProjectPriGenerator {
         val config = configRoot.resolve("priconfig.xml")
         val output = projectPriRoot.resolve("resources.pri")
         ProjectPriConfigXmlWriter.write(config, configRoot, projectPriRoot, defaultQualifiers)
-        MakePriRunner.run(
-            makePri,
+        if (!makePri.run(
             listOf("new", "/pr", projectPriRoot.toString(), "/cf", config.toString(), "/of", output.toString(), "/in", indexName, "/o"),
             outputRoot,
             "generate application PRI",
-            logger,
-        ) ?: return false
+        )) return false
         copyGeneratedPriOutputs(projectPriRoot, outputRoot)
         return true
     }
 
     /** Dumps the generated PRI into structured XML so package verification can validate mappings. */
     fun dumpApplicationPri(
-        makePri: Path,
+        makePri: MakePriRunner,
         pri: Path,
         dump: Path,
         workingDirectory: Path,
-        logger: Logger,
     ): Boolean {
         Files.deleteIfExists(dump)
         Files.createDirectories(dump.parent)
-        MakePriRunner.run(
-            makePri,
+        if (!makePri.run(
             listOf(
                 "dump",
                 "/if",
@@ -59,8 +53,7 @@ internal object ProjectPriGenerator {
             ),
             workingDirectory,
             "dump application PRI",
-            logger,
-        ) ?: return false
+        )) return false
         return Files.isRegularFile(dump)
     }
 

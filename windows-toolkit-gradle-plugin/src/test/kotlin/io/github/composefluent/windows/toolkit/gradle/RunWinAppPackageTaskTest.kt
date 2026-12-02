@@ -233,7 +233,7 @@ class RunWinAppPackageTaskTest {
         write(root.resolve("fake-winapp.cmd"), """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             >>"%~dp0invocations.log" echo %*
@@ -271,33 +271,59 @@ class RunWinAppPackageTaskTest {
             assertTrue(command, command.contains("--args=hello world"))
             assertFalse(command, command.contains("--clean"))
             assertFalse(command, command.contains("--debug-output"))
+            assertFalse(command, command.contains("--devtools"))
         }
-        runner(listOf("--debug-output", "--args=--detach")).build()
+        runner(listOf("--debug-output", "--symbols", "--args=--detach")).build()
         val debugInvocation = Files.readAllLines(root.resolve("invocations.log")).last()
         assertTrue(debugInvocation, debugInvocation.contains("--debug-output"))
+        assertTrue(debugInvocation, debugInvocation.contains("--symbols"))
         assertTrue(debugInvocation, debugInvocation.contains("--args=--detach"))
-        runner(listOf("--no-launch", "--detach", "--debug-output")).build()
+        runner(listOf("--no-launch", "--detach", "--debug-output", "--devtools=on")).build()
         val registerInvocation = Files.readAllLines(root.resolve("invocations.log")).last()
         assertTrue(registerInvocation, registerInvocation.contains("--no-launch"))
         assertFalse(registerInvocation, registerInvocation.contains("--args"))
         assertFalse(registerInvocation, registerInvocation.contains("--detach"))
         assertFalse(registerInvocation, registerInvocation.contains("--debug-output"))
+        assertFalse(registerInvocation, registerInvocation.contains("--devtools"))
         val firstSession = root.resolve("sessions with spaces/first").toString()
-        runner(session = firstSession).build()
+        runner(listOf("--unique-identity", "--clean", "--unregister-on-exit", "--with-alias")).build()
+        val isolated = Files.readAllLines(root.resolve("invocations.log")).last()
+        for (flag in listOf("--unique-identity", "--clean", "--unregister-on-exit", "--with-alias")) {
+            assertTrue(isolated, isolated.contains(flag))
+        }
+        val sandboxId = "9bf245d4-fe69-43f5-a6fe-0b5fcf882633"
+        runner(listOf("--on=sandbox", "--expect-sandbox=$sandboxId", "--detach", "--json"), session = firstSession).build()
+        val guest = Files.readAllLines(root.resolve("invocations.log")).last()
+        assertTrue(guest, guest.contains("--on sandbox"))
+        assertTrue(guest, guest.contains("--expect-sandbox $sandboxId"))
+        assertTrue(guest, guest.contains("--json"))
+        assertFalse(guest, guest.contains(WINAPP_HOT_RELOAD_ARGUMENT))
+        assertFalse(guest, guest.contains(root.resolve("build/tmp/runFixture").toString()))
+        runner(listOf("--profile-directory=trace output", "--profile-mode=attach", "--profile-duration-sec=3",
+            "--profile-max-size-mib=4", "--detach", "--without-alias")).build()
+        val profile = Files.readAllLines(root.resolve("invocations.log")).last()
+        assertTrue(profile, profile.contains(root.resolve("trace output").toString()))
+        assertTrue(profile, profile.contains("--profile-mode attach"))
+        assertTrue(profile, profile.contains("--profile-duration-sec 3"))
+        assertTrue(profile, profile.contains("--profile-max-size-mib 4"))
+        assertTrue(profile, profile.contains("--without-alias"))
+        runner(listOf("--detach", "--args=hello world", "--devtools=headless"), session = firstSession).build()
         val developmentInvocation = Files.readAllLines(root.resolve("invocations.log")).last()
         assertTrue(developmentInvocation, developmentInvocation.contains("$WINAPP_HOT_RELOAD_ARGUMENT$firstSession"))
         assertTrue(developmentInvocation, developmentInvocation.contains("hello world"))
+        assertTrue(developmentInvocation, developmentInvocation.contains("--devtools headless"))
         val nextSession = root.resolve("sessions with spaces/next").toString()
-        runner(session = nextSession).build()
+        runner(listOf("--hot-reload-directory=$nextSession"), session = firstSession).build()
         val nextInvocation = Files.readAllLines(root.resolve("invocations.log")).last()
         assertTrue(nextInvocation, nextInvocation.contains(nextSession))
         assertFalse(nextInvocation, nextInvocation.contains(firstSession))
-        runner(session = nextSession, preview = true).build()
+        runner(listOf("--devtools=on"), session = nextSession, preview = true).build()
         val previewInvocation = Files.readAllLines(root.resolve("invocations.log")).last()
         assertTrue(previewInvocation, previewInvocation.contains("--kotlin-winrt-xaml-preview"))
         assertTrue(previewInvocation, previewInvocation.contains("--kotlin-winrt-xaml-preview-theme=Dark"))
         assertTrue(previewInvocation, previewInvocation.contains(nextSession))
         assertFalse(previewInvocation, previewInvocation.contains("hello world"))
+        assertFalse(previewInvocation, previewInvocation.contains("--devtools"))
         runner(listOf("--no-launch"), session = nextSession, preview = true).build()
         val previewRegistration = Files.readAllLines(root.resolve("invocations.log")).last()
         assertTrue(previewRegistration, previewRegistration.contains("--no-launch"))

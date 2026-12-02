@@ -5,6 +5,8 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import io.github.composefluent.winrt.metadata.isWinRTFundamentalTypeName
+import io.github.composefluent.winrt.metadata.guidSignatureFragment
+import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
@@ -79,7 +81,8 @@ private fun KotlinProjectionAbiTypeBinding.hasGeneratedRuntimeClassSignature(): 
 
 internal fun closedVectorSignature(genericIid: Guid, element: KotlinProjectionAbiTypeBinding): String? {
     if (!element.hasUnmappedIidArgument()) return null
-    val signature = element.guidSignature ?: return null
+    // Direct and generic-substituted bindings for the same WinRT primitive share one ABI reader.
+    val signature = element.guidSignature ?: winRTFundamentalTypeForName(element.typeName)?.guidSignatureFragment() ?: return null
     return parameterizedProjectionSignature(genericIid, signature)
 }
 

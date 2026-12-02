@@ -28,6 +28,9 @@ class WinRTToolWindowFactory : ToolWindowFactory {
         toolWindow.addComposeTab("Visual Tree", focusOnClickInside = true) {
             io.github.composefluent.winrt.ide.preview.WinUIXamlPreviewPanel(project, treeOnly = true)
         }
+        toolWindow.addComposeTab("Running Apps", focusOnClickInside = true) {
+            io.github.composefluent.winrt.ide.preview.WinAppRunningAppsPanel(project)
+        }
         toolWindow.addComposeTab("NuGet", focusOnClickInside = true) {
             io.github.composefluent.winrt.ide.nuget.WinRTNuGetPanel(project)
         }

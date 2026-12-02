@@ -347,6 +347,9 @@ abstract class WinAppOptions @Inject constructor(
         .convention(defaultWinAppExecutableBaseName(project))
     /** Win32 .ico file embedded in the JVM launcher or Kotlin/Native executable. */
     val launcherIcon: RegularFileProperty = objects.fileProperty()
+    val visualAssetSource: RegularFileProperty = objects.fileProperty()
+    val lightVisualAssetSource: RegularFileProperty = objects.fileProperty()
+    val sparseTrustedLaunch: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
     val console: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
     val generateProjectPri: Property<Boolean> = objects.property(Boolean::class.java).convention(true)
     val projectPriIndexName: Property<String> = objects.property(String::class.java).convention("")
@@ -377,6 +380,7 @@ abstract class WinAppOptions @Inject constructor(
     val signToolExecutable: Property<String> = objects.property(String::class.java).convention("")
     val signingCertificateThumbprint: Property<String> = objects.property(String::class.java).convention("")
     val signingCertificateFile: RegularFileProperty = objects.fileProperty()
+    val azureSigningMetadataFile: RegularFileProperty = objects.fileProperty()
     val signingCertificatePassword: Property<String> = objects.property(String::class.java).convention("")
     val signingTimestampUrl: Property<String> = objects.property(String::class.java).convention("")
     val signingHashAlgorithm: Property<String> = objects.property(String::class.java).convention("SHA256")
@@ -412,6 +416,11 @@ abstract class WinAppOptions @Inject constructor(
     val windowsAppSdkDeployment: Property<WindowsAppSdkDeployment> =
         objects.property(WindowsAppSdkDeployment::class.java)
             .convention(WindowsAppSdkDeployment.Auto)
+    /** Opt in to the WinApp CLI inspector for normal desktop development launches. */
+    val devTools: Property<WinAppDevToolsMode> =
+        objects.property(WinAppDevToolsMode::class.java).convention(WinAppDevToolsMode.Off)
+    /** Give each staged development layout a package identity derived from its path. */
+    val uniqueDevelopmentIdentity: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
 
     internal fun inheritFrom(defaults: WinAppOptions) {
         applicationModel.convention(defaults.applicationModel)
@@ -421,6 +430,9 @@ abstract class WinAppOptions @Inject constructor(
         mainClass.convention(defaults.mainClass)
         executableBaseName.convention(defaults.executableBaseName)
         launcherIcon.convention(defaults.launcherIcon)
+        visualAssetSource.convention(defaults.visualAssetSource)
+        lightVisualAssetSource.convention(defaults.lightVisualAssetSource)
+        sparseTrustedLaunch.convention(defaults.sparseTrustedLaunch)
         console.convention(defaults.console)
         generateProjectPri.convention(defaults.generateProjectPri)
         projectPriIndexName.convention(defaults.projectPriIndexName)
@@ -447,6 +459,7 @@ abstract class WinAppOptions @Inject constructor(
         signToolExecutable.convention(defaults.signToolExecutable)
         signingCertificateThumbprint.convention(defaults.signingCertificateThumbprint)
         signingCertificateFile.convention(defaults.signingCertificateFile)
+        azureSigningMetadataFile.convention(defaults.azureSigningMetadataFile)
         signingCertificatePassword.convention(defaults.signingCertificatePassword)
         signingTimestampUrl.convention(defaults.signingTimestampUrl)
         signingHashAlgorithm.convention(defaults.signingHashAlgorithm)
@@ -461,6 +474,8 @@ abstract class WinAppOptions @Inject constructor(
         jvmRuntimeModules.convention(defaults.jvmRuntimeModules)
         jvmToolchainVersion.convention(defaults.jvmToolchainVersion)
         windowsAppSdkDeployment.convention(defaults.windowsAppSdkDeployment)
+        devTools.convention(defaults.devTools)
+        uniqueDevelopmentIdentity.convention(defaults.uniqueDevelopmentIdentity)
     }
 
     internal fun bindRunTasks(registrar: (WinAppRunTaskRegistration) -> Unit) {
@@ -612,6 +627,12 @@ internal data class WinAppRunTaskRegistration(
     val name: String,
     val action: Action<in RunWinAppHostTask>,
 )
+
+enum class WinAppDevToolsMode {
+    Off,
+    On,
+    Headless,
+}
 
 enum class WindowsPackageType {
     Packaged,

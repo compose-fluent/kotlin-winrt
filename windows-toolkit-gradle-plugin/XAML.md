@@ -2,8 +2,17 @@
 
 The same pipeline serves WinUI 3 (`XamlFramework.WinUI`) and the Windows SDK's
 UWP XAML (`XamlFramework.UWP`). Setting `applicationModel` to
-`WindowsApplicationModel.UWP` supplies the UWP default; XAML libraries and projection
-modules select it explicitly with `windows { xaml { framework.set(XamlFramework.UWP) } }`.
+`WindowsApplicationModel.UWP` selects UWP for the application. XAML libraries and
+projection modules select their framework explicitly in `build.gradle.kts`.
+
+```kotlin
+import io.github.composefluent.winrt.runtime.XamlFramework
+
+windows {
+    xaml { framework = XamlFramework.UWP }
+}
+```
+
 The existing `winuiMain` source-set and `WinUIXaml` task names remain compatible and
 do not select the framework. WinUI 2 controls also use the UWP framework, even
 though their namespace is `Microsoft.UI.Xaml`. See the [UWP guide](../docs/UWP.md)

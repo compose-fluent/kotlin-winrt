@@ -21,9 +21,11 @@ import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
 import com.intellij.psi.xml.XmlFile
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.composefluent.winrt.ide.templates.WinRTInstalledSdks
@@ -93,6 +95,7 @@ private class WinRTXmlFormEditor(private val project: Project, private val virtu
         val installed by service<WinRTInstalledSdks>().state.collectAsState()
         var catalog by remember { mutableStateOf(AppxManifestCatalog.Empty) }
         var generating by remember { mutableStateOf(false) }
+        var certificateInfo by remember { mutableStateOf("") }
         LaunchedEffect(installed.sdks, module?.windowsSdkVersion) {
             if (!resw) catalog = withContext(Dispatchers.IO) {
                 val sdk = if (module?.windowsSdkVersion?.isNotBlank() == true) installed.sdks.firstOrNull { it.version == module.windowsSdkVersion } else installed.sdks.firstOrNull()
@@ -130,15 +133,21 @@ private class WinRTXmlFormEditor(private val project: Project, private val virtu
                     { subject -> command { WinRTXmlForms.set(project, virtualFile, field, subject) } }, { failure = it }) },
                 onGenerateAssets = { request -> if (!generating) {
                     generating = true
+                    val originalManifest = document.immutableCharSequence.toString()
                     val fields = AppxManifestAssetKind.entries.mapNotNull { kind -> kind.field(snapshot, request.application)?.let { kind to it } }.toMap()
                     scope.launch {
-                        val result = withContext(Dispatchers.IO) { runCatching { AppxManifestAssets.generate(virtualFile.toNioPath().parent, request, fields) } }
+                        val result = withContext(Dispatchers.IO) { runCatching {
+                            if (request.useWinApp) AppxManifestAssets.renderWinApp(project,
+                                requireNotNull(module) { "Import the Gradle module to use WinApp CLI." }, originalManifest, request) to emptyMap()
+                            else AppxManifestAssets.generate(virtualFile.toNioPath().parent, request, fields)
+                        } }
                         generating = false
                         result.fold({ (files, edits) -> command {
                             com.intellij.openapi.command.WriteCommandAction.runWriteCommandAction(project, "Generate manifest assets", null, Runnable {
                                 PsiDocumentManager.getInstance(project).commitDocument(document)
                                 val xml = PsiManager.getInstance(project).findFile(virtualFile) as? XmlFile ?: error("No editable manifest.")
                                 val current = WinRTXmlForms.snapshot(xml).fields.associateBy { it.id }
+                                require(!request.useWinApp || document.immutableCharSequence.toString() == originalManifest) { "The manifest changed while generating. Try again." }
                                 require(edits.keys.all { current[it.id]?.value == it.value }) { "The asset paths changed while generating. Try again." }
                                 AppxManifestAssets.write(project, virtualFile, files, request.overwrite)
                                 edits.forEach { (field, text) -> WinRTXmlForms.set(project, virtualFile, field, text) }
@@ -151,8 +160,39 @@ private class WinRTXmlFormEditor(private val project: Project, private val virtu
                     if (base != field.value) WinRTXmlForms.set(project, virtualFile, field, base)
                 } } },
                 onRemoveAssetVariant = { field, scale -> command { AppxManifestAssets.removeVariant(project, virtualFile, field, scale) } },
-                onChooseAssetSource = { chosen -> AppxManifestAssets.choose(project, virtualFile) { chosen(it.path) } },
+                onChooseAssetSource = { chosen -> AppxManifestAssets.choose(project, virtualFile, artwork = true) { chosen(it.path) } },
                 generatingAssets = generating,
+                onWinAppAlias = module?.let { selected -> { appId, alias ->
+                    val original = document.text
+                    scope.launch {
+                        generating = true
+                        try {
+                            val updated = WinAppManifestActions.addAlias(project, selected, original, appId, alias)
+                            command {
+                                WriteCommandAction.runWriteCommandAction(project, "Add execution alias", null, Runnable {
+                                    check(document.text == original) { "The manifest changed while adding the alias. Try again." }
+                                    document.setText(updated)
+                                })
+                            }
+                        } catch (error: CancellationException) { throw error }
+                        catch (error: Exception) { failure = error.message }
+                        finally { generating = false }
+                    }
+                } },
+                onDevelopmentCertificate = module?.let { selected -> { create ->
+                    val publisher = snapshot.fields.firstOrNull { it.path.last().name == "Identity" && it.attribute == "Publisher" }?.value.orEmpty()
+                    val original = document.text
+                    scope.launch {
+                        generating = true
+                        try {
+                            certificateInfo = WinAppManifestActions.certificate(project, selected, original, publisher, create)
+                            failure = null
+                        } catch (error: CancellationException) { throw error }
+                        catch (error: Exception) { failure = error.message }
+                        finally { generating = false }
+                    }
+                } },
+                certificateInfo = certificateInfo,
             )
             return
         }

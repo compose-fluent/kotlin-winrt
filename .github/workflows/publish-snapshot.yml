@@ -21,10 +21,20 @@ jobs:
   publish-snapshot:
     name: Publish Snapshot to Maven Central
     runs-on: windows-2022
+    env:
+      NATIVE_BUILD_ROOT: C:/kotlin-winrt-ci
+    defaults:
+      run:
+        working-directory: ${{ env.NATIVE_BUILD_ROOT }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check out Native build on the system volume
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: git worktree add --detach $env:NATIVE_BUILD_ROOT HEAD
 
       - name: Set up JDK 21 for inactive plugin compatibility
         id: jdk21
@@ -67,7 +77,14 @@ jobs:
             :winrt-compiler-plugin:compiler-kotlin-2-4-0:assemble \
             :winrt-compiler-plugin:compiler-kotlin-2-4-20:assemble \
             :winrt-projections:assemble \
+            :winrt-samples:restoreWinAppDependencies \
             --no-configuration-cache
+
+      - name: Select the restored WinUI metadata fixture
+        shell: pwsh
+        run: |
+          $package = ./.github/scripts/resolve-metadata-test-package.ps1
+          "KOTLIN_WINRT_WINDOWS_APP_SDK_NUGET=$package" >> $env:GITHUB_ENV
 
       - name: Test
         shell: bash
@@ -90,7 +107,6 @@ jobs:
             :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20:test \
             :winrt-projections:jvmTest \
             :winrt-projections:mingwX64Test \
-            -Pwinmd.nugetComponents=Microsoft.WindowsAppSDK@2.5.1 \
             --no-configuration-cache
 
       - name: Test Kotlin compiler compatibility

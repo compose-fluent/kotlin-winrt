@@ -91,11 +91,14 @@ val verifyMingwX64ProjectionCallSiteDirectLowering by tasks.registering(VerifyBi
 
 val verifyMingwX64ProjectionThunkAccessors by tasks.registering(VerifyBinaryMarkerAbsentTask::class) {
     group = "verification"
-    description = "Verifies that Native generated files use the compiled no-input wide-result getter."
+    description = "Verifies the no-input getter paths used by Native projections and their runtime."
     dependsOn(compileNativeProjectionTask)
+    dependsOn(":winrt-runtime:verifyMingwX64RuntimeCallSiteLowering")
     binaryArtifacts.from(compiledNativeProjectionKlib)
     markers.set(setOf("kotlinWinRTNativeWideScalarResultThunk_no_args", "kotlinWinRTNativePackedScalarResultThunk_no_args"))
-    requiredMarkers.set(setOf("winRTWideResultNoArgs"))
+    // Wide primitive getters call WinRTProjectionIntrinsic, whose body is lowered in the runtime KLIB.
+    // Generated call sites use the packed getter and the ownership-aware COM getter directly.
+    requiredMarkers.set(setOf("winRTPackedResultNoArgs", "winRTReadOwnedInterfaceGetter"))
     artifactDescription.set("Native projection getter metadata")
 }
 

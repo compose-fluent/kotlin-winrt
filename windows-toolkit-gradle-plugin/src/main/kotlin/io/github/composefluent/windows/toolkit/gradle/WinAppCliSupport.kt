@@ -22,12 +22,11 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 
 internal object WinAppCliDefaults {
-    const val VERSION: String = "0.6.0"
-
-    // SHA-512 published by the NuGet CDN for Microsoft.Windows.SDK.BuildTools.WinApp 0.6.0.
-    const val PACKAGE_SHA512: String =
-        "1ba4ff25d575fcba7e7cfe2afb72b2e238d0874650e3d6f03b7c53765057907c" +
-            "fe1c3ce5904338eeecab20c734bcf65524faa61dd4ab4299c29c21839256c1be"
+    private val pin = java.util.Properties().apply {
+        checkNotNull(WinAppCliDefaults::class.java.getResourceAsStream("/winapp-cli.properties")).use(::load)
+    }
+    val VERSION: String = pin.getProperty("version")
+    val PACKAGE_SHA512: String = pin.getProperty("sha512")
 
     fun packageUri(version: String = VERSION): URI {
         val normalizedVersion = version.lowercase()
@@ -79,26 +78,52 @@ internal class WinAppCliSupport(
     @Volatile
     private var resolvedExecutable: ResolvedWinAppCli? = null
 
-    fun resolve(): ResolvedWinAppCli =
-        resolvedExecutable ?: resolveLock.withLock {
+    fun resolve(arguments: List<String> = emptyList()): ResolvedWinAppCli {
+        val command = configuredExecutable.trim()
+        if (isWinAppBatchScript(command) &&
+            (hasBatchMetacharacters(command) || arguments.any(::hasBatchMetacharacters))) {
+            // A batch shim reparses these values in cmd. Pass them literally to the native CLI.
+            return resolveLock.withLock { resolveManaged() }
+        }
+        return resolvedExecutable ?: resolveLock.withLock {
             resolvedExecutable ?: resolveUncached().also { resolvedExecutable = it }
         }
+    }
+
+    /** Interop clients pass argument vectors straight to the native process. */
+    fun nativeExecutable(): Path {
+        val command = resolve().command
+        val name = Path.of(command)
+        val candidates = if (name.isAbsolute || name.parent != null) listOf(name) else {
+            System.getenv("PATH").orEmpty().split(java.io.File.pathSeparatorChar)
+                .filter(String::isNotBlank).map { Path.of(it.trim('"')).resolve(command.removeSuffix(".exe") + ".exe") }
+        }
+        return candidates.firstOrNull { it.fileName.toString().endsWith(".exe", true) && it.isRegularFile() && probe(it.toString()) == cliVersion }
+            ?.toAbsolutePath() ?: Path.of(resolveLock.withLock { resolveManaged() }.command)
+    }
 
     fun run(
         arguments: List<String>,
         workingDirectory: Path? = null,
         environment: Map<String, String> = emptyMap(),
         description: String,
+        sensitiveValue: String = "",
+        logOutput: Boolean = true,
     ): WinAppCliInvocation {
-        val resolved = resolve()
-        val invocation = commandRunner(resolved.command, arguments, workingDirectory, environment)
+        val resolved = resolve(arguments)
+        val result = commandRunner(resolved.command, arguments, workingDirectory, environment)
+        val invocation = if (sensitiveValue.isEmpty() || sensitiveValue !in result.output) {
+            result
+        } else {
+            result.copy(output = result.output.replace(sensitiveValue, "<redacted>"))
+        }
         if (!invocation.isSuccess) {
             throw GradleException(
                 "WinApp CLI ${resolved.version} failed to $description " +
                     "with exit code ${invocation.exitCode}:${System.lineSeparator()}${invocation.output}",
             )
         }
-        if (invocation.output.isNotBlank()) {
+        if (logOutput && invocation.output.isNotBlank()) {
             logger.info(invocation.output.trimEnd())
         }
         return invocation
@@ -122,6 +147,10 @@ internal class WinAppCliSupport(
             )
         }
 
+        return resolveManaged()
+    }
+
+    private fun resolveManaged(): ResolvedWinAppCli {
         val managedExecutable = withProvisioningLock {
             val cached = cachedExecutable()
             if (!isCompleteCache(cached) || probe(cached.toString()) != cliVersion) {
@@ -322,7 +351,8 @@ private fun invokeWinAppCli(
             output = error.message.orEmpty(),
         )
     }
-    val output = process.inputStream.bufferedReader().use { it.readText() }
+    // MakePri's UTF-16 output can reach winapp's text stream with embedded NULs.
+    val output = process.inputStream.bufferedReader().use { it.readText() }.replace("\u0000", "")
     return WinAppCliInvocation(
         executable = executable,
         exitCode = process.waitFor(),
@@ -331,16 +361,27 @@ private fun invokeWinAppCli(
 }
 
 internal fun winAppCliCommandLine(executable: String, arguments: List<String>): List<String> =
-    if (
-        System.getProperty("os.name").contains("Windows", ignoreCase = true) &&
-        (executable.endsWith(".cmd", ignoreCase = true) || executable.endsWith(".bat", ignoreCase = true))
-    ) {
-        listOf("cmd.exe", "/d", "/c", executable) + arguments
+    if (isWindowsHost() && isWinAppBatchScript(executable)) {
+        // Leading @ keeps cmd /c from stripping the first and last quotes
+        // when both the batch path and one of its arguments contain spaces.
+        listOf("cmd.exe", "/d", "/v:off", "/c", "@", executable) + arguments
     } else {
         listOf(executable) + arguments
     }
 
-private fun winAppCliHostRuntimeIdentifier(): String {
+internal fun isWinAppBatchScript(executable: String): Boolean =
+    executable.endsWith(".cmd", ignoreCase = true) || executable.endsWith(".bat", ignoreCase = true)
+
+private fun hasBatchMetacharacters(value: String): Boolean = value.any { it in "%!^&|<>()\r\n" }
+
+internal fun winAppWorkspaceEnvironment(workspace: Path): Map<String, String> {
+    val lock = workspace.resolve(".winapp/winmds.lock.json")
+    if (!lock.isRegularFile()) return emptyMap()
+    val cache = WinAppRestoreLockfileReader.read(lock).nugetCacheDirectory ?: return emptyMap()
+    return mapOf("NUGET_PACKAGES" to cache.toString())
+}
+
+internal fun winAppCliHostRuntimeIdentifier(): String {
     val architecture = System.getProperty("os.arch").lowercase()
     return when {
         "aarch64" in architecture || "arm64" in architecture -> "win-arm64"

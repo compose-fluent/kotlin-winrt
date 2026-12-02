@@ -1,5 +1,6 @@
 import org.gradle.api.tasks.Exec
 import org.gradle.api.tasks.JavaExec
+import org.gradle.process.CommandLineArgumentProvider
 
 val verifyWinuiKmpTransitiveProjectionSuppression by tasks.registering {
     group = "verification"
@@ -23,17 +24,18 @@ val runWinuiKmpSample by tasks.registering(JavaExec::class) {
     group = "verification"
     description = "Runs the KMP WinRT library consumed by a KMP WinApp sample."
     dependsOn("compileKotlinWinuiJvm")
-    dependsOn("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
-    mainClass.set("io.github.composefluent.winrt.samples.kmp.app.MainKt")
+    val runtimeAssets = layout.dir(tasks.named("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
+        .map { it.outputs.files.singleFile })
+    inputs.dir(runtimeAssets)
+    mainClass = "io.github.composefluent.winrt.samples.kmp.app.MainKt"
     classpath(
         layout.buildDirectory.dir("classes/kotlin/winuiJvm/main"),
         configurations.named("winuiJvmRuntimeClasspath"),
     )
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    systemProperty(
-        "kotlin.winrt.runtimeAssetsRoot",
-        layout.buildDirectory.dir("kotlin-winrt/application-layout/winuiJvm_main/runtime-assets").get().asFile.absolutePath,
-    )
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+        listOf("-Dkotlin.winrt.runtimeAssetsRoot=${runtimeAssets.get().asFile.absolutePath}")
+    })
     systemProperty(
         "kotlin.winrt.samples.autoExitWinUI",
         providers.systemProperty("kotlin.winrt.samples.autoExitWinUI").orElse("true").get(),
@@ -120,15 +122,14 @@ val verifyWinuiKmpNativeComposableAuthoringHost by tasks.registering {
     dependsOn(library.tasks.named("validateCompileKotlinMingwX64WinRTNativeAuthoringExports"))
     dependsOn(library.tasks.named("validateCompileKotlinMingwX64WinRTAuthoredCandidates"))
     dependsOn("${library.path}:releaseSharedWinRTDemandImplementation")
-    dependsOn("stageWindowsPackageRuntimeAssetsMingwX64MainReleaseExecutable")
 
     val nativeAuthoringRoot = library.layout.buildDirectory.dir("kotlin-winrt/native-authoring/compileKotlinMingwX64")
     val generatedTypeDetailsRoot =
         library.layout.buildDirectory.dir("generated/kotlin-winrt-compiler-authoring/compileKotlinMingwX64/src/commonMain/kotlin/sourceSets/winuiMain")
     val sdkGeneratedRoot = library.layout.buildDirectory.dir("kotlin-winrt/native-demand/releaseShared/sources")
     val libraryDll = library.layout.buildDirectory.file("bin/mingwX64/releaseShared/winui_kmp_library.dll")
-    val stagedRuntimeAssets =
-        layout.buildDirectory.dir("kotlin-winrt/application-layout/mingwX64_main_releaseExecutable/runtime-assets")
+    val stagedRuntimeAssets = layout.dir(tasks.named("stageWindowsPackageRuntimeAssetsMingwX64MainReleaseExecutable")
+        .map { it.outputs.files.singleFile })
 
     inputs.file(nativeAuthoringRoot.map { it.file("kotlin-winrt/authored-candidates.tsv") })
     inputs.file(nativeAuthoringRoot.map { it.file("kotlin-winrt-authoring/authored-metadata.tsv") })

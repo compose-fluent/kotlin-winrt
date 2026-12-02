@@ -6,6 +6,7 @@ import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserDescriptorFactory
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.VirtualFile
+import io.github.composefluent.windows.toolkit.gradle.ProjectPriManifestSupport
 import java.nio.file.Files
 import java.nio.file.Path
 import java.awt.RenderingHints
@@ -16,6 +17,24 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 internal object AppxManifestAssets {
+    suspend fun renderWinApp(project: Project, module: io.github.composefluent.winrt.ide.gradle.WinRTModuleData,
+        manifestText: String, request: AppxManifestAssetRequest): Map<String, ByteArray> {
+        val work = Files.createTempDirectory("kotlin-winrt-assets-")
+        try {
+            val manifest = Files.writeString(work.resolve("AppxManifest.xml"), manifestText)
+            ProjectPriManifestSupport.requireSafeVisualAssetPaths(manifest)
+            val args = mutableListOf("manifest", "update-assets", Path.of(request.source).toAbsolutePath().toString(), "--manifest", manifest.toString())
+            if (request.lightSource.isNotBlank()) args += listOf("--light-image", Path.of(request.lightSource).toAbsolutePath().toString())
+            project.getService(io.github.composefluent.winrt.ide.project.WinAppClient::class.java).run(module, args, work)
+            return Files.walk(work).use { paths -> paths.filter { it != manifest && Files.isRegularFile(it) }
+                .toList().associate { work.relativize(it).toString() to Files.readAllBytes(it) } }.also {
+                require(it.isNotEmpty()) { "WinApp produced no visual assets." }
+            }
+        } finally {
+            Files.walk(work).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach(Files::deleteIfExists) }
+        }
+    }
+
     fun qualified(value: String, scale: Int): String {
         if (value.isBlank()) return ""
         val dot = value.lastIndexOf('.')
@@ -121,11 +140,11 @@ internal object AppxManifestAssets {
         }
 
     private fun png(image: BufferedImage): ByteArray = ByteArrayOutputStream().use { output -> ImageIO.write(image, "png", output); output.toByteArray() }
-    fun choose(project: Project, manifest: VirtualFile, onChosen: (VirtualFile) -> Unit) {
+    fun choose(project: Project, manifest: VirtualFile, artwork: Boolean = false, onChosen: (VirtualFile) -> Unit) {
         ApplicationManager.getApplication().invokeLater {
             if (!project.isDisposed) FileChooser.chooseFile(
                 FileChooserDescriptorFactory.createSingleFileDescriptor().withTitle("Choose manifest image")
-                    .withFileFilter { it.extension?.lowercase() in listOf("png", "jpg", "jpeg") },
+                    .withFileFilter { it.extension?.lowercase() in if (artwork) listOf("png", "jpg", "jpeg", "svg", "ico", "bmp", "gif") else listOf("png", "jpg", "jpeg") },
                 project, manifest.parent, onChosen,
             )
         }

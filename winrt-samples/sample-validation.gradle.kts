@@ -68,20 +68,18 @@ val verifyWinRTSampleIdentity by tasks.registering(VerifyWinRTSampleIdentityTask
     group = "verification"
     description = "Verifies the sample application aggregates Kotlin WinRT identity metadata from projection dependencies."
     dependsOn("generateWinAppIdentityWinuiJvmMain")
-    identityFile.set(
-        layout.buildDirectory.file(
-            "generated/kotlin-winrt/identity/variant-WinuiJvmMain/kotlin-winrt-application.json",
-        ),
+    identityFile = layout.buildDirectory.file(
+        "generated/kotlin-winrt/identity/variant-WinuiJvmMain/kotlin-winrt-application.json",
     )
-    winuiEnabled.set(sampleWinUIEnabled)
-    windowsAppSdkVersion.set(sampleWindowsAppSdkVersion)
+    winuiEnabled = sampleWinUIEnabled
+    windowsAppSdkVersion = sampleWindowsAppSdkVersion
 }
 
 val verifyWinRTSampleRuntimeAssets by tasks.registering(VerifyWinRTSampleRuntimeAssetsTask::class) {
     group = "verification"
     description = "Verifies the sample application stages local WinRT component runtime assets."
-    dependsOn("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
-    runtimeAssetsDirectory.set(layout.buildDirectory.dir("kotlin-winrt/application-layout/winuiJvm_main/runtime-assets"))
+    runtimeAssetsDirectory = layout.dir(tasks.named("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
+        .map { it.outputs.files.singleFile })
 }
 
 val verifyWinRTSampleRun by tasks.registering {

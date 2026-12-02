@@ -14,7 +14,7 @@ The plugin has no NuGet CLI downloader, separate package cache, or global-packag
 search fallback. Direct local WinMD inputs still support configuration-time
 preparation.
 
-With `restoreNuGetPackages=false`, the restore task validates and reuses an
+With `restoreNuGetPackages = false`, the restore task validates and reuses an
 existing WinApp lock and its package files without downloading. A missing,
 incomplete, or stale restore fails with an instruction to restore online.
 Configure package locations and feeds through `NuGet.Config` (the DSL method

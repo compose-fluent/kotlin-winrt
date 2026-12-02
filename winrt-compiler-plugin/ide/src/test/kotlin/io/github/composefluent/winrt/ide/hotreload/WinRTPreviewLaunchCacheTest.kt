@@ -138,7 +138,7 @@ class WinRTPreviewLaunchCacheTest {
         val root = Files.createTempDirectory("preview-unpackaged-cache")
         try {
             val build = Files.createDirectories(root.resolve("build"))
-            val deployed = Files.createDirectories(build.resolve("application-preview/variant/Unpackaged"))
+            val deployed = Files.createDirectories(build.resolve("deployments/variant/preview/Unpackaged"))
             val exe = Files.write(deployed.resolve("preview.exe"), byteArrayOf(1))
             val dependency = Files.writeString(build.resolve("dependency.klib"), "library")
             val launch = WinUIXamlHotReloadLaunchData("runWinAppNativeMingwX64MainDebugExecutable",

@@ -67,6 +67,31 @@ internal object ProjectPriManifestSupport {
         return validatePackageManifestDocument(document)
     }
 
+    /** WinApp writes each referenced image and its qualified variants relative to this manifest. */
+    fun requireSafeVisualAssetPaths(manifest: Path) {
+        val document = requireNotNull(readXmlDocument(manifest)) { "Cannot read visual asset manifest $manifest." }
+        fun checkPath(value: String) {
+            if (value.isBlank()) return
+            val relative = value.toSafeRelativePath("Manifest artwork")
+            require(relative.root == null && ':' !in value && relative.toString().isNotEmpty()) {
+                "Manifest artwork must name a file inside the package: $value"
+            }
+        }
+        val elements = document.getElementsByTagName("*")
+        for (index in 0 until elements.length) {
+            val element = elements.item(index) as Element
+            when (element.localName) {
+                "Logo" -> if (element.parentNode.localName == "Properties") checkPath(element.textContent)
+                "VisualElements", "DefaultTile" -> for (i in 0 until element.attributes.length) {
+                    val attr = element.attributes.item(i)
+                    if (attr.nodeName.lowercase() in WINAPP_IMAGE_ATTRIBUTES) checkPath(attr.nodeValue)
+                }
+                "SplashScreen" -> checkPath(element.getAttribute("Image"))
+                "LockScreen" -> checkPath(element.getAttribute("BadgeLogo"))
+            }
+        }
+    }
+
     private fun validatePackageManifestDocument(document: org.w3c.dom.Document): List<String> {
         val errors = mutableListOf<String>()
         val root = document.documentElement
@@ -277,3 +302,7 @@ private val VISUAL_ASSET_ATTRIBUTES = listOf(
     "Wide310x150Logo",
     "Square310x310Logo",
 )
+private val WINAPP_IMAGE_ATTRIBUTES = (VISUAL_ASSET_ATTRIBUTES + listOf(
+    "Square71x71Logo", "AppList", "SmallTile", "MedTile", "WideTile", "LargeTile",
+    "Logo", "StoreLogo", "SplashScreen", "BadgeLogo", "LockScreenLogo",
+)).mapTo(mutableSetOf(), String::lowercase)

@@ -308,7 +308,7 @@ class WindowsToolkitPluginTest {
         writeGradleFile(projectDir.resolve("winapp.cmd"), """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             >>"$logFile" echo KOTLIN_WINRT_WORKER_ENV_PROBE=%KOTLIN_WINRT_WORKER_ENV_PROBE%
@@ -4117,8 +4117,8 @@ class WindowsToolkitPluginTest {
         val javaRunDependencies = taskDependencyNames(javaRunTask)
         val developmentRun = runHostTask as RunWinAppHostTask
         assertEquals("buildWinAppHostJvmMain", developmentRun.developmentBuildTask.get())
-        assertTrue(developmentRun.deploymentDirectory.get().asFile.invariantSeparatorsPath.contains("application-run/"))
-        assertTrue(developmentRun.previewHostExecutable.get().asFile.invariantSeparatorsPath.contains("application-preview/"))
+        assertTrue(developmentRun.deploymentDirectory.get().asFile.invariantSeparatorsPath.endsWith("/deployments/jvm_main/run/Unpackaged"))
+        assertTrue(developmentRun.previewHostExecutable.get().asFile.invariantSeparatorsPath.endsWith("/deployments/jvm_main/preview/Unpackaged/${developmentRun.hostExecutable.get().asFile.name}"))
         assertTrue(developmentRun.workingDirectory.get().asFile != developmentRun.deploymentDirectory.get().asFile)
 
         assertTrue("runWinAppHost dependencies: $runHostDependencies", "buildWinAppHostJvmMain" in runHostDependencies)
@@ -4250,7 +4250,7 @@ class WindowsToolkitPluginTest {
             ?.substringAfter("runtimeAssetsRoot=")
             ?.let { Path.of(it).toAbsolutePath().normalize() }
         val expectedRuntimeAssetsRoot = projectDir
-            .resolve("build/kotlin-winrt/application-layout/jvm_main/package")
+            .resolve("build/kotlin-winrt/intermediates/jvm_main/package")
             .toAbsolutePath()
             .normalize()
         assertTrue(
@@ -4598,12 +4598,17 @@ class WindowsToolkitPluginTest {
         val verifyTask = project.tasks
             .named("verifyWinAppPackageJvmMain", VerifyWinAppPackageTask::class.java)
             .get()
+        val signingTask = project.tasks
+            .named("signWinAppPackageJvmMain", SignWinAppPackageTask::class.java)
+            .get()
 
         assertTrue(configurationTask.includeToolingPackages.get())
         assertTrue(restoreTask.includeToolingPackages.get())
         assertEquals("C:/tools/winapp.cmd", restoreTask.winAppCliExecutable.get())
         assertEquals("C:/tools/winapp.cmd", packageTask.winAppCliExecutable.get())
         assertEquals("C:/tools/winapp.cmd", verifyTask.winAppCliExecutable.get())
+        assertEquals("C:/tools/winapp.cmd", stagePackageTask.winAppSdkTools.executable.get())
+        assertEquals("C:/tools/winapp.cmd", signingTask.winAppSdkTools.executable.get())
         assertFalse(
             project.tasks.named("stageWindowsPackageRuntimeAssetsJvmMain", StageWindowsPackageRuntimeAssetsTask::class.java)
                 .get()
@@ -14195,7 +14200,7 @@ class WindowsToolkitPluginTest {
             tasks.register("verifyMingwApplicationPackageLayout") {
                 dependsOn("stageWinAppPackageMingwX64MainReleaseExecutable")
                 doLast {
-                    def packageRoot = layout.buildDirectory.dir("kotlin-winrt/application-layout/mingwX64_main_releaseExecutable/package").get().asFile
+                    def packageRoot = layout.buildDirectory.dir("kotlin-winrt/intermediates/mingwX64_main_releaseExecutable/package").get().asFile
                     def executable = new File(packageRoot, "kotlin-winrt-mingw-package-test.exe")
                     if (!executable.isFile()) {
                         throw new GradleException("Expected staged release executable at package root: " + executable)
@@ -14230,7 +14235,7 @@ class WindowsToolkitPluginTest {
         assertEquals(TaskOutcome.SUCCESS, result.task(":verifyMingwApplicationPackageLayout")?.outcome)
         assertEquals(
             2,
-            readPeSubsystem(projectDir.resolve("build/kotlin-winrt/application-layout/mingwX64_main_releaseExecutable/package/kotlin-winrt-mingw-package-test.exe")),
+            readPeSubsystem(projectDir.resolve("build/kotlin-winrt/intermediates/mingwX64_main_releaseExecutable/package/kotlin-winrt-mingw-package-test.exe")),
         )
     }
 }
@@ -14468,7 +14473,7 @@ private fun writeFakeWinApp(path: Path, log: Path): Path {
         """
         @echo off
         if /I "%~1"=="--version" (
-          echo 0.6.0
+          echo ${WinAppCliDefaults.VERSION}
           exit /b 0
         )
         set operation=
@@ -14983,7 +14988,7 @@ private fun writeWinAppRestoreFixture(cacheRoot: Path): Path {
         Files.writeString(cli, """
             @echo off
             if /I "%~1"=="--version" (
-              echo 0.6.0
+              echo ${WinAppCliDefaults.VERSION}
               exit /b 0
             )
             mkdir .winapp\bin 2>nul

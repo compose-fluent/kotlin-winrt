@@ -789,6 +789,9 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
                 if (!treeOnly) PreviewAction("Close inspector", "close") { showInspector = false }
             }
             val node = view?.nodes?.firstOrNull { it.path == selectedPath }
+            if (!static && launchModule != null && node != null) state.pid?.let { pid ->
+                key(launchModule.projectDirectory, pid, node.path) { WinAppInspector(project, launchModule, pid, node.name) }
+            }
             Text(if (selectedPaths.size > 1) "${selectedPaths.size} selected · last selected is the alignment anchor" else node?.let { it.name.ifEmpty { it.typeName.substringAfterLast('.') } } ?: "Select an element")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Link("Go to XAML", enabled = node != null, onClick = { openSource(selectedPath) })
@@ -954,7 +957,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             }
             @Composable fun artboard() {
                 if (showToolbox && static) HorizontalSplitLayout(
-                    first = { DesignerToolbox(toolboxTypes, armedTool, { armedTool = it; panTool = false }, { toolDrop = it }, { showToolbox = false; armedTool = null }) },
+                    first = { DesignerToolbox(project, module, toolboxTypes, armedTool, { armedTool = it; panTool = false }, { toolDrop = it }, { showToolbox = false; armedTool = null }) },
                     second = { workspace() }, state = rememberSplitLayoutState(.25f),
                     firstPaneMinWidth = 160.dp, secondPaneMinWidth = 120.dp, modifier = Modifier.fillMaxSize())
                 else workspace()

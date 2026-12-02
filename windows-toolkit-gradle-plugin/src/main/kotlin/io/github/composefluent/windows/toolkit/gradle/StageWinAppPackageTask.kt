@@ -18,6 +18,7 @@ import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.Nested
 import org.gradle.api.tasks.Optional
 import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
@@ -97,6 +98,9 @@ abstract class StageWinAppPackageTask : DefaultTask() {
 
     @get:Input
     abstract val makePriExecutable: Property<String>
+
+    @get:Nested
+    abstract val winAppSdkTools: WinAppSdkTools
 
     @get:Input
     abstract val windowsSdkVersion: Property<String>
@@ -367,15 +371,12 @@ abstract class StageWinAppPackageTask : DefaultTask() {
             mergeFinalPayloadDecisions(packagePayloadDecisions, generatedPri, excludedPayloadTargets),
         )
         if (generatedPri != null) {
-            val makePri = discoverMakePriExecutable()
-                ?: throw GradleException("Cannot dump application PRI because makepri.exe was not found.")
             val priDump = temporaryDir.toPath().resolve("resources.pri.dump.xml")
             if (!ProjectPriGenerator.dumpApplicationPri(
-                    makePri = makePri,
+                    makePri = generatedPri.makePri,
                     pri = outputRoot.resolve("resources.pri"),
                     dump = priDump,
                     workingDirectory = outputRoot,
-                    logger = logger,
                 )
             ) {
                 throw GradleException("Failed to dump application PRI for staged app package.")
@@ -565,7 +566,10 @@ abstract class StageWinAppPackageTask : DefaultTask() {
             reservedPaths = reservedPayloadPaths(),
             reservedDirectories = reservedPackageDirectories.get().mapTo(linkedSetOf(), Path::of),
         )
-        val makePri = discoverMakePriExecutable() ?: run {
+        val makePri = MakePriRunner.resolve(
+            winAppSdkTools, makePriExecutable.get(), windowsSdkVersion.get(),
+            runtimeIdentifier.get(), windowsSdkRegistryRoots.get(), logger,
+        ) ?: run {
             throw GradleException("Cannot generate application PRI because makepri.exe was not found.")
         }
         val configRoot = temporaryDir.toPath().resolve("project-pri-config")
@@ -577,11 +581,11 @@ abstract class StageWinAppPackageTask : DefaultTask() {
             indexName,
             projectPriDefaultQualifierPairs(),
             copiedProjectPriItems,
-            logger,
         )) {
             throw GradleException("Failed to generate application PRI for staged app package.")
         }
         return GeneratedProjectPriResult(
+            makePri = makePri,
             projectPriRoot = projectPriRoot,
             copiedItems = copiedProjectPriItems,
         )
@@ -666,18 +670,10 @@ abstract class StageWinAppPackageTask : DefaultTask() {
     private fun projectPriIndexName(): String =
         ProjectPriManifestSupport.indexName(projectPriIndexName.get(), projectPriFallbackIndexName.get(), appxManifestFiles.files)
 
-    private fun discoverMakePriExecutable(): Path? {
-        return ProjectPriToolResolver.makePriExecutable(
-            configuredExecutable = makePriExecutable.get(),
-            windowsSdkVersion = windowsSdkVersion.get(),
-            runtimeIdentifier = runtimeIdentifier.get(),
-            registryRoots = windowsSdkRegistryRoots.get().orNullIfEmpty(),
-        )
-    }
-
 }
 
 private data class GeneratedProjectPriResult(
+    val makePri: MakePriRunner,
     val projectPriRoot: Path,
     val copiedItems: Set<ApplicationPackageItem>,
 )
