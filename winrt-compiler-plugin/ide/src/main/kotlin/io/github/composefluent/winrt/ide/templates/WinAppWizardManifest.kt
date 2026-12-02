@@ -73,6 +73,6 @@ internal object WinAppWizardManifest {
         element("TargetDeviceFamily").apply { removeAttribute("MinVersion"); removeAttribute("MaxVersionTested") }
         val output = StringWriter()
         TransformerFactory.newInstance().newTransformer().transform(DOMSource(doc), StreamResult(output))
-        return output.toString().toByteArray(Charsets.UTF_8)
+        return output.toString().replace("\r\n", "\n").toByteArray(Charsets.UTF_8)
     }
 }
