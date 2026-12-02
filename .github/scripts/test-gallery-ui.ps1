@@ -14,6 +14,7 @@ $work = [IO.Directory]::CreateTempSubdirectory('kotlin-winrt-gallery-')
 $inputDir = Join-Path $work.FullName 'input'
 $deployment = Join-Path $work.FullName 'AppX'
 $process = $null
+$registrationAttempted = $false
 $startedAt = Get-Date
 function Invoke-GalleryWinApp([string] $Log, [string[]] $Arguments) {
     $output = & $WinApp @Arguments 2> (Join-Path $evidenceRoot "$Log.stderr.txt")
@@ -23,6 +24,8 @@ function Invoke-GalleryWinApp([string] $Log, [string[]] $Arguments) {
     $output -join [Environment]::NewLine
 }
 try {
+    # Server 2022's inbox Appx module requires Windows PowerShell 5.1.
+    Import-Module Appx -UseWindowsPowerShell -ErrorAction Stop -WarningAction SilentlyContinue
     if ($Package) {
         [void](Invoke-GalleryWinApp 'unpack' @('tool','makeappx','unpack','/p',(Resolve-Path -LiteralPath $Package).Path,'/d',$inputDir,'/o','--quiet'))
     } else {
@@ -64,6 +67,7 @@ try {
         }
     }
     $argsForRun = @('run',$inputDir,'--output-appx-directory',$deployment,'--devtools','off','--detach','--json')
+    $registrationAttempted = $true
     $launch = (Invoke-GalleryWinApp 'launch' $argsForRun) | ConvertFrom-Json
     if ([int]$launch.ProcessId -le 0 -or !$launch.AUMID) { throw 'WinApp did not identify the launched Gallery.' }
     $candidate = Get-Process -Id $launch.ProcessId
@@ -103,6 +107,9 @@ try {
             $process.Dispose()
         }
         # A launch can fail after registration and before the CLI returns its PID.
-        Get-AppxPackage | Where-Object { $_.InstallLocation -eq $deployment } | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName }
+        if ($registrationAttempted) {
+            Get-AppxPackage -Name $xml.Package.Identity.Name | Where-Object { $_.InstallLocation -eq $deployment } |
+                ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName }
+        }
     } finally { $work.Delete($true) }
 }

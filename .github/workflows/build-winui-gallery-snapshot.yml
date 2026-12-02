@@ -246,11 +246,27 @@ jobs:
           & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/stage-gallery-packages.ps1') -Packages $signedPackages -WinApp $env:GALLERY_WINAPP -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $manifest -Directory $artifactRoot -BaseName $base
           "GALLERY_MSIX=$(Join-Path $artifactRoot "$base.msix")" >> $env:GITHUB_ENV
 
+      - name: Upload Gallery package
+        uses: actions/upload-artifact@v4
+        with:
+          name: winui-gallery-${{ steps.package-meta.outputs.kind }}-${{ steps.package-meta.outputs.version }}-${{ matrix.artifact_suffix }}
+          path: ${{ runner.temp }}/winui-gallery-snapshot-artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
       - name: Exercise Gallery navigation with WinApp UI Automation
         if: matrix.framework == '3'
         shell: pwsh
+        timeout-minutes: 10
         working-directory: ${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
         run: |
+          # winapp run registers a loose layout on this disposable hosted runner.
+          $unlock = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
+          if (!(Test-Path -LiteralPath $unlock)) { New-Item -Path $unlock | Out-Null }
+          foreach ($name in 'AllowDevelopmentWithoutDevLicense', 'AllowAllTrustedApps') {
+            New-ItemProperty -LiteralPath $unlock -Name $name -PropertyType DWord -Value 1 -Force | Out-Null
+          }
           & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/test-gallery-ui.ps1') -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock '.winapp/winmds.lock.json'
 
       - name: Upload Gallery UI failure evidence
@@ -261,14 +277,6 @@ jobs:
           path: ${{ runner.temp }}/gallery-ui/*
           if-no-files-found: ignore
 
-      - name: Upload Gallery package
-        uses: actions/upload-artifact@v4
-        with:
-          name: winui-gallery-${{ steps.package-meta.outputs.kind }}-${{ steps.package-meta.outputs.version }}-${{ matrix.artifact_suffix }}
-          path: ${{ runner.temp }}/winui-gallery-snapshot-artifacts/*
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30
       - name: Remove signing material
         if: always()
         shell: pwsh
