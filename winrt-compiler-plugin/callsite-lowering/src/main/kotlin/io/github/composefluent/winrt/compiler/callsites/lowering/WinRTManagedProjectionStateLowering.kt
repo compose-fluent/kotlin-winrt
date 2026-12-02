@@ -4,7 +4,6 @@ package io.github.composefluent.winrt.compiler.callsites.lowering
 
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
@@ -372,13 +371,8 @@ private fun IrPluginContext.findManagedProjectionClass(
     fromFile?.let { file -> finderForSource(file).findClass(classId) }
         ?: finderForBuiltins().findClass(classId)
 
-@Suppress("DEPRECATION")
 private fun IrPluginContext.reportManagedProjectionStateError(detail: String) {
-    messageCollector.report(
-        CompilerMessageSeverity.ERROR,
-        "kotlin-winrt managed projection state $detail.",
-        null,
-    )
+    reportWinRTError("kotlin-winrt managed projection state $detail.")
 }
 
 private val WINRT_PROJECTED_INTERFACE_ANNOTATION_FQ_NAME =

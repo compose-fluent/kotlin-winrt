@@ -360,6 +360,13 @@ private fun constructorsReadMetadata(owner: IrClass, metadata: IrClass): Boolean
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun IrElement.referencedDeclaration(): IrDeclaration? = when (this) {
+    is IrDeclarationReference -> symbol.owner as? IrDeclaration
+    is IrRichCallableReference<*> -> reflectionTargetSymbol?.owner as? IrDeclaration
+    else -> null
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
 private fun callerInitializedPrivateGetters(
     module: IrModuleFragment,
     registrations: Map<IrBody, List<KotlinWinRTProjectionRegistrarEntry>>,
@@ -372,8 +379,7 @@ private fun callerInitializedPrivateGetters(
     var caller: IrBody? = null
     module.acceptChildrenVoid(object : IrVisitorVoid() {
         override fun visitElement(element: IrElement) {
-            if (element is IrDeclarationReference) {
-                val declaration = element.symbol.owner
+            element.referencedDeclaration()?.let { declaration ->
                 val getter = when (declaration) {
                     is IrSimpleFunction -> declaration
                     is IrProperty -> declaration.getter
@@ -484,9 +490,8 @@ internal class NativeProjectionUseCollector(entries: List<KotlinWinRTProjectionR
                     is IrValueDeclaration -> factoryType(element.type)
                     is IrFunction -> factoryType(element.returnType)
                 }
-                if (element is IrDeclarationReference) {
-                    val declaration = element.symbol.owner as? IrDeclaration
-                    val owner = declaration?.parent as? IrClass
+                element.referencedDeclaration()?.let { declaration ->
+                    val owner = declaration.parent as? IrClass
                     val constructed = when {
                         declaration is IrConstructor -> owner
                         factoryOwner(declaration as? IrClass) != null -> factoryOwner(declaration as? IrClass)
@@ -530,7 +535,7 @@ internal class NativeProjectionUseCollector(entries: List<KotlinWinRTProjectionR
         }
         element.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
-                if (element is IrDeclarationReference) reference(element.symbol.owner as? IrDeclaration)
+                reference(element.referencedDeclaration())
                 if (element is IrClass && element.fqNameWhenAvailable?.asString() !in byClass) {
                     element.superTypes.forEach { it.classOrNull?.owner?.let { base -> expose(base) } }
                 }
@@ -561,7 +566,7 @@ internal class NativeProjectionUseCollector(entries: List<KotlinWinRTProjectionR
         }
         element.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
-                if (element is IrDeclarationReference) reference(element.symbol.owner as? IrDeclaration)
+                reference(element.referencedDeclaration())
                 element.acceptChildrenVoid(this)
             }
         })

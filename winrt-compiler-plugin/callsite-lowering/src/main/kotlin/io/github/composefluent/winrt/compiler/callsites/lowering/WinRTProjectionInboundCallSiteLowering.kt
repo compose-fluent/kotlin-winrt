@@ -9,7 +9,6 @@ import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_PARAMET
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.jvm.lower.getFileClassInfo
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
@@ -43,6 +42,8 @@ import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrContainerExpression
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
+import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
@@ -136,7 +137,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
 
     val entries = mutableMapOf<IrSimpleFunctionSymbol, IrSimpleFunction>()
     val requestedEntries = markers.mapNotNull {
-        it.arguments.firstOrNull()?.inboundFunctionReference()?.symbol
+        it.arguments.firstOrNull()?.unboundInboundTarget()
     }.toSet()
     semanticFunctions.forEach { function ->
         if (function in loweredInboundSemanticFunctions) return@forEach
@@ -175,11 +176,8 @@ internal fun lowerWinRTProjectionInboundCallSites(
                     return transformed
                 }
                 val aliases = mutableSetOf<IrValueSymbol>()
-                val reference = transformed.arguments.firstOrNull()?.inboundFunctionReference(aliases)
-                val entry = reference?.symbol?.let { symbol ->
-                    (symbol as? IrSimpleFunctionSymbol)?.let(entries::get)
-                }
-                if (reference == null || entry == null || reference.arguments.any { it != null }) {
+                val entry = transformed.arguments.firstOrNull()?.unboundInboundTarget(aliases)?.let(entries::get)
+                if (entry == null) {
                     pluginContext.reportInboundMarkerError(
                         "requires an unbound reference to a local @WinRTProjectionInboundCallSite function; " +
                             "only direct references and immutable local aliases are supported",
@@ -641,8 +639,12 @@ private fun inboundPlaceholder(function: IrSimpleFunction): IrCall? {
     fun IrCall.isTodo() = symbol.owner.fqNameWhenAvailable?.asString() == "kotlin.TODO"
     if (terminal.isTodo()) return terminal.takeIf { function.returnType.classFqName == KOTLIN_UNIT_FQ_NAME }
     if (terminal.symbol.owner.fqNameWhenAvailable?.asString() != "kotlin.also") return null
-    val lambda = terminal.arguments.lastOrNull() as? IrFunctionExpression ?: return null
-    val statement = (lambda.function.body as? IrBlockBody)?.statements?.singleOrNull() as? IrExpression ?: return null
+    val lambda = when (val argument = terminal.arguments.lastOrNull()) {
+        is IrFunctionExpression -> argument.function
+        is IrRichFunctionReference -> argument.invokeFunction.takeIf { argument.origin == IrStatementOrigin.LAMBDA }
+        else -> null
+    } ?: return null
+    val statement = (lambda.body as? IrBlockBody)?.statements?.singleOrNull() as? IrExpression ?: return null
     return (unwrap(statement) as? IrCall)?.takeIf { it.isTodo() }
 }
 
@@ -658,13 +660,17 @@ private fun WinRTProjectionCallSiteAbiCarrier.irType(
     WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> pluginContext.irBuiltIns.doubleType
 }
 
-private fun IrExpression.inboundFunctionReference(
+private fun IrExpression.unboundInboundTarget(
     visited: MutableSet<IrValueSymbol> = mutableSetOf(),
-): IrFunctionReference? = when (this) {
-    is IrFunctionReference -> this
-    is IrTypeOperatorCall -> argument.inboundFunctionReference(visited)
+): IrSimpleFunctionSymbol? = when (this) {
+    is IrFunctionReference -> (symbol as? IrSimpleFunctionSymbol)?.takeIf { arguments.all { it == null } }
+    is IrRichFunctionReference -> (reflectionTargetSymbol as? IrSimpleFunctionSymbol)?.takeIf { target ->
+        boundValues.isEmpty() && !hasUnitConversion && !hasSuspendConversion && !hasVarargConversion &&
+            invokeFunction.parameters.size == target.owner.parameters.size
+    }
+    is IrTypeOperatorCall -> argument.unboundInboundTarget(visited)
     is IrGetValue -> (symbol.owner as? IrVariable)?.takeIf { !it.isVar && visited.add(symbol) }
-        ?.initializer?.inboundFunctionReference(visited)
+        ?.initializer?.unboundInboundTarget(visited)
     else -> null
 }
 
@@ -675,9 +681,8 @@ private fun inboundSignatureId(function: IrSimpleFunction): String = MessageDige
     .take(16)
     .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
-@Suppress("DEPRECATION")
 private fun org.jetbrains.kotlin.backend.common.extensions.IrPluginContext.reportInboundMarkerError(detail: String) {
-    messageCollector.report(CompilerMessageSeverity.ERROR, "kotlin-winrt inbound entry point $detail.", null)
+    reportWinRTError("kotlin-winrt inbound entry point $detail.")
 }
 
 private fun isInboundCallSiteAnnotation(annotation: IrFunctionAccessExpression): Boolean =
@@ -728,15 +733,12 @@ private fun org.jetbrains.kotlin.backend.common.extensions.IrPluginContext.findI
     return source.ifEmpty { finderForBuiltins().findFunctions(callableId) }
 }
 
-@Suppress("DEPRECATION")
 private fun org.jetbrains.kotlin.backend.common.extensions.IrPluginContext.reportInboundError(
     function: IrSimpleFunction,
     detail: String,
 ) {
-    messageCollector.report(
-        CompilerMessageSeverity.ERROR,
+    reportWinRTError(
         "kotlin-winrt inbound call site ${function.fqNameWhenAvailable ?: function.name} $detail.",
-        null,
     )
 }
 

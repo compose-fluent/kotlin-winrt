@@ -178,6 +178,7 @@ class InboundEntryResolutionTest {
         for (expression in listOf(
             "var callback = ::consume; return winRTProjectionInboundEntryPoint(callback)",
             "return winRTProjectionInboundEntryPoint(dynamic)",
+            "val adapted: (Target) -> Unit = ::defaultArgument; return winRTProjectionInboundEntryPoint(adapted)",
         )) {
             compile("""
                 package test.inbound.invalid
@@ -185,6 +186,8 @@ class InboundEntryResolutionTest {
                 class Target
                 @WinRTProjectionInboundCallSite
                 private fun consume(target: Target) { TODO("inbound") }
+                @WinRTProjectionInboundCallSite
+                private fun defaultArgument(target: Target, value: Int = 0) { TODO("inbound") }
                 fun entry(dynamic: Any): RawAddress { $expression }
             """.trimIndent(), ExitCode.COMPILATION_ERROR) { _, output ->
                 assertTrue(output, output.contains("only direct references and immutable local aliases are supported"))

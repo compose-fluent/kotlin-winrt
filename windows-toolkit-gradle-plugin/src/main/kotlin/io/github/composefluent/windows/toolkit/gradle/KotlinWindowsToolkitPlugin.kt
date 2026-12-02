@@ -1695,13 +1695,8 @@ private fun configureWinAppTasks(
     // registered concurrently by an aggregate run task.
     val nativeProjectPreview = mingwApplicationEntryTask.flatMap { it.xamlPreviewHost }
         .zip(options.mainClass.orElse("")) { generated, main -> generated && main.isNotBlank() }
-    @Suppress("DEPRECATION", "DEPRECATION_ERROR")
     val nativeCompilerHome = selectedVariant.flatMap { variant ->
-        if (variant.kind != WinAppVariantKind.MingwX64) project.provider { "" } else {
-            val target = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
-                .targets.getByName(variant.targetName) as KotlinNativeTarget
-            target.compilations.getByName(variant.compilationName).compileTaskProvider.get().konanHome
-        }
+        if (variant.kind == WinAppVariantKind.MingwX64) project.kotlinNativeHome() else project.provider { "" }
     }
     project.tasks.register(taskName("runWinAppNative"), RunWinAppHostTask::class.java) { task ->
         task.group = "windows-package"
@@ -1722,7 +1717,7 @@ private fun configureWinAppTasks(
                 val target = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
                     .targets.getByName(variant.targetName) as KotlinNativeTarget
                 project.files(target.compilations.getByName(variant.compilationName).compileDependencyFiles,
-                    kotlinWinRTCompilerPluginClasspath(project), kotlinWinRTGeneratorWorkerClasspath(project))
+                    kotlinWinRTCompilerPluginClasspath(project, native = true), kotlinWinRTGeneratorWorkerClasspath(project))
             }
         })
         task.deploymentDirectory.set(project.layout.buildDirectory.dir(selectedVariant.zip(task.designPreview) { variant, preview ->
@@ -1765,7 +1760,7 @@ private fun configureWinAppTasks(
                     val target = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
                         .targets.getByName(variant.targetName) as KotlinNativeTarget
                     project.files(target.compilations.getByName(variant.compilationName).compileDependencyFiles,
-                        kotlinWinRTCompilerPluginClasspath(project), kotlinWinRTGeneratorWorkerClasspath(project))
+                        kotlinWinRTCompilerPluginClasspath(project, native = true), kotlinWinRTGeneratorWorkerClasspath(project))
                 }
             })
             task.supportsDevelopmentRun.set(options.packageType.zip(options.windowsAppSdkDeployment) { packageType, deployment ->
@@ -2779,10 +2774,9 @@ private fun configureWinRTGeneration(
         configuration.dependencies.add(project.dependencies.create(kotlinWinRTNativeLibraryDependency(project, ":winrt-runtime", "winrt-runtime")))
         configuration.dependencies.add(project.dependencies.create(kotlinWinRTNativeLibraryDependency(project, ":winrt-authoring", "winrt-authoring")))
     }
-    @Suppress("DEPRECATION", "DEPRECATION_ERROR")
     val previewNativeHome = project.provider {
         project.extensions.findByType(KotlinMultiplatformExtension::class.java)?.targets?.withType(KotlinNativeTarget::class.java)
-            ?.firstOrNull { it.isMingwX64Target() }?.compilations?.getByName("main")?.compileTaskProvider?.get()?.konanHome?.get()
+            ?.firstOrNull { it.isMingwX64Target() }?.let { project.kotlinNativeHome().get() }
             ?: project.providers.gradleProperty("kotlin.native.home").orNull.orEmpty()
     }
     configureWinUIXamlSdkPreview(project, extension, previewProjection,
@@ -3529,7 +3523,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
         projectionReference.defaultSourceSet.kotlin.setSrcDirs(emptyList<String>())
         projectionReference.defaultSourceSet.dependsOn(sharedReferenceSources)
         projectionReference.compileTaskProvider.configure { task ->
-            task.produceUnpackagedKlib.set(false)
+            task.legacyUnpackedKlib?.set(false)
             task.dependsOn(referenceGeneratorTask, referenceSupportTask)
             task.onlyIf { localGenerationRequired.get() }
             task.outputs.dir(nativeAuthoringOutputDirectory(project, task.name))
@@ -3546,8 +3540,8 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             task.doFirst {
                 check(!ideImport.get()) { "WinRT implementation compilation cannot run in IDE import mode; run the build without idea.sync.active." }
             }
-            // Publish a regular KLIB file even when business compilations use unpacked KLIBs.
-            task.produceUnpackagedKlib.set(false)
+            // Keep the existing 2.4 compile output path. Published headers are packed separately.
+            task.legacyUnpackedKlib?.set(false)
             // Empty projection inputs legitimately produce no registrar. A file
             // tree tracks its appearance/removal without requiring a missing file.
             task.inputs.files(supportSources.map { directory ->
@@ -3567,8 +3561,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             projectionReference.compileTaskProvider.configure { it.compilerOptions.moduleName.set(projectionModuleName) }
             project.configurations.getByName(projectionReference.compileDependencyConfigurationName)
                 .extendsFrom(project.configurations.getByName(projection.compileDependencyConfigurationName))
-            @Suppress("DEPRECATION", "DEPRECATION_ERROR")
-            val compilerHome = projection.compileTaskProvider.get().konanHome
+            val compilerHome = project.kotlinNativeHome()
             project.tasks.register("verifyWinRTProjectionReferenceAbi${target.name.replaceFirstChar(Char::uppercase)}",
                 VerifyWinRTNativeReferenceAbiTask::class.java) { task ->
                 task.group = "verification"
@@ -3707,7 +3700,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                     task.compilerDistributionFiles.from(compilerHome.map { File(it, "klib/common") },
                         compilerHome.map { File(it, "klib/platform/mingw_x64") },
                         compilerHome.map { File(it, "konan/konan.properties") })
-                    task.pluginClasspath.from(kotlinWinRTCompilerPluginClasspath(project))
+                    task.pluginClasspath.from(kotlinWinRTCompilerPluginClasspath(project, native = true))
                     task.javaLauncher.set(project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService::class.java)
                         .launcherFor { it.languageVersion.set(org.gradle.jvm.toolchain.JavaLanguageVersion.of(25)) })
                     task.compilerJvmArgs.set(project.providers.gradleProperty("kotlin.native.jvmArgs")
@@ -3717,7 +3710,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                 binary.linkTaskProvider.configure { task ->
                     task.libraries.setFrom(implementations.filter {
                         it != localReference.get() && it.exists() && (it.isDirectory || it.extension == "klib")
-                    }, localBusinessOutputs,
+                    }, localBusinessOutputs, compilerHome.map { File(it, "klib/common/stdlib") },
                         demand.map { it.outputDirectory.get().asFileTree.matching { pattern -> pattern.include("*.klib") } })
                     task.dependsOn(demand)
                 }
@@ -4192,19 +4185,23 @@ private fun configureKotlinWinRTCompilerPluginClasspath(project: Project) {
         }
 }
 
-private fun kotlinWinRTCompilerPluginClasspath(project: Project) =
-    project.configurations.findByName(KOTLIN_WINRT_COMPILER_PLUGIN_CONFIGURATION)
-        ?: project.configurations.create(KOTLIN_WINRT_COMPILER_PLUGIN_CONFIGURATION).also { configuration ->
+private fun kotlinWinRTCompilerPluginClasspath(project: Project, native: Boolean = false): Configuration {
+    val name = if (native) KOTLIN_WINRT_COMPILER_PLUGIN_CONFIGURATION + "Native" else KOTLIN_WINRT_COMPILER_PLUGIN_CONFIGURATION
+    return project.configurations.findByName(name)
+        ?: project.configurations.create(name).also { configuration ->
             configuration.isCanBeConsumed = false
             configuration.isCanBeResolved = true
-            addKotlinWinRTCompilerPluginDependencies(project, configuration)
+            addKotlinWinRTCompilerPluginDependencies(project, configuration, native)
         }
+}
 
-private fun addKotlinWinRTCompilerPluginDependencies(project: Project, configuration: Configuration) {
+private fun addKotlinWinRTCompilerPluginDependencies(project: Project, configuration: Configuration, native: Boolean = false) {
     // The toolkit may be applied before KGP. Select only when the classpath is requested,
     // after the consumer's Kotlin plugin is present, and retain project artifact build dependencies.
     configuration.dependencies.addAllLater(project.provider {
-        (listOf(kotlinWinRTCompilerPluginDependency(project)) + kotlinWinRTCompilerPluginRuntimeDependencies(project))
+        val isNative = native || configuration.hierarchy.any { it.name == "kotlinNativeCompilerPluginClasspath" }
+        val version = if (isNative) project.kotlinNativeCompilerVersion() else project.getKotlinPluginVersion()
+        (listOf(kotlinWinRTCompilerPluginDependency(project, version)) + kotlinWinRTCompilerPluginRuntimeDependencies(project, version))
             .map(project.dependencies::create)
     })
 }
@@ -4289,8 +4286,7 @@ private fun kotlinWinRTPluginClasspathLocation(project: Project): Any =
         project.files()
     }
 
-private fun kotlinWinRTCompilerPluginDependency(project: Project): Any {
-    val kotlinVersion = project.getKotlinPluginVersion()
+private fun kotlinWinRTCompilerPluginDependency(project: Project, kotlinVersion: String): Any {
     val moduleName = KotlinWinRTCompilerVersions.artifact("winrt-compiler-plugin", kotlinVersion)
     kotlinWinRTPluginMetadataArtifact(project, moduleName)?.let { artifact ->
         return artifact
@@ -4382,8 +4378,7 @@ private fun kotlinWinRTLocalOrPluginUnderTestDependency(
     return kotlinWinRTPluginMetadataArtifact(project, moduleName)
 }
 
-private fun kotlinWinRTCompilerPluginRuntimeDependencies(project: Project): List<Any> {
-    val kotlinVersion = project.getKotlinPluginVersion()
+private fun kotlinWinRTCompilerPluginRuntimeDependencies(project: Project, kotlinVersion: String): List<Any> {
     val runtimeDependencies = mutableListOf<Any>()
     runtimeDependencies += kotlinWinRTCompilerPluginSupportDependency(
         project = project,

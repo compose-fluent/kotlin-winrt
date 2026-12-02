@@ -1,7 +1,7 @@
 plugins {
     `java-library`
     `maven-publish`
-    kotlin("jvm") version "2.4.0"
+    alias(libs.plugins.kotlinJvm)
 }
 
 group = "io.github.composefluent.winrt"

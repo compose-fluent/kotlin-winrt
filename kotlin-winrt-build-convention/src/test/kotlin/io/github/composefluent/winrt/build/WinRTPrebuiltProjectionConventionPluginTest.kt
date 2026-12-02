@@ -185,8 +185,7 @@ class WinRTPrebuiltProjectionConventionPluginTest {
         val buildFile = projectDir.resolve("projection/build.gradle.kts")
         // Match the toolkit's separate Native projection compilation, without
         // invoking the compiler: the regression is artifact discovery, not ABI emission.
-        Files.writeString(buildFile, "import java.util.zip.ZipOutputStream\nimport java.util.zip.ZipEntry\n" +
-            Files.readString(buildFile) + "\n" + """
+        Files.writeString(buildFile, Files.readString(buildFile) + "\n" + """
             kotlin.targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().all {
                 val projection = compilations.create("winRTProjectionReference")
                 // Match the toolkit's exported official header. The compiler's
@@ -194,7 +193,7 @@ class WinRTPrebuiltProjectionConventionPluginTest {
                 val header = tasks.register<org.gradle.api.tasks.bundling.Zip>("mingwX64WinRTProjectionReferenceKlib") {
                     archiveFileName.set("mingwX64-winrt-projection-reference.klib")
                     destinationDirectory.set(layout.buildDirectory.dir("libs"))
-                    from(project.zipTree(projection.compileTaskProvider.flatMap { it.outputFile }))
+                    from(projection.compileTaskProvider.flatMap { it.outputFile })
                     dependsOn(projection.compileTaskProvider)
                 }
                 project.afterEvaluate {
@@ -211,20 +210,12 @@ class WinRTPrebuiltProjectionConventionPluginTest {
             tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile>().configureEach {
                 enabled = false
             }
-            tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile>(
-                "compileWinRTProjectionReferenceKotlinMingwX64",
-            ) {
-                produceUnpackagedKlib.set(false)
-            }
             val projectionKlib = tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile>(
                 "compileWinRTProjectionReferenceKotlinMingwX64",
             ).get().outputFile.get()
-            projectionKlib.parentFile.mkdirs()
-            ZipOutputStream(projectionKlib.outputStream()).use { archive ->
-                archive.putNextEntry(ZipEntry("default/linkdata/module"))
-                archive.write("$content".toByteArray())
-                archive.closeEntry()
-            }
+            val metadata = projectionKlib.resolve("default/linkdata/module")
+            metadata.parentFile.mkdirs()
+            metadata.writeText("$content")
         """.trimIndent())
     }
 

@@ -52,7 +52,7 @@ import io.github.composefluent.winrt.metadata.winRTCollectionKindForAbiName
 import io.github.composefluent.winrt.metadata.toKotlinProjectionTypeName
 import io.github.composefluent.winrt.metadata.isWinRTValueType
 import org.jetbrains.kotlin.KtNodeTypes
-import org.jetbrains.kotlin.KtSourceFile
+import org.jetbrains.kotlin.KtInMemoryTextSourceFile
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreApplicationEnvironment
 import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreApplicationEnvironmentMode
 import org.jetbrains.kotlin.com.intellij.lang.LighterASTNode
@@ -63,8 +63,6 @@ import org.jetbrains.kotlin.com.intellij.util.diff.FlyweightCapableTreeStructure
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.parsing.KotlinLightParser
 import org.jetbrains.kotlin.util.getChildren
-import java.io.ByteArrayInputStream
-import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.extension
@@ -634,8 +632,9 @@ object KotlinWinRTAuthoringScannerCli {
         val text = source.readText().replace("\r\n", "\n").replace('\r', '\n')
         val tree = KotlinLightParser.buildLightTree(
             text,
-            InMemoryKtSourceFile(source.name, source.toAbsolutePath().toString(), text),
-        ) { _: Int, _: Int, _: String? -> }
+            KtInMemoryTextSourceFile(source.name, source.toAbsolutePath().toString(), text),
+            errorListener = null,
+        )
         return KotlinLightSource(text, tree)
     }
 
@@ -1340,28 +1339,6 @@ object KotlinWinRTAuthoringScannerCli {
                 .findAll(body)
                 .map { match -> match.groupValues[1] }
                 .toList()
-        }
-    }
-
-    private class InMemoryKtSourceFile(
-        override val name: String,
-        override val path: String?,
-        private val contents: String,
-    ) : KtSourceFile {
-        override fun getContentsAsStream(): InputStream =
-            ByteArrayInputStream(contents.toByteArray())
-
-        override fun equals(other: Any?): Boolean =
-            this === other || other is InMemoryKtSourceFile &&
-                name == other.name &&
-                path == other.path &&
-                contents == other.contents
-
-        override fun hashCode(): Int {
-            var result = name.hashCode()
-            result = 31 * result + (path?.hashCode() ?: 0)
-            result = 31 * result + contents.hashCode()
-            return result
         }
     }
 }

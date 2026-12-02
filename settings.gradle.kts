@@ -22,6 +22,8 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
+apply(from = "gradle/native-publications.settings.gradle.kts")
+
 include(
     ":winrt-runtime",
     ":winrt-runtime:contracts",
@@ -34,7 +36,9 @@ include(
     ":winrt-compiler-plugin:callsite-contract",
     ":winrt-compiler-plugin:callsite-lowering",
     ":winrt-compiler-plugin:compiler-kotlin-2-4-20",
+    ":winrt-compiler-plugin:compiler-kotlin-2-4-0",
     ":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20",
+    ":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0",
     ":winrt-projections",
     ":winrt-projections:windows-sdk",
     ":winrt-projections:windows-webview2",
@@ -55,4 +59,6 @@ include(
 )
 
 project(":winrt-compiler-plugin:compiler-kotlin-2-4-20").projectDir = file("winrt-compiler-plugin/kotlin-2.4.20")
+project(":winrt-compiler-plugin:compiler-kotlin-2-4-0").projectDir = file("winrt-compiler-plugin/kotlin-2.4.0")
 project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20").projectDir = file("winrt-compiler-plugin/callsite-lowering/kotlin-2.4.20")
+project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0").projectDir = file("winrt-compiler-plugin/callsite-lowering/kotlin-2.4.0")

@@ -221,8 +221,8 @@ jobs:
         run: |
           ./gradlew.bat :winrt-runtime:jvmTest :winrt-runtime:mingwX64Test `
             :winrt-metadata:test :winrt-generator:test :winrt-authoring:jvmTest :winrt-authoring:mingwX64Test `
-            :winrt-compiler-plugin:test :winrt-compiler-plugin:compiler-kotlin-2-4-20:test `
-            :winrt-compiler-plugin:callsite-lowering:test :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20:test `
+            :winrt-compiler-plugin:test :winrt-compiler-plugin:compiler-kotlin-2-4-0:test :winrt-compiler-plugin:compiler-kotlin-2-4-20:test `
+            :winrt-compiler-plugin:callsite-lowering:test :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0:test :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20:test `
             "-Pwinrt.releaseTag=$env:RELEASE_TAG" --no-configuration-cache --max-workers=1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and verify every publication locally

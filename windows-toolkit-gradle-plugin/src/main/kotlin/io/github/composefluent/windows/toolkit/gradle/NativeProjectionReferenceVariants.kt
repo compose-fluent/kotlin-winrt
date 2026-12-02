@@ -8,7 +8,6 @@ import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.publish.tasks.GenerateModuleMetadata
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
-import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
 import java.io.File
 import java.security.MessageDigest
 
@@ -38,15 +37,14 @@ internal fun configureNativeProjectionReferenceVariants(
         }
     }
     val businessReferenceFile = businessReference?.flatMap { it.outputFile }
-    @Suppress("DEPRECATION", "DEPRECATION_ERROR")
-    val compilerHome = reference.compileTaskProvider.get().konanHome
+    val compilerHome = project.kotlinNativeHome()
     val binaryContract = project.tasks.register("${target.name}WinRTBinaryContract", GenerateWinRTNativeContractTask::class.java) { task ->
         task.headerKlibs.from(project.files(projectionHeader).builtBy(reference.compileTaskProvider))
         businessHeader?.let { task.headerKlibs.from(project.files(it).builtBy(business.compileTaskProvider)) }
         task.compilerClasspath.from(compilerHome.map { File(it, "konan/lib/kotlin-native-compiler-embeddable.jar") })
         task.javaLauncher.set(project.extensions.getByType(org.gradle.jvm.toolchain.JavaToolchainService::class.java)
             .launcherFor { it.languageVersion.set(org.gradle.jvm.toolchain.JavaLanguageVersion.of(25)) })
-        task.kotlinCompilerVersion.set(project.getKotlinPluginVersion())
+        task.kotlinCompilerVersion.set(project.kotlinNativeCompilerVersion())
         task.owner.set(projectionOwnerProvider(project))
         task.producerVersion.set(project.provider { project.version.toString() })
         task.outputFile.set(project.layout.buildDirectory.file("kotlin-winrt/contracts/${target.name}.json"))

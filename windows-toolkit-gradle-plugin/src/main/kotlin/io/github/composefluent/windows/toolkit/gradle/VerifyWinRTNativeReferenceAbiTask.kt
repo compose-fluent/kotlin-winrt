@@ -18,9 +18,9 @@ import org.gradle.process.ExecOperations
 /** Native contracts use KLIB identity and Kotlin's own declaration ABI renderer. */
 @CacheableTask
 abstract class VerifyWinRTNativeReferenceAbiTask : DefaultTask() {
-    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val implementationKlib: RegularFileProperty
-    @get:InputFile @get:PathSensitive(PathSensitivity.NONE)
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val referenceKlib: RegularFileProperty
     @get:Classpath abstract val compilerClasspath: ConfigurableFileCollection
     @get:Nested abstract val javaLauncher: Property<JavaLauncher>

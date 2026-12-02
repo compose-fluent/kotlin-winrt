@@ -10,7 +10,9 @@ import org.gradle.api.provider.Provider
 import org.gradle.api.tasks.*
 import org.gradle.jvm.toolchain.JavaLauncher
 import org.gradle.process.ExecOperations
+import org.jetbrains.kotlin.gradle.plugin.getKotlinPluginVersion
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeCompilation
+import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 import javax.inject.Inject
 import java.io.File
 import java.util.zip.ZipEntry
@@ -87,11 +89,26 @@ abstract class GenerateWinRTNativeContractTask : DefaultTask() {
     }
 }
 
+internal fun Project.kotlinNativeCompilerVersion(): String =
+    (findProperty("kotlin.native.version") as? String) ?: getKotlinPluginVersion()
+
+/** KGP exposes the resolved distribution to IDE tooling after a Native target is created. */
+internal fun Project.kotlinNativeHome(): Provider<String> {
+    val path = extensions.extraProperties.get("konanHome") as String
+    return providers.provider { path }
+}
+
+// KGP 2.4 exposes this Gradle task property. From 2.5 the compiler always emits a directory.
+@Suppress("UNCHECKED_CAST")
+internal val KotlinNativeCompile.legacyUnpackedKlib: Property<Boolean>?
+    get() = if (hasProperty("produceUnpackagedKlib")) property("produceUnpackagedKlib") as Property<Boolean> else null
+
 internal fun configureNativeProjectionHeader(project: Project, compilation: KotlinNativeCompilation): Provider<File> {
     val base = project.layout.buildDirectory.dir("classes/kotlin-winrt/native-header/${compilation.compileTaskProvider.name}")
     val packed = base.map { File(it.asFile.parentFile, it.asFile.name + ".klib") }
     val header = compilation.compileTaskProvider.flatMap { task ->
-        base.zip(task.produceUnpackagedKlib) { directory, unpacked ->
+        val packaging = task.legacyUnpackedKlib ?: return@flatMap base.map { it.asFile }
+        base.zip(packaging) { directory, unpacked ->
             if (unpacked) directory.asFile else File(directory.asFile.parentFile, directory.asFile.name + ".klib")
         }
     }

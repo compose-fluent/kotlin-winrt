@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.compiler.xaml
 
 import io.github.composefluent.winrt.compiler.KotlinWinRTCommandLineProcessor
+import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
 import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
 import io.github.composefluent.winrt.compiler.authoring.resolveIndexedWinRTTypeByProjectedName
 import io.github.composefluent.winrt.metadata.*
@@ -9,7 +10,6 @@ import kotlinx.serialization.json.*
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageLocation
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.compiler.plugin.CliOption
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
@@ -118,8 +118,7 @@ private class XamlSemanticExport(
                 val delegateType = declaringClass?.let { xamlIrFunctions(it, "add${event.name}") }?.singleOrNull()
                     ?.parameters?.singleOrNull { it.kind == IrParameterKind.Regular }?.type
                 if (handler == null || delegateType == null || !xamlEventHandlerMatches(handler, delegateType)) {
-                    @Suppress("DEPRECATION")
-                    pluginContext.messageCollector.report(CompilerMessageSeverity.ERROR,
+                    pluginContext.reportWinRTError(
                         "XAML handler ${page.className}.${event.handlerName} does not match projected delegate " +
                             "${event.delegateTypeName}; parameter types must accept all delegate arguments, including null " +
                             "for nullable arguments, and the handler must be an ordinary non-generic instance method.",

@@ -28,7 +28,7 @@ class ProjectionIdeImportTest {
         root.resolve("gradle.properties").writeText("org.gradle.jvmargs=-Xmx512m -XX:+UseSerialGC\norg.gradle.workers.max=1\n")
         root.resolve("build.gradle").writeText("""
             plugins {
-                id 'org.jetbrains.kotlin.multiplatform' version '2.4.0'
+                id 'org.jetbrains.kotlin.multiplatform' version '${KotlinWinRTCompilerVersions.default}'
                 id 'io.github.compose-fluent.windows-toolkit'
             }
             kotlin { mingwX64() }
@@ -185,7 +185,7 @@ class ProjectionIdeImportTest {
         root.resolve("src/main/kotlin").mkdirs()
         write("build.gradle", """
             plugins {
-                id 'org.jetbrains.kotlin.jvm' version '2.4.0'
+                id 'org.jetbrains.kotlin.jvm' version '${KotlinWinRTCompilerVersions.default}'
                 id 'io.github.compose-fluent.windows-toolkit'
             }
             windows { packageReferences {

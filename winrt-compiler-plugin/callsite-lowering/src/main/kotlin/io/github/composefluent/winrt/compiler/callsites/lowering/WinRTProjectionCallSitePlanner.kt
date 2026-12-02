@@ -1210,7 +1210,7 @@ internal class WinRTProjectionCallSitePlanner(
         pluginContext: IrPluginContext,
         visitor: IrVisitorVoid,
     ) {
-        val module = pluginContext.moduleDescriptor as? FirModuleDescriptor
+        val module = moduleFragment.descriptor as? FirModuleDescriptor
             ?: error("K2 WinRT lowering requires a FIR module descriptor")
         val moduleData = module.moduleData
         val symbolProvider = module.session.symbolProvider
@@ -1257,7 +1257,7 @@ internal class WinRTProjectionCallSitePlanner(
         pluginContext: IrPluginContext,
         visitor: IrVisitorVoid,
     ) {
-        val module = pluginContext.moduleDescriptor
+        val module = moduleFragment.descriptor
         val metadataModules = linkedSetOf(module).apply {
             addAll(module.allExpectedByModules)
             module.allDependencyModules.filterTo(this) { dependency ->
@@ -1352,7 +1352,7 @@ internal class WinRTProjectionCallSitePlanner(
         }
         val packageName = type.classOrNull?.owner?.classId?.packageFqName ?: return
         if (!dependencyPackages.add(packageName) || !pluginContext.afterK2) return
-        val module = pluginContext.moduleDescriptor as? FirModuleDescriptor ?: return
+        val module = moduleFragment.descriptor as? FirModuleDescriptor ?: return
         val provider = module.session.symbolProvider
         val names = provider.symbolNamesProvider
         names.getTopLevelClassifierNamesInPackage(packageName).orEmpty().forEach { name ->

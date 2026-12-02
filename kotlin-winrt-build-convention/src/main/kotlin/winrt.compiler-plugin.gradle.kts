@@ -36,6 +36,9 @@ description = if (lowering) {
 extensions.configure<KotlinJvmProjectExtension> {
     sourceSets.named("main") {
         kotlin.setSrcDirs(listOf(sourceDirectory.resolve("src/main/kotlin"), sourceDirectory.resolve("src/compiler-compat/$targetCompilerVersion/kotlin")))
+        if (lowering && targetCompilerVersion == "2.5.0") {
+            kotlin.srcDir(sourceDirectory.resolve("src/compiler-compat/2.4.20/kotlin"))
+        }
         resources.setSrcDirs(listOf(sourceDirectory.resolve("src/main/resources")))
     }
     sourceSets.named("test") {
