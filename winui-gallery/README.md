@@ -252,15 +252,19 @@ packages in independent jobs without cloning the XamlCompiler fork. Signing uses
 the existing certificate configuration. UWP selects `-PkotlinWinRT.gallery.winuiVersion=2`
 and publishes `Kotlin-UWP-Gallery-<version>-mingwX64.msix` with the public signing
 certificate. Its workflow artifact ends in `uwp-mingwX64`.
+The workflow launches each signed Gallery and uses WinApp UI Automation to dismiss a
+ContentDialog, open Settings, send keyboard input and scroll the controls list. The
+WinUI 3 jobs also publish frame, XAML parsing and resource reports for startup,
+navigation and scrolling. A failed interaction saves its UI tree and a screenshot,
+plus a short recording when the Gallery is still running.
 For the full Gallery Release, run JVM and Native packaging in separate Gradle
 invocations with `--no-daemon`. The workflow uses an 8 GB JVM build heap, then a separate Native compiler process
 with 12 GB and a 2 GB Gradle heap. Keep `--max-workers=1` when building the full
 Gallery and avoid running JVM compilation alongside Native whole-program optimization.
-The optional [IDE plugin](../winrt-compiler-plugin/ide/README.md) supplies project templates,
-Kotlin/XAML analysis and navigation, and JVM Run/Debug with development Hot Reload.
-Version 0.1.0 release assets include separate packages for the supported IntelliJ
-IDEA and Android Studio distributions. XAML Preview is temporarily disabled;
-Native Hot Reload transport is not implemented.
+The optional IDE plugin supplies project templates, Kotlin/XAML navigation and XAML
+Hot Reload for JVM and Native development runs. On WinUI 3, the Running Apps panel
+can also attach WinApp DevTools to the launched process. See the
+[IDE plugin guide](../winrt-compiler-plugin/ide/README.md#xaml-hot-reload).
 
 The [project release workflow](../.github/workflows/release.yml) builds all three signed
 packages when a stable project tag is pushed, verifies their separate package identities,

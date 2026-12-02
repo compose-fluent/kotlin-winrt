@@ -107,11 +107,6 @@ jobs:
           if (-not (Test-Path $referencePath)) {
             throw "Windows SDK $sdkVersion was not found at $referencePath."
           }
-          foreach ($tool in @('makeappx.exe', 'makepri.exe', 'signtool.exe')) {
-            if (-not (Test-Path (Join-Path $toolPath $tool))) {
-              throw "Windows SDK tool $tool was not found under $toolPath."
-            }
-          }
           if ($env:GALLERY_FRAMEWORK -eq '2') {
             $genXbfPaths = @(
               (Join-Path $sdkRoot "bin\$sdkVersion\XamlCompiler\x64\GenXbf.dll"),
@@ -242,6 +237,13 @@ jobs:
           "GALLERY_WINAPP=$($winApp.FullName)" >> $env:GITHUB_ENV
           $lock = Get-Content -LiteralPath (Join-Path $env:GALLERY_BUILD_DIR 'generated/kotlin-winrt/winapp/.winapp/winmds.lock.json') -Raw | ConvertFrom-Json
           "NUGET_PACKAGES=$($lock.nuget_cache_dir)" >> $env:GITHUB_ENV
+          $kit = @($lock.packages | Where-Object name -eq 'Microsoft.Windows.SDK.BuildTools')
+          if ($kit.Count -ne 1) { throw 'Expected one WinApp-locked Windows SDK BuildTools package.' }
+          $kitRoot = Join-Path $lock.nuget_cache_dir ('microsoft.windows.sdk.buildtools/' + $kit[0].version)
+          foreach ($tool in 'makeappx.exe','makepri.exe','signtool.exe') {
+            $executable = Get-ChildItem -LiteralPath $kitRoot -Filter $tool -Recurse -File | Where-Object { $_.Directory.Name -eq 'x64' }
+            if (!$executable) { throw "Missing $tool in WinApp-restored $kitRoot." }
+          }
 
       - name: Verify and stage signed Gallery packages
         shell: pwsh
@@ -266,7 +268,6 @@ jobs:
           retention-days: 30
 
       - name: Exercise Gallery navigation with WinApp UI Automation
-        if: matrix.framework == '3'
         shell: pwsh
         timeout-minutes: 10
         working-directory: ${{ env.NATIVE_BUILD_ROOT }}/${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
@@ -277,10 +278,24 @@ jobs:
           foreach ($name in 'AllowDevelopmentWithoutDevLicense', 'AllowAllTrustedApps') {
             New-ItemProperty -LiteralPath $unlock -Name $name -PropertyType DWord -Value 1 -Force | Out-Null
           }
-          & (Join-Path $env:NATIVE_BUILD_ROOT '.github/scripts/test-gallery-ui.ps1') -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock '.winapp/winmds.lock.json'
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $admin = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+          $profileMode = if ($admin) { 'elevated' } else { 'attach' }
+          & (Join-Path $env:NATIVE_BUILD_ROOT '.github/scripts/test-gallery-ui.ps1') -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock '.winapp/winmds.lock.json' -Profile:($env:GALLERY_FRAMEWORK -eq '3') -ProfileMode $profileMode -RecordVideo
+
+      - name: Upload Gallery performance reports
+        if: matrix.framework == '3' && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-performance-${{ matrix.variant }}
+          path: |
+            ${{ runner.temp }}/gallery-ui/startup-*.json
+            ${{ runner.temp }}/gallery-ui/navigation-*.json
+            ${{ runner.temp }}/gallery-ui/scroll-*.json
+          if-no-files-found: ignore
 
       - name: Upload Gallery UI failure evidence
-        if: failure() && matrix.framework == '3'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: gallery-ui-${{ matrix.variant }}
