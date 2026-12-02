@@ -37,7 +37,9 @@ internal data class WinUIXamlDesignDocument(val markup: String, val notes: List<
             val document = parse(text)
             var root = document.documentElement
             val componentClass = root.getAttributeNS(WinUIXamlCatalog.XAML, "Class")
-            if (projectBindings && bindingPage?.className == componentClass) WinUIXamlDesignIdentity.markConnections(document, text, bindingPage)
+            if (projectBindings && bindingPage != null && bindingPage.className == componentClass) {
+                WinUIXamlDesignIdentity.markConnections(document, text, bindingPage)
+            }
             require(root.localName !in listOf("Application", "ResourceDictionary")) { "Select a visual Window, Page or UserControl to preview." }
             val notes = linkedSetOf<String>()
             WinUIXamlDesignData.apply(root, packagePath, designData, { parse(it).documentElement }, notes)

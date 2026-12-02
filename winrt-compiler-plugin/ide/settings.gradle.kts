@@ -5,6 +5,10 @@ pluginManagement {
     }
 }
 
+dependencyResolutionManagement {
+    versionCatalogs.create("libs") { from(files("../../gradle/libs.versions.toml")) }
+}
+
 rootProject.name = "kotlin-winrt-ide"
 // Kotlin source-set output paths are initialized when its plugin is applied.
 // Select SDK-specific directories before that boundary, including the FIR jar.

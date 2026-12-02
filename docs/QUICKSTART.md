@@ -22,11 +22,12 @@ hello-winrt/
 
 ## 1. Resolve the Gradle plugin
 
-Gradle Plugin Portal approval for the Windows toolkit is pending. Add Maven Central to plugin repositories and explicitly map the plugin ID to its implementation artifact. Put this at the top of `settings.gradle.kts`:
+Create the project with the IDE plugin built from this checkout. Its wizard supplies a Maven repository under `.kotlin-winrt/toolchain/repository` with the matching toolkit and compiler plugins. The following `settings.gradle.kts` uses that repository for both plugins and libraries.
 
 ```kotlin
 pluginManagement {
     repositories {
+        maven(".kotlin-winrt/toolchain/repository")
         mavenCentral()
         gradlePluginPortal() // Kotlin and other plugins
     }
@@ -42,7 +43,10 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositories { mavenCentral() }
+    repositories {
+        maven(".kotlin-winrt/toolchain/repository")
+        mavenCentral()
+    }
 }
 
 rootProject.name = "hello-winrt"
@@ -51,14 +55,14 @@ include(":app", ":winrt-projections")
 
 ## 2. Configure both targets
 
-Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The following Gradle configurations consume `0.1.0` from Maven Central.
+Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. These modules use the development wizard’s bundled `0.1.0-SNAPSHOT` toolkit with Kotlin **2.5.0**. For the published `0.1.0` toolkit on Maven Central, use Kotlin **2.4.0** or **2.4.20** in both modules.
 
 Keep SDK generation in `winrt-projections/build.gradle.kts`:
 
 ```kotlin
 plugins {
-    kotlin("multiplatform") version "2.4.0"
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    kotlin("multiplatform") version "2.5.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.1.0-SNAPSHOT"
 }
 
 kotlin {
@@ -84,8 +88,8 @@ Consume that projection from `app/build.gradle.kts` and keep the default package
 
 ```kotlin
 plugins {
-    kotlin("multiplatform") version "2.4.0"
-    id("io.github.compose-fluent.windows-toolkit") version "0.1.0"
+    kotlin("multiplatform") version "2.5.0"
+    id("io.github.compose-fluent.windows-toolkit") version "0.1.0-SNAPSHOT"
 }
 
 kotlin {
@@ -220,7 +224,7 @@ Task suffixes follow the Kotlin target name. The Gallery uses `winuiJvm`, so its
 
 ## Snapshot dependencies
 
-For snapshots, use `0.1.0-SNAPSHOT` and add this repository to **both** repository blocks above. Keep the same `resolutionStrategy`:
+To consume a published snapshot, replace the bundled repository in both blocks with the Sonatype snapshot repository and use a snapshot built for your Kotlin version.
 
 ```kotlin
 maven("https://central.sonatype.com/repository/maven-snapshots/") {

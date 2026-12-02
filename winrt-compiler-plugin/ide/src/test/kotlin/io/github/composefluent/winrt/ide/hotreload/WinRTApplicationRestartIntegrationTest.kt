@@ -13,6 +13,7 @@ import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.testFramework.EdtTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.composefluent.winrt.ide.gradle.*
+import io.github.composefluent.winrt.ide.templates.WinRTBundledToolchain
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import io.github.composefluent.winrt.runtime.*
 import kotlinx.coroutines.*
@@ -49,7 +50,7 @@ class WinRTApplicationRestartIntegrationTest : BasePlatformTestCase() {
         val deployment = app.resolve("build/kotlin-winrt/application-run/jvm_main/Unpackaged")
         val launch = WinUIXamlHotReloadLaunchData("runWinAppHostJvmMain", deployment.resolve("jvm-project-preview.exe").toString(),
             deployment.toString(), developmentBuildTask = "buildWinAppHostJvmMain")
-        val module = WinRTModuleData(":app", app.toString(), app.resolve("build").toString(), "2.4.0", "10.0.26100.0",
+        val module = WinRTModuleData(":app", app.toString(), app.resolve("build").toString(), WinRTBundledToolchain.KOTLIN_VERSION, "10.0.26100.0",
             listOf(WinRTSourceSetData("winuiMain", listOf(sources.toString()), emptyList(), emptyList())), emptyList(), emptyList(), emptyList(),
             listOf(WinUIXamlCompilationData("analyzeWinRTXaml", listOf(sources.toString()), app.resolve("declarations.json").toString(),
                 app.resolve("input.json").toString(), sources.toString(), "")), hotReloadLaunches = listOf(launch))

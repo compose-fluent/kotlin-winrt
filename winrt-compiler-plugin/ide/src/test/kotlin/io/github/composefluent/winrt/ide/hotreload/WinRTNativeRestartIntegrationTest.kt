@@ -13,6 +13,7 @@ import com.intellij.openapi.vfs.newvfs.impl.VfsRootAccess
 import com.intellij.testFramework.EdtTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.composefluent.winrt.ide.gradle.*
+import io.github.composefluent.winrt.ide.templates.WinRTBundledToolchain
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import io.github.composefluent.winrt.runtime.*
 import kotlinx.coroutines.*
@@ -53,12 +54,12 @@ class WinRTNativeRestartIntegrationTest : BasePlatformTestCase() {
             deployment.resolve("native-project-preview.exe").toString(), deployment.toString(),
             nativeCompilerHome = System.getProperty("winrt.ide.nativeDebugKonanHome")
                 ?: Path.of(System.getenv("KONAN_DATA_DIR") ?: Path.of(System.getProperty("user.home"), ".konan").toString())
-                    .resolve("kotlin-native-prebuilt-windows-x86_64-2.4.0").toString(),
+                    .resolve("kotlin-native-prebuilt-windows-x86_64-${WinRTBundledToolchain.KOTLIN_VERSION}").toString(),
             isDirectPreview = true, developmentBuildTask = "stageWinAppPackageMingwX64MainDebugExecutable")
         fun module(name: String, launches: List<WinUIXamlHotReloadLaunchData>): WinRTModuleData {
             val folder = root.resolve(name)
             val sources = folder.resolve("src/winuiMain/kotlin")
-            return WinRTModuleData(":$name", folder.toString(), folder.resolve("build").toString(), "2.4.0", "10.0.26100.0",
+            return WinRTModuleData(":$name", folder.toString(), folder.resolve("build").toString(), WinRTBundledToolchain.KOTLIN_VERSION, "10.0.26100.0",
                 listOf(WinRTSourceSetData("winuiMain", listOf(sources.toString()), emptyList(), emptyList())), emptyList(), emptyList(), emptyList(),
                 listOf(WinUIXamlCompilationData("analyzeWinRTXaml", listOf(sources.toString()), folder.resolve("declarations.json").toString(),
                     folder.resolve("input.json").toString(), sources.toString(), "")), hotReloadLaunches = launches)

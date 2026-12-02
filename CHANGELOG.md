@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Kotlin 2.5.0 is the default for the Gradle build and IDE project wizard. Kotlin 2.4.0 and 2.4.20 have matching compiler plugin and bootstrap lowering artifacts.
+
 ## [0.1.0]
 
 The first Kotlin/WinRT release introduces a Kotlin language projection for Windows Runtime and WinUI 3. Build Windows applications with native controls using Kotlin/JVM or Kotlin/Native `mingwX64`, with runtime and projection behavior guided by Microsoft's CsWinRT and C++/WinRT implementations.
