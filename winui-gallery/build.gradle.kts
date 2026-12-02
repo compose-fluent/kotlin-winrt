@@ -1,4 +1,5 @@
 import java.security.MessageDigest
+import io.github.composefluent.windows.toolkit.gradle.SignWinAppPackageTask
 import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel
 import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment
 
@@ -203,17 +204,17 @@ windows {
         launcherIcon = layout.projectDirectory.file("src/winuiMain/appxResources/Assets/Tiles/GalleryIcon.ico")
         minWindowsVersion = "10.0.19041.0"
         if (!gallerySigningCertificateThumbprint.isNullOrBlank()) {
-            signPackage.set(true)
-            signingCertificateThumbprint.set(gallerySigningCertificateThumbprint)
+            signPackage = true
+            signingCertificateThumbprint = gallerySigningCertificateThumbprint
         }
         packagePayload("licenses/WinUI-Gallery-LICENSE.txt", "licenses/WinUI-Gallery-LICENSE.txt")
         packagePayload("licenses/JetBrains-Apache-2.0.txt", "licenses/JetBrains-Apache-2.0.txt")
         packagePayload("licenses/WinUI-Essential-LICENSE.txt", "licenses/WinUI-Essential-LICENSE.txt")
         packagePayload("THIRD-PARTY-NOTICES.md", "THIRD-PARTY-NOTICES.md")
         if (galleryUsesWinUI2) {
-            applicationModel.set(WindowsApplicationModel.UWP)
-            windowsAppSdkDeployment.set(WindowsAppSdkDeployment.None)
-            executableBaseName.set("kotlin-winui2-gallery")
+            applicationModel = WindowsApplicationModel.UWP
+            windowsAppSdkDeployment = WindowsAppSdkDeployment.None
+            executableBaseName = "kotlin-winui2-gallery"
             appxManifest(layout.projectDirectory.file("src/uwpMain/AppxManifest.xml"))
         }
     }
@@ -307,6 +308,24 @@ windows {
             "WinUI3Package.MicaBackdropWithFallback", "WinUI3Package.ModernStandardWindowContextMenu",
             "WinUI3Package.WindowCaptionButtonThemeWorkaround", "WinUI3Package.ModernWindowCaptionButtonToolTip",
         ).forEach(::type)
+        }
+    }
+}
+
+providers.gradleProperty("kotlinWinRT.gallery.signedPackageTask").orNull?.let { taskName ->
+    val signed = tasks.named<SignWinAppPackageTask>(taskName)
+    val packageFile = signed.flatMap { it.outputFile }
+    val signingEnabled = signed.flatMap { it.signPackage }
+    val receipt = layout.projectDirectory.file(providers.gradleProperty("kotlinWinRT.gallery.signedPackageReceipt").get())
+    tasks.register("writeSignedGalleryPackagePath") {
+        // The receipt contains an absolute path. Regenerate it if the input file moves.
+        inputs.file(packageFile).withPathSensitivity(PathSensitivity.ABSOLUTE)
+        inputs.property("signingEnabled", signingEnabled)
+        outputs.file(receipt)
+        doLast {
+            check(signingEnabled.get()) { "Enable signing for $taskName before exporting the Gallery package." }
+            receipt.asFile.parentFile.mkdirs()
+            receipt.asFile.writeText(packageFile.get().asFile.absolutePath + "\n")
         }
     }
 }

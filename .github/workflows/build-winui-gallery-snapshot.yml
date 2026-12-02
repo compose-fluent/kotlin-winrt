@@ -225,7 +225,12 @@ jobs:
               '-Pkotlin.native.disableCompilerDaemon=true',
               '-Pkotlin.native.jvmArgs=-Xmx12g -XX:+UseG1GC -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:G1PeriodicGCInterval=30000')
           }
-          $tasks = @(":winui-gallery:$env:GALLERY_TASK", ':winui-gallery:resolveWinAppCli')
+          $receipt = Join-Path $env:RUNNER_TEMP 'gallery-signed-package.txt'
+          $galleryOptions += @(
+            "-PkotlinWinRT.gallery.signedPackageTask=$env:GALLERY_TASK",
+            "-PkotlinWinRT.gallery.signedPackageReceipt=$receipt")
+          "GALLERY_SIGNED_PACKAGE_RECEIPT=$receipt" >> $env:GITHUB_ENV
+          $tasks = @(':winui-gallery:writeSignedGalleryPackagePath', ':winui-gallery:resolveWinAppCli')
           ./.github/scripts/invoke-native-ci-build.ps1 -GradleArguments ($tasks + $galleryOptions)
           exit $LASTEXITCODE
 
@@ -250,12 +255,12 @@ jobs:
         working-directory: ${{ env.NATIVE_BUILD_ROOT }}/${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
         timeout-minutes: 10
         run: |
-          $packageRoot = Join-Path (Join-Path $env:NATIVE_BUILD_ROOT $env:GALLERY_BUILD_DIR) 'kotlin-winrt/packages'
-          $signedPackages = @(Get-ChildItem -Path $packageRoot -Filter '*-signed.msix' -File -Recurse)
+          $packagePath = (Get-Content -LiteralPath $env:GALLERY_SIGNED_PACKAGE_RECEIPT -Raw).Trim()
+          $signedPackage = Get-Item -LiteralPath $packagePath
           $artifactRoot = Join-Path $env:RUNNER_TEMP 'winui-gallery-snapshot-artifacts'
           $base = '{0}-{1}-{2}' -f $env:GALLERY_FILE_PREFIX, $env:WINUI_GALLERY_PACKAGE_VERSION, $env:GALLERY_TARGET
           $manifest = Join-Path $env:NATIVE_BUILD_ROOT $env:GALLERY_MANIFEST
-          & (Join-Path $env:NATIVE_BUILD_ROOT '.github/scripts/stage-gallery-packages.ps1') -Packages $signedPackages -WinApp $env:GALLERY_WINAPP -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $manifest -Directory $artifactRoot -BaseName $base
+          & (Join-Path $env:NATIVE_BUILD_ROOT '.github/scripts/stage-gallery-packages.ps1') -Packages $signedPackage -WinApp $env:GALLERY_WINAPP -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $manifest -Directory $artifactRoot -BaseName $base
           "GALLERY_MSIX=$(Join-Path $artifactRoot "$base.msix")" >> $env:GITHUB_ENV
 
       - name: Upload Gallery package
