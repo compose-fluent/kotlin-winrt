@@ -12,8 +12,7 @@ import javax.inject.Inject
 
 @DisableCachingByDefault(because = "The development identity belongs to this checkout and variant.")
 abstract class PrepareWinAppDebugIdentityTask @Inject constructor(private val files: FileSystemOperations) : DefaultTask() {
-    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val runtimeLayout: DirectoryProperty
-    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val identityLayout: DirectoryProperty
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE) abstract val applicationLayout: DirectoryProperty
     @get:Input abstract val executableName: Property<String>
     @get:Input abstract val applicationModel: Property<WindowsApplicationModel>
     @get:Nested abstract val winAppCli: WinAppSdkTools
@@ -22,18 +21,17 @@ abstract class PrepareWinAppDebugIdentityTask @Inject constructor(private val fi
     @TaskAction fun prepare() {
         require(applicationModel.get() == WindowsApplicationModel.Desktop) { "A debug identity requires a desktop launcher." }
         val output = outputDirectory.get().asFile.toPath().toAbsolutePath().normalize()
-        val runtime = runtimeLayout.get().asFile.toPath().toAbsolutePath().normalize()
-        val identity = identityLayout.get().asFile.toPath().toAbsolutePath().normalize()
-        for (source in listOf(runtime, identity)) require(!source.startsWith(output) && !output.startsWith(source))
+        val layout = applicationLayout.get().asFile.toPath().toAbsolutePath().normalize()
+        require(!layout.startsWith(output) && !output.startsWith(layout))
         val exe = executableName.get()
-        require(java.nio.file.Path.of(exe).fileName.toString() == exe && Files.isRegularFile(runtime.resolve(exe)))
+        require(java.nio.file.Path.of(exe).fileName.toString() == exe && Files.isRegularFile(layout.resolve(exe)))
         val work = Files.createTempDirectory(Files.createDirectories(output.parent), ".winapp-debug-")
         val next = Files.createDirectory(work.resolve("prepared"))
         val previous = work.resolve("previous")
         try {
             val external = next.resolve("external")
-            files.copy { it.from(runtime); it.into(external) }
-            val manifest = Files.copy(identity.resolve("AppxManifest.xml"), external.resolve("AppxManifest.xml"), StandardCopyOption.REPLACE_EXISTING)
+            files.copy { it.from(layout); it.into(external) }
+            val manifest = external.resolve("AppxManifest.xml")
             // Isolate WinApp's .winapp/debug cleanup from the module's restore workspace.
             val local = Files.createDirectory(next.resolve(".winapp"))
             val lock = winAppCli.restoreLockFiles.files.singleOrNull { it.isFile }?.toPath()
@@ -48,7 +46,7 @@ abstract class PrepareWinAppDebugIdentityTask @Inject constructor(private val fi
             if (Files.isRegularFile(sidecar)) cli.run(listOf("embed-identity", sidecar.toString(), "--manifest", sparse.toString()),
                 next, env, "embed the debug identity in the launcher sidecar")
             // WinApp indexes only manifest images. Restore the variant's full, identity-matched XAML and string index.
-            val pri = identity.resolve("resources.pri")
+            val pri = layout.resolve("resources.pri")
             if (Files.isRegularFile(pri)) Files.copy(pri, external.resolve("resources.pri"), StandardCopyOption.REPLACE_EXISTING)
             if (Files.exists(output)) Files.move(output, previous)
             try { Files.move(next, output) }

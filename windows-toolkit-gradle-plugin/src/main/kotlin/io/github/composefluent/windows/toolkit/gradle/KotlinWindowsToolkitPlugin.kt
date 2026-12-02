@@ -1688,12 +1688,11 @@ private fun configureWinAppTasks(
             applicationHostTask.get().outputDirectory.get()
         }
     }
-    val developmentPackageTask = registerApplicationPackageStage("stageWinAppDevelopmentPackage")
-    val designPreview = project.providers.environmentVariable(io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ENVIRONMENT)
-        .map { it == "1" }.orElse(false)
-    developmentPackageTask.configure { task ->
+    fun configureIdentityLayout(task: StageWinAppPackageTask) {
         task.packageIdentity.set(WinAppPackageIdentity.Packaged)
-        task.description = "Stages an isolated development identity and regenerates its application PRI."
+        task.includeFrameworkPackageDependencies.set(options.applicationModel.zip(resolvedWindowsAppSdkDeployment) { model, deployment ->
+            model == WindowsApplicationModel.UWP || deployment == WindowsAppSdkDeployment.FrameworkDependent
+        })
         task.runtimeAssetsDirectory.set(selectedVariant.flatMap { variant ->
             if (variant.kind == WinAppVariantKind.Jvm) stageRuntimeAssetsTask.flatMap { it.outputDirectory }
             else stageApplicationPackageTask.flatMap { it.outputDirectory }
@@ -1713,6 +1712,20 @@ private fun configureWinAppTasks(
             else project.providers.provider { null }
         })
         task.jvmRuntimeJavaMajor.set(options.jvmToolchainVersion)
+        task.dependsOn(project.provider {
+            if (selectedVariant.get().kind == WinAppVariantKind.Jvm) {
+                stageRuntimeAssetsTask
+            } else {
+                stageApplicationPackageTask
+            }
+        })
+    }
+    val developmentPackageTask = registerApplicationPackageStage("stageWinAppDevelopmentPackage")
+    val designPreview = project.providers.environmentVariable(io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol.PREVIEW_ENVIRONMENT)
+        .map { it == "1" }.orElse(false)
+    developmentPackageTask.configure { task ->
+        configureIdentityLayout(task)
+        task.description = "Stages an isolated development identity and regenerates its application PRI."
         task.developmentIdentity.set(true)
         task.developmentIdentitySuffix.set(designPreview.map { if (it) "preview" else "dev" })
         task.outputDirectory.set(project.layout.buildDirectory.dir(
@@ -1721,13 +1734,6 @@ private fun configureWinAppTasks(
         task.resourceResolutionReport.set(project.layout.buildDirectory.file(
             selectedVariant.map { "kotlin-winrt/reports/${it.id.toSafeDirectoryName()}/development-appx-resource-resolution.json" },
         ))
-        task.dependsOn(project.provider {
-            if (selectedVariant.get().kind == WinAppVariantKind.Jvm) {
-                stageRuntimeAssetsTask
-            } else {
-                stageApplicationPackageTask
-            }
-        })
     }
     // Launch tasks are concrete-only: variants can share a package identity and cannot be
     // registered concurrently by an aggregate run task.
@@ -2028,6 +2034,7 @@ private fun configureWinAppTasks(
     val debugOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/debug-identity/${it.id.toSafeDirectoryName()}" })
     val debugResources = registerApplicationPackageStage("stageWinAppDebugIdentityResources")
     debugResources.configure { task ->
+        configureIdentityLayout(task)
         task.developmentIdentity.set(true)
         task.developmentIdentitySuffix.set(debugOutput.map { directory ->
             val location = directory.asFile.absolutePath.lowercase(java.util.Locale.ROOT)
@@ -2041,12 +2048,7 @@ private fun configureWinAppTasks(
         task.description = "Prepares a private copy of the desktop launcher with a checkout-specific package identity."
         task.applicationModel.set(options.applicationModel)
         task.executableName.set(executableBaseName.map { "$it.exe" })
-        task.runtimeLayout.set(resolvedWindowsAppSdkDeployment.flatMap { deployment ->
-            val format = if (deployment == WindowsAppSdkDeployment.SelfContained) WinAppPackagingFormat.UnpackagedSelfContained
-                else WinAppPackagingFormat.UnpackagedFrameworkDependent
-            formatStages.getValue(format).flatMap { it.outputDirectory }
-        })
-        task.identityLayout.set(debugResources.flatMap { it.outputDirectory })
+        task.applicationLayout.set(debugResources.flatMap { it.outputDirectory })
         task.outputDirectory.set(debugOutput.map { it.dir("prepared") })
         configureWinAppSdkTools(task.winAppCli)
     }
@@ -2069,14 +2071,16 @@ private fun configureWinAppTasks(
         task.arguments.set(project.layout.buildDirectory.file(relative).map { listOf("unregister", "--manifest", it.asFile.absolutePath, "--json") })
     }
     val sparseOutput = project.layout.buildDirectory.dir(selectedVariant.map { "kotlin-winrt/sparse/${it.id.toSafeDirectoryName()}" })
+    val sparseLayout = registerApplicationPackageStage("stageWinAppSparseLayout")
+    sparseLayout.configure { task ->
+        configureIdentityLayout(task)
+        task.outputDirectory.set(sparseOutput.map { it.dir("input") })
+        task.resourceResolutionReport.set(sparseOutput.map { it.file("resource-resolution.json") })
+    }
     val sparse = project.tasks.register(taskName("assembleWinAppSparse"), AssembleWinAppSparseTask::class.java) { task ->
         task.group = "windows-package"
         task.description = "Assembles an external desktop runtime and its identity-only MSIX."
-        task.applicationLayout.set(resolvedWindowsAppSdkDeployment.flatMap { deployment ->
-            val format = if (deployment == WindowsAppSdkDeployment.SelfContained) WinAppPackagingFormat.UnpackagedSelfContained
-                else WinAppPackagingFormat.UnpackagedFrameworkDependent
-            formatStages.getValue(format).flatMap { it.outputDirectory }
-        })
+        task.applicationLayout.set(sparseLayout.flatMap { it.outputDirectory })
         task.applicationModel.set(options.applicationModel)
         task.executableName.set(executableBaseName.map { "$it.exe" })
         task.trustedLaunch.set(options.sparseTrustedLaunch)

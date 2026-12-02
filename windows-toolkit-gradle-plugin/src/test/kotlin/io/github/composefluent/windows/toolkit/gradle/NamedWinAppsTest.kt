@@ -36,6 +36,27 @@ class NamedWinAppsTest {
     }
 
     @Test
+    fun sparse_and_debug_hosts_resolve_frameworks_through_their_registered_identity() {
+        val project = ProjectBuilder.builder().withName("external-host").build()
+        project.pluginManager.apply("java")
+        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        project.extensions.getByType(WindowsExtension::class.java).application { app ->
+            app.packageType.set(WindowsPackageType.None)
+            app.frameworkDependent()
+            app.variants.create("desktop") { it.variant("jvm:main") }
+        }
+        val debug = project.tasks.named("prepareWinAppDebugIdentityDesktop", PrepareWinAppDebugIdentityTask::class.java).get()
+        val sparse = project.tasks.named("assembleWinAppSparseDesktop", AssembleWinAppSparseTask::class.java).get()
+        for ((stageName, input) in listOf("stageWinAppDebugIdentityResourcesDesktop" to debug.applicationLayout,
+                "stageWinAppSparseLayoutDesktop" to sparse.applicationLayout)) {
+            val stage = project.tasks.named(stageName, StageWinAppPackageTask::class.java).get()
+            assertEquals(stage.outputDirectory.get(), input.get())
+            assertEquals(WindowsPackageType.Packaged.hostPackageIdentity(), stage.packageIdentity.get())
+            assertTrue(stage.includeFrameworkPackageDependencies.get())
+        }
+    }
+
+    @Test
     fun named_applications_inherit_defaults_and_bind_their_own_run_tasks() {
         val project = ProjectBuilder.builder().withName("named-apps").build()
         project.pluginManager.apply("java")
