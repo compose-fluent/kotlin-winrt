@@ -23,8 +23,34 @@ $trace = Join-Path $evidenceRoot 'performance'
 $registrationAttempted = $false
 $startedAt = Get-Date
 function Invoke-GalleryWinApp([string] $Log, [string[]] $Arguments) {
-    $output = & $WinApp @Arguments 2> (Join-Path $evidenceRoot "$Log.stderr.txt")
-    $exit = $LASTEXITCODE
+    $stderr = Join-Path $evidenceRoot "$Log.stderr.txt"
+    $manifestBusy = "IO_SharingViolation_File, $(Join-Path $trace 'capture.json')"
+    $perf = $Arguments[0] -eq 'perf' -and $Arguments[1] -in @('mark','stop','analyze')
+    $request = $Arguments
+    $attempt = 1
+    while ($true) {
+        $output = & $WinApp @request 2> $stderr
+        $exit = $LASTEXITCODE
+        if ($exit -eq 0) {
+            if ($Arguments[1] -eq 'mark' -and $request[1] -eq 'status') {
+                # A marker may have reached the worker before the CLI reported the lock.
+                $state = $output -join [Environment]::NewLine | ConvertFrom-Json
+                if ($state.id -ne $Arguments[2]) { throw "Unexpected performance capture for $Log." }
+                if ($state.markers.name -cnotcontains $Arguments[4]) {
+                    $request = $Arguments
+                    continue
+                }
+            }
+            break
+        }
+        if (!$perf -or $attempt -eq 5) { break }
+        try { $failure = Get-Content -LiteralPath $stderr -Raw | ConvertFrom-Json } catch { break }
+        if ($failure.code -cne 'performance_error' -or $failure.partialOutput -ne $false -or $failure.message -ne $manifestBusy) { break }
+        Write-Warning "WinApp is updating capture.json during $Log. Retrying (attempt $($attempt + 1) of 5)."
+        Start-Sleep -Milliseconds (150 * $attempt)
+        $attempt++
+        if ($Arguments[1] -eq 'mark') { $request = @('perf','status',$Arguments[2],'--json') }
+    }
     $output | Set-Content -LiteralPath (Join-Path $evidenceRoot "$Log.json")
     if ($exit -ne 0) { throw "WinApp $Log failed ($exit). See $evidenceRoot." }
     $output -join [Environment]::NewLine
