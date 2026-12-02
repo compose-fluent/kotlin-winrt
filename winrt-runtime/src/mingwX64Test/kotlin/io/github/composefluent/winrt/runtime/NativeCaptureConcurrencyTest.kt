@@ -41,7 +41,7 @@ class NativeCaptureConcurrencyTest {
                 }
                 assertNull(reused.get())
             }
-            assertEquals(1, fixture.materializations.value)
+            assertEquals(1, fixture.materializations)
         }
     }
 
@@ -81,7 +81,7 @@ class NativeCaptureConcurrencyTest {
                 }
                 stop.store(true)
                 check(reader.result > 0)
-                assertEquals(1, fixture.materializations.value)
+                assertEquals(1, fixture.materializations)
                 assertNull((oldTarget as NativeCaptureFixture.Capture).cachedDelegateCcw)
             } finally {
                 stop.store(true)
@@ -114,7 +114,7 @@ class NativeCaptureConcurrencyTest {
                     MarshalDelegate.disposeNativeCaptureCallReference(host)
                     retained.result
                     assertNull(host.peek())
-                    assertEquals(0, fixture.materializations.value)
+                    assertEquals(0, fixture.materializations)
                 } finally {
                     start.store(true)
                     worker.requestTermination().result
@@ -138,7 +138,7 @@ class NativeCaptureConcurrencyTest {
                 assertNull(reused.peek())
                 assertEquals(RawAddress.Null, oldHost.tryAcquirePrimaryReference(oldTarget))
                 assertNull(reused.peek())
-                assertEquals(1, fixture.materializations.value)
+                assertEquals(1, fixture.materializations)
                 assertEquals(1, reused.currentReferenceCount())
                 assertEquals(739L, fixture.invoke(MarshalDelegate.localCallReferenceAbi(reused)))
                 val current = checkNotNull(reused.get()) as NativeCaptureFixture.Capture
@@ -178,7 +178,7 @@ class NativeCaptureConcurrencyTest {
                 start.store(true)
                 val targets = futures.map { it.result }
                 targets.forEach { assertSame(targets.first(), it) }
-                assertEquals(1, fixture.materializations.value)
+                assertEquals(1, fixture.materializations)
                 assertSame(host, (targets.first() as NativeCaptureFixture.Capture).cachedDelegateCcw)
                 MarshalDelegate.disposeNativeCaptureCallReference(host)
                 assertNull((targets.first() as NativeCaptureFixture.Capture).cachedDelegateCcw)

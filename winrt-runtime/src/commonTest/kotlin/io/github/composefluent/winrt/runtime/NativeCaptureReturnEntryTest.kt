@@ -68,7 +68,7 @@ class NativeCaptureReturnEntryTest {
                 assertSame(target, host.get())
                 assertEquals(bits, target(emptyList()))
                 assertEquals(bits, fixture.invoke(pointer))
-                assertEquals(1, fixture.materializations.value)
+                assertEquals(1, fixture.materializations)
             } finally {
                 MarshalDelegate.disposeAbi(pointer, fixture.descriptor)
             }

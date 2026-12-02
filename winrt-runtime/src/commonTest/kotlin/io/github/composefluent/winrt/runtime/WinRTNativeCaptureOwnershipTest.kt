@@ -24,13 +24,13 @@ class WinRTNativeCaptureOwnershipTest {
                 try {
                     assertEquals(bits, fixture.invoke(pointer))
                     assertNull(host.peek())
-                    assertEquals(0, fixture.materializations.value)
+                    assertEquals(0, fixture.materializations)
                 } finally {
                     MarshalDelegate.disposeAbi(pointer, fixture.descriptor)
                 }
                 assertNull(host.peek())
                 assertNull(host.get())
-                assertEquals(0, fixture.materializations.value)
+                assertEquals(0, fixture.materializations)
             }
         }
     }
@@ -57,7 +57,7 @@ class WinRTNativeCaptureOwnershipTest {
                             assertSame(host, winRTProjectionInboundBinding(pointer.value))
                             assertSame(host, managedComInboundHotEntry.load())
                         }
-                        assertEquals(0, fixture.materializations.value)
+                        assertEquals(0, fixture.materializations)
                     } finally {
                         MarshalDelegate.disposeNativeCaptureCallReference(host)
                     }
@@ -78,7 +78,7 @@ class WinRTNativeCaptureOwnershipTest {
             val target = checkNotNull(WinRTInspectableComObject.findManagedValue(pointer)) as NativeCaptureFixture.Capture
             assertSame(target, WinRTInspectableComObject.findManagedValue(pointer))
             assertSame(host, target.cachedDelegateCcw)
-            assertEquals(1, fixture.materializations.value)
+            assertEquals(1, fixture.materializations)
             val alias = MarshalDelegate.fromProjected(target)
             assertEquals(pointer, alias)
             MarshalDelegate.disposeNativeCaptureCallReference(host)
@@ -96,7 +96,7 @@ class WinRTNativeCaptureOwnershipTest {
                 MarshalDelegate.disposeAbi(successor, fixture.descriptor)
             }
             assertNull(target.cachedDelegateCcw)
-            assertEquals(1, fixture.materializations.value)
+            assertEquals(1, fixture.materializations)
         }
     }
 
@@ -106,7 +106,7 @@ class WinRTNativeCaptureOwnershipTest {
             val host = fixture.acquire(247L)
             assertEquals(1, host.addTrackerReference())
             val target = checkNotNull(host.get()) as NativeCaptureFixture.Capture
-            assertEquals(1, fixture.materializations.value)
+            assertEquals(1, fixture.materializations)
             MarshalDelegate.disposeNativeCaptureCallReference(host)
             assertSame(target, host.get())
             val pointer = MarshalDelegate.fromProjected(target)
@@ -131,7 +131,7 @@ class WinRTNativeCaptureOwnershipTest {
             borrowed.use {
                 checkNotNull(borrowed.tryGetWeakReference()).use { weak ->
                     val target = checkNotNull(host.peek()) as NativeCaptureFixture.Capture
-                    assertEquals(1, fixture.materializations.value)
+                    assertEquals(1, fixture.materializations)
                     // This fixture has no generated interface registration. Resolve the
                     // ordinary inspectable weak target, then use its delegate factory.
                     checkNotNull(weak.resolve(IID.IInspectable)).use { resolved ->
@@ -156,7 +156,7 @@ class WinRTNativeCaptureOwnershipTest {
                         }
                     }
                     assertNull(target.cachedDelegateCcw)
-                    assertEquals(1, fixture.materializations.value)
+                    assertEquals(1, fixture.materializations)
                 }
             }
         }
@@ -171,11 +171,11 @@ class WinRTNativeCaptureOwnershipTest {
                 observed = target
                 assertNull((target as NativeCaptureFixture.Capture).cachedDelegateCcw)
             }
-            assertEquals(1, fixture.materializations.value)
+            assertEquals(1, fixture.materializations)
             val target = host.peek()
             MarshalDelegate.disposeNativeCaptureCallReference(host)
             assertSame(target, observed)
-            assertEquals(1, fixture.materializations.value)
+            assertEquals(1, fixture.materializations)
         }
     }
 }
@@ -184,7 +184,8 @@ internal class NativeCaptureFixture(returnCaptureByteWidth: Int = 0) : AutoClose
     val descriptor = WinRTDelegateDescriptor(
         Guid("9511fb03-01ea-4aae-8653-6679047863e9"), emptyList(), WinRTDelegateValueKind.INT64,
     )
-    val materializations = atomic(0)
+    private val materializationCount = atomic(0)
+    val materializations: Int get() = materializationCount.value
     private val ordinaryFactory = WinRTDelegateFactory(descriptor)
     private val entry = ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) {
         thisWord, outputWord, _, _, _, _, _ ->
@@ -192,7 +193,7 @@ internal class NativeCaptureFixture(returnCaptureByteWidth: Int = 0) : AutoClose
         KnownHResults.S_OK.value
     }
     private val factory = WinRTNativeCaptureFactory(descriptor, entry.pointer, returnCaptureByteWidth = returnCaptureByteWidth) { bits ->
-        materializations.incrementAndGet()
+        materializationCount.incrementAndGet()
         Capture(bits, ordinaryFactory)
     }
 

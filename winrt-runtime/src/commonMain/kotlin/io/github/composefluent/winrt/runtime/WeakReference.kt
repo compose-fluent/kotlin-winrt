@@ -68,30 +68,34 @@ class WeakReference<T : Any>(
     }
 
 
+    // Keep AtomicFU field intrinsics in the declaring class when callers inline the lock.
+    private fun observedTargetAccess(): Any? = targetAccess.value
+    private fun replaceTargetAccess(expected: Any?, update: Any): Boolean = targetAccess.compareAndSet(expected, update)
+
     internal inline fun <R> withTargetAccess(block: () -> R): R {
         while (true) {
-            val observed = targetAccess.value
+            val observed = observedTargetAccess()
             if (observed is PlatformLock) return observed.withLock(block)
             // Keep a per-owner gate on its second slow access, so frequently
             // retargeted or repeatedly expired owners pay the normal lock cost.
             if (observed === PreviouslyAccessed) {
                 val gate = PlatformLock()
-                if (targetAccess.compareAndSet(observed, gate)) return gate.withLock(block)
+                if (replaceTargetAccess(observed, gate)) return gate.withLock(block)
                 continue
             }
             if (observed is WeakTargetAccess) {
                 // A second caller (including a reentrant callback) first claims
                 // this gate for the owner. Its lender can no longer recycle it.
-                if (targetAccess.compareAndSet(observed, observed.gate)) return observed.gate.withLock(block)
+                if (replaceTargetAccess(observed, observed.gate)) return observed.gate.withLock(block)
                 continue
             }
             val active = WeakTargetAccess.take()
             active.gate.enter()
-            if (targetAccess.compareAndSet(observed, active)) {
+            if (replaceTargetAccess(observed, active)) {
                 try {
                     return block()
                 } finally {
-                    val reusable = targetAccess.compareAndSet(active, PreviouslyAccessed)
+                    val reusable = replaceTargetAccess(active, PreviouslyAccessed)
                     active.gate.exit()
                     if (reusable) active.recycle()
                 }
