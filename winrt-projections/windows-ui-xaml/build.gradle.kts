@@ -1,4 +1,5 @@
 import io.github.composefluent.winrt.build.projectionArtifactVersion
+import io.github.composefluent.winrt.runtime.XamlFramework
 
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
@@ -9,7 +10,7 @@ plugins {
 description = "Prebuilt Kotlin/WinRT projection for the Windows.UI.Xaml metadata surface."
 
 base {
-    archivesName.set("winrt-projections-windows-ui-xaml")
+    archivesName = "winrt-projections-windows-ui-xaml"
 }
 
 val projectionWindowsSdkVersion = providers.gradleProperty("kotlinWinRT.projections.windowsSdkVersion")
@@ -33,7 +34,7 @@ dependencies {
 }
 
 windows {
-    xaml.framework.set(io.github.composefluent.winrt.runtime.XamlFramework.UWP)
+    xaml.framework = XamlFramework.UWP
     packageReferences {
         windowsSdk(projectionWindowsSdkVersion.get(), includeExtensions = false, generateProjection = true)
         namespace("Windows.UI.Xaml")

@@ -14,14 +14,14 @@ require(galleryWinUIVersion in setOf("2", "3")) { "kotlinWinRT.gallery.winuiVers
 val galleryUsesWinUI2 = galleryWinUIVersion == "2"
 // Select at build time: UWP and desktop XAML have different base classes and
 // activation contracts. A runtime Boolean cannot hide unavailable SDK symbols.
-if (galleryUsesWinUI2) layout.buildDirectory.set(layout.projectDirectory.dir("build/winui2"))
+if (galleryUsesWinUI2) layout.buildDirectory = layout.projectDirectory.dir("build/winui2")
 val gallerySourceRoot = layout.buildDirectory.dir("generated/gallery-sources")
 val galleryVariantTools by configurations.creating
 dependencies { galleryVariantTools(project(":winui-gallery:processor")) }
 val galleryMetadata = tasks.named<io.github.composefluent.windows.toolkit.gradle.GenerateWinRTProjectionsTask>("prepareWinRTProjectionMetadata")
 val prepareGallerySources by tasks.registering(JavaExec::class) {
     classpath = galleryVariantTools
-    mainClass.set("io.github.composefluent.winrt.gallery.processor.GalleryVariantSourcesKt")
+    mainClass = "io.github.composefluent.winrt.gallery.processor.GalleryVariantSourcesKt"
     val original = layout.projectDirectory.dir("src/winuiMain/kotlin")
     val overlay = layout.projectDirectory.dir("src/uwpMain/kotlin")
     val exclusions = layout.projectDirectory.file("winui2-exclusions.tsv")
@@ -60,7 +60,7 @@ abstract class GalleryXamlSourceArguments : org.gradle.process.CommandLineArgume
 }
 
 val galleryXamlSourceArguments = objects.newInstance(GalleryXamlSourceArguments::class.java).apply {
-    sourceRoot.set(gallerySourceRoot)
+    sourceRoot = gallerySourceRoot
     sources.from(sourceRoot.map { it.asFileTree.matching { include("**/*.xaml", "**/SampleDefinitions/**/*.txt") } })
 }
 
@@ -70,11 +70,11 @@ val gallerySigningCertificateThumbprint =
 // Navigation output contains data and factory calls, never authored WinRT classes.
 // Keep authoring/projection scans on authored source so they do not depend on KSP.
 tasks.named<io.github.composefluent.windows.toolkit.gradle.GenerateWinRTAuthoringCandidatesTask>("generateWinRTAuthoringCandidates") {
-    sourceRoots.setFrom(gallerySourceRoot)
+    sourceRoots = files(gallerySourceRoot)
     dependsOn(prepareGallerySources)
 }
 tasks.named<io.github.composefluent.windows.toolkit.gradle.GenerateWinRTProjectionsTask>("generateWinRTProjections") {
-    sourceRoots.setFrom(gallerySourceRoot)
+    sourceRoots = files(gallerySourceRoot)
 }
 
 ksp {
@@ -108,12 +108,12 @@ afterEvaluate {
         }
         val originalSources = files(kspConfig.sourceRoots.from.toList()).asFileTree
         val originalCommonSources = files(kspConfig.commonSourceRoots.from.toList()).asFileTree
-        kspConfig.sourceRoots.setFrom(originalSources.filter { source ->
+        kspConfig.sourceRoots = originalSources.filter { source ->
             legacyRoots.none(source.toPath().toAbsolutePath().normalize()::startsWith)
-        })
-        kspConfig.commonSourceRoots.setFrom(originalCommonSources.filter { source ->
+        }
+        kspConfig.commonSourceRoots = originalCommonSources.filter { source ->
             legacyRoots.none(source.toPath().toAbsolutePath().normalize()::startsWith)
-        })
+        }
     }
 }
 tasks.matching { it.name.startsWith("generateWinRTXamlApplicationHeader") }.configureEach {
@@ -198,7 +198,7 @@ tasks.named<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>("compileKotlinWinui
 
 windows {
     // Source selection runs after configuration, including on a clean checkout.
-    xaml { enabled.set(true) }
+    xaml { enabled = true }
     application {
         mainClass = "io.github.composefluent.winrt.gallery.MainKt"
         launcherIcon = layout.projectDirectory.file("src/winuiMain/appxResources/Assets/Tiles/GalleryIcon.ico")

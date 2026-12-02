@@ -6,6 +6,7 @@ This repository projects WinRT and WinUI to Kotlin/JVM and Kotlin/Native (`mingw
 
 - When locating code in a checkout with a `.codegraph/` index, start with `codegraph_explore` or `codegraph explore "<symbol or file>"`. Use ordinary source search in unindexed checkouts.
 - Use the C#/WinRT (`.cswinrt/`) and C++/WinRT (`.cppwinrt/`) sources only to clarify observable behavior or analyze a bug. The source mappings in `PLAN.md` are lookup aids for that purpose. Linked worktrees can use the copies in the main checkout. Resolve differences against WinMD metadata, the WinRT ABI and the public Kotlin contract.
+- Write Gradle configuration in documentation, sample projects and generated build scripts using Kotlin DSL. Use property assignment such as `signPackage = true` for both literal values and providers.
 - Proceed with in-scope local edits, builds, tests and requested benchmarks. Fix regressions introduced by the change and rerun the affected checks. Preserve unrelated changes, including staged files.
 
 ## Module ownership and dependency order

@@ -96,6 +96,7 @@ class WinRTTemplatesTest {
                     jvm = jvm, mingwX64 = mingw)
                 val files = WinRTTemplates.module(options)
                 val script = files.getValue("build.gradle.kts").toString(Charsets.UTF_8)
+                assertFalse("Use Kotlin DSL property assignment in the $kind template", script.contains(".set("))
                 assertEquals(mingw, script.contains("mingwX64"))
                 assertEquals(jvm, script.contains("jvmToolchain"))
                 assertEquals(jvm && kind.application, script.contains("runTask(\"runWindows\")"))

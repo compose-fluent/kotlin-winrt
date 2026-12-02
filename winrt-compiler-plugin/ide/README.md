@@ -847,10 +847,19 @@ entry. Session credentials stay in the development session directory. The import
 launch points to the registered AppX layout's executable, which remains subject
 to the same process and lifetime checks.
 
-For WinUI 3, set `devTools.set(WinAppDevToolsMode.On)` in `windows.application` or
-in a named variant to open the DevTools overlay on IDE Run. Use
-`WinAppDevToolsMode.Headless` for CLI inspection. DevTools can inspect the same
-visual tree while the Hot Reload tab applies source XAML edits. See the
+IDE Run opens the WinUI 3 DevTools overlay when the application enables it in `build.gradle.kts`.
+
+```kotlin
+import io.github.composefluent.windows.toolkit.gradle.WinAppDevToolsMode
+
+windows.application {
+    devTools = WinAppDevToolsMode.On
+}
+```
+
+A named variant can override `devTools`. Use `devTools = WinAppDevToolsMode.Headless`
+for CLI inspection. DevTools can inspect the same visual tree while the Hot Reload
+tab applies source XAML edits. See the
 [WinApp CLI 0.8.0 DevTools guide](https://github.com/microsoft/winappCli/blob/v0.8.0/docs/guides/devtools.md).
 
 The IDE workspace saves the confirmed launch's module, task, session directory,

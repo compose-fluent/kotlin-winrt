@@ -27,7 +27,7 @@ val runWinuiKmpSample by tasks.registering(JavaExec::class) {
     val runtimeAssets = layout.dir(tasks.named("stageWindowsPackageRuntimeAssetsWinuiJvmMain")
         .map { it.outputs.files.singleFile })
     inputs.dir(runtimeAssets)
-    mainClass.set("io.github.composefluent.winrt.samples.kmp.app.MainKt")
+    mainClass = "io.github.composefluent.winrt.samples.kmp.app.MainKt"
     classpath(
         layout.buildDirectory.dir("classes/kotlin/winuiJvm/main"),
         configurations.named("winuiJvmRuntimeClasspath"),

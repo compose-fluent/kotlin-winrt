@@ -11,7 +11,7 @@ kotlin {
 
 // This library owns plain Gallery models, not SDK projection bindings.
 tasks.named<io.github.composefluent.windows.toolkit.gradle.GenerateWinRTProjectionsTask>("generateWinRTProjections") {
-    emitProjectionSources.set(false)
+    emitProjectionSources = false
 }
 
 windows {

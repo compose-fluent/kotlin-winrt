@@ -49,7 +49,7 @@ val auditGeneratedWinuiKmpProjectionOutput by tasks.registering(
     description = "Fails if generated KMP WinUI projection source leaks fallback invocation or JVM-only reflection paths."
     dependsOn("generateWinRTProjections")
     val generatedSources = layout.buildDirectory.dir("generated/kotlin-winrt/src/winuiMain/kotlin")
-    generatedSourcesDirectory.set(generatedSources)
+    generatedSourcesDirectory = generatedSources
 }
 
 private val winuiKmpOptionProperties = listOf(

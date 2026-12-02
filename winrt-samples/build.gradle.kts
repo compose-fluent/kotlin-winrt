@@ -225,12 +225,12 @@ val verifyWinRTSampleMode by tasks.registering(VerifyWinRTSampleModeTask::class)
         .packageReferences.nugetPackages
         .map { pkg -> pkg.packageId }
 
-    winuiEnabled.set(sampleWinUIEnabled)
-    noWinuiMainPresent.set(noWinuiMain != null)
-    winuiJvmUsesNoWinui.set(noWinuiMain != null && noWinuiMain in winuiJvmMain.dependsOn)
-    mingwUsesNoWinui.set(noWinuiMain != null && noWinuiMain in mingwX64Main.dependsOn)
-    winuiMainSourceDirectories.set(winuiMain.kotlin.srcDirs.map { sourceDir -> sourceDir.invariantSeparatorsPath })
-    configuredNuGetPackages.set(packages)
+    winuiEnabled = sampleWinUIEnabled
+    noWinuiMainPresent = noWinuiMain != null
+    winuiJvmUsesNoWinui = noWinuiMain != null && noWinuiMain in winuiJvmMain.dependsOn
+    mingwUsesNoWinui = noWinuiMain != null && noWinuiMain in mingwX64Main.dependsOn
+    winuiMainSourceDirectories = winuiMain.kotlin.srcDirs.map { sourceDir -> sourceDir.invariantSeparatorsPath }
+    configuredNuGetPackages = packages
 }
 
 val sampleJvmOptionProperties = listOf(

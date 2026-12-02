@@ -7,13 +7,16 @@ Kotlin/Native `mingwX64` 目标。页面包含应用资源、`x:Bind`、具名�
 
 ## 应用模型与源代码
 
-`build.gradle.kts` 的配置选择 UWP 应用模型：
+在应用的 `build.gradle.kts` 中选择 UWP 应用模型。
 
 ```kotlin
+import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment
+import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel
+
 windows {
     application {
-        applicationModel.set(WindowsApplicationModel.UWP)
-        windowsAppSdkDeployment.set(WindowsAppSdkDeployment.None)
+        applicationModel = WindowsApplicationModel.UWP
+        windowsAppSdkDeployment = WindowsAppSdkDeployment.None
     }
 }
 ```
@@ -28,14 +31,14 @@ WinUI 2 的控件虽然也位于 `Microsoft.UI.Xaml` 命名空间，其基础框
 布局的 source set 名称；实际框架由上述配置决定。JVM 和 Native 各自的实现分别在
 `src/jvmMain` 和 `src/mingwX64Main`。
 
-被 UWP 应用使用的 XAML 库没有应用模型可供推断，必须自行选择相同框架：
+UWP 应用依赖的 XAML 库需要在自己的 `build.gradle.kts` 中显式选择相同的框架。
 
 ```kotlin
 import io.github.composefluent.winrt.runtime.XamlFramework
 
 windows {
     xaml {
-        framework.set(XamlFramework.UWP)
+        framework = XamlFramework.UWP
     }
 }
 ```
