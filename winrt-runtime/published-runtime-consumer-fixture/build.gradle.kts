@@ -9,7 +9,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 
 plugins {
-    kotlin("multiplatform") version "2.4.0"
+    kotlin("multiplatform") version "2.5.0"
 }
 
 val runtimeCoordinate = providers.gradleProperty("kotlinWinRT.test.coordinate").get()
@@ -209,13 +209,9 @@ fun javap(classpath: String, vararg arguments: String): String {
     return runProcess(executable.absolutePath, "-classpath", classpath, *arguments)
 }
 
-fun dumpKlibIr(klib: File): String {
-    val konanDataDirectory = System.getenv("KONAN_DATA_DIR")
-        ?.let(::File)
-        ?: File(System.getProperty("user.home"), ".konan")
-    val executable = konanDataDirectory.resolve(
-        "kotlin-native-prebuilt-windows-x86_64-2.4.0/bin/klib.bat",
-    )
+val nativeKlibTool = file(extra["konanHome"] as String).resolve("bin/klib.bat")
+
+fun dumpKlibIr(executable: File, klib: File): String {
     check(executable.isFile) { "Missing Kotlin/Native klib tool at ${executable.absolutePath}." }
     return runProcess("cmd", "/c", executable.absolutePath, "dump-ir", klib.absolutePath)
 }
@@ -402,7 +398,7 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
             "compiled Native consumer KLIB",
             ownerPlaceholderMarkers + winrtPluginMarkers + localLoweringMarkers,
         )
-        val nativeConsumerIr = dumpKlibIr(consumerKlib)
+        val nativeConsumerIr = dumpKlibIr(nativeKlibTool, consumerKlib)
         listOf(
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.setString|setString(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int;kotlin.String){}[0]'",
             "CALL 'io.github.composefluent.winrt.runtime/WinRTProjectionIntrinsic.getInt32|getInt32(io.github.composefluent.winrt.runtime.ComObjectReference;kotlin.Int){}[0]'",

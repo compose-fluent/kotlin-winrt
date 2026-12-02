@@ -22,7 +22,7 @@ hello-winrt/
 
 ## 1. Resolve the Gradle plugin
 
-Gradle Plugin Portal approval for the Windows toolkit is pending. Add Maven Central to plugin repositories and explicitly map the plugin ID to its implementation artifact. Put this at the top of `settings.gradle.kts`:
+Add Maven Central to the repositories in `settings.gradle.kts` and map the Windows toolkit plugin ID to its published module.
 
 ```kotlin
 pluginManagement {
@@ -51,7 +51,7 @@ include(":app", ":winrt-projections")
 
 ## 2. Configure both targets
 
-Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The following Gradle configurations consume `0.1.0` from Maven Central.
+Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.1.0** from Maven Central with Kotlin **2.4.0**. That release also supports **2.4.20**. Source builds and projects generated with the IDE plugin built from this branch default to **2.5.0**.
 
 Keep SDK generation in `winrt-projections/build.gradle.kts`:
 
@@ -220,7 +220,7 @@ Task suffixes follow the Kotlin target name. The Gallery uses `winuiJvm`, so its
 
 ## Snapshot dependencies
 
-For snapshots, use `0.1.0-SNAPSHOT` and add this repository to **both** repository blocks above. Keep the same `resolutionStrategy`:
+To use a published snapshot, set the toolkit version to `0.1.0-SNAPSHOT` in both modules and add the Sonatype snapshot repository to both repository blocks above. Select a Kotlin version supported by that snapshot.
 
 ```kotlin
 maven("https://central.sonatype.com/repository/maven-snapshots/") {

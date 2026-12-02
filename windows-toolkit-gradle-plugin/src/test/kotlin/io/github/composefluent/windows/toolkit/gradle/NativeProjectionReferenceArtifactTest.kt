@@ -49,7 +49,6 @@ class NativeProjectionReferenceArtifactTest(private val kotlinVersion: String) {
                     empty.defaultSourceSet.kotlin.srcDir(project(':producer').layout.buildDirectory.dir('generated/kotlin-winrt/reference/src'))
                     empty.compileTaskProvider.configure {
                         dependsOn ':producer:generateWinRTReferenceProjections'
-                        produceUnpackagedKlib.set(false)
                         compilerOptions.moduleName.set('empty-selected-projection')
                     }
                 }
@@ -72,7 +71,9 @@ class NativeProjectionReferenceArtifactTest(private val kotlinVersion: String) {
         assertTrue(emptySources.isNotEmpty())
         assertTrue(emptySources.any { it.readText().contains("Initialize()") })
         assertFalse(emptySources.any { it.readText().contains("interface IProbe") })
-        assertTrue(root.resolve("build/classes/kotlin/mingwX64/empty/klib").walkTopDown().any { it.extension == "klib" })
+        assertTrue(root.resolve("build/classes/kotlin/mingwX64/empty/klib").walkTopDown().any {
+            it.isFile && (it.extension == "klib" || it.name == "manifest")
+        })
         // Restore creates its lockfile on the cold run. The package-input model currently
         // observes that first creation; compilation must still stay up to date.
         val restored = runner("compileEmptyKotlinMingwX64").build()
@@ -114,10 +115,10 @@ class NativeProjectionReferenceArtifactTest(private val kotlinVersion: String) {
                     listOf(reference, implementation).forEach { compilation ->
                         compilation.compileTaskProvider.configure {
                             compilerOptions.moduleName.set("canonical-projection")
-                            produceUnpackagedKlib.set(false)
-                        }
+                            }
                     }
                     val main = compilations.getByName("main")
+                    val compilerHome = file(project.extra["konanHome"] as String)
                     val referenceKlib = reference.compileTaskProvider.flatMap { it.outputFile }
                     val implementationKlib = implementation.compileTaskProvider.flatMap { it.outputFile }
                     main.defaultSourceSet.dependencies { implementation(files(referenceKlib)) }
@@ -126,13 +127,11 @@ class NativeProjectionReferenceArtifactTest(private val kotlinVersion: String) {
                             libraries.from(files(referenceKlib).builtBy(reference.compileTaskProvider))
                             dependsOn(reference.compileTaskProvider)
                         }
-                        @Suppress("DEPRECATION", "DEPRECATION_ERROR")
-                        val compilerHome = reference.compileTaskProvider.get().konanHome
                         tasks.register<VerifyWinRTNativeReferenceAbiTask>("verifyReference") {
                             dependsOn(reference.compileTaskProvider, implementation.compileTaskProvider)
                             this.referenceKlib.set(layout.file(referenceKlib))
                             this.implementationKlib.set(layout.file(implementationKlib))
-                            compilerClasspath.from(compilerHome.map { file(it).resolve("konan/lib/kotlin-native-compiler-embeddable.jar") })
+                            compilerClasspath.from(compilerHome.resolve("konan/lib/kotlin-native-compiler-embeddable.jar"))
                             javaLauncher.set(project.extensions.getByType<JavaToolchainService>().launcherFor {
                                 languageVersion.set(JavaLanguageVersion.of(25))
                             })
@@ -143,7 +142,7 @@ class NativeProjectionReferenceArtifactTest(private val kotlinVersion: String) {
                         entryPoint = "main"
                         project.afterEvaluate { linkTaskProvider.configure {
                             dependsOn(implementation.compileTaskProvider)
-                            libraries.setFrom(main.compileTaskProvider.flatMap { it.outputFile }, implementationKlib,
+                            libraries.setFrom(compilerHome.resolve("klib/common/stdlib"), main.compileTaskProvider.flatMap { it.outputFile }, implementationKlib,
                                 main.compileDependencyFiles.filter { it != referenceKlib.get() })
                         } }
                     }

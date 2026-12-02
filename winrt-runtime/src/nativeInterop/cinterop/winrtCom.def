@@ -127,7 +127,7 @@ int64_t kotlin_winrt_native_capture_return_entry(int32_t byte_width) {
     }
 }
 
-/* Kotlin/Native 2.4.0 Memory.h/TypeInfo.h/Cleaner.cpp and the stdlib's
+/* Kotlin/Native 2.4 and 2.5 Memory.h/TypeInfo.h/Cleaner.cpp and the stdlib's
  * @NoReorderFields CleanerImpl: one ObjHeader word and one ExternalRCRef.
  * The real stdlib prototype supplies its type information, including finalizer
  * flags. Check this private layout once; never manufacture a separate type.

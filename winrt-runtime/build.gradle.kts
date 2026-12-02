@@ -37,6 +37,18 @@ dependencies.add(
     project(":winrt-compiler-plugin:callsite-lowering"),
 )
 
+val nativeCompilerVersion = (findProperty("kotlin.native.version") as? String) ?: libs.versions.kotlin.get()
+val nativeLoweringClasspath = if (nativeCompilerVersion == libs.versions.kotlin.get()) {
+    runtimeCallSiteLoweringClasspath
+} else {
+    val variant = nativeCompilerVersion.replace('.', '-')
+    configurations.create("runtimeNativeCallSiteLoweringClasspath") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        dependencies.add(project.dependencies.project(mapOf("path" to ":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-$variant")))
+    }
+}
+
 // Keep the task-backed compiler plugin in the dedicated classpath properties. Exposing its
 // resolved paths through freeCompilerArgs makes Kotlin IDE model import query the jar task too early.
 tasks.withType<KotlinJvmCompile>().configureEach {
@@ -47,7 +59,7 @@ tasks.withType<KotlinJvmCompile>().configureEach {
 }
 
 tasks.withType<KotlinNativeCompile>().configureEach {
-    inputs.files(runtimeCallSiteLoweringClasspath)
+    inputs.files(nativeLoweringClasspath)
         .withPropertyName("runtimeCallSiteLoweringClasspath")
         .withNormalizer(ClasspathNormalizer::class.java)
 }
@@ -55,7 +67,12 @@ tasks.withType<KotlinNativeCompile>().configureEach {
 // KGP replaces the Native task's compilerPluginClasspath after evaluating the build script.
 // Extend its compilation configuration so that the runtime lowering survives that assignment.
 configurations.matching { it.name.startsWith("kotlinCompilerPluginClasspathMingwX64") }.configureEach {
-    extendsFrom(runtimeCallSiteLoweringClasspath)
+    extendsFrom(nativeLoweringClasspath)
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.kotlin" && requested.name.startsWith("kotlin-atomicfu-compiler-plugin")) {
+            useVersion(nativeCompilerVersion)
+        }
+    }
     // Native plugin configurations are non-transitive, so include the lowering contract explicitly.
     dependencies.add(project.dependencies.project(mapOf("path" to ":winrt-compiler-plugin:callsite-contract")))
 }

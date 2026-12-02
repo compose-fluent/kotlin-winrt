@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.ide.templates
 
+import java.util.Properties
 import java.util.zip.ZipInputStream
 
 /** Portable Maven publications and wrapper files shipped with the IDE plugin. */
@@ -9,6 +10,12 @@ internal object WinRTBundledToolchain {
     ) { "The bundled toolchain version is missing. Reinstall the plugin." }
         .bufferedReader().use { it.readText().trim() }
         .also { require(it.matches(Regex("\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?"))) }
+    val KOTLIN_VERSION: String = requireNotNull(
+        WinRTBundledToolchain::class.java.getResourceAsStream("/templates/compiler-versions.properties"),
+    ) { "The bundled compiler version matrix is missing." }.use { stream ->
+        requireNotNull(Properties().apply { load(stream) }.getProperty("default")) { "The default Kotlin version is missing." }
+    }
+
     const val DIRECTORY = ".kotlin-winrt/toolchain"
     fun available() = WinRTBundledToolchain::class.java.getResource("/templates/toolchain.zip") != null
 

@@ -48,9 +48,6 @@ class NativeReferencePublicationTest(private val kotlinVersion: String, private 
                 apply plugin: 'maven-publish'
                 group = 'sample'; version = '1.0'
                 kotlin { mingwX64() }
-                kotlin.targets.getByName('mingwX64').compilations.getByName('main').compileTaskProvider.configure {
-                    produceUnpackagedKlib.set(true)
-                }
                 publishing { repositories { maven { name = 'fixture'; url = rootProject.file('../repository') } } }
             }
             project(':sdk') {
@@ -60,7 +57,7 @@ class NativeReferencePublicationTest(private val kotlinVersion: String, private 
                 [reference, implementationCompilation].each { compilation ->
                     compilation.compileTaskProvider.configure {
                         compilerOptions.moduleName.set('canonical-sdk')
-                        produceUnpackagedKlib.set(false)
+                        if (hasProperty('produceUnpackagedKlib')) produceUnpackagedKlib = false
                     }
                 }
                 def main = target.compilations.getByName('main')
@@ -113,17 +110,21 @@ class NativeReferencePublicationTest(private val kotlinVersion: String, private 
         // CsWinRT's reference assembly does not ship ordinary stub bodies.
         // Check the published KLIB is exactly the compiler's ABI header,
         // including its inline/default IR, rather than the local full output.
-        fun entries(file: File): Map<String, ByteArray> = ZipFile(file).use { zip ->
+        fun entries(file: File): Map<String, ByteArray> = if (file.isDirectory) {
+            file.walkTopDown().filter(File::isFile).associate { it.relativeTo(file).invariantSeparatorsPath to it.readBytes() }
+        } else ZipFile(file).use { zip ->
             zip.entries().asSequence().filterNot { it.isDirectory }.associate {
                 it.name to zip.getInputStream(it).use { input -> input.readBytes() }
             }
         }
         val publishedHeader = entries(root.resolve("repository/sample/sdk-mingwx64/1.0/sdk-mingwx64-1.0-winrt-projection-reference.klib"))
-        val compilerHeader = entries(root.resolve("producer/sdk/build/classes/kotlin-winrt/native-header/compileReferenceKotlinMingwX64.klib"))
+        val compilerHeader = entries(root.resolve("producer/sdk/build/classes/kotlin-winrt/native-header").listFiles()!!.single {
+            it.nameWithoutExtension == "compileReferenceKotlinMingwX64" && (it.isFile || it.resolve("default/manifest").isFile)
+        })
         assertEquals(compilerHeader.keys, publishedHeader.keys)
         compilerHeader.forEach { (name, bytes) -> assertArrayEquals(name, bytes, publishedHeader.getValue(name)) }
         val localReference = entries(root.resolve("producer/sdk/build/classes/kotlin/mingwX64/reference/klib")
-            .walkTopDown().single { it.isFile && it.extension == "klib" })
+            .listFiles()!!.single())
         assertTrue("Ordinary reference bodies must stay out of the published ABI header",
             localReference.keys != publishedHeader.keys || localReference.any { (name, bytes) ->
                 publishedHeader[name]?.contentEquals(bytes) != true
@@ -164,7 +165,7 @@ class NativeReferencePublicationTest(private val kotlinVersion: String, private 
                     def implementationCompilation = compilations.create('implementation')
                     implementationCompilation.compileTaskProvider.configure {
                         compilerOptions.moduleName.set('canonical-sdk')
-                        produceUnpackagedKlib.set(false)
+                        if (hasProperty('produceUnpackagedKlib')) produceUnpackagedKlib = false
                     }
                     def implementationFile = implementationCompilation.compileTaskProvider.flatMap { it.outputFile }
                     main.defaultSourceSet.dependencies { implementation 'sample:a:1.0'; implementation 'sample:b:1.0' }
@@ -178,7 +179,7 @@ class NativeReferencePublicationTest(private val kotlinVersion: String, private 
                                 dependsOn implementationCompilation.compileTaskProvider
                                 libraries.setFrom(runtime.filter {
                                     !it.name.endsWith('-winrt-projection-reference.klib')
-                                }, main.output.classesDirs, implementationFile)
+                                }, file(project.ext.konanHome + '/klib/common/stdlib'), main.output.classesDirs, implementationFile)
                                 doFirst {
                                     assert libraries.files.findAll { it.name.endsWith('-winrt-projection-reference.klib') }.empty
                                     assert libraries.files.findAll { it.name.endsWith('-winrt-main-reference.klib') }.empty

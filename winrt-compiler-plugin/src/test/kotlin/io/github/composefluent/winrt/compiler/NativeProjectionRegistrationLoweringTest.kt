@@ -134,7 +134,6 @@ class NativeProjectionRegistrationLoweringTest {
                 fun concurrentUse() = ConcurrentOnly()
                 fun constructedElsewhere() = Late()
                 fun lookupTypeName(): String? = NameReader().type()?.simpleName
-                @Suppress("$JVM_XAML_DEVELOPMENT_ACCESSORS")
                 private fun sdkDevelopmentMetadata() {
                     StaticOnly.unused()
                     // Native must retain these SDK accessors for live XAML updates.

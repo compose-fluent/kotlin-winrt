@@ -16,7 +16,7 @@ import kotlin.native.ref.createCleaner
 // Ordinary agile COM owners carry native pointer actions without retained roots.
 // Complex ownership retains its existing managed state directly as the action,
 // avoiding the extra Function0 capture made by the standard library helper.
-// This private binding matches Kotlin/Native 2.4.0 Cleaner.kt/Cleaner.cpp. Verify
+// This private binding matches Kotlin/Native 2.4 and 2.5 Cleaner.kt/Cleaner.cpp. Verify
 // the layout once using a real stdlib instance, without calling a private Kotlin
 // constructor (which cannot be referenced across serialized klibs).
 internal val comPtrCleanerType = nativeComCleanerType(createCleaner(Unit) {}).also {

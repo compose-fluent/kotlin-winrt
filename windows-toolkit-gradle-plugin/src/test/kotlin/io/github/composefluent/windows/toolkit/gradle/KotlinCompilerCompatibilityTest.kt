@@ -22,7 +22,7 @@ import io.github.composefluent.winrt.metadata.WinRTPortableExecutableInterfaceDe
 class KotlinCompilerCompatibilityTest {
     @Test
     fun published_plugin_imports_the_ide_model_without_a_separate_model_dependency() {
-        val fixture = fixture("2.4.0")
+        val fixture = fixture(KotlinWinRTCompilerVersions.default)
         val repository = requireNotNull(System.getProperty("winrt.test.repository"))
         // Test the published payload, not TestKit's injected model JAR. Block the
         // old coordinate even if another local build previously published it.
@@ -49,7 +49,7 @@ class KotlinCompilerCompatibilityTest {
                 assertTrue(model.isEnabled)
                 assertEquals(WinRTIdeModel.SCHEMA_VERSION, model.schemaVersion)
                 assertEquals(":", model.projectPath)
-                assertEquals("2.4.0", model.kotlinVersion)
+                assertEquals(KotlinWinRTCompilerVersions.default, model.kotlinVersion)
                 assertTrue(model.sourceSets.any { it.name == "main" })
                 assertTrue(model.targets.any { it.platform == "jvm" })
             }
@@ -82,7 +82,7 @@ class KotlinCompilerCompatibilityTest {
 
     @Test
     fun applying_published_plugin_on_jdk_21_reports_the_required_jdk() {
-        val fixture = fixture("2.4.0")
+        val fixture = fixture(KotlinWinRTCompilerVersions.default)
         val result = build(fixture, "help", "-Dorg.gradle.java.home=${jdk21()}", fail = true)
         assertTrue(result.output, result.output.contains("The Windows toolkit requires JDK 25 or newer when applied."))
         assertFalse(result.output, result.output.contains("UnsupportedClassVersionError"))
@@ -91,13 +91,15 @@ class KotlinCompilerCompatibilityTest {
 
     @Test fun kotlin_2_4_0_compiles_with_matching_plugins() = compileJvm("2.4.0")
     @Test fun kotlin_2_4_20_compiles_with_matching_plugins() = compileJvm("2.4.20")
+    @Test fun kotlin_2_5_0_compiles_with_matching_plugins() = compileJvm("2.5.0")
     @Test fun kotlin_2_4_0_compiles_native_with_matching_plugins() = compileNative("2.4.0")
     @Test fun kotlin_2_4_20_compiles_native_with_matching_plugins() = compileNative("2.4.20")
+    @Test fun kotlin_2_5_0_compiles_native_with_matching_plugins() = compileNative("2.5.0")
 
     @Test
     fun projection_bytecode_cache_is_reused_across_project_directories_for_supported_compilers() {
         // CsWinRT.targets separates metadata/tool inputs from output locations.
-        // KGP file options must preserve that boundary for both supported APIs.
+        // KGP file options must preserve that boundary for every supported compiler API.
         val metadata = Files.createTempDirectory("winrt-projection-cache-inputs").resolve("Sample.winmd")
         WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
             assemblyName = "Sample.ProjectionCache",
@@ -109,7 +111,7 @@ class KotlinCompilerCompatibilityTest {
             outputFile = metadata,
         )
         val cache = Files.createTempDirectory("winrt-projection-bytecode-cache")
-        listOf("2.4.0", "2.4.20").forEach { version ->
+        KotlinWinRTCompilerVersions.supported.forEach { version ->
             val original = fixture(version)
             val relocated = fixture(version)
             listOf(original, relocated).forEachIndexed { index, directory ->
@@ -139,7 +141,7 @@ class KotlinCompilerCompatibilityTest {
         // CsWinRT's exclusive interface belongs to its projection assembly. Kotlin
         // cannot name that internal declaration from a dependent module; keep ABI calls.
         listOf(false, true).forEach { native ->
-            val fixture = fixture("2.4.0", native)
+            val fixture = fixture(KotlinWinRTCompilerVersions.default, native)
             Files.writeString(fixture.resolve("settings.gradle"), "\ninclude ':dependency'\n", java.nio.file.StandardOpenOption.APPEND)
             write(fixture, "dependency/build.gradle", """
                 apply plugin: 'org.jetbrains.kotlin.${if (native) "multiplatform" else "jvm"}'
@@ -174,7 +176,7 @@ class KotlinCompilerCompatibilityTest {
         val fixture = fixture("2.3.20")
         val result = build(fixture, "verifyCompilerArtifacts", fail = true)
         assertTrue(result.output, result.output.contains("kotlin-winrt does not support Kotlin 2.3.20"))
-        assertTrue(result.output, result.output.contains("Supported Kotlin compiler versions: 2.4.0, 2.4.20"))
+        assertTrue(result.output, result.output.contains("Supported Kotlin compiler versions: 2.4.0, 2.4.20, 2.5.0"))
         assertFalse(result.output, result.output.contains("NoSuchMethodError"))
     }
 

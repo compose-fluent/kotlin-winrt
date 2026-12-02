@@ -11,8 +11,8 @@ import java.util.zip.ZipInputStream
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
-    kotlin("jvm") version "2.4.0"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.4.0"
+    alias(libs.plugins.kotlinJvm)
+    alias(libs.plugins.kotlinCompose)
     id("org.jetbrains.intellij.platform") version "2.19.0"
 }
 
@@ -153,7 +153,10 @@ val prepareToolchainVersion by tasks.registering {
         }
     }
 }
-tasks.processResources { from(prepareToolchainVersion) }
+tasks.processResources {
+    from(prepareToolchainVersion)
+    from("../compiler-versions.properties") { into("templates") }
+}
 val bundleWinRTToolchain by tasks.registering(Zip::class) {
     val producer = gradle.includedBuild("winrt-toolchain")
     dependsOn(producer.task(":publishPluginMavenPublicationToIdeToolchainRepository"),
@@ -164,7 +167,9 @@ val bundleWinRTToolchain by tasks.registering(Zip::class) {
         }
     }
     listOf("winrt-metadata", "winrt-generator", "winrt-compiler-plugin",
-        "winrt-compiler-plugin:callsite-contract", "winrt-compiler-plugin:callsite-lowering").forEach {
+        "winrt-compiler-plugin:callsite-contract", "winrt-compiler-plugin:callsite-lowering",
+        "winrt-compiler-plugin:compiler-kotlin-2-4-0", "winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0",
+        "winrt-compiler-plugin:compiler-kotlin-2-4-20", "winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20").forEach {
         dependsOn(producer.task(":$it:publishMavenPublicationToIdeToolchainRepository"))
     }
     archiveFileName.set("toolchain.zip")

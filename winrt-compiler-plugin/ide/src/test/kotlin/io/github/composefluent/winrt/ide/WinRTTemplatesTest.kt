@@ -16,10 +16,17 @@ class WinRTTemplatesTest {
     @Test fun normalProjectUsesAPortableMavenToolchain() {
         val files = WinRTTemplates.project(WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.WinUIApplication))
         val settings = files.getValue("settings.gradle.kts").toString(Charsets.UTF_8)
+        listOf("jvm", "multiplatform").forEach { plugin ->
+            assertTrue(settings.contains("kotlin(\"$plugin\") version \"${WinRTBundledToolchain.KOTLIN_VERSION}\""))
+        }
         assertFalse(settings.contains("includeBuild"))
         assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version"))
         assertTrue(files.keys.any { it.contains("winrt-runtime-jvm/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".jar") })
-        assertTrue(files.keys.any { it.contains("callsite-lowering/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".jar") })
+        listOf("winrt-compiler-plugin", "callsite-lowering").forEach { module ->
+            listOf("", "-kotlin-2.4.0", "-kotlin-2.4.20").forEach { suffix ->
+                assertTrue(files.keys.any { "/$module$suffix/${WinRTBundledToolchain.VERSION}/" in it && it.endsWith(".jar") })
+            }
+        }
         listOf("winrt-runtime", "winrt-authoring").forEach { module ->
             assertTrue(files.keys.any { it.contains("$module-mingwx64/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".klib") })
         }

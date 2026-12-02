@@ -173,8 +173,9 @@ val compilerCompatibilityRepository = layout.buildDirectory.dir("compiler-compat
 val compilerCompatibilityProjects = listOf(
     project,
     project(":winrt-runtime:contracts"), project(":winrt-runtime"), project(":winrt-authoring"), project(":winrt-metadata"), project(":winrt-generator"),
-    project(":winrt-compiler-plugin"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-20"),
+    project(":winrt-compiler-plugin"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-0"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-20"),
     project(":winrt-compiler-plugin:callsite-contract"), project(":winrt-compiler-plugin:callsite-lowering"),
+    project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0"),
     project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20"),
 )
 compilerCompatibilityProjects.forEach { library ->

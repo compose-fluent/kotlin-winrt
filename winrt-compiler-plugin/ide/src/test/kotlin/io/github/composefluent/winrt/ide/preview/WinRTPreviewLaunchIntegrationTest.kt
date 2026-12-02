@@ -18,6 +18,7 @@ import com.intellij.testFramework.EdtTestUtil
 import com.intellij.testFramework.fixtures.BasePlatformTestCase
 import io.github.composefluent.winrt.ide.gradle.*
 import io.github.composefluent.winrt.ide.hotreload.WinRTStaticPreviewService
+import io.github.composefluent.winrt.ide.templates.WinRTBundledToolchain
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
 import io.github.composefluent.winrt.ide.xaml.WinUIXamlCatalogService
 import io.github.composefluent.winrt.runtime.WinUIXamlHotReloadProtocol
@@ -72,7 +73,7 @@ class WinRTPreviewLaunchIntegrationTest : BasePlatformTestCase() {
                     gradleJvm = sdk.name
                 })
                 val host = app.resolve("build/kotlin-winrt/xaml-sdk-preview/host")
-                val module = WinRTModuleData(":app", app.toString(), app.resolve("build").toString(), "2.4.0", "10.0.26100.0",
+                val module = WinRTModuleData(":app", app.toString(), app.resolve("build").toString(), WinRTBundledToolchain.KOTLIN_VERSION, "10.0.26100.0",
                     listOf(WinRTSourceSetData("winuiJvmMain", listOf(sources.toString()), emptyList(), emptyList())),
                     emptyList(), emptyList(), emptyList(), staticPreview = WinRTStaticPreviewData("runWinRTXamlSdkPreview",
                         host.resolve("KotlinWinUIXamlPreview.exe").toString(), host.toString(), host.parent.resolve("references.json").toString()))

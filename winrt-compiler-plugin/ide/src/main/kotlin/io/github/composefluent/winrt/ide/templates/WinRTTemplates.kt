@@ -82,8 +82,8 @@ object WinRTTemplates {
                         gradlePluginPortal()
                     }
                     plugins {
-                        kotlin("jvm") version "2.4.0"
-                        kotlin("multiplatform") version "2.4.0"
+                        kotlin("jvm") version "${WinRTBundledToolchain.KOTLIN_VERSION}"
+                        kotlin("multiplatform") version "${WinRTBundledToolchain.KOTLIN_VERSION}"
                         id("io.github.compose-fluent.windows-toolkit") version "${WinRTBundledToolchain.VERSION}"
                     }
                 }
@@ -128,8 +128,8 @@ object WinRTTemplates {
                     includeBuild($toolkit)
                     repositories { mavenCentral(); gradlePluginPortal() }
                     plugins {
-                        kotlin("jvm") version "2.4.0"
-                        kotlin("multiplatform") version "2.4.0"
+                        kotlin("jvm") version "${WinRTBundledToolchain.KOTLIN_VERSION}"
+                        kotlin("multiplatform") version "${WinRTBundledToolchain.KOTLIN_VERSION}"
                     }
                 }
                 rootProject.name = ${kotlinString(options.name)}

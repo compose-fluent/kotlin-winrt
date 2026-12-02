@@ -22,7 +22,7 @@ The source tree also includes a [UWP `Windows.UI.Xaml` application path](docs/UW
 - **Windows x64**, with **JDK 25** and the Gradle **9.4.0** wrapper.
 - Visual Studio / Build Tools with **Desktop development with C++** and **Windows SDK 10.0.26100.0**.
 - **Windows Developer Mode** for AppX development runs.
-- Kotlin **2.4.0** or **2.4.20** when creating an application.
+- Kotlin **2.5.0** is the default for source builds and new IDE projects. The toolkit also supports **2.4.0** and **2.4.20**.
 
 The Gradle toolkit provisions WinApp CLI and the Kotlin-aware XAML compiler, restores NuGet packages and stages the native runtime files. Build from an ordinary terminal; the toolkit discovers the installed C++ build tools.
 
@@ -55,7 +55,7 @@ hello-winrt/
   winrt-projections/   # Shared generated Windows SDK and WinUI APIs
 ```
 
-The Windows toolkit is published through Maven Central. While Gradle Plugin Portal approval is pending, resolve its plugin ID explicitly in `settings.gradle.kts`:
+Resolve the Windows toolkit from Maven Central by mapping its Gradle plugin ID to the published module in `settings.gradle.kts`.
 
 ```kotlin
 pluginManagement {
@@ -82,7 +82,7 @@ rootProject.name = "hello-winrt"
 include(":app", ":winrt-projections")
 ```
 
-Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.1.0**, Windows App SDK **2.5.1**, and a shared `winuiMain` source set.
+Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.1.0** from Maven Central, Windows App SDK **2.5.1**, and a shared `winuiMain` source set.
 
 Place `MainWindow.xaml` beside `MainWindow.kt` under `app/src/winuiMain/kotlin/sample/hello/`:
 

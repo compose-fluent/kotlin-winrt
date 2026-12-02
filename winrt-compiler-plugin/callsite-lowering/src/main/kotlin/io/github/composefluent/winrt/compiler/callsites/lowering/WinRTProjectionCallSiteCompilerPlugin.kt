@@ -15,7 +15,6 @@ import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.ir.inline
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.cli.common.messages.CompilerMessageLocation
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
@@ -611,24 +610,19 @@ private fun IrElement.hasPureTodoPlaceholder(): Boolean =
 
 private fun IrFunction.regularParameters() = parameters.filter { it.kind == IrParameterKind.Regular }
 
-@Suppress("DEPRECATION")
 private fun IrPluginContext.reportError(function: IrSimpleFunction, detail: String) {
-    messageCollector.report(
-        CompilerMessageSeverity.ERROR,
+    reportWinRTError(
         "kotlin-winrt call site ${function.fqNameWhenAvailable ?: function.name} $detail.",
         function.callSiteSourceLocation(),
     )
 }
 
-@Suppress("DEPRECATION")
 private fun IrPluginContext.reportError(variable: IrVariable, detail: String) {
-    messageCollector.report(CompilerMessageSeverity.ERROR, "kotlin-winrt call site ${variable.name} $detail.", variable.callSiteSourceLocation())
+    reportWinRTError("kotlin-winrt call site ${variable.name} $detail.", variable.callSiteSourceLocation())
 }
 
-@Suppress("DEPRECATION")
 private fun IrPluginContext.reportEnumConstantError(function: IrSimpleFunction, detail: String) {
-    messageCollector.report(
-        CompilerMessageSeverity.ERROR,
+    reportWinRTError(
         "kotlin-winrt enum constant ${function.fqNameWhenAvailable ?: function.name} $detail.",
         function.callSiteSourceLocation(),
     )

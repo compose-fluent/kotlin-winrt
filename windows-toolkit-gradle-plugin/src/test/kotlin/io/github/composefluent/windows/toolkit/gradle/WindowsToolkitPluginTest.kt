@@ -105,7 +105,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
             """.trimIndent(),
@@ -988,7 +988,6 @@ class WindowsToolkitPluginTest {
             .allDependencies.any { it.name == "business-only" })
         assertTrue(producer.compilerOptions.freeCompilerArgs.get().any { it.endsWith("projectionSupportMode=embedded") })
         assertTrue(consumer.compilerOptions.freeCompilerArgs.get().any { it.endsWith("projectionSupportMode=external") })
-        assertFalse(producer.produceUnpackagedKlib.get())
         assertFalse(project.tasks.names.contains("generateAppxResourcesMingwX64WinRTProjection"))
         assertFalse(project.tasks.names.contains("packageAppxResourcesMingwX64WinRTProjection"))
         val published = project.configurations.getByName(target.apiElementsConfigurationName)
@@ -2145,7 +2144,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle.kts"),
             """
             plugins {
-                kotlin("multiplatform") version "2.4.0"
+                kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
             }
 
@@ -2226,7 +2225,7 @@ class WindowsToolkitPluginTest {
             producer.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "maven-publish"
                 id "io.github.compose-fluent.windows-toolkit"
             }
@@ -2350,7 +2349,7 @@ class WindowsToolkitPluginTest {
             consumer.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -10063,7 +10062,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -10181,7 +10180,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -10355,7 +10354,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle.kts"),
             """
             plugins {
-                kotlin("multiplatform") version "2.4.0"
+                kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
             }
 
@@ -10434,7 +10433,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle.kts"),
             """
             plugins {
-                kotlin("multiplatform") version "2.4.0"
+                kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
             }
 
@@ -10515,7 +10514,7 @@ class WindowsToolkitPluginTest {
             @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
 
             plugins {
-                kotlin("multiplatform") version "2.4.0"
+                kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
             }
 
@@ -10626,7 +10625,7 @@ class WindowsToolkitPluginTest {
             import io.github.composefluent.windows.toolkit.gradle.winui
 
             plugins {
-                kotlin("multiplatform") version "2.4.0"
+                kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
             }
 
@@ -10713,7 +10712,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -10854,7 +10853,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -10977,7 +10976,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -11218,7 +11217,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -11402,7 +11401,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -11524,7 +11523,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -12220,7 +12219,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -12556,7 +12555,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -12651,7 +12650,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.jvm" version "2.4.0"
+                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
             """.trimIndent(),
@@ -13065,7 +13064,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -13238,7 +13237,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 
@@ -13323,7 +13322,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
             }
 
             apply plugin: "io.github.compose-fluent.windows-toolkit"
@@ -13563,7 +13562,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("winrt-base-library/build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
             }
 
             $generatorWorkerSetup
@@ -13599,7 +13598,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("winrt-library/build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
             }
 
             $generatorWorkerSetup
@@ -13646,7 +13645,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("winrt-app/build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
             }
 
             $generatorWorkerSetup
@@ -14167,7 +14166,7 @@ class WindowsToolkitPluginTest {
             projectDir.resolve("build.gradle"),
             """
             plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "2.4.0"
+                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
             }
 

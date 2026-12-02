@@ -10,6 +10,8 @@ import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
 import io.github.composefluent.winrt.compiler.callsites.lowering.lowerWinRTProjectionCallSites
+import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
+import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTWarning
 import io.github.composefluent.winrt.compiler.authoring.IndexedWinRTType
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringCandidateFile
@@ -32,7 +34,6 @@ import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.jvm.JvmLoweredDeclarationOrigin
-import org.jetbrains.kotlin.cli.common.messages.CompilerMessageSeverity
 import org.jetbrains.kotlin.compiler.plugin.AbstractCliOption
 import org.jetbrains.kotlin.compiler.plugin.CliOption
 import org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor
@@ -344,7 +345,7 @@ class KotlinWinRTIrGenerationExtension(
     ) {
         if ((!metadataIndexPath.isNullOrBlank() || !compilerSupportManifestPath.isNullOrBlank()) &&
             !validateResolvedProjectionRuntimeAbi(pluginContext) { message ->
-                pluginContext.reportCompilerPluginMessage(CompilerMessageSeverity.ERROR, message)
+                pluginContext.reportWinRTError(message)
             }) return
         val compilerSupportEntries = readCompilerSupportManifest()
         val projectionRegistrarEntries = readProjectionRegistrarEntries(compilerSupportEntries)
@@ -369,7 +370,7 @@ class KotlinWinRTIrGenerationExtension(
         var invalidAuthoring = false
         val reportError: (String) -> Unit = { message ->
             invalidAuthoring = true
-            pluginContext.reportCompilerPluginMessage(CompilerMessageSeverity.ERROR, message)
+            pluginContext.reportWinRTError(message)
         }
         classContexts.forEach { context ->
             val klass = context.klass
@@ -537,8 +538,7 @@ class KotlinWinRTIrGenerationExtension(
                             }
                             val targetName = call.typeOperand.classFqName?.asString() ?: return call
                             val runtimeClassName = runtimeClassCastTarget(targetName, runtimeClassNames) ?: return call
-                            pluginContext.reportCompilerPluginMessage(
-                                CompilerMessageSeverity.WARNING,
+                            pluginContext.reportWinRTWarning(
                                 "WinRT runtime class cast to $runtimeClassName is not projection-safe; use WinRT projection cast helpers instead.",
                             )
                             return call
@@ -1601,8 +1601,7 @@ class KotlinWinRTIrGenerationExtension(
     )
 
     private fun IrPluginContext.reportUnloweredCompilerPluginIntrinsic(description: String) {
-        reportCompilerPluginMessage(
-            CompilerMessageSeverity.ERROR,
+        reportWinRTError(
             "kotlin-winrt compiler plugin recognized $description but could not lower it from the current IR scope.",
         )
     }
@@ -1620,14 +1619,6 @@ class KotlinWinRTIrGenerationExtension(
 }
 
 private const val KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER = "KOTLIN_WINRT_GENERATED"
-
-@Suppress("DEPRECATION")
-private fun IrPluginContext.reportCompilerPluginMessage(
-    severity: CompilerMessageSeverity,
-    message: String,
-) {
-    messageCollector.report(severity, message, null)
-}
 
 internal fun IrPluginContext.findClassSymbol(classId: ClassId, fromFile: IrFile? = null): IrClassSymbol? =
     fromFile

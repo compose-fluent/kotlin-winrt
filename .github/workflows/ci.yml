@@ -68,6 +68,7 @@ jobs:
             :winrt-generator:assemble \
             :winrt-authoring:assemble \
             :winrt-compiler-plugin:assemble \
+            :winrt-compiler-plugin:compiler-kotlin-2-4-0:assemble \
             :winrt-compiler-plugin:compiler-kotlin-2-4-20:assemble \
             :winrt-projections:assemble \
             :winrt-samples:assemble \
@@ -92,8 +93,10 @@ jobs:
             :winrt-authoring:jvmTest \
             :winrt-authoring:mingwX64Test \
             :winrt-compiler-plugin:test \
+            :winrt-compiler-plugin:compiler-kotlin-2-4-0:test \
             :winrt-compiler-plugin:compiler-kotlin-2-4-20:test \
             :winrt-compiler-plugin:callsite-lowering:test \
+            :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0:test \
             :winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20:test \
             :winrt-projections:jvmTest \
             :winrt-projections:mingwX64Test \

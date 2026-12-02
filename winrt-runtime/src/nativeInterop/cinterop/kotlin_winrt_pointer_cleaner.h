@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-/* Private Kotlin/Native 2.4.0 ABI. Included after the standard Cleaner layout in
+/* Private Kotlin/Native 2.4 and 2.5 ABI. Included after the standard Cleaner layout in
  * winrtCom.def. Native payloads must never contain an unregistered managed pointer.
  * A promoted state is an ordinary retained ExternalRCRef, owned by this record.
  * CMS/PMCS collect non-heap thread roots synchronously in STW. The action is only

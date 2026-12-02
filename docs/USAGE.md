@@ -34,7 +34,7 @@ package or an explicitly configured UWP compiler release and checksum; see the
 [UWP guide](UWP.md#supply-the-uwp-compiler). UWP packaged execution remains under
 integration validation, separate from the existing WinUI validation.
 
-The Windows toolkit supports Kotlin **2.4.0** and **2.4.20**. It selects compiler plugin artifacts for the project's exact Kotlin Gradle Plugin version, for both JVM and `mingwX64`; no version override is required. Other compiler versions fail with a supported-version diagnostic before loading the IR plugin. Runtime, metadata, and generated projection libraries share the same publication version across these compiler targets.
+Kotlin **2.5.0** is the default for this checkout and new IDE projects. The Windows toolkit also supports **2.4.0** and **2.4.20**. It selects the JVM plugin for the project's Kotlin Gradle Plugin version and the `mingwX64` plugin for the configured Kotlin/Native compiler. Other compiler versions fail with a supported-version diagnostic before loading the IR plugin. The published Native runtime and cinterop libraries use the Kotlin/Native 2.4.0 ABI and can be linked by all three compilers.
 
 Gradle builds running on JDK 21 can declare the Windows toolkit with `apply false`. Applying the plugin and compiling WinRT/WinUI still require Gradle to run on JDK 25 or newer; the plugin checks this before loading its WinRT tools.
 
