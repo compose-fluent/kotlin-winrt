@@ -957,7 +957,7 @@ internal fun WinUIXamlPreviewPanel(project: Project, staticFile: String? = null,
             }
             @Composable fun artboard() {
                 if (showToolbox && static) HorizontalSplitLayout(
-                    first = { DesignerToolbox(toolboxTypes, armedTool, { armedTool = it; panTool = false }, { toolDrop = it }, { showToolbox = false; armedTool = null }) },
+                    first = { DesignerToolbox(project, module, toolboxTypes, armedTool, { armedTool = it; panTool = false }, { toolDrop = it }, { showToolbox = false; armedTool = null }) },
                     second = { workspace() }, state = rememberSplitLayoutState(.25f),
                     firstPaneMinWidth = 160.dp, secondPaneMinWidth = 120.dp, modifier = Modifier.fillMaxSize())
                 else workspace()

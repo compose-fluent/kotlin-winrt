@@ -808,6 +808,16 @@ desktop Native startup checks also reach source breakpoints before application
 entry continues. Interactive Debug tool-window acceptance remains distinct from
 these backend and platform tests.
 
+## Running WinUI apps
+
+In the Kotlin WinRT tool window, select **Running Apps**, choose a Gradle module and select a running WinUI 3 process. Attach DevTools to inspect its windows, expand the visual tree, highlight a control, inspect its layout and apply or clear a live dependency property. Highlight and selection open the in-app toolbar. Runtime property edits last for this process. Save XAML in the editor to apply structural or binding changes through Kotlin Hot Reload.
+
+**Diagnose binding** tries the managed inspector first. For Kotlin JVM and Native it also checks the native engine for `Binding.walk` and reports the path, segments and reason alongside the current property value. An `unknown` or `not-probeable` result leaves the binding status undetermined.
+
+Open **Performance recording** to capture the selected PID. Mark the start and end of an interaction, stop recording and select a frame, parsing, resource or element report. The trace is stored under the selected module’s `build/kotlin-winrt/performance` directory.
+
+The XAML designer toolbox can look up Gallery examples for a selected control or search term. Select a scenario to read its XAML. SDK search, members and enum values query the machine’s Windows SDK. Kotlin completion continues to use the project’s Gradle-resolved metadata.
+
 ## XAML Hot Reload
 
 IDE **Run** and **Debug** automatically connect imported JVM and Native application

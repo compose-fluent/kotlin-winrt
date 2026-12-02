@@ -17,12 +17,14 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.intellij.openapi.project.Project
+import io.github.composefluent.winrt.ide.gradle.WinRTModuleData
 import org.jetbrains.jewel.ui.component.*
 
 internal data class DesignerToolDrop(val type: String, val point: Offset, val serial: Long = System.nanoTime())
 
 @Composable
-internal fun DesignerToolbox(types: List<String>, armed: String?, choose: (String?) -> Unit,
+internal fun DesignerToolbox(project: Project, module: WinRTModuleData?, types: List<String>, armed: String?, choose: (String?) -> Unit,
     drop: (DesignerToolDrop) -> Unit, close: () -> Unit) {
     val search = remember { TextFieldState() }
     Column(Modifier.fillMaxSize().padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -31,6 +33,7 @@ internal fun DesignerToolbox(types: List<String>, armed: String?, choose: (Strin
         }
         TextField(search, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search toolbox" })
         Text("Drag onto the canvas, or select a control then click its container. Escape cancels.")
+        if (module != null) WinAppReferenceLookup(project, module, armed ?: search.text.toString())
         if (types.isEmpty()) Text("Loading SDK controls…")
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             types.filter { it.contains(search.text, true) }.forEach { type ->
