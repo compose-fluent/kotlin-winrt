@@ -64,8 +64,8 @@ class WinRTTemplatesTest {
         val executable = System.getenv("WINRT_TEST_WINAPP")
         org.junit.Assume.assumeTrue(!executable.isNullOrBlank())
         val options = WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.WinUIApplication,
-            displayName = "Gallery & Tools", winAppExecutable = java.nio.file.Path.of(executable))
-        val files = WinRTTemplates.module(options)
+            displayName = "Gallery & Tools")
+        val files = WinRTTemplates.module(options, java.nio.file.Path.of(executable))
         val manifest = files.getValue("src/winuiMain/appxResources/AppxManifest.xml")
         val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(manifest.inputStream())
         assertEquals("Gallery & Tools", doc.getElementsByTagNameNS("*", "DisplayName").item(0).textContent)

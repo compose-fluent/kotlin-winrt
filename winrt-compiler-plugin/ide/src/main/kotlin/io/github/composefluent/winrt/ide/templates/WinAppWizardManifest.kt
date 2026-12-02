@@ -24,8 +24,7 @@ internal object WinAppWizardManifest {
         return !result.isTimeout && result.exitCode == 0 && result.stdout.trim() == version
     }
 
-    fun files(options: WinRTTemplateOptions): Map<String, ByteArray> {
-        val cli = options.winAppExecutable
+    fun files(options: WinRTTemplateOptions, cli: Path?): Map<String, ByteArray> {
         if (cli == null) {
             val seed = checkNotNull(javaClass.getResourceAsStream("/templates/WinApp.appxmanifest")).use { it.readBytes() }
             return mapOf("AppxManifest.xml" to customize(seed, options))

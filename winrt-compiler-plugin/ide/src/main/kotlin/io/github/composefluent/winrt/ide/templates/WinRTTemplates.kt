@@ -28,7 +28,6 @@ data class WinRTTemplateOptions(
     val includeWinUI: Boolean = kind.xaml,
     val jvm: Boolean = true,
     val mingwX64: Boolean = true,
-    val winAppExecutable: Path? = null,
 ) {
     val mainSourceSet: String get() = if (mingwX64) "winuiMain" else "main"
 
@@ -67,8 +66,10 @@ object WinRTTemplates {
             "org.gradle.caching=true\norg.gradle.configuration-cache=true\n" +
             "kotlin.compiler.execution.strategy=in-process"
     /** Normal projects resolve the packaged Maven toolchain without a source checkout. */
-    fun project(options: WinRTTemplateOptions): Map<String, ByteArray> {
+    @JvmOverloads
+    fun project(options: WinRTTemplateOptions, checkout: Path? = null, winAppExecutable: Path? = null): Map<String, ByteArray> {
         options.validate()
+        if (checkout != null) return projectFromCheckout(options, checkout, winAppExecutable)
         val module = primaryModule(options.kind)
         val repository = "${WinRTBundledToolchain.DIRECTORY}/repository"
         val groups = listOf("io.github.compose-fluent", "io.github.compose-fluent.windows-toolkit", "io.github.composefluent.winrt")
@@ -105,7 +106,7 @@ object WinRTTemplates {
             """.trimIndent())
             text("gradle.properties", projectGradleProperties(options))
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
-            module(options.copy(name = module, projectionModule = ":winrt-projections")).forEach { (path, bytes) -> put("$module/$path", bytes) }
+            module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
             if (module != "winrt-projections") module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
                 dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
@@ -118,8 +119,7 @@ object WinRTTemplates {
         }
     }
 
-    fun project(options: WinRTTemplateOptions, checkout: Path): Map<String, ByteArray> {
-        options.validate()
+    private fun projectFromCheckout(options: WinRTTemplateOptions, checkout: Path, winAppExecutable: Path?): Map<String, ByteArray> {
         validateToolchain(checkout)
         val toolkit = kotlinString(checkout.toAbsolutePath().normalize().resolve("windows-toolkit-gradle-plugin").toString().replace('\\', '/'))
         val module = primaryModule(options.kind)
@@ -150,13 +150,14 @@ object WinRTTemplates {
             text(".gitignore", ".gradle/\n.kotlin/\n.idea/\n**/build/\n*.iml")
             listOf("gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties")
                 .forEach { put(it, Files.readAllBytes(checkout.resolve(it))) }
-            module(options.copy(name = module, projectionModule = ":winrt-projections")).forEach { (path, bytes) -> put("$module/$path", bytes) }
+            module(options.copy(name = module, projectionModule = ":winrt-projections"), winAppExecutable).forEach { (path, bytes) -> put("$module/$path", bytes) }
             if (module != "winrt-projections") module(options.copy(name = "winrt-projections", kind = WinRTTemplateKind.ProjectionLibrary,
                 dependencies = emptyList(), projectionModule = "", includeWinUI = options.kind.xaml)).forEach { (path, bytes) -> put("winrt-projections/$path", bytes) }
         }
     }
 
-    fun module(options: WinRTTemplateOptions): Map<String, ByteArray> {
+    @JvmOverloads
+    fun module(options: WinRTTemplateOptions, winAppExecutable: Path? = null): Map<String, ByteArray> {
         options.validate()
         val root = "src/${options.mainSourceSet}/kotlin/${options.packageName.replace('.', '/')}"
         val resources = "src/${options.mainSourceSet}/appxResources"
@@ -275,7 +276,7 @@ object WinRTTemplates {
                 WinRTTemplateKind.ProjectionLibrary -> Unit
             }
             if (options.kind.application) {
-                val generated = WinAppWizardManifest.files(options)
+                val generated = WinAppWizardManifest.files(options, winAppExecutable)
                 generated.forEach { (path, bytes) -> put("$resources/$path", bytes) }
                 val assets = applicationAssets()
                 assets.forEach { (path, bytes) -> put("$resources/$path", bytes) }

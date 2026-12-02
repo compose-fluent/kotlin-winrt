@@ -107,8 +107,10 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     private fun options() = WinRTTemplateOptions(base.name, packageName.text.toString().trim(), kind,
         sdk.text.toString().trim(), appSdk.text.toString().trim(), packaged,
         dependencies.text.toString().split(',').map(String::trim).filter(String::isNotEmpty),
-        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64,
-        winAppExecutable = manifestCli.text.toString().trim().takeIf { kind.application && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() })
+        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64)
+
+    private fun manifestExecutable(): Path? = manifestCli.text.toString().trim()
+        .takeIf { kind.application && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() }
 
     private fun error(): String? = runCatching {
         require(!installedSdks.state.value.loading) { "Detecting locally installed Windows SDK versions…" }
@@ -116,6 +118,7 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
             "Install the selected Windows SDK on this machine, then refresh the SDK list. NuGet metadata alone is insufficient."
         }
         options().validate()
+        manifestExecutable()?.let { require(java.nio.file.Files.isRegularFile(it)) { "Select an existing WinApp CLI executable." } }
         val jdkPath = Path.of(jdk.text.toString().trim())
         require(java.nio.file.Files.isRegularFile(jdkPath.resolve("include/jni.h")) &&
             java.nio.file.Files.readString(jdkPath.resolve("release")).contains(Regex("JAVA_VERSION=\"25(?:[.\"]|-)"))) {
@@ -251,9 +254,11 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
         val target = target()
         val root = if (newProject) target else Path.of(buildRoot.text.toString().trim()).toAbsolutePath().normalize()
         val moduleName = if (newProject) WinRTTemplates.primaryModule(kind) else selected.name
+        val cli = manifestExecutable()
         val files = if (newProject) {
-            if (useSourceToolchain) WinRTTemplates.project(selected, Path.of(checkout.text.toString().trim())) else WinRTTemplates.project(selected)
-        } else WinRTTemplates.module(selected)
+            val source = if (useSourceToolchain) Path.of(checkout.text.toString().trim()) else null
+            WinRTTemplates.project(selected, source, cli)
+        } else WinRTTemplates.module(selected, cli)
         WinRTTemplateWriter.create(project, target, files, if (newProject) null else root)
         if (newProject && useSourceToolchain) PropertiesComponent.getInstance().setValue("kotlin.winrt.toolchain.checkout", checkout.text.toString().trim())
         val jdkHome = jdk.text.toString().trim()
