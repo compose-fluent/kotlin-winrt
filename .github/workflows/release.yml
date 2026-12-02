@@ -210,11 +210,19 @@ jobs:
     timeout-minutes: 360
     env:
       RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      NATIVE_BUILD_ROOT: C:/kotlin-winrt-ci
+    defaults:
+      run:
+        working-directory: ${{ env.NATIVE_BUILD_ROOT }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.tag }}
+      - name: Check out Native build on the system volume
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: git worktree add --detach $env:NATIVE_BUILD_ROOT HEAD
       - uses: actions/setup-java@v4
         with:
           java-version: '25'

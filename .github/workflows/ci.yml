@@ -23,10 +23,20 @@ jobs:
     # windows-2022 uses Windows Server 2022 and is the closest GitHub-hosted runner for
     # testing Windows 10/11 API compatibility on x64.
     runs-on: windows-2022
+    env:
+      NATIVE_BUILD_ROOT: C:/kotlin-winrt-ci
+    defaults:
+      run:
+        working-directory: ${{ env.NATIVE_BUILD_ROOT }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Check out Native build on the system volume
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: git worktree add --detach $env:NATIVE_BUILD_ROOT HEAD
 
       - name: Set up JDK 21 for inactive plugin compatibility
         id: jdk21

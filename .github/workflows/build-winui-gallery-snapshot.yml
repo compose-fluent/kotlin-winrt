@@ -28,6 +28,9 @@ jobs:
     name: Build and sign ${{ matrix.variant }} Gallery
     timeout-minutes: 360
     runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: ${{ env.NATIVE_BUILD_ROOT }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +60,7 @@ jobs:
             file_prefix: Kotlin-UWP-Gallery
             artifact_suffix: uwp-mingwX64
     env:
+      NATIVE_BUILD_ROOT: C:/kotlin-winrt-ci
       GALLERY_MANIFEST: ${{ matrix.manifest }}
       GALLERY_FRAMEWORK: ${{ matrix.framework }}
       GALLERY_TARGET: ${{ matrix.target }}
@@ -69,6 +73,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.release_tag || github.ref }}
+
+      - name: Check out Native build on the system volume
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: git worktree add --detach $env:NATIVE_BUILD_ROOT HEAD
 
       - name: Set up JDK 25
         uses: actions/setup-java@v4
@@ -143,7 +152,7 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "WINUI_GALLERY_PACKAGE_VERSION=$fileVersion"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$fileVersion"
 
-          $manifestPath = Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_MANIFEST
+          $manifestPath = Join-Path $env:NATIVE_BUILD_ROOT $env:GALLERY_MANIFEST
           [xml]$manifest = Get-Content -Raw $manifestPath
           $identity = $manifest.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']")
           if ($null -eq $identity) {
@@ -186,7 +195,7 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "WINUI_GALLERY_SIGNING_CERTIFICATE_THUMBPRINT=$($certificate.Thumbprint)"
           Add-Content -Path $env:GITHUB_ENV -Value "GALLERY_SIGNER_SHA256=$($certificate.GetCertHashString('SHA256'))"
 
-          $manifestPath = Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_MANIFEST
+          $manifestPath = Join-Path $env:NATIVE_BUILD_ROOT $env:GALLERY_MANIFEST
           [xml]$manifest = Get-Content -Raw $manifestPath
           $identity = $manifest.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']")
           $publisher = $identity.GetAttribute('Publisher')
@@ -236,15 +245,15 @@ jobs:
 
       - name: Verify and stage signed Gallery packages
         shell: pwsh
-        working-directory: ${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
+        working-directory: ${{ env.NATIVE_BUILD_ROOT }}/${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
         timeout-minutes: 10
         run: |
-          $packageRoot = Join-Path (Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_BUILD_DIR) 'kotlin-winrt/packages'
+          $packageRoot = Join-Path (Join-Path $env:NATIVE_BUILD_ROOT $env:GALLERY_BUILD_DIR) 'kotlin-winrt/packages'
           $signedPackages = @(Get-ChildItem -Path $packageRoot -Filter '*-signed.msix' -File -Recurse)
           $artifactRoot = Join-Path $env:RUNNER_TEMP 'winui-gallery-snapshot-artifacts'
           $base = '{0}-{1}-{2}' -f $env:GALLERY_FILE_PREFIX, $env:WINUI_GALLERY_PACKAGE_VERSION, $env:GALLERY_TARGET
-          $manifest = Join-Path $env:GITHUB_WORKSPACE $env:GALLERY_MANIFEST
-          & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/stage-gallery-packages.ps1') -Packages $signedPackages -WinApp $env:GALLERY_WINAPP -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $manifest -Directory $artifactRoot -BaseName $base
+          $manifest = Join-Path $env:NATIVE_BUILD_ROOT $env:GALLERY_MANIFEST
+          & (Join-Path $env:NATIVE_BUILD_ROOT '.github/scripts/stage-gallery-packages.ps1') -Packages $signedPackages -WinApp $env:GALLERY_WINAPP -Certificate $env:WINUI_GALLERY_SIGNING_PUBLIC_CERTIFICATE -ExpectedSha256 $env:GALLERY_SIGNER_SHA256 -Manifest $manifest -Directory $artifactRoot -BaseName $base
           "GALLERY_MSIX=$(Join-Path $artifactRoot "$base.msix")" >> $env:GITHUB_ENV
 
       - name: Upload Gallery package
@@ -260,7 +269,7 @@ jobs:
         if: matrix.framework == '3'
         shell: pwsh
         timeout-minutes: 10
-        working-directory: ${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
+        working-directory: ${{ env.NATIVE_BUILD_ROOT }}/${{ matrix.build_dir }}/generated/kotlin-winrt/winapp
         run: |
           # winapp run registers a loose layout on this disposable hosted runner.
           $unlock = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock'
@@ -268,7 +277,7 @@ jobs:
           foreach ($name in 'AllowDevelopmentWithoutDevLicense', 'AllowAllTrustedApps') {
             New-ItemProperty -LiteralPath $unlock -Name $name -PropertyType DWord -Value 1 -Force | Out-Null
           }
-          & (Join-Path $env:GITHUB_WORKSPACE '.github/scripts/test-gallery-ui.ps1') -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock '.winapp/winmds.lock.json'
+          & (Join-Path $env:NATIVE_BUILD_ROOT '.github/scripts/test-gallery-ui.ps1') -Package $env:GALLERY_MSIX -WinApp $env:GALLERY_WINAPP -Evidence (Join-Path $env:RUNNER_TEMP 'gallery-ui') -RestoreLock '.winapp/winmds.lock.json'
 
       - name: Upload Gallery UI failure evidence
         if: failure() && matrix.framework == '3'
