@@ -55,12 +55,11 @@ hello-winrt/
   winrt-projections/   # Shared generated Windows SDK and WinUI APIs
 ```
 
-The IDE wizard includes a matching toolkit and compiler plugins in `.kotlin-winrt/toolchain/repository`. Configure the generated project's `settings.gradle.kts` to resolve that bundle and the Kotlin dependencies.
+Resolve the Windows toolkit from Maven Central by mapping its Gradle plugin ID to the published module in `settings.gradle.kts`.
 
 ```kotlin
 pluginManagement {
     repositories {
-        maven(".kotlin-winrt/toolchain/repository")
         mavenCentral()
         gradlePluginPortal() // Kotlin and other plugins
     }
@@ -76,17 +75,14 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositories {
-        maven(".kotlin-winrt/toolchain/repository")
-        mavenCentral()
-    }
+    repositories { mavenCentral() }
 }
 
 rootProject.name = "hello-winrt"
 include(":app", ":winrt-projections")
 ```
 
-Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses the bundled toolkit, Kotlin **2.5.0**, Windows App SDK **2.5.1**, and a shared `winuiMain` source set.
+Follow the [WinUI quick start](docs/QUICKSTART.md) for the complete Gradle files, manifest setup and `Application.start` entry point. It uses toolkit **0.1.0** from Maven Central, Windows App SDK **2.5.1**, and a shared `winuiMain` source set.
 
 Place `MainWindow.xaml` beside `MainWindow.kt` under `app/src/winuiMain/kotlin/sample/hello/`:
 
