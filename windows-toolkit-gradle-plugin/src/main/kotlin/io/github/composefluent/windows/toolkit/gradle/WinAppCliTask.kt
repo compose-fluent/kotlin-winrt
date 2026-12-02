@@ -84,6 +84,13 @@ internal fun configureWinAppCommands(project: Project, extension: WindowsExtensi
         task.description = "Runs a command using the project's pinned WinApp CLI."
         configureCli(task.winAppCli)
     }
+    project.tasks.register("winAppSandbox", WinAppSandboxTask::class.java) { task ->
+        task.group = "windows-package"
+        task.description = "Transfers project files and captures evidence in Windows Sandbox."
+        task.moduleDirectory.set(project.layout.projectDirectory)
+        task.evidenceDirectory.set(project.layout.buildDirectory.dir("kotlin-winrt/sandbox"))
+        configureCli(task.winAppCli)
+    }
     val restoreLock = project.layout.buildDirectory.file("generated/kotlin-winrt/winapp/.winapp/winmds.lock.json")
     val bundle = project.tasks.register("bundleWinAppPackages", PackageWinAppBundleTask::class.java) { task ->
         task.group = "windows-package"

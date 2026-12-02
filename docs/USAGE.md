@@ -701,6 +701,17 @@ Packaged development runs use WinApp CLI's framework-dependent folder mode. Auto
 
 The task waits for the application to exit and streams WinApp output to Gradle. Use `--detach` to return after launch, `--args='--flag value'` to pass an application command line, `--debug-output` to capture native debug output and exceptions, or `--no-launch` to register without launching. Native debug capture occupies the process's debugger connection; leave it off when using another native debugger. Named applications expose the same task with their name, for example `runWinAppPackageDesktop`.
 
+For Windows Sandbox, the module's `winAppSandbox` task resolves the same WinApp CLI as a packaged launch. Paths on the host are relative to the module. Guest paths are relative to WinApp's managed work area. Supply the same `--expect-sandbox` GUID as the launch to target an existing session.
+
+```powershell
+.\gradlew.bat :app:winAppSandbox --action=snapshot
+.\gradlew.bat :app:winAppSandbox --action=push --local=fixtures --guest=tests/fixtures
+.\gradlew.bat :app:winAppSandbox --action=pull --guest=tests/results --local=build/sandbox-results
+.\gradlew.bat :app:winAppSandbox --action=record --seconds=10
+```
+
+`--action=screenshot` and `--action=record` write under `build/kotlin-winrt/sandbox` unless you specify `--local`.
+
 Use `--unique-identity` for side-by-side desktop development runs from multiple worktrees or variants. WinApp derives an identity and execution aliases from the staged input path. Set `uniqueDevelopmentIdentity.set(true)` in `windows.application` or a named application to enable this by default. WinApp supports a single full-trust application and compatible manifest extensions. Use `--clean` to clear that development identity's data before deployment, or `--unregister-on-exit` for a launch that waits and unregisters afterward. For a detached session, unregister its deployed manifest explicitly:
 
 ```powershell

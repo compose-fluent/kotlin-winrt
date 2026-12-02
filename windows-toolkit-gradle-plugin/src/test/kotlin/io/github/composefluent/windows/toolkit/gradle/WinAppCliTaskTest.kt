@@ -62,6 +62,14 @@ class WinAppCliTaskTest {
         assertTrue(ui.output, ui.output.contains("app=[My App]"))
         val repeat = run("winApp", uiArgs).build()
         assertTrue(repeat.output, repeat.output.contains("Reusing configuration cache"))
+        run("winAppSandbox", "--action=push", "--local=x64 layout", "--guest=test inputs",
+            "--expect-sandbox=3d402def-44ed-48cc-8748-af3d885f7169").build()
+        run("winAppSandbox", "--action=pull", "--guest=results", "--local=downloaded logs").build()
+        run("winAppSandbox", "--action=record", "--local=trace.mp4", "--seconds=2").build()
+        val sandbox = Files.readAllLines(root.resolve("calls.log")).filter { it.startsWith("target ") }
+        assertTrue(sandbox[0], listOf("push sandbox", firstLayout.toString(), "test inputs", "--expect-sandbox").all(sandbox[0]::contains))
+        assertTrue(sandbox[1], sandbox[1].contains("pull sandbox results") && sandbox[1].contains(root.resolve("downloaded logs").toString()))
+        assertTrue(sandbox[2], sandbox[2].contains("record sandbox") && sandbox[2].contains("--duration-sec 2"))
         val layouts = "--layouts=\"x64 layout\" \"arm64 layout\""
         run("bundleWinAppPackages", layouts, "--self-contained", "signWinAppBundle").build()
         val bundle = root.resolve("build/kotlin-winrt/packages/command-fixture.msixbundle")
