@@ -21,9 +21,11 @@ import com.intellij.psi.PsiDocumentManager
 import com.intellij.psi.PsiManager
 import com.intellij.psi.xml.XmlFile
 import io.github.composefluent.winrt.ide.project.WinRTProjectService
+import com.intellij.openapi.command.WriteCommandAction
 import com.intellij.openapi.components.service
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.composefluent.winrt.ide.templates.WinRTInstalledSdks
@@ -93,6 +95,7 @@ private class WinRTXmlFormEditor(private val project: Project, private val virtu
         val installed by service<WinRTInstalledSdks>().state.collectAsState()
         var catalog by remember { mutableStateOf(AppxManifestCatalog.Empty) }
         var generating by remember { mutableStateOf(false) }
+        var certificateInfo by remember { mutableStateOf("") }
         LaunchedEffect(installed.sdks, module?.windowsSdkVersion) {
             if (!resw) catalog = withContext(Dispatchers.IO) {
                 val sdk = if (module?.windowsSdkVersion?.isNotBlank() == true) installed.sdks.firstOrNull { it.version == module.windowsSdkVersion } else installed.sdks.firstOrNull()
@@ -159,6 +162,37 @@ private class WinRTXmlFormEditor(private val project: Project, private val virtu
                 onRemoveAssetVariant = { field, scale -> command { AppxManifestAssets.removeVariant(project, virtualFile, field, scale) } },
                 onChooseAssetSource = { chosen -> AppxManifestAssets.choose(project, virtualFile, artwork = true) { chosen(it.path) } },
                 generatingAssets = generating,
+                onWinAppAlias = module?.let { selected -> { appId, alias ->
+                    val original = document.text
+                    scope.launch {
+                        generating = true
+                        try {
+                            val updated = WinAppManifestActions.addAlias(project, selected, original, appId, alias)
+                            command {
+                                WriteCommandAction.runWriteCommandAction(project, "Add execution alias", null, Runnable {
+                                    check(document.text == original) { "The manifest changed while adding the alias. Try again." }
+                                    document.setText(updated)
+                                })
+                            }
+                        } catch (error: CancellationException) { throw error }
+                        catch (error: Exception) { failure = error.message }
+                        finally { generating = false }
+                    }
+                } },
+                onDevelopmentCertificate = module?.let { selected -> { create ->
+                    val publisher = snapshot.fields.firstOrNull { it.path.last().name == "Identity" && it.attribute == "Publisher" }?.value.orEmpty()
+                    val original = document.text
+                    scope.launch {
+                        generating = true
+                        try {
+                            certificateInfo = WinAppManifestActions.certificate(project, selected, original, publisher, create)
+                            failure = null
+                        } catch (error: CancellationException) { throw error }
+                        catch (error: Exception) { failure = error.message }
+                        finally { generating = false }
+                    }
+                } },
+                certificateInfo = certificateInfo,
             )
             return
         }

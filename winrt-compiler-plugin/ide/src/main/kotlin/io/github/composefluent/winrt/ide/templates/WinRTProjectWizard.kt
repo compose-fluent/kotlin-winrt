@@ -82,6 +82,7 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     private val sdk = TextFieldState()
     private val jdk = TextFieldState(PropertiesComponent.getInstance().getValue("kotlin.winrt.jdk",
         System.getenv("JAVA_HOME") ?: System.getProperty("java.home")))
+    private val manifestCli = TextFieldState()
     private val appSdk = TextFieldState("2.5.1")
     private var appSdkVersions by mutableStateOf(listOf("2.5.1"))
     private var appSdkLoading by mutableStateOf(false)
@@ -106,7 +107,8 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     private fun options() = WinRTTemplateOptions(base.name, packageName.text.toString().trim(), kind,
         sdk.text.toString().trim(), appSdk.text.toString().trim(), packaged,
         dependencies.text.toString().split(',').map(String::trim).filter(String::isNotEmpty),
-        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64)
+        projectionModule = projections.text.toString().trim(), includeWinUI = includeWinUI, jvm = jvm, mingwX64 = mingwX64,
+        winAppExecutable = manifestCli.text.toString().trim().takeIf { kind.application && it.isNotEmpty() }?.let { Path.of(it).toAbsolutePath() })
 
     private fun error(): String? = runCatching {
         require(!installedSdks.state.value.loading) { "Detecting locally installed Windows SDK versions…" }
@@ -133,6 +135,13 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
     override fun setupUI(builder: Panel) {
         val component = compose(focusOnClickInside = true) {
             val installed by installedSdks.state.collectAsState()
+            LaunchedEffect(Unit) {
+                val cli = withContext(Dispatchers.IO) {
+                    com.intellij.execution.configurations.PathEnvironmentVariableUtil.findInPath("winapp.exe")?.toPath()
+                        ?.takeIf { runCatching { WinAppWizardManifest.supports(it) }.getOrDefault(false) }
+                }
+                if (cli != null && manifestCli.text.isEmpty()) manifestCli.edit { replace(0, length, cli.toString()) }
+            }
             LaunchedEffect(installed) {
                 if (installed.sdks.none { it.version == sdk.text.toString() })
                     sdk.edit { replace(0, length, installed.sdks.firstOrNull()?.version.orEmpty()) }
@@ -220,7 +229,9 @@ internal class WinRTWizardStep(private val base: NewProjectWizardBaseStep,
                 }
                 if (kind.application) {
                     CheckboxRow("MSIX package identity", checked = packaged, onCheckedChange = { packaged = it })
-                    Text("Includes the default application icon set, all resource variants and an AppX manifest.")
+                    Text("WinApp CLI executable for manifest generation (optional)")
+                    TextField(manifestCli, modifier = Modifier.fillMaxWidth())
+                    Text("Leave empty to use the bundled WinApp ${WinAppWizardManifest.version} manifest and project artwork.")
                 }
                 CheckboxRow("Prepare projections and XAML after Gradle sync", checked = prepare, onCheckedChange = { prepare = it })
             }

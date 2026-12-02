@@ -28,6 +28,7 @@ data class WinRTTemplateOptions(
     val includeWinUI: Boolean = kind.xaml,
     val jvm: Boolean = true,
     val mingwX64: Boolean = true,
+    val winAppExecutable: Path? = null,
 ) {
     val mainSourceSet: String get() = if (mingwX64) "winuiMain" else "main"
 
@@ -274,10 +275,11 @@ object WinRTTemplates {
                 WinRTTemplateKind.ProjectionLibrary -> Unit
             }
             if (options.kind.application) {
+                val generated = WinAppWizardManifest.files(options)
+                generated.forEach { (path, bytes) -> put("$resources/$path", bytes) }
                 val assets = applicationAssets()
                 assets.forEach { (path, bytes) -> put("$resources/$path", bytes) }
                 put("$resources/Assets/Application.ico", launcherIcon(assets))
-                text("$resources/AppxManifest.xml", manifest(options))
             }
         }
     }
@@ -360,33 +362,6 @@ object WinRTTemplates {
         appendLine("    }")
         appendLine("}")
     }
-
-    private fun manifest(options: WinRTTemplateOptions) = """
-        <?xml version="1.0" encoding="utf-8"?>
-        <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
-                 xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
-                 xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-                 IgnorableNamespaces="uap rescap">
-            <Identity Name="${options.packageName}" Publisher="CN=Developer" Version="1.0.0.0" ProcessorArchitecture="x64" />
-            <Properties>
-                <DisplayName>${xml(options.displayName)}</DisplayName>
-                <PublisherDisplayName>Developer</PublisherDisplayName>
-                <Logo>Assets\StoreLogo.png</Logo>
-            </Properties>
-            <Resources><Resource Language="en-US" /></Resources>
-            <Dependencies><TargetDeviceFamily Name="Windows.Desktop" /></Dependencies>
-            <Applications>
-                <Application Id="App" Executable="${options.name}.exe" EntryPoint="Windows.FullTrustApplication">
-                    <uap:VisualElements DisplayName="${xml(options.displayName)}" Description="${xml(options.displayName)}"
-                                        BackgroundColor="transparent" Square150x150Logo="Assets\MedTile.png" Square44x44Logo="Assets\AppList.png">
-                        <uap:DefaultTile Wide310x150Logo="Assets\WideTile.png" Square71x71Logo="Assets\SmallTile.png" Square310x310Logo="Assets\LargeTile.png" />
-                        <uap:SplashScreen Image="Assets\SplashScreen.png" />
-                    </uap:VisualElements>
-                </Application>
-            </Applications>
-            <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
-        </Package>
-    """.trimIndent()
 
     private fun applicationAssets(): Map<String, ByteArray> = buildMap {
         val resource = requireNotNull(WinRTTemplates::class.java.getResourceAsStream("/templates/application-assets.zip")) {

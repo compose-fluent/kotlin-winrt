@@ -60,6 +60,18 @@ class WinRTTemplatesTest {
         assertFalse(library.keys.any { it.endsWith(".png") || it.endsWith("AppxManifest.xml") })
     }
 
+    @Test fun localWinAppGeneratesTheSelectedKotlinLauncherAndManifest() {
+        val executable = System.getenv("WINRT_TEST_WINAPP")
+        org.junit.Assume.assumeTrue(!executable.isNullOrBlank())
+        val options = WinRTTemplateOptions("hello", "sample.hello", WinRTTemplateKind.WinUIApplication,
+            displayName = "Gallery & Tools", winAppExecutable = java.nio.file.Path.of(executable))
+        val files = WinRTTemplates.module(options)
+        val manifest = files.getValue("src/winuiMain/appxResources/AppxManifest.xml")
+        val doc = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder().parse(manifest.inputStream())
+        assertEquals("Gallery & Tools", doc.getElementsByTagNameNS("*", "DisplayName").item(0).textContent)
+        assertEquals("hello.exe", (doc.getElementsByTagNameNS("*", "Application").item(0) as org.w3c.dom.Element).getAttribute("Executable"))
+    }
+
     @Test fun invalidNamesAndModulePathsCannotEscapeTheTemplate() {
         listOf("../app", "a/b", "NUL", "hello\"", "hello\n").forEach { name ->
             assertThrows(IllegalArgumentException::class.java) { WinRTTemplates.module(WinRTTemplateOptions(name, "sample.app", WinRTTemplateKind.WinRTLibrary)) }

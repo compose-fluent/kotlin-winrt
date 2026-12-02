@@ -808,6 +808,8 @@ desktop Native startup checks also reach source breakpoints before application
 entry continues. Interactive Debug tool-window acceptance remains distinct from
 these backend and platform tests.
 
+Application wizards generate a desktop manifest with a local WinApp CLI or use the bundled 0.8.0 manifest when offline. The manifest designer's **Application** tab adds an execution alias to the selected application as an undoable document edit. Its **Packaging** tab creates and inspects local development certificates under the module's build directory. WinApp uses its development-only password for the local PFX.
+
 ## Running WinUI apps
 
 In the Kotlin WinRT tool window, select **Running Apps**, choose a Gradle module and select a running WinUI 3 process. Attach DevTools to inspect its windows, expand the visual tree, highlight a control, inspect its layout and apply or clear a live dependency property. Highlight and selection open the in-app toolbar. Runtime property edits last for this process. Save XAML in the editor to apply structural or binding changes through Kotlin Hot Reload.
