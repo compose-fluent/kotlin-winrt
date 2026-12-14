@@ -76,21 +76,37 @@ internal fun runtimeClassNameForNonWinRTType(type: KClass<*>): String? =
 // same WinRTBuiltInProjectionMappings code.
 // ---------------------------------------------------------------------------
 
-private var projectionMappingsRegistered = false
-private var projectionMappingsRegistering = false
+private object ProjectionMappingsBootstrap {
+    val lock = PlatformLock()
+
+    @kotlin.concurrent.Volatile
+    var registered = false
+
+    // Only used while holding [lock]: lets `register()` call back in on the same thread.
+    var registering = false
+}
 
 internal fun ensureProjectionMappingsRegistered() {
-    if (projectionMappingsRegistered || projectionMappingsRegistering) return
-    projectionMappingsRegistering = true
-    try {
-        WinRTBuiltInProjectionMappings.register()
-        projectionMappingsRegistered = true
-    } finally {
-        projectionMappingsRegistering = false
+    val bootstrap = ProjectionMappingsBootstrap
+    if (bootstrap.registered) return
+    // `register()` touches `Projections`, whose initializer calls back in here. Initialize it before taking the
+    // lock, so a thread inside that initializer never waits on a lock owner that waits on the initializer.
+    Projections.hashCode()
+    bootstrap.lock.withLock {
+        if (bootstrap.registered || bootstrap.registering) return
+        bootstrap.registering = true
+        try {
+            WinRTBuiltInProjectionMappings.register()
+            bootstrap.registered = true
+        } finally {
+            bootstrap.registering = false
+        }
     }
 }
 
 internal fun clearProjectionMappingsForTests() {
-    projectionMappingsRegistered = false
-    projectionMappingsRegistering = false
+    val bootstrap = ProjectionMappingsBootstrap
+    bootstrap.lock.withLock {
+        bootstrap.registered = false
+    }
 }
