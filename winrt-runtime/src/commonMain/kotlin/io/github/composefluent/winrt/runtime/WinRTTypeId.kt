@@ -36,32 +36,16 @@ object WinRTTypeRegistry {
     internal var referenceArgumentGeneration: Any = Any()
         private set
 
-    private val byClass = mutableMapOf<KClass<*>, WinRTTypeId<*>>()
-    private val byName = mutableMapOf<String, WinRTTypeId<*>>()
-    private val byHelperClass = mutableMapOf<KClass<*>, WinRTTypeId<*>>()
-    private val runtimeClassInfoByName = mutableMapOf<String, WinRTRuntimeClassInfo>()
+    // Lookups read the maps without this lock. Writers take it so read-modify-write updates can't drop each other.
+    private val lock = PlatformLock()
+    private val byClass = ConcurrentCacheMap<KClass<*>, WinRTTypeId<*>>()
+    private val byName = ConcurrentCacheMap<String, WinRTTypeId<*>>()
+    private val byHelperClass = ConcurrentCacheMap<KClass<*>, WinRTTypeId<*>>()
+    private val runtimeClassInfoByName = ConcurrentCacheMap<String, WinRTRuntimeClassInfo>()
 
     fun register(typeId: WinRTTypeId<*>) {
-        byClass[typeId.kClass]?.let(::removeIndexes)
-        byClass[typeId.kClass] = typeId
-        index(typeId.projectedTypeName, typeId)
-        index(typeId.runtimeClassName, typeId)
-        index(typeId.boxedName, typeId)
-        typeId.helperType?.let { helper -> byHelperClass[helper] = typeId }
-        typeId.aliases.forEach { alias ->
-            index(alias, typeId)
-        }
-        val runtimeClassName =
-            typeId.runtimeClassName
-                ?: typeId.projectedTypeName.takeIf { typeId.isRuntimeClass }
-        if (!runtimeClassName.isNullOrBlank()) {
-            registerRuntimeClassInfo(
-                runtimeClassName = runtimeClassName,
-                isProjectedRuntimeClass = typeId.isRuntimeClass,
-            )
-        }
-        invalidateTypeProjectionNameCache()
-        referenceArgumentGeneration = Any()
+        lock.withLock { index(typeId) }
+        typesChanged()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -78,10 +62,10 @@ object WinRTTypeRegistry {
      */
     internal fun findByTypeHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? =
         byName[typeHandle.projectedTypeName]
-            ?: byName.entries.firstOrNull { (name, candidate) ->
+            ?: byName.firstValueOrNull { name, candidate ->
                 name.equals(typeHandle.projectedTypeName, ignoreCase = true) &&
                     candidate.iid == typeHandle.interfaceId
-            }?.value
+            }
 
     fun findByHelperClass(helperType: KClass<*>): WinRTTypeId<*>? = byHelperClass[helperType]
 
@@ -92,14 +76,9 @@ object WinRTTypeRegistry {
         isProjectedRuntimeClass: Boolean = false,
     ) {
         require(runtimeClassName.isNotBlank()) { "Runtime class name must not be blank." }
-        val existing = runtimeClassInfoByName[runtimeClassName]
-        runtimeClassInfoByName[runtimeClassName] =
-            WinRTRuntimeClassInfo(
-                runtimeClassName = runtimeClassName,
-                defaultInterfaceName = defaultInterfaceName ?: existing?.defaultInterfaceName,
-                defaultInterfaceSignature = defaultInterfaceSignature ?: existing?.defaultInterfaceSignature,
-                isProjectedRuntimeClass = isProjectedRuntimeClass || existing?.isProjectedRuntimeClass == true,
-            )
+        lock.withLock {
+            mergeRuntimeClassInfo(runtimeClassName, defaultInterfaceName, defaultInterfaceSignature, isProjectedRuntimeClass)
+        }
     }
 
     fun findRuntimeClassInfo(runtimeClassName: String): WinRTRuntimeClassInfo? =
@@ -113,13 +92,16 @@ object WinRTTypeRegistry {
         type: KClass<*>,
         alias: String,
     ) {
-        val existing = byClass[type] ?: return
-        @Suppress("UNCHECKED_CAST")
-        register(
-            (existing as WinRTTypeId<Any>).copy(
-                aliases = existing.aliases + alias,
-            ),
-        )
+        lock.withLock {
+            val existing = byClass[type] ?: return
+            @Suppress("UNCHECKED_CAST")
+            index(
+                (existing as WinRTTypeId<Any>).copy(
+                    aliases = existing.aliases + alias,
+                ),
+            )
+        }
+        typesChanged()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -127,8 +109,8 @@ object WinRTTypeRegistry {
         type: KClass<T>,
         transform: (WinRTTypeId<T>?) -> WinRTTypeId<T>,
     ): WinRTTypeId<T> {
-        val updated = transform(findByClass(type))
-        register(updated)
+        val updated = lock.withLock { transform(findByClass(type)).also(::index) }
+        typesChanged()
         return updated
     }
 
@@ -174,40 +156,61 @@ object WinRTTypeRegistry {
 
     internal fun clearForTests() {
         clearGeneratedProjectionTypeOwnersForTests()
-        byClass.clear()
-        byName.clear()
-        byHelperClass.clear()
-        runtimeClassInfoByName.clear()
+        lock.withLock {
+            byClass.clear()
+            byName.clear()
+            byHelperClass.clear()
+            runtimeClassInfoByName.clear()
+        }
         clearProjectionMappingsForTests()
+        typesChanged()
+    }
+
+    private fun typesChanged() {
         invalidateTypeProjectionNameCache()
         referenceArgumentGeneration = Any()
     }
 
-    private fun removeIndexes(typeId: WinRTTypeId<*>) {
-        removeIndex(typeId.projectedTypeName, typeId)
-        removeIndex(typeId.runtimeClassName, typeId)
-        removeIndex(typeId.boxedName, typeId)
-        typeId.helperType
-            ?.takeIf { byHelperClass[it] == typeId }
-            ?.let(byHelperClass::remove)
-        typeId.aliases.forEach { alias -> removeIndex(alias, typeId) }
-    }
-
-    private fun index(
-        name: String?,
-        typeId: WinRTTypeId<*>,
-    ) {
-        if (!name.isNullOrBlank()) {
-            byName[name] = typeId
+    /** Callers hold [lock]. Adds the new names before dropping stale ones, so lookups never miss a registered type. */
+    private fun index(typeId: WinRTTypeId<*>) {
+        val previous = byClass[typeId.kClass]
+        byClass[typeId.kClass] = typeId
+        val names = typeId.indexedNames()
+        names.forEach { name -> byName[name] = typeId }
+        typeId.helperType?.let { helper -> byHelperClass[helper] = typeId }
+        if (previous != null) {
+            (previous.indexedNames() - names).forEach { name ->
+                if (byName[name] == previous) byName.remove(name)
+            }
+            previous.helperType
+                ?.takeIf { helper -> helper != typeId.helperType && byHelperClass[helper] == previous }
+                ?.let(byHelperClass::remove)
+        }
+        val runtimeClassName =
+            typeId.runtimeClassName
+                ?: typeId.projectedTypeName.takeIf { typeId.isRuntimeClass }
+        if (!runtimeClassName.isNullOrBlank()) {
+            mergeRuntimeClassInfo(runtimeClassName, isProjectedRuntimeClass = typeId.isRuntimeClass)
         }
     }
 
-    private fun removeIndex(
-        name: String?,
-        typeId: WinRTTypeId<*>,
+    private fun WinRTTypeId<*>.indexedNames(): Set<String> =
+        (listOfNotNull(projectedTypeName, runtimeClassName, boxedName) + aliases).filterTo(mutableSetOf()) { it.isNotBlank() }
+
+    /** Callers hold [lock]. */
+    private fun mergeRuntimeClassInfo(
+        runtimeClassName: String,
+        defaultInterfaceName: String? = null,
+        defaultInterfaceSignature: String? = null,
+        isProjectedRuntimeClass: Boolean = false,
     ) {
-        if (!name.isNullOrBlank() && byName[name] == typeId) {
-            byName.remove(name)
-        }
+        val existing = runtimeClassInfoByName[runtimeClassName]
+        runtimeClassInfoByName[runtimeClassName] =
+            WinRTRuntimeClassInfo(
+                runtimeClassName = runtimeClassName,
+                defaultInterfaceName = defaultInterfaceName ?: existing?.defaultInterfaceName,
+                defaultInterfaceSignature = defaultInterfaceSignature ?: existing?.defaultInterfaceSignature,
+                isProjectedRuntimeClass = isProjectedRuntimeClass || existing?.isProjectedRuntimeClass == true,
+            )
     }
 }
