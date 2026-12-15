@@ -87,6 +87,7 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
+import org.jetbrains.kotlin.platform.jvm.isJvm
 import org.jetbrains.kotlin.platform.konan.isNative
 import java.util.Collections
 import java.util.WeakHashMap
@@ -119,7 +120,7 @@ fun lowerWinRTProjectionCallSites(
     lowerWinRTManagedProjectionStateOwners(moduleFragment, pluginContext)
     lowerWinRTGuidGeneratorCalls(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
     val freshAdapters = lowerWinRTGenericDelegateSamReferences(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
-    lowerWinRTEnumConstantReads(moduleFragment, pluginContext)
+    lowerWinRTProjectionReads(moduleFragment, pluginContext)
     val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
     if (pluginContext.platform?.isNative() == true) {
         lowerFreshSecondaryGetters(moduleFragment, pluginContext)
@@ -287,14 +288,20 @@ fun lowerWinRTProjectionCallSites(
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun lowerWinRTEnumConstantReads(
+private fun lowerWinRTProjectionReads(
     moduleFragment: IrModuleFragment,
     pluginContext: IrPluginContext,
 ) {
+    val jvm = pluginContext.platform?.isJvm() == true
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val call = super.visitCall(expression) as IrCall
+                if (jvm) {
+                    call.directDelegateComparedToNull(pluginContext)
+                        ?.lowerDelegateNullTest(pluginContext, currentFile, currentScope?.scope?.scopeOwnerSymbol)
+                        ?.let { return it }
+                }
                 val annotations = call.symbol.owner.annotations.filter(::isWinRTEnumConstantAnnotation)
                 if (annotations.isEmpty()) return call
                 if (annotations.size != 1) {

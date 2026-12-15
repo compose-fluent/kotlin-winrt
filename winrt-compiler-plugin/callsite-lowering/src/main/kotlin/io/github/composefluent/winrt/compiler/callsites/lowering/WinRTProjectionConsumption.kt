@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
 private val delegateGetter = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter")
+private val delegateType = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateType")
 private val readDelegateNull = CallableId(delegateGetter.parent(), Name.identifier("isTemporaryDelegateResultNull"))
 
 /** Only final dispatch with the exact receiver type can bypass the Kotlin body. */
@@ -59,6 +60,13 @@ internal fun IrCall.operandComparedToNull(plugin: IrPluginContext): IrExpression
     }
 }
 
+/** JVM only consumes a direct comparison of a declared WinRT delegate. */
+internal fun IrCall.directDelegateComparedToNull(plugin: IrPluginContext): IrCall? {
+    val getter = operandComparedToNull(plugin) as? IrCall ?: return null
+    if (getter.type.classOrNull?.owner?.getAnnotation(delegateType) == null) return null
+    return getter
+}
+
 /** The backend supplies a helper that consumes the getter's one owned result, including on failure. */
 internal fun IrCall.lowerDelegateNullTest(
     plugin: IrPluginContext,
@@ -70,7 +78,11 @@ internal fun IrCall.lowerDelegateNullTest(
     val slot = temporaryDelegateSlot() ?: return null
     val receiver = finalGetterReceiver() ?: return null
     val helper = plugin.finderForSource(file).findFunctions(readDelegateNull).singleOrNull() ?: return null
-    val receiverClass = helper.owner.parameters.first().type.classOrNull ?: return null
+    val parameters = helper.owner.parameters
+    if (parameters.size != 2 || parameters.any { it.kind != IrParameterKind.Regular } ||
+        parameters[1].type != plugin.irBuiltIns.intType || helper.owner.returnType != plugin.irBuiltIns.booleanType ||
+        helper.owner.typeParameters.isNotEmpty() || helper.owner.isSuspend) return null
+    val receiverClass = parameters[0].type.classOrNull ?: return null
     if (!receiver.type.isSubtypeOfClass(receiverClass)) return null
     val builder = DeclarationIrBuilder(plugin, scope, startOffset, endOffset)
     return builder.irCall(helper).apply {
