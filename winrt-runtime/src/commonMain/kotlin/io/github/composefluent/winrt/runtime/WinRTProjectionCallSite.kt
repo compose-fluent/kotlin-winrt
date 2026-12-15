@@ -59,6 +59,11 @@ annotation class WinRTMappedVectorResultGetter(val slot: Int, val view: Boolean,
 @Retention(AnnotationRetention.BINARY)
 annotation class WinRTDelegateResultGetter(val slot: Int)
 
+/** A sealed agile projection whose no-argument activation and default Int32 getter support scoped registration. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTActivationInt32Getter
+
 /** A checked Int32 getter dispatched through a fixed secondary WinRT interface. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)

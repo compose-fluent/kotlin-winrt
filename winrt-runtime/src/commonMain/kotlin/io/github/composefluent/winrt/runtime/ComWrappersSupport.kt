@@ -1181,6 +1181,23 @@ object ComWrappersSupport {
         }
     }
 
+    // As with registerRuntimeClassWrapper, a concurrent cache winner keeps its identity.
+    // The getter still runs on the newly constructed receiver. Never activate it again.
+    internal fun publishActivation(value: WinRTNativeProjectionInput, address: RawAddress, canScope: Boolean): Long {
+        if (PlatformAbi.isNull(address)) return 0L
+        val key = rcwCacheKey(address)
+        val directKey = PlatformAbi.pointerKey(address)
+        if (canScope && supportsConditionalRcwPublication && key == directKey && key != 0L &&
+            rcwCache.tryPublishScoped(key, value)
+        ) return key
+        publishCacheableRcw(value, key, directKey)
+        return 0L
+    }
+
+    internal fun retireActivation(key: Long, value: WinRTNativeProjectionInput) {
+        if (key != 0L) rcwCache.retireUnobserved(key, value)
+    }
+
     /** A generated wrapper already owns its native reference and can enter the identity cache. */
     fun registerRuntimeClassWrapper(value: IWinRTObject, instance: ComObjectReference) {
         instance.comPtr.withCallPointer { pointer ->
@@ -2577,7 +2594,7 @@ internal class RcwIdentityCache {
         readers.publish(rcwIdentityHash(pointerKey), entries.put(pointerKey, value))
     }
 
-    fun tryPublishScoped(key: Long, value: WinRTGeneratedDelegateReference): Boolean {
+    fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean {
         if (!entries.tryPublishScoped(key, value)) return false
         pendingHotKey = key
         return true

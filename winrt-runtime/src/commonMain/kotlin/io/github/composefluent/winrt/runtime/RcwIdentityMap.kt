@@ -60,9 +60,9 @@ internal expect class RcwIdentityMap() {
     fun put(key: Long, value: Any): RcwIdentityReference
     // Null means candidate was published; otherwise returns the intervening live target.
     fun compareAndPublish(key: Long, expected: Any?, value: Any, publication: RcwIdentityReaders?): Any?
-    // A short-lived caller can keep a generated wrapper visible until Invoke returns.
+    // A caller can keep a generated wrapper visible through a single protected call.
     // On an ordinary read it becomes a normal weak entry. False selects regular publication.
-    fun tryPublishScoped(key: Long, value: WinRTGeneratedDelegateReference): Boolean
+    fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean
     fun retireUnobserved(key: Long, value: Any): Boolean
     fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean
     fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean)

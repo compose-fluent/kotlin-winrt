@@ -617,6 +617,29 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                     }
                     .build(),
             )
+            .apply {
+                if (plan.instanceMemberBindings.any(plan::supportsScopedActivation)) {
+                    val type = ClassName(plan.packageName, plan.type.name)
+                    addFunction(
+                        FunSpec.builder("__winrtActivateUnpublished")
+                            .addAnnotation(PublishedApi::class)
+                            .addModifiers(KModifier.INTERNAL)
+                            .returns(type)
+                            .addStatement("val reference = activate()")
+                            .beginControlFlow("try")
+                            .addStatement("return %T(reference, false)", type)
+                            .nextControlFlow("catch (failure: Throwable)")
+                            .beginControlFlow("try")
+                            .addStatement("reference.close()")
+                            .nextControlFlow("catch (cleanup: Throwable)")
+                            .addStatement("failure.addSuppressed(cleanup)")
+                            .endControlFlow()
+                            .addStatement("throw failure")
+                            .endControlFlow()
+                            .build(),
+                    )
+                }
+            }
             .build()
 
     KotlinProjectionCompanionKind.StaticInterfaces ->

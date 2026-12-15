@@ -649,6 +649,15 @@ internal fun KotlinProjectionRenderer.prepareBoundPropertyCalls(
     return calls
 }
 
+internal fun KotlinTypeProjectionPlan.supportsScopedActivation(binding: KotlinProjectionInstanceMemberBinding): Boolean =
+    binding.bindingName.endsWith("_GETTER_SLOT") && binding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
+        binding.ownerCachePropertyName == "_defaultInterface" && binding.ownerInterfaceQualifiedName == defaultInterfaceName &&
+        binding.slotInterfaceQualifiedName == defaultInterfaceName && binding.slot != null && binding.slot >= 6 &&
+        binding.parameterBindings.isEmpty() && !binding.suppressHResultCheck &&
+        KotlinProjectionCompanionKind.ActivationFactory in companionKinds && usesUnpublishedSealedRuntimeClassFactory() &&
+        activationMarshalingType == io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType.Agile &&
+        composableFactoryBindings.isEmpty() && fastAbiClassDescriptor == null && usesInnerForDefaultInterface()
+
 internal fun KotlinProjectionRenderer.renderBoundProperty(
     plan: KotlinTypeProjectionPlan,
     property: WinRTPropertyDefinition,
@@ -657,6 +666,9 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val (getterBinding, getterPlan) = calls.firstOrNull() ?: return null
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val getter = FunSpec.getterBuilder()
+    if (retainsFactories(plan) && plan.supportsScopedActivation(getterBinding)) {
+        getter.addAnnotation(io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter::class)
+    }
     if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
         getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
         getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&

@@ -3257,6 +3257,35 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun only_sealed_agile_parameterless_activation_with_a_default_int_getter_allows_scoped_identity() {
+        fun project(typeName: String = "Int", agile: Long? = 2L, sealed: Boolean = true, activate: Boolean = true): String {
+            val model = keywordPackagePropertyModel(typeName)
+            val namespace = model.namespaces.single()
+            val generated = namespace.types.map {
+                if (it.name != "AppInfo") it else it.copy(
+                    isSealedType = sealed,
+                    availability = WinRTAvailabilityMetadata(marshalingBehavior = agile),
+                    activation = WinRTActivationShape(isActivatable = activate),
+                )
+            }
+            return KotlinProjectionGenerator().generate(model.copy(namespaces = listOf(namespace.copy(types = generated))))
+                .single { it.relativePath.endsWith("/AppInfo.kt") }.contents
+        }
+
+        val source = project()
+        assertTrue(source, source.contains("@WinRTActivationInt32Getter"))
+        assertTrue(source, source.contains("internal fun __winrtActivateUnpublished()"))
+        assertTrue(source, source.contains("AppInfo(reference, false)"))
+        assertTrue(source, source.contains("this(ActivationFactory.activate(), true)"))
+        assertTrue(source, source.contains("reference.close()"))
+        for (ordinary in listOf(project(agile = null), project(agile = 3L), project("Boolean"),
+            project(sealed = false), project(activate = false))) {
+            assertFalse(ordinary, ordinary.contains("WinRTActivationInt32Getter"))
+            assertFalse(ordinary, ordinary.contains("__winrtActivateUnpublished"))
+        }
+    }
+
+    @Test
     fun generator_escapes_keyword_property_access_in_single_source_runtime_class_forwarders() {
         val original = keywordPackagePropertyModel(propertyTypeName = "Int")
         val namespace = original.namespaces.single()

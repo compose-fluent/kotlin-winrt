@@ -87,7 +87,7 @@ internal actual class RcwIdentityMap actual constructor() {
     actual fun put(key: Long, value: Any): RcwIdentityReference = withShard(key) { store, hash -> store.put(key, hash, value) }
     actual fun compareAndPublish(key: Long, expected: Any?, value: Any, publication: RcwIdentityReaders?): Any? =
         withShard(key) { store, hash -> store.compareAndPublish(key, hash, expected, value, publication) }
-    actual fun tryPublishScoped(key: Long, value: WinRTGeneratedDelegateReference): Boolean =
+    actual fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean =
         withShard(key) { store, hash -> store.tryPublishScoped(key, hash, value) }
     actual fun retireUnobserved(key: Long, value: Any): Boolean = withShard(key) { store, hash -> store.retireUnobserved(key, hash, value) }
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean =
@@ -458,7 +458,7 @@ private class NativeRcwIdentityStorage {
     // key and its strong target here. A reader creates a persistent weak record on demand.
     // This keeps streams of unobserved calls out of the hash table and its GC sweeps.
     private val callKeys = LongArray(RCW_READER_SLOT_COUNT).toNativePinnable()
-    private val activeCalls = arrayOfNulls<WinRTGeneratedDelegateReference>(RCW_READER_SLOT_COUNT)
+    private val activeCalls = arrayOfNulls<IWinRTObject>(RCW_READER_SLOT_COUNT)
 
     private inline fun observeActive(key: Long, hash: Long) {
         val slot = rcwReaderIndex(hash)
@@ -474,7 +474,8 @@ private class NativeRcwIdentityStorage {
             scheduleCleanup()
             cleanupArmed = true
         }
-        value.persistUnpublishedOwnership()
+        // Ordinary activations already have a persistent owner. Only delegates need to attach one.
+        if (value is WinRTGeneratedDelegateReference) value.persistUnpublishedOwnership()
         val handle = createUnretainedExternalRCRef(value)
         storeEntry(index, key, hash, handle.toLong(), replacing = found >= 0)
         // An unlocked negative probe may use either representation during promotion.
@@ -489,7 +490,7 @@ private class NativeRcwIdentityStorage {
         }
     }
 
-    fun tryPublishScoped(key: Long, hash: Long, value: WinRTGeneratedDelegateReference): Boolean = withLock {
+    fun tryPublishScoped(key: Long, hash: Long, value: IWinRTObject): Boolean = withLock {
         assistGcCleanup()
         val slot = rcwReaderIndex(hash)
         if (key == 0L || activeCalls[slot] != null) return@withLock false
