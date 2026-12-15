@@ -2,10 +2,22 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.Guid
+import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KotlinProjectionSignatureMetadataTest {
+    @Test
+    fun vector_of_object_uses_the_same_signature_after_generic_substitution() {
+        val iid = WinRTCollectionInterfaceIds.iVector
+        val element = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Object, "System.Object?")
+        val signature = "cinterface(IInspectable)"
+        val expected = "pinterface({913337e9-11a1-4345-a3a2-4e7f956e222d};$signature)"
+        assertEquals(expected, closedVectorSignature(iid, element.copy(guidSignature = signature)))
+        assertEquals(expected, closedVectorSignature(iid, element))
+    }
+
     @Test
     fun runtime_class_declaration_carries_its_closed_winmd_signature() {
         // CsWinRT GuidGenerator.GetSignature uses the declared runtime class and default IID
