@@ -84,7 +84,6 @@ import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.classId
-import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irIfNull
@@ -107,7 +106,6 @@ import org.jetbrains.kotlin.ir.builders.irUnit
 import org.jetbrains.kotlin.ir.builders.irWhen
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
-import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
@@ -1296,13 +1294,7 @@ class KotlinWinRTIrGenerationExtension(
                             +chunkBuilder.irGetObject(symbol)
                         }
                         +chunkBuilder.irCall(registerGeneratedProjectionTypeIndex).apply {
-                            arguments[0] = IrClassReferenceImpl(
-                                startOffset = 0,
-                                endOffset = 0,
-                                type = pluginContext.irBuiltIns.kClassClass.owner.defaultType,
-                                symbol = projectedClass,
-                                classType = projectedClass.owner.defaultType,
-                            )
+                            arguments[0] = pluginContext.projectionClassLiteral(projectedClass)
                             arguments[1] = chunkBuilder.irString(entry.projectedTypeName)
                             arguments[2] = chunkBuilder.irString(entry.kind)
                             arguments[3] = chunkBuilder.irString(entry.baseTypeName)

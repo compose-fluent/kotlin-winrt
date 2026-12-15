@@ -35,6 +35,13 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import java.security.MessageDigest
 
+// A registration literal denotes the class itself. The declaration's
+// default type would refer to type parameters outside their owning scope.
+internal fun IrPluginContext.projectionClassLiteral(symbol: IrClassSymbol): IrClassReference {
+    val classType = symbol.starProjectedType
+    return IrClassReferenceImpl(0, 0, irBuiltIns.kClassClass.typeWith(classType), symbol, classType)
+}
+
 /** Native counterpart of Runtime2 TypeMapInfo's per-type metadata provider initialization. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun initializeNativeProjectionMetadata(
@@ -60,8 +67,7 @@ internal fun initializeNativeProjectionMetadata(
                 val calls = registrations.map { entry ->
                     require(projectedClass.fqNameWhenAvailable?.asString() == entry.kotlinClassName)
                     builder.irCall(register).apply {
-                        arguments[0] = IrClassReferenceImpl(0, 0, context.irBuiltIns.kClassClass.owner.defaultType,
-                            projectedClass.symbol, projectedClass.defaultType)
+                        arguments[0] = context.projectionClassLiteral(projectedClass.symbol)
                         arguments[1] = builder.irString(entry.projectedTypeName)
                         arguments[2] = builder.irString(entry.kind)
                         arguments[3] = builder.irString(entry.baseTypeName)
@@ -161,8 +167,7 @@ internal fun lowerNativeProjectionRegistrations(
                 typeNameEntries.forEach { entry ->
                     val projectedClass = requireNotNull(context.findClassSymbol(ClassId.topLevel(FqName(entry.kotlinClassName)), lookupFile))
                     +irCall(register).apply {
-                        arguments[0] = IrClassReferenceImpl(0, 0, context.irBuiltIns.kClassClass.owner.defaultType,
-                            projectedClass, projectedClass.owner.defaultType)
+                        arguments[0] = context.projectionClassLiteral(projectedClass)
                         arguments[1] = irString(entry.projectedTypeName)
                         arguments[2] = irString(entry.kind)
                         arguments[3] = irString(entry.baseTypeName)
@@ -215,8 +220,7 @@ internal fun lowerNativeProjectionRegistrations(
                 +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
                 +IrInstanceInitializerCallImpl(0, 0, holder.symbol, context.irBuiltIns.unitType)
                 +irCall(register).apply {
-                    arguments[0] = IrClassReferenceImpl(0, 0, context.irBuiltIns.kClassClass.owner.defaultType,
-                        projectedClass, projectedClass.owner.defaultType)
+                    arguments[0] = context.projectionClassLiteral(projectedClass)
                     arguments[1] = irString(entry.projectedTypeName)
                     arguments[2] = irString(entry.kind)
                     arguments[3] = irString(entry.baseTypeName)

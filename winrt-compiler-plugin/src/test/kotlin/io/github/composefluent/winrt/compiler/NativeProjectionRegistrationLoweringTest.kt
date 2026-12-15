@@ -58,7 +58,7 @@ class NativeProjectionRegistrationLoweringTest {
                 open class Base
                 class Used : Base() { object Metadata { val instance = Used(); fun value() = 1 } }
                 enum class Choice { A; object Metadata { val values = Choice.entries } }
-                class GenericOnly { object ComposableFactory }
+                class GenericOnly<T> { object ComposableFactory }
                 class NamedOnly { object ActivationFactory { fun acquire() = 1 } }
                 class XamlOnly { object Metadata }
                 class MetadataOnly { companion object { fun typedCall() = 1 } }
@@ -123,7 +123,7 @@ class NativeProjectionRegistrationLoweringTest {
                 fun unused(): Unused = Unused()
                 inline fun <reified T> generic() = T::class.simpleName
                 @Suppress("NOTHING_TO_INLINE")
-                inline fun inlineUse() = GenericOnly()
+                inline fun inlineUse() = GenericOnly<Int>()
             """.trimIndent()) }
             // Keep callers in a different file: Native registration holders must support
             // cross-file uses and inline bodies without file-private helper references.
@@ -169,7 +169,7 @@ class NativeProjectionRegistrationLoweringTest {
                     check(staticOnly() == 42)
                     xamlStartup()
                     Used.Metadata.value()
-                    generic<List<GenericOnly>>()
+                    generic<List<GenericOnly<String>>>()
                     inlineUse()
                     generic<List<Choice>>()
                     check(Choice.Metadata.values.size == 1)
@@ -202,7 +202,7 @@ class NativeProjectionRegistrationLoweringTest {
             val stdlib = File(Unit::class.java.protectionDomain.codeSource.location.toURI())
             val plugins = listOf(plugin.absolutePath, System.getProperty("winrt.test.fullPluginJar"))
             val exit = PrintStream(messages).use { K2JVMCompiler().exec(it,
-                "-no-stdlib", "-no-reflect", "-classpath", stdlib.absolutePath,
+                "-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", stdlib.absolutePath,
                 "-Xplugin=${plugins.joinToString(",")}", "-d", output.absolutePath,
                 input.absolutePath, calls.absolutePath, runtime.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, exit)
