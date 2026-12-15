@@ -11,7 +11,6 @@ import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.*
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
@@ -115,11 +114,6 @@ internal class NativeDelegateCapturePlan private constructor(
         })
     }
 
-    private fun functionReference(function: IrSimpleFunction, type: IrType): IrFunctionReference = IrFunctionReferenceImpl(
-        constructorIndicator = null, startOffset = function.startOffset, endOffset = function.endOffset,
-        type = type, origin = null, symbol = function.symbol, reflectionTarget = function.symbol,
-    ).apply { initializeTargetShapeFromSymbol() }
-
     private fun captureReturnByteWidth(proof: FreshDelegateAdapter): Int {
         val capture = values.singleOrNull() ?: return 0
         if (proof.lambda.parameters.isNotEmpty() || capture.offset != 0 ||
@@ -211,7 +205,7 @@ internal class NativeDelegateCapturePlan private constructor(
             semantic.parameters.map { it.type } + semantic.returnType,
         )
         val entry = builder.irCall(requireNotNull(runtimeFunction("winRTProjectionInboundEntryPoint"))).apply {
-            arguments[0] = functionReference(semantic, semanticType)
+            arguments[0] = nativeFunctionReference(pluginContext, field, semantic, semanticType)
         }
         field.initializer = pluginContext.irFactory.createExpressionBody(builder.irCall(constructor.symbol).apply {
             arguments[0] = descriptorValue
@@ -220,7 +214,7 @@ internal class NativeDelegateCapturePlan private constructor(
             // proved that per-call state is entirely contained in captureBits.
             arguments[2] = builder.irTrue()
             arguments[3] = builder.irInt(captureReturnByteWidth(proof))
-            arguments[4] = functionReference(materializer, materializerType)
+            arguments[4] = nativeFunctionReference(pluginContext, field, materializer, materializerType)
         })
         val property = staticDelegateProperty(pluginContext, sourceFile, field)
         factoryGetter = requireNotNull(property.getter).symbol
