@@ -37,7 +37,16 @@ enum class WinRTProjectionCallSiteSlotDirection {
     PASS_ARRAY,
     FILL_ARRAY,
     RECEIVE_ARRAY,
-    RETURN,
+    RETURN;
+
+    /** Describes the slot's native resources, independently of the number of ABI carriers. */
+    fun ownership(requiresNativeOwnership: Boolean): WinRTProjectionCallSiteOwnership {
+        if (!requiresNativeOwnership) return WinRTProjectionCallSiteOwnership.NONE
+        return when (this) {
+            IN, PASS_ARRAY -> WinRTProjectionCallSiteOwnership.BORROWED
+            REF, OUT, CALLER_OUT, FILL_ARRAY, RECEIVE_ARRAY, RETURN -> WinRTProjectionCallSiteOwnership.OWNED
+        }
+    }
 }
 
 enum class WinRTProjectionCallSiteOwnership {

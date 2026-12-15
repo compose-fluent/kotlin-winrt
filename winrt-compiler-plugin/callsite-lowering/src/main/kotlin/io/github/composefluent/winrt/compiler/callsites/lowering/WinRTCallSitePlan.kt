@@ -206,13 +206,7 @@ internal data class WinRTProjectionCallSiteSlot(
                 else -> recipe.isLowerableOutput
             },
         ) { "$direction recipe '${recipe.typeSignature}' has no exact typed codec." }
-        val expectedOwnership = when {
-            !recipe.requiresNativeOwnership -> WinRTProjectionCallSiteOwnership.NONE
-            direction == WinRTProjectionCallSiteSlotDirection.IN ||
-                direction == WinRTProjectionCallSiteSlotDirection.PASS_ARRAY ->
-                WinRTProjectionCallSiteOwnership.BORROWED
-            else -> WinRTProjectionCallSiteOwnership.OWNED
-        }
+        val expectedOwnership = direction.ownership(recipe.requiresNativeOwnership)
         require(ownership == expectedOwnership) {
             "$direction recipe '${recipe.typeSignature}' requires $expectedOwnership ownership, not $ownership."
         }

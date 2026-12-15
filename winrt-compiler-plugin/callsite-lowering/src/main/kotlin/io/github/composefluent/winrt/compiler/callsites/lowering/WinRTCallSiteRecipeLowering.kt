@@ -966,11 +966,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         }
         val slot = WinRTProjectionCallSiteSlot(
             direction = WinRTProjectionCallSiteSlotDirection.RETURN,
-            ownership = if (recipe.requiresNativeOwnership) {
-                WinRTProjectionCallSiteOwnership.OWNED
-            } else {
-                WinRTProjectionCallSiteOwnership.NONE
-            },
+            ownership = WinRTProjectionCallSiteSlotDirection.RETURN.ownership(recipe.requiresNativeOwnership),
             recipe = recipe,
         )
         return decodeDirectResult(

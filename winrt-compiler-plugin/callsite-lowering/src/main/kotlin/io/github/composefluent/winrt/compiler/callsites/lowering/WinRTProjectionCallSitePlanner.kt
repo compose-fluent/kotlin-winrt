@@ -107,7 +107,7 @@ internal class WinRTProjectionCallSitePlanner(
             )
             WinRTProjectionCallSiteSlot(
                 direction = direction,
-                ownership = ownership(direction, recipe),
+                ownership = direction.ownership(recipe.requiresNativeOwnership),
                 recipe = recipe,
             )
         }.toMutableList()
@@ -138,11 +138,7 @@ internal class WinRTProjectionCallSitePlanner(
                 val recipe = recipeFor(parameter.type, usage = RecipeUsage.OUTPUT)
                 slots += WinRTProjectionCallSiteSlot(
                     direction = WinRTProjectionCallSiteSlotDirection.CALLER_OUT,
-                    ownership = if (recipe.requiresNativeOwnership) {
-                        WinRTProjectionCallSiteOwnership.OWNED
-                    } else {
-                        WinRTProjectionCallSiteOwnership.NONE
-                    },
+                    ownership = WinRTProjectionCallSiteSlotDirection.CALLER_OUT.ownership(recipe.requiresNativeOwnership),
                     recipe = recipe,
                 )
             }
@@ -154,17 +150,14 @@ internal class WinRTProjectionCallSitePlanner(
             function.returnType.classFqName != KOTLIN_UNIT_FQ_NAME
         ) {
             val recipe = recipeFor(function.returnType, metadata.returnAbiType, RecipeUsage.OUTPUT)
+            val direction = if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
+                WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY
+            } else {
+                WinRTProjectionCallSiteSlotDirection.RETURN
+            }
             slots += WinRTProjectionCallSiteSlot(
-                direction = if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
-                    WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY
-                } else {
-                    WinRTProjectionCallSiteSlotDirection.RETURN
-                },
-                ownership = if (recipe.requiresNativeOwnership) {
-                    WinRTProjectionCallSiteOwnership.OWNED
-                } else {
-                    WinRTProjectionCallSiteOwnership.NONE
-                },
+                direction = direction,
+                ownership = direction.ownership(recipe.requiresNativeOwnership),
                 recipe = recipe,
             )
         }
@@ -1167,16 +1160,6 @@ internal class WinRTProjectionCallSitePlanner(
 
     private fun Pair<String, List<String>>?.orEmptyPair(): Pair<String, List<String>> =
         this ?: ("" to emptyList())
-
-    private fun ownership(
-        direction: WinRTProjectionCallSiteSlotDirection,
-        recipe: WinRTProjectionCallSiteRecipe,
-    ): WinRTProjectionCallSiteOwnership = when {
-        !recipe.requiresNativeOwnership -> WinRTProjectionCallSiteOwnership.NONE
-        direction == WinRTProjectionCallSiteSlotDirection.IN ||
-            direction == WinRTProjectionCallSiteSlotDirection.PASS_ARRAY -> WinRTProjectionCallSiteOwnership.BORROWED
-        else -> WinRTProjectionCallSiteOwnership.OWNED
-    }
 
     private fun indexGeneratedAbiMetadata(
         moduleFragment: IrModuleFragment,

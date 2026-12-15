@@ -72,7 +72,7 @@ internal fun KotlinProjectionRenderer.composeTypedProjectionCallSite(
         val recipe = sharedInput?.second ?: materializedRecipe
         val slot = WinRTProjectionCallSiteSlot(
             direction = direction,
-            ownership = binding.category.parameterOwnership(recipe),
+            ownership = direction.ownership(recipe.requiresNativeOwnership),
             recipe = recipe,
         )
         registerCallSiteAbiType(binding.typeBinding, materializedRecipe, callSiteSupport)
@@ -138,11 +138,7 @@ internal fun KotlinProjectionRenderer.composeTypedProjectionCallSite(
         registerCallSiteAbiType(callPlan.returnBinding, recipe, callSiteSupport)
         slots += WinRTProjectionCallSiteSlot(
             direction = direction,
-            ownership = if (recipe.requiresNativeOwnership()) {
-                WinRTProjectionCallSiteOwnership.OWNED
-            } else {
-                WinRTProjectionCallSiteOwnership.NONE
-            },
+            ownership = direction.ownership(recipe.requiresNativeOwnership),
             recipe = recipe,
         )
         runCatching { resolveValueTypeName(callPlan.returnBinding) }
@@ -1095,15 +1091,3 @@ private fun WinRTProjectionCallSiteSlotDirection.parameterDirection():
             "A $this slot is not a typed CallSite function parameter.",
         )
     }
-
-private fun WinRTMetadataParameterCategory.parameterOwnership(
-    recipe: WinRTProjectionCallSiteRecipe,
-): WinRTProjectionCallSiteOwnership =
-    when {
-        !recipe.requiresNativeOwnership() -> WinRTProjectionCallSiteOwnership.NONE
-        this == WinRTMetadataParameterCategory.In || this == WinRTMetadataParameterCategory.PassArray ->
-            WinRTProjectionCallSiteOwnership.BORROWED
-        else -> WinRTProjectionCallSiteOwnership.OWNED
-    }
-
-private fun WinRTProjectionCallSiteRecipe.requiresNativeOwnership(): Boolean = requiresNativeOwnership
