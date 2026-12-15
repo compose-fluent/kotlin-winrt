@@ -402,8 +402,10 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(
                         .initializer(
                             if (mappedAdapter == null) {
                                 CodeBlock.of(
-                                    "%T.generatedInterface(%S, %L, TYPE_HANDLE, ::wrap)",
-                                    WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME, binding.typeName.removeSuffix("?"), typeSignature,
+                                    "%T.generatedInterface(%T::class, %S, %L, TYPE_HANDLE, ::wrap)",
+                                    WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME,
+                                    resolveTypeName(binding.resolvedTypeName.substringBefore('<')),
+                                    binding.typeName.removeSuffix("?"), typeSignature,
                                 )
                             } else {
                                 CodeBlock.of(

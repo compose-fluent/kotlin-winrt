@@ -59,13 +59,7 @@ internal object RawObjectAbiSupport {
         hResult: Int,
         result: RawAddress,
         project: (RawAddress) -> T,
-    ): T? =
-        if (hResult == KnownHResults.E_BOUNDS.value) {
-            null
-        } else {
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            project(result)
-        }
+    ): T? = projectWinRTLookupResult(hResult, result, project)
 
     inline fun indexOfResult(
         invoke: (indexOut: RawAddress, foundOut: RawAddress) -> Int,
@@ -125,3 +119,17 @@ internal object RawObjectAbiSupport {
             return PlatformAbi.readPointer(firstOut) to PlatformAbi.readPointer(secondOut)
         }
 }
+
+// Both packed and out-parameter map lookups distinguish a missing key from a successful null.
+@PublishedApi
+internal inline fun <T> projectWinRTLookupResult(
+    hResult: Int,
+    result: RawAddress,
+    project: (RawAddress) -> T,
+): T? =
+    if (hResult == KnownHResults.E_BOUNDS.value) {
+        null
+    } else {
+        WinRTPlatformApi.checkSucceededRaw(hResult)
+        project(result)
+    }

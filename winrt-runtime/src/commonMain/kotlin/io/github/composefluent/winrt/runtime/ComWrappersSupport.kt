@@ -448,6 +448,15 @@ object ComWrappersSupport {
         factory(IUnknownReference(owner), staticallyDeterminedType)
     }
 
+    internal fun <T : Any> createRcwForOwnedRuntimeClass(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        projectedClass: KClass<T>,
+        factory: (IUnknownReference, WinRTTypeHandle) -> T,
+    ): T? = createRcwForOwnedReference(pointer, staticallyDeterminedType, projectedClass) { owner ->
+        factory(IUnknownReference(owner), staticallyDeterminedType)
+    }
+
     /**
      * Owned-ABI entry for generated projections that are also their object reference.
      * The owner is established before the factory runs, so a failed allocation or constructor
@@ -509,8 +518,9 @@ object ComWrappersSupport {
     private inline fun <T : Any> createRcwForOwnedReference(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
+        projectedClass: KClass<*>? = null,
         factory: (ComPtr) -> T,
-    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey ->
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType, projectedClass) { key, directKey ->
         // Attach consumes the incoming reference even on failure. The factory and publication
         // now share the owner's dispose-once guard; neither path may release the raw input.
         val owner = createProjectedResultOwner(
@@ -518,7 +528,7 @@ object ComWrappersSupport {
         )
         withProjectionFailureCleanup(owner) {
             val candidate = factory(owner)
-            publishRcw(candidate, key, directKey, staticallyDeterminedType) as T
+            publishRcw(candidate, key, directKey, staticallyDeterminedType, projectedClass) as T
         }
     }
 
@@ -545,6 +555,30 @@ object ComWrappersSupport {
     }
 
     @PublishedApi
+    internal fun invokeTemporaryScalar(
+        key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation,
+    ): Long {
+        // Acquire after publication. A reentrant or concurrent close can still win entry.
+        try {
+            candidate.beginDelegateCall()
+        } catch (failure: Throwable) {
+            finishTemporaryDelegate(key, candidate, invocation)
+            throw failure
+        }
+        try {
+            return readScalarGetterBits(candidate.leasedPointer.asRawAddress(), WinRTDelegateVftblSlots.Invoke)
+        } finally {
+            val removed = try {
+                rcwCache.retireUnobserved(key, candidate)
+            } catch (failure: Throwable) {
+                candidate.endDelegateCall()
+                throw failure
+            }
+            candidate.endScopedCall(removed, invocation)
+        }
+    }
+
+    @PublishedApi
     internal fun finishTemporaryDelegate(key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation) =
         candidate.finishScopedOwnership(rcwCache.retireUnobserved(key, candidate), invocation)
 
@@ -552,6 +586,7 @@ object ComWrappersSupport {
     private inline fun <T : Any> findOrCreateOwnedReference(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
+        projectedClass: KClass<*>? = null,
         create: (Long, Long) -> T,
     ): T? {
         if (PlatformAbi.isNull(pointer)) return null
@@ -559,9 +594,9 @@ object ComWrappersSupport {
         val directKey = PlatformAbi.pointerKey(pointer)
         var key = directKey
         val cached = withProjectionFailureCleanup(pointer) {
-            findHotCachedRcw(directKey, staticallyDeterminedType) ?: run {
+            findHotCachedRcw(directKey, staticallyDeterminedType).matchingRuntimeClass(projectedClass) ?: run {
                 key = rcwCacheKey(pointer)
-                findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType)
+                findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType, projectedClass)
             }
         }
         if (cached != null) {
@@ -602,10 +637,18 @@ object ComWrappersSupport {
         validateCachedRcw(key, value, type)
 
     @PublishedApi
-    internal fun findTypedRcwAfterDirectMiss(key: Long, directKey: Long, type: WinRTTypeHandle): Any? {
+    internal fun findTypedRcwAfterDirectMiss(key: Long, directKey: Long, type: WinRTTypeHandle): Any? =
+        findTypedRcwAfterDirectMiss(key, directKey, type, null)
+
+    private fun findTypedRcwAfterDirectMiss(
+        key: Long,
+        directKey: Long,
+        type: WinRTTypeHandle,
+        projectedClass: KClass<*>?,
+    ): Any? {
         val isAlias = key != directKey
-        val hot = if (isAlias) hotRcwCandidate(key)?.let { validatePresentTypedRcw(key, it, type) } else null
-        val canonical = hot ?: rcwCache.readEntry(key)?.let { validatePresentTypedRcw(key, it, type) }
+        val hot = if (isAlias) hotRcwCandidate(key)?.let { validatePresentTypedRcw(key, it, type, projectedClass) } else null
+        val canonical = hot ?: rcwCache.readEntry(key)?.let { validatePresentTypedRcw(key, it, type, projectedClass) }
         if (!isAlias) return canonical
 
         // A reentrant or concurrent publisher may already have installed the other address.
@@ -614,13 +657,16 @@ object ComWrappersSupport {
             if (alias !== canonical) rcwCache[directKey] = canonical
             return canonical
         }
-        return alias?.let { validatePresentTypedRcw(directKey, it, type) }?.also { rcwCache[key] = it }
+        return alias?.let { validatePresentTypedRcw(directKey, it, type, projectedClass) }?.also { rcwCache[key] = it }
     }
 
     // A new native object has no cached wrapper to inspect. Share the full liveness and
     // interface checks between the canonical and tear-off hits that actually need them.
-    private fun validatePresentTypedRcw(key: Long, value: Any, type: WinRTTypeHandle): Any? =
-        validateCachedRcw(key, value, type)
+    private fun validatePresentTypedRcw(key: Long, value: Any, type: WinRTTypeHandle, projectedClass: KClass<*>?): Any? =
+        validateCachedRcw(key, value, type).matchingRuntimeClass(projectedClass)
+
+    private fun Any?.matchingRuntimeClass(projectedClass: KClass<*>?): Any? =
+        if (this == null || projectedClass == null || projectedClass.isInstance(this)) this else null
 
     /**
      * Consumes an ABI-owned pointer only when its statically typed RCW is already cached.
@@ -639,21 +685,6 @@ object ComWrappersSupport {
         WinRTPlatformApi.releaseRaw(pointer)
         return cached as T
     }
-
-    /** Uses the existing typed hot-cache contract, with a class check instead of QI on a type miss. */
-    internal fun tryConsumeCachedRcwForOwnedRuntimeClass(
-        pointer: RawAddress,
-        typeHandle: WinRTTypeHandle,
-        expectedType: KClass<*>,
-    ): Any? {
-        if (PlatformAbi.isNull(pointer)) return null
-        val cached = withProjectionFailureCleanup(pointer) {
-            findHotCachedRcw(PlatformAbi.pointerKey(pointer), typeHandle, expectedType)
-        } ?: return null
-        WinRTPlatformApi.releaseRaw(pointer)
-        return cached
-    }
-
 
     /**
      * Consumes an ABI-owned plain runtime-class pointer only for a direct, already-hot RCW entry.
@@ -691,6 +722,27 @@ object ComWrappersSupport {
         expectedType: KClass<*>,
     ): Any? = consumeCachedRuntimeClassReference(pointer, expectedType) { findCachedRcw(it) }
 
+    internal fun tryConsumePreviousRcwForOwnedRuntimeClass(
+        pointer: RawAddress,
+        expectedType: KClass<*>,
+        previous: Any?,
+        priorEntry: RcwIdentityReference?,
+        witness: WinRTMapResultWitness,
+    ): Any? {
+        var selectedEntry: RcwIdentityReference? = null
+        val result = consumeCachedRuntimeClassReference(pointer, expectedType) { key ->
+            val entry = rcwCache.getHotEntry(key)
+            val candidate = entry?.getHotValueWithPrevious(if (entry === priorEntry) previous else null)
+            val target = if (candidate == null) rcwCache.readPendingHotValue(key) else {
+                selectedEntry = entry
+                candidate
+            }
+            validateCachedRcw(key, target, null)
+        }
+        if (result != null) witness.entry = selectedEntry
+        return result
+    }
+
     private inline fun consumeCachedRuntimeClassReference(
         pointer: RawAddress,
         expectedType: KClass<*>,
@@ -709,12 +761,29 @@ object ComWrappersSupport {
      * Projects an ABI-owned closed interface while preserving identity for that exact
      * parameterized interface. Different closed interfaces on the same COM identity keep
      * independent Kotlin views because Kotlin cannot add CsWinRT-style dynamic interfaces
-     * to one wrapper at runtime.
+     * to one wrapper at runtime. The factory must keep its new wrapper private until publication.
      */
     @PublishedApi
     internal inline fun <T : IWinRTObject> createRcwForOwnedInterfaceProjection(
         pointer: RawAddress,
         interfaceId: Guid,
+        crossinline typeHandleFactory: () -> WinRTTypeHandle,
+        crossinline factory: (ComPtr, WinRTTypeHandle) -> T,
+    ): T? = createRcwForOwnedInterfaceProjection(pointer, ClosedProjectionShape(interfaceId), typeHandleFactory, factory)
+
+    @PublishedApi
+    internal inline fun lookupClosedInterfaceRcw(
+        pointer: RawAddress, directKey: Long, interfaceId: Guid, canonicalKey: (Long) -> Unit,
+    ): IWinRTObject? = lookupClosedInterfaceRcw(pointer, directKey, ClosedProjectionShape(interfaceId), canonicalKey)
+
+    @PublishedApi
+    internal fun findClosedInterfaceAfterDirectMiss(key: Long, directKey: Long, iid: Guid): IWinRTObject? =
+        findClosedInterfaceAfterDirectMiss(key, directKey, ClosedProjectionShape(iid))
+
+    @PublishedApi
+    internal inline fun <T : IWinRTObject> createRcwForOwnedInterfaceProjection(
+        pointer: RawAddress,
+        shape: ClosedProjectionShape,
         crossinline typeHandleFactory: () -> WinRTTypeHandle,
         crossinline factory: (ComPtr, WinRTTypeHandle) -> T,
     ): T? {
@@ -723,7 +792,7 @@ object ComWrappersSupport {
         val directKey = PlatformAbi.pointerKey(pointer)
         var key = directKey
         val cached = withProjectionFailureCleanup(pointer) {
-            lookupClosedInterfaceRcw(pointer, directKey, interfaceId) { key = it }
+            lookupClosedInterfaceRcw(pointer, directKey, shape) { key = it }
         }
         if (cached != null) {
             WinRTPlatformApi.releaseRaw(pointer)
@@ -733,11 +802,15 @@ object ComWrappersSupport {
 
         // CsWinRT Attach transfers the ABI reference before a type-specific factory runs.
         // A failing descriptor, constructor or publication must close the same owner as its cleaner.
-        val owner = ComPtr.createForOwnedAbi(pointer.asRawComPtr(), interfaceId)
+        val owner = ComPtr.createForOwnedAbi(pointer.asRawComPtr(), shape.interfaceId)
         return withProjectionFailureCleanup(owner) {
             val candidate = factory(owner, typeHandleFactory())
+            val published = publishClosedInterfaceRcw(candidate, key, directKey, shape)
+            // A concurrent or reentrant projection can win during construction. Release the
+            // unpublished reference outside the publication lock because Release can reenter.
+            if (published !== candidate) owner.close()
             @Suppress("UNCHECKED_CAST")
-            (publishClosedInterfaceRcw(candidate, key, directKey, interfaceId) as T)
+            (published as T)
         }
     }
 
@@ -745,28 +818,30 @@ object ComWrappersSupport {
     internal inline fun lookupClosedInterfaceRcw(
         pointer: RawAddress,
         directKey: Long,
-        interfaceId: Guid,
+        shape: ClosedProjectionShape,
         canonicalKey: (Long) -> Unit,
-    ): IWinRTObject? = findHotClosedInterfaceRcw(directKey, interfaceId) ?: run {
+    ): IWinRTObject? = findHotClosedInterfaceRcw(directKey, shape) ?: run {
         val key = rcwCacheKey(pointer)
         canonicalKey(key)
-        findClosedInterfaceAfterDirectMiss(key, directKey, interfaceId)
+        findClosedInterfaceAfterDirectMiss(key, directKey, shape)
     }
 
     @PublishedApi
-    internal fun findClosedInterfaceAfterDirectMiss(key: Long, directKey: Long, iid: Guid): IWinRTObject? {
+    internal fun findClosedInterfaceAfterDirectMiss(key: Long, directKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
         if (key == directKey) {
-            return validateClosedInterfaceRcw(key, iid, closedInterfaceRcwCache.readEntry(key, iid))
+            return validateClosedInterfaceRcw(key, shape, closedInterfaceRcwCache.readEntry(key, shape))
         }
         // A canonical IUnknown entry wins over a tear-off. A live, matching alias
         // already holds its weak reference and has no publication work to do.
-        val canonical = findClosedInterfaceRcw(key, iid)
-        val alias = closedInterfaceRcwCache.readEntry(directKey, iid)
+        val canonical = findClosedInterfaceRcw(key, shape)
+        val alias = closedInterfaceRcwCache.readEntry(directKey, shape)
         if (canonical != null) {
-            if (alias !== canonical) cacheClosedInterfaceRcw(directKey, iid, canonical)
+            if (alias !== canonical) cacheClosedInterfaceRcw(directKey, shape, canonical)
             return canonical
         }
-        return validateClosedInterfaceRcw(directKey, iid, alias)?.also { cacheClosedInterfaceRcw(key, iid, it) }
+        val live = validateClosedInterfaceRcw(directKey, shape, alias) ?: return null
+        // Validation can publish a canonical winner before we restore the alias.
+        return publishClosedInterfaceRcw(live, key, directKey, shape, restoringAlias = true)
     }
 
     // A returned ABI pointer and an adopted owner have different rollback operations.
@@ -891,63 +966,95 @@ object ComWrappersSupport {
 
     @PublishedApi
     internal fun publishClosedInterfaceRcw(
+        candidate: IWinRTObject, pointerKey: Long, directPointerKey: Long, interfaceId: Guid,
+    ): IWinRTObject = publishClosedInterfaceRcw(candidate, pointerKey, directPointerKey, ClosedProjectionShape(interfaceId))
+
+    @PublishedApi
+    internal fun findHotClosedInterfaceRcw(pointerKey: Long, interfaceId: Guid): IWinRTObject? =
+        findHotClosedInterfaceRcw(pointerKey, ClosedProjectionShape(interfaceId))
+
+    @PublishedApi
+    internal fun findClosedInterfaceRcw(pointerKey: Long, interfaceId: Guid): IWinRTObject? =
+        findClosedInterfaceRcw(pointerKey, ClosedProjectionShape(interfaceId))
+
+    @PublishedApi
+    internal fun cacheClosedInterfaceRcw(pointerKey: Long, interfaceId: Guid, value: IWinRTObject) =
+        cacheClosedInterfaceRcw(pointerKey, ClosedProjectionShape(interfaceId), value)
+
+    @PublishedApi
+    internal fun publishClosedInterfaceRcw(
         candidate: IWinRTObject,
         pointerKey: Long,
         directPointerKey: Long,
-        interfaceId: Guid,
+        shape: ClosedProjectionShape,
+    ): IWinRTObject = publishClosedInterfaceRcw(candidate, pointerKey, directPointerKey, shape, restoringAlias = false)
+
+    private fun publishClosedInterfaceRcw(
+        candidate: IWinRTObject,
+        pointerKey: Long,
+        directPointerKey: Long,
+        shape: ClosedProjectionShape,
+        restoringAlias: Boolean,
     ): IWinRTObject = rcwPublicationLock.withLock {
-        val cached = findClosedInterfaceRcw(pointerKey, interfaceId)
-        if (cached != null) {
-            if (directPointerKey != pointerKey && closedInterfaceRcwCache[directPointerKey, interfaceId] !== cached) {
-                cacheClosedInterfaceRcw(directPointerKey, interfaceId, cached)
+        while (true) {
+            val observed = closedInterfaceRcwCache[pointerKey, shape] ?: break
+            // Validation can reenter and publish a replacement. Removing the stale
+            // entry by identity preserves that replacement, so check again before writing.
+            val cached = validateClosedInterfaceRcw(pointerKey, shape, observed) ?: continue
+            if (directPointerKey != pointerKey && closedInterfaceRcwCache[directPointerKey, shape] !== cached) {
+                cacheClosedInterfaceRcw(directPointerKey, shape, cached)
             }
             return@withLock cached
         }
-        cacheClosedInterfaceRcw(pointerKey, interfaceId, candidate)
-        if (directPointerKey != pointerKey) cacheClosedInterfaceRcw(directPointerKey, interfaceId, candidate)
+        cacheClosedInterfaceRcw(pointerKey, shape, candidate)
+        if (directPointerKey != pointerKey &&
+            (!restoringAlias || closedInterfaceRcwCache[directPointerKey, shape] !== candidate)
+        ) {
+            cacheClosedInterfaceRcw(directPointerKey, shape, candidate)
+        }
         candidate
     }
 
     @PublishedApi
     internal fun findHotClosedInterfaceRcw(
         pointerKey: Long,
-        interfaceId: Guid,
+        shape: ClosedProjectionShape,
     ): IWinRTObject? = validateClosedInterfaceRcw(
         pointerKey,
-        interfaceId,
-        closedInterfaceRcwCache.getHot(pointerKey, interfaceId),
+        shape,
+        closedInterfaceRcwCache.getHot(pointerKey, shape),
     )
 
     @PublishedApi
     internal fun findClosedInterfaceRcw(
         pointerKey: Long,
-        interfaceId: Guid,
+        shape: ClosedProjectionShape,
     ): IWinRTObject? = validateClosedInterfaceRcw(
         pointerKey,
-        interfaceId,
-        closedInterfaceRcwCache[pointerKey, interfaceId],
+        shape,
+        closedInterfaceRcwCache[pointerKey, shape],
     )
 
     @PublishedApi
     internal fun cacheClosedInterfaceRcw(
         pointerKey: Long,
-        interfaceId: Guid,
+        shape: ClosedProjectionShape,
         value: IWinRTObject,
     ) {
-        closedInterfaceRcwCache[pointerKey, interfaceId] = value
+        closedInterfaceRcwCache[pointerKey, shape] = value
     }
 
     private fun validateClosedInterfaceRcw(
         pointerKey: Long,
-        interfaceId: Guid,
+        shape: ClosedProjectionShape,
         cached: IWinRTObject?,
     ): IWinRTObject? {
         cached ?: return null
         if (
             cached.nativeObject.isDisposed ||
-            cached.primaryTypeHandle?.interfaceId != interfaceId
+            cached.primaryTypeHandle?.interfaceId != shape.interfaceId
         ) {
-            closedInterfaceRcwCache.removeIfSame(pointerKey, interfaceId, cached)
+            closedInterfaceRcwCache.removeIfSame(pointerKey, shape, cached)
             return null
         }
         return cached
@@ -956,13 +1063,11 @@ object ComWrappersSupport {
     private inline fun findHotCachedRcw(
         pointerKey: Long,
         staticallyDeterminedType: WinRTTypeHandle? = null,
-        expectedRuntimeClass: KClass<*>? = null,
     ): Any? {
         return validateCachedRcw(
             pointerKey = pointerKey,
             cached = hotRcwCandidate(pointerKey),
             staticallyDeterminedType = staticallyDeterminedType,
-            expectedRuntimeClass = expectedRuntimeClass,
         )
     }
 
@@ -1003,7 +1108,6 @@ object ComWrappersSupport {
         pointerKey: Long,
         cached: Any?,
         staticallyDeterminedType: WinRTTypeHandle?,
-        expectedRuntimeClass: KClass<*>? = null,
     ): Any? {
         cached ?: return null
         // Generated wrappers have concrete bases with a known native owner.
@@ -1041,8 +1145,7 @@ object ComWrappersSupport {
         if (
             primaryTypeHandle === staticallyDeterminedType ||
             primaryTypeHandle == staticallyDeterminedType ||
-            if (expectedRuntimeClass != null) expectedRuntimeClass.isInstance(cached)
-            else winRTObject.isInterfaceImplemented(staticallyDeterminedType, false)
+            winRTObject.isInterfaceImplemented(staticallyDeterminedType, false)
         ) {
             return cached
         }
@@ -2519,36 +2622,45 @@ internal class RcwIdentityCache {
     }
 }
 
+// A closed WinRT IID identifies the ABI. Kotlin views of that ABI can decode or marshal
+// elements differently. Detached mapping keys keep the weak cache from retaining an adapter.
+@PublishedApi
+internal data class ClosedProjectionShape(
+    val interfaceId: Guid,
+    val firstMapping: Any? = null,
+    val secondMapping: Any? = null,
+)
+
 @OptIn(ExperimentalAtomicApi::class)
 private class ClosedInterfaceRcwIdentityCache {
     private val entries = WeakValueCache<ClosedInterfaceRcwIdentityKey, IWinRTObject>()
         .also { it.enableGcReclamation() }
     private val hotEntry = AtomicReference<WeakValueCacheReference<ClosedInterfaceRcwIdentityKey, IWinRTObject>?>(null)
 
-    fun getHot(pointerKey: Long, interfaceId: Guid): IWinRTObject? {
+    fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
         val hot = hotEntry.load()
-        return if (hot != null && hot.key.pointerKey == pointerKey && hot.key.interfaceId == interfaceId) {
+        return if (hot != null && hot.key.pointerKey == pointerKey && hot.key.shape == shape) {
             hot.getHotValue()
         } else {
             null
         }
     }
 
-    operator fun get(pointerKey: Long, interfaceId: Guid): IWinRTObject? =
-        getHot(pointerKey, interfaceId) ?: readEntry(pointerKey, interfaceId)
+    operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
+        getHot(pointerKey, shape) ?: readEntry(pointerKey, shape)
 
-    fun readEntry(pointerKey: Long, interfaceId: Guid): IWinRTObject? =
-        entries.readValue(closedInterfaceRcwLookupKey(pointerKey, interfaceId), hotEntry)
+    fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
+        entries.readValue(closedInterfaceRcwLookupKey(pointerKey, shape), hotEntry)
 
-    operator fun set(pointerKey: Long, interfaceId: Guid, value: IWinRTObject) {
-        val key = ClosedInterfaceRcwIdentityKey(pointerKey, interfaceId)
+    operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject) {
+        val key = ClosedInterfaceRcwIdentityKey(pointerKey, shape)
         hotEntry.store(entries.put(key, value))
     }
 
-    fun removeIfSame(pointerKey: Long, interfaceId: Guid, expected: IWinRTObject) {
-        entries.removeIfSame(closedInterfaceRcwLookupKey(pointerKey, interfaceId), expected)
+    fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
+        entries.removeIfSame(closedInterfaceRcwLookupKey(pointerKey, shape), expected)
         val hot = hotEntry.load() ?: return
-        if (hot.key.pointerKey == pointerKey && hot.key.interfaceId == interfaceId && hot.get() === expected) {
+        if (hot.key.pointerKey == pointerKey && hot.key.shape == shape && hot.get() === expected) {
             hotEntry.compareAndSet(hot, null)
         }
     }
@@ -2559,25 +2671,25 @@ private class ClosedInterfaceRcwIdentityCache {
     }
 }
 
-internal class ClosedInterfaceRcwIdentityKey(pointerKey: Long, interfaceId: Guid) {
+internal class ClosedInterfaceRcwIdentityKey(pointerKey: Long, shape: ClosedProjectionShape) {
     var pointerKey = pointerKey
         private set
-    var interfaceId = interfaceId
+    var shape = shape
         private set
 
     override fun equals(other: Any?): Boolean = other is ClosedInterfaceRcwIdentityKey &&
-        pointerKey == other.pointerKey && interfaceId == other.interfaceId
+        pointerKey == other.pointerKey && shape == other.shape
 
-    override fun hashCode(): Int = 31 * pointerKey.hashCode() + interfaceId.hashCode()
+    override fun hashCode(): Int = 31 * pointerKey.hashCode() + shape.hashCode()
 
     // Only a lookup key can be reset. Both equality operands contain immutable
-    // COM addresses and IIDs; hashing and weak resolution execute no user code.
+    // COM addresses and detached mapping keys. Hashing and weak resolution execute no user code.
     class Probe {
-        private val key = ClosedInterfaceRcwIdentityKey(0L, IID.IUnknown)
+        private val key = ClosedInterfaceRcwIdentityKey(0L, ClosedProjectionShape(IID.IUnknown))
 
-        fun forLookup(pointerKey: Long, interfaceId: Guid): ClosedInterfaceRcwIdentityKey {
+        fun forLookup(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey {
             key.pointerKey = pointerKey
-            key.interfaceId = interfaceId
+            key.shape = shape
             return key
         }
     }

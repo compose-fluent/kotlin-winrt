@@ -2,6 +2,8 @@
 
 package io.github.composefluent.winrt.runtime
 
+import kotlin.native.concurrent.TransferMode
+import kotlin.native.concurrent.Worker
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -17,9 +19,12 @@ private fun interface TemporaryNumber {
                 override val primaryTypeHandle get() = type
                 override fun invoke() = WinRTProjectionIntrinsic.getInt32(nativeObject, WinRTDelegateVftblSlots.Invoke)
             }
-        private object Invocation : WinRTTemporaryDelegateInvocation(type, ::createRcw)
+        private object Invocation : WinRTTemporaryDelegateInvocation(type, ::createRcw, reusable = true)
         fun __winrtReadTemporaryDelegate(receiver: IWinRTObject, slot: Int) = Invocation.readOwnedPointer(receiver, slot)
-        fun __winrtInvokeTemporary(pointer: Long): Int = Invocation.consumeAfterLookup(pointer, Invocation.cachedCandidate(pointer)) { (it as TemporaryNumber)() }
+        fun __winrtInvokeTemporary(pointer: Long): Int =
+            Invocation.consumeScalarAfterLookup(pointer, Invocation.cachedCandidate(pointer), Long::toInt) {
+                (it as TemporaryNumber)()
+            }
     }
 }
 
@@ -31,6 +36,67 @@ private class TemporaryDelegateSource(override val nativeObject: ComObjectRefere
 }
 
 class TemporaryDelegateInvocationTest {
+    @Test
+    fun fresh_delegate_keeps_its_reference_when_promoted_and_closed_inside_invoke() {
+        verifyCloseDuringInvoke { it() }
+    }
+
+    @Test
+    @OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+    fun fresh_agile_delegate_survives_promotion_and_close_on_another_thread_during_invoke() {
+        val worker = Worker.start()
+        try {
+            verifyCloseDuringInvoke { observe ->
+                // Join before Invoke returns so the worker must see the published, leased identity.
+                worker.execute(TransferMode.SAFE, { observe }) { it() }.result
+            }
+        } finally {
+            worker.requestTermination().result
+        }
+    }
+
+    private fun verifyCloseDuringInvoke(dispatch: (() -> Unit) -> Unit) {
+        val iid = TemporaryNumber.type.interfaceId
+        var observe: () -> Unit = {}
+        var result = KnownHResults.S_OK
+        val method = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            dispatch(observe)
+            PlatformAbi.writeInt32(args.single() as RawAddress, 37)
+            result.value
+        }
+        val interfaces = listOf(
+            WinRTInspectableInterfaceDefinition(iid, listOf(method), baseKind = WinRTComInterfaceBaseKind.IUnknown),
+            WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), baseKind = WinRTComInterfaceBaseKind.IUnknown),
+        )
+        WinRTInspectableComObject(interfaces, defaultInterfaceId = iid).use { host ->
+            host.createPrimaryReference().use { source ->
+                val initial = host.currentReferenceCount()
+                fun call() = TemporaryNumber.__winrtInvokeTemporary(source.acquireOwnedPointer().value)
+                // Exercise retirement after both outcomes before a callback observes the shell.
+                assertEquals(37, call())
+                assertEquals(initial, host.currentReferenceCount())
+                result = KnownHResults.E_FAIL
+                assertEquals(result, assertFailsWith<WinRTRuntimeException> { call() }.hResult)
+                assertEquals(initial, host.currentReferenceCount())
+                result = KnownHResults.S_OK
+                var countAfterClose = -1
+                observe = {
+                    val observed = checkNotNull(ComWrappersSupport.findObject(source.pointer.asRawAddress(), TemporaryNumber::class))
+                    (observed as WinRTGeneratedDelegateReference).comPtr.close()
+                    countAfterClose = host.currentReferenceCount()
+                }
+                assertEquals(37, call())
+                assertEquals(initial + 1, countAfterClose)
+                assertEquals(initial, host.currentReferenceCount())
+                countAfterClose = -1
+                result = KnownHResults.E_FAIL
+                assertEquals(result, assertFailsWith<WinRTRuntimeException> { call() }.hResult)
+                assertEquals(initial + 1, countAfterClose)
+                assertEquals(initial, host.currentReferenceCount())
+            }
+        }
+    }
+
     @Test
     fun cached_scalar_invocation_consumes_the_owned_pointer_through_failure_and_reentrant_close() {
         val type = TemporaryNumber.type

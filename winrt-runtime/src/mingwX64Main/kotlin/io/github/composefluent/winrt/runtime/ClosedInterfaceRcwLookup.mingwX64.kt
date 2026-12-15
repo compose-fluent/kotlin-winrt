@@ -7,5 +7,5 @@ package io.github.composefluent.winrt.runtime
 @kotlin.native.concurrent.ThreadLocal
 private val closedInterfaceProbe = ClosedInterfaceRcwIdentityKey.Probe()
 
-internal actual fun closedInterfaceRcwLookupKey(pointerKey: Long, interfaceId: Guid): ClosedInterfaceRcwIdentityKey =
-    closedInterfaceProbe.forLookup(pointerKey, interfaceId)
+internal actual fun closedInterfaceRcwLookupKey(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey =
+    closedInterfaceProbe.forLookup(pointerKey, shape)

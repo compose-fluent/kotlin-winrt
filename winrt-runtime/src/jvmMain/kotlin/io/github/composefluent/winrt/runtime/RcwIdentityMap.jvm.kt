@@ -99,5 +99,8 @@ internal actual class RcwIdentityReference(
 @Suppress("NOTHING_TO_INLINE")
 internal actual inline fun RcwIdentityReference.getHotValue(): Any? = get()
 
-internal actual fun closedInterfaceRcwLookupKey(pointerKey: Long, interfaceId: Guid): ClosedInterfaceRcwIdentityKey =
-    ClosedInterfaceRcwIdentityKey(pointerKey, interfaceId)
+internal actual fun closedInterfaceRcwLookupKey(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey =
+    ClosedInterfaceRcwIdentityKey(pointerKey, shape)
+
+@Suppress("NOTHING_TO_INLINE")
+internal actual inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any? = getHotValue()

@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+@PublishedApi
 internal object WinRTCollectionSlots {
     const val KeyValuePairKey: Int = 6
     const val KeyValuePairValue: Int = 7
@@ -73,13 +74,20 @@ internal inline fun <T> projectMapLookupResult(
     status: Long,
     adapter: WinRTReferenceValueAdapter<T>,
     readResult: () -> RawAddress,
+): T? = projectMapLookupResult(status, readResult, adapter::projectOwnedAbi)
+
+@PublishedApi
+internal inline fun <T> projectMapLookupResult(
+    status: Long,
+    readResult: () -> RawAddress,
+    project: (RawAddress) -> T,
 ): T? {
     val hr = status.toInt()
     if (status ushr 32 == 0L) {
         WinRTPlatformApi.checkSucceededRaw(hr)
         return null
     }
-    return RawObjectAbiSupport.lookupResult(hr, readResult(), adapter::projectOwnedAbi)
+    return projectWinRTLookupResult(hr, readResult(), project)
 }
 
 /** Low word: HRESULT of the last call. High word: one if Lookup was called. */

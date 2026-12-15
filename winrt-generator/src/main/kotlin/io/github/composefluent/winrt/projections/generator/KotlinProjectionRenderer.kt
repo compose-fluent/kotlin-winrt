@@ -4760,7 +4760,11 @@ private fun TypeSpec.Builder.addTemporaryDelegateInvocation(
         .addParameter("pointer", LONG)
         .addParameter("cached", ANY.copy(nullable = true))
         .returns(returnType)
-        .addStatement("return TemporaryInvoke.consumeAfterLookup(pointer, cached) { (it as %T)() }", projectedType)
+        .addStatement(
+            "return TemporaryInvoke.consumeScalarAfterLookup(pointer, cached, { bits -> %L }) { (it as %T)() }",
+            requireNotNull(nativeScalarValueReadCode(returnKind, CodeBlock.of("bits"), fromResultWord = true)),
+            projectedType,
+        )
         .build())
 }
 

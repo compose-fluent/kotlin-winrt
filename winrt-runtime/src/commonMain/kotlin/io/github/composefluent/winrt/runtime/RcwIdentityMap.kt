@@ -77,6 +77,7 @@ internal expect class RcwIdentityReference {
 }
 
 internal expect inline fun RcwIdentityReference.getHotValue(): Any?
+internal expect inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any?
 
 /** Transient key for a synchronous lookup or removal. Publication always owns its key. */
-internal expect fun closedInterfaceRcwLookupKey(pointerKey: Long, interfaceId: Guid): ClosedInterfaceRcwIdentityKey
+internal expect fun closedInterfaceRcwLookupKey(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey
