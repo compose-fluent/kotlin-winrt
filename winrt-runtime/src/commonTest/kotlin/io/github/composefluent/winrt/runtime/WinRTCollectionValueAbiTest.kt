@@ -10,6 +10,8 @@ import kotlin.test.assertTrue
 class WinRTCollectionValueAbiTest {
     private data class TextRecord(val text: String)
 
+    private enum class ChainResult(val abiValue: Int) { Untrusted(1), Expired(3), InvalidName(7) }
+
     @Test
     fun collection_callback_scalar_arguments_preserve_abi_carriers() {
         val single = WinRTReferenceValueAdapters.valueType(Float::class, "Single", WinRTTypeSignature.float32())
@@ -87,6 +89,53 @@ class WinRTCollectionValueAbiTest {
             first, second, ComAbiValueKind.Struct(NativeAbiLayout.GUID),
             { address, value -> PlatformAbi.writeGuid(address, value) }, { PlatformAbi.readGuid(it as RawAddress) },
         )
+    }
+
+    @Test
+    fun enum_vector_elements_use_their_int32_abi_value() {
+        // #31: an IReference<T> box passed to IVector<ChainValidationResult>.Append failed with E_INVALIDARG.
+        val name = "Test.CollectionChainResult"
+        Projections.registerEnumType(ChainResult::class, name, "enum($name;i4)", ChainResult::abiValue, ChainResult.entries.toTypedArray())
+        val adapter = WinRTReferenceValueAdapters.valueType(ChainResult::class, name, WinRTTypeSignature.enum(name, WinRTTypeSignature.int32()))
+        // The vtable fixture stores the raw i4 arguments a native IVector<T> receives.
+        val stored = mutableListOf<Int>()
+        PlatformAbi.confinedScope().use { scope ->
+            ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer)) { args ->
+                PlatformAbi.writeInt32(args[2] as RawAddress, stored[args[1] as Int])
+                KnownHResults.S_OK.value
+            }.use { getAt ->
+                ComAbiInteropBridge.createRawInt32Callback(
+                    listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
+                ) { args ->
+                    val index = stored.indexOf(args[1] as Int)
+                    PlatformAbi.writeInt32(args[2] as RawAddress, maxOf(index, 0))
+                    PlatformAbi.writeInt8(args[3] as RawAddress, if (index >= 0) 1 else 0)
+                    KnownHResults.S_OK.value
+                }.use { indexOf ->
+                    ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32)) { args ->
+                        stored += args[1] as Int
+                        KnownHResults.S_OK.value
+                    }.use { append ->
+                        val vtable = PlatformAbi.allocatePointerArray(scope, 14)
+                        PlatformAbi.writePointerAt(vtable, WinRTCollectionSlots.VectorGetAt, getAt.pointer)
+                        PlatformAbi.writePointerAt(vtable, 9, indexOf.pointer)
+                        PlatformAbi.writePointerAt(vtable, WinRTCollectionSlots.VectorAppend, append.pointer)
+                        val instance = PlatformAbi.allocatePointerSlot(scope)
+                        PlatformAbi.writePointer(instance, vtable)
+                        val vector = WinRTVectorReference(instance, WinRTCollectionInterfaceIds.vector(adapter.typeSignature), true)
+                        WinRTVectorListAdapter(vector, adapter, adapter::createInputMarshaler).use { list ->
+                            list.add(ChainResult.Untrusted)
+                            list.add(ChainResult.InvalidName)
+                            assertEquals(listOf(1, 7), stored)
+                            assertTrue(ChainResult.InvalidName in list)
+                            assertFalse(ChainResult.Expired in list)
+                            assertEquals(1, list.indexOf(ChainResult.InvalidName))
+                            assertEquals(ChainResult.InvalidName, list[1])
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun <T> assertNativeVector(
