@@ -112,6 +112,9 @@ class TemporaryVectorSizeTest {
                     assertEquals(8, requireNotNull(fixture.items).size)
                     assertEquals(8, checkNotNull(fixture.items).size)
                     assertEquals(1, requireNotNull(fixture.legacyItems).size)
+                    assertEquals(1, fixture.items!!.size)
+                    assertEquals(1, fixture.items?.size)
+                    assertEquals(1, checkNotNull(fixture.items) { "custom message" }.size)
                     val escaped = fixture.items
                     assertEquals(1, requireNotNull(escaped).size)
                     assertEquals(1, requireNotNull(fixture.items) { "custom message" }.size)
