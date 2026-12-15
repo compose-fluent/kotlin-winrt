@@ -1746,6 +1746,20 @@ class KotlinProjectionGeneratorTest {
         val manifest = filesByName.getValue("compiler-support.tsv").contents
         val widget = filesByName.getValue("Widget.kt").contents
 
+        val expectedKinds = mapOf(
+            "IWidget" to "Interface", "Widget" to "RuntimeClass", "WidgetStatus" to "Enum",
+            "WidgetPoint" to "Struct", "WidgetHandler" to "Delegate",
+        )
+        for ((name, kind) in expectedKinds) {
+            val declaration = filesByName.getValue("$name.kt").contents
+            val identity = declaration.substringAfter("@WinRTMetadataType(").substringBefore(")")
+            assertTrue(declaration, identity.contains("name = \"Sample.Foundation.$name\""))
+            assertTrue(declaration, identity.contains("kind = WinRTMetadataType.Kind.$kind"))
+        }
+        val signature = filesByName.getValue("IWidget.kt").contents
+            .substringAfter("guidSignature = \"").substringBefore('"')
+        assertTrue(signature, signature.equals("{11111111-2222-3333-4444-555555555555}", ignoreCase = true))
+
         assertFalse(filesByName.containsKey("WinRTProjectionRegistrar.kt"))
         assertTrue(registrar, registrar.contains("kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid\tguidSignature"))
         assertTrue(registrar, registrar.contains("sample.foundation.IWidget\tSample.Foundation.IWidget\tInterface\t\tsample.foundation.IWidget.Metadata\t11111111-2222-3333-4444-555555555555\t{11111111-2222-3333-4444-555555555555}"))
@@ -1760,6 +1774,29 @@ class KotlinProjectionGeneratorTest {
             .forEach { file ->
                 assertFalse(file.relativePath, file.contents.contains("cswinrt", ignoreCase = true))
             }
+    }
+
+    @Test
+    fun open_definitions_retain_winmd_arity_without_a_closed_signature_or_registrar() {
+        val ns = "Sample.Bridge"
+        val pair = WinRTTypeDefinition(
+            ns, "IPair", WinRTTypeKind.Interface,
+            iid = Guid("21111111-2222-3333-4444-555555555555"),
+            genericParameterCount = 2,
+        )
+        val callback = WinRTTypeDefinition(
+            ns, "Callback", WinRTTypeKind.Delegate,
+            iid = Guid("31111111-2222-3333-4444-555555555555"),
+            genericParameterCount = 1,
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit", listOf(WinRTParameterDefinition("arg", "T0")))),
+        )
+        val files = KotlinProjectionGenerator(emitSupportFiles = false)
+            .generate(WinRTMetadataModel(namespaces = listOf(WinRTNamespace(ns, listOf(pair, callback)))))
+        for ((file, name) in mapOf("IPair" to "IPair`2", "Callback" to "Callback`1")) {
+            val source = files.single { it.relativePath.endsWith("/$file.kt") }.contents
+            assertTrue(source, source.substringAfter("@WinRTMetadataType(").substringBefore(")")
+                .contains("name = \"Sample.Bridge.$name\""))
+        }
     }
 
     @Test

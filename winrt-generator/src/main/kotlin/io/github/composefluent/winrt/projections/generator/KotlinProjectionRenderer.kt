@@ -2969,6 +2969,7 @@ class KotlinProjectionRenderer(
         TypeSpec.annotationBuilder(plan.type.name)
             .apply {
                 addModifiers(renderVisibility(plan.visibility))
+                addWinRTMetadataIdentity(plan.type)
                 val constructorParameters = attributeConstructorParameters(plan)
                 if (constructorParameters.isNotEmpty()) {
                     primaryConstructor(

@@ -31,6 +31,22 @@ annotation class WindowsRuntimeType(
     val guidSignature: String = "",
 )
 
+/**
+ * Identity of the WinMD definition behind a generated Kotlin declaration.
+ *
+ * [name] preserves namespace casing and the metadata arity suffix on generic definitions
+ * (for example, Windows.Foundation.IAsyncOperation`1). It is independent of the projected
+ * Kotlin package, a closed type's IID, and any language-specific bridge mapping.
+ */
+@Retention(AnnotationRetention.BINARY)
+@Target(AnnotationTarget.CLASS)
+annotation class WinRTMetadataType(
+    val name: String,
+    val kind: Kind,
+) {
+    enum class Kind { RuntimeClass, Interface, Delegate, Enum, Struct }
+}
+
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS)
 annotation class WindowsRuntimeHelperType(

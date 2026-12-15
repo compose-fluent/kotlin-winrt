@@ -107,6 +107,21 @@ import kotlin.collections.AbstractMap
 import kotlin.LazyThreadSafetyMode
 import kotlin.io.path.extension
 
+private val winRTMetadataType = ClassName("io.github.composefluent.winrt.runtime", "WinRTMetadataType")
+
+internal fun TypeSpec.Builder.addWinRTMetadataIdentity(type: WinRTTypeDefinition) {
+    if (type.kind == WinRTTypeKind.Unknown) return
+    // WinRTMetadataLoader splits the backtick suffix from the definition name.
+    val arity = type.genericParameterCount
+    val metadataName = if (arity == 0) type.qualifiedName else "${type.qualifiedName}`$arity"
+    addAnnotation(
+        AnnotationSpec.builder(winRTMetadataType)
+            .addMember("name = %S", metadataName)
+            .addMember("kind = %T.Kind.%L", winRTMetadataType, type.kind.name)
+            .build(),
+    )
+}
+
 internal fun KotlinProjectionRenderer.applyCommonTypeShape(
     builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
@@ -114,6 +129,7 @@ internal fun KotlinProjectionRenderer.applyCommonTypeShape(
     emitKotlinSealed: Boolean = true,
 ) {
     builder.addModifiers(renderVisibility(plan.visibility))
+    builder.addWinRTMetadataIdentity(plan.type)
     // Keep closed WinMD signatures available across separate projection compilations.
     // Generic delegate IID construction needs the signature even for types that do not
     // participate in this module's projection-registration table.
