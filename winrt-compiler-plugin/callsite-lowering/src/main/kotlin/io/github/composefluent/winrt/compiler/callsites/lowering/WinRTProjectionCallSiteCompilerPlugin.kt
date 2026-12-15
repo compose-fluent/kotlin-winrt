@@ -124,6 +124,7 @@ fun lowerWinRTProjectionCallSites(
     if (pluginContext.platform?.isNative() == true) {
         lowerFreshSecondaryGetters(moduleFragment, pluginContext)
         lowerTemporaryProjectionCalls(moduleFragment, pluginContext)
+        lowerRetainedMapLookups(moduleFragment, pluginContext)
     }
     val nativeCaptureFunctions = lowerFreshDelegateProjectionCalls(moduleFragment, pluginContext, context, freshAdapters)
     val annotatedFunctions = mutableListOf<Pair<IrSimpleFunction, IrFunctionAccessExpression>>()
