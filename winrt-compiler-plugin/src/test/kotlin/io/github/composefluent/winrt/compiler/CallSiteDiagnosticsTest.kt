@@ -67,6 +67,22 @@ class CallSiteDiagnosticsTest {
     }
 
     @Test
+    fun projection_calls_require_both_the_receiver_and_an_int_slot() {
+        compileFailure(
+            "@WinRTProjectionCallSite fun invalid(receiver: ComObjectReference): Int = TODO()",
+            "must declare a receiver and vtable slot",
+        )
+        compileFailure(
+            "@WinRTProjectionCallSite fun invalid(receiver: ComObjectReference, slot: Long): Int = TODO()",
+            "must use Int as its vtable-slot parameter",
+        )
+        compileFailure(
+            "@WinRTProjectionCallSite fun invalid(receiver: ComObjectReference, slot: Int?): Int = TODO()",
+            "must use a non-null Int vtable-slot parameter",
+        )
+    }
+
+    @Test
     fun explicit_argument_expressions_are_rejected_at_the_marker() {
         compileFailure(
             """
