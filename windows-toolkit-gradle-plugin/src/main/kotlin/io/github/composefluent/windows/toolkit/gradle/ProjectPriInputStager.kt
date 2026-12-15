@@ -9,6 +9,8 @@ import kotlin.io.path.name
 import kotlin.io.path.relativeTo
 import kotlin.streams.asSequence
 
+internal data class StagedProjectPriInputs(val root: Path, val items: Set<ApplicationPackageItem>)
+
 internal class ProjectPriInputStager(
     private val projectPriRoot: Path,
     projectPriInitialPath: String,
@@ -37,27 +39,25 @@ internal class ProjectPriInputStager(
         defaultLayoutFiles: Collection<Path>,
         defaultContentFiles: Collection<Path>,
         includeDefaultProjectResources: Boolean,
-    ): Set<ApplicationPackageItem> {
-        val items = linkedSetOf<ApplicationPackageItem>()
-        val priorities = mutableMapOf<String, Int>()
-        stageComponentPris(componentPriFiles, componentPriBaseRoot, items, priorities)
-        stageAppxResources(appxResourceFiles, items, priorities)
-        stageExplicitResources(explicitResourceFiles, items, priorities)
-        stageExplicitLayoutResources(explicitLayoutFiles, items, priorities)
-        stageExplicitContentResources(explicitContentFiles, items, priorities)
-        stageExplicitEmbedFiles(explicitEmbedFiles, items, priorities)
+    ): StagedProjectPriInputs {
+        val inputs = SelectedInputs()
+        stageComponentPris(componentPriFiles, componentPriBaseRoot, inputs)
+        stageAppxResources(appxResourceFiles, inputs)
+        stageExplicitResources(explicitResourceFiles, inputs)
+        stageExplicitLayoutResources(explicitLayoutFiles, inputs)
+        stageExplicitContentResources(explicitContentFiles, inputs)
+        stageExplicitEmbedFiles(explicitEmbedFiles, inputs)
         if (includeDefaultProjectResources) {
-            stageDefaultResources(defaultResourceFiles, items, priorities)
-            stageDefaultLayoutResources(defaultLayoutFiles, items, priorities)
-            stageDefaultContentResources(defaultContentFiles, items, priorities)
+            stageDefaultResources(defaultResourceFiles, inputs)
+            stageDefaultLayoutResources(defaultLayoutFiles, inputs)
+            stageDefaultContentResources(defaultContentFiles, inputs)
         }
-        return items
+        return inputs.stage(projectPriRoot)
     }
 
     private fun stageAppxResources(
         sources: Collection<AppxResourceInput>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
         sources.asSequence()
             .filterNot { input ->
@@ -67,12 +67,10 @@ internal class ProjectPriInputStager(
             .filter { input -> input.source.name.endsWith(".resw", ignoreCase = true) }
             .sortedBy { it.relativePathString.lowercase() }
             .forEach { input ->
-                copyInput(
+                inputs.add(
                     ApplicationPackageItemKind.PriResource,
                     input.source,
                     projectPriRoot.resolve(input.relativePath),
-                    items,
-                    priorities,
                     APPX_RESOURCE_PRIORITY,
                 )
             }
@@ -89,7 +87,7 @@ internal class ProjectPriInputStager(
                 )
             }
             .toList()
-        stageFilteredLayoutInputs(layoutInputs, items, priorities, APPX_RESOURCE_PRIORITY)
+        stageFilteredLayoutInputs(layoutInputs, inputs, APPX_RESOURCE_PRIORITY)
         sources.asSequence()
             .filterNot { input ->
                 input.relativePath.parent == null && input.relativePath.name.equals("AppxManifest.xml", ignoreCase = true)
@@ -97,12 +95,10 @@ internal class ProjectPriInputStager(
             .filter { input -> input.source.isRegularFile() && isProjectPriContentFile(input.source) }
             .sortedBy { it.relativePathString.lowercase() }
             .forEach { input ->
-                copyInput(
+                inputs.add(
                     ApplicationPackageItemKind.Content,
                     input.source,
                     projectPriRoot.resolve(input.relativePath),
-                    items,
-                    priorities,
                     APPX_RESOURCE_PRIORITY,
                 )
             }
@@ -111,8 +107,7 @@ internal class ProjectPriInputStager(
     private fun stageComponentPris(
         sources: Collection<Path>,
         baseRoot: Path,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
         val normalizedBaseRoot = baseRoot.toAbsolutePath().normalize()
         sources.asSequence()
@@ -121,12 +116,10 @@ internal class ProjectPriInputStager(
             .forEach { source ->
                 val normalizedSource = source.toAbsolutePath().normalize()
                 val relativeTarget = if (normalizedSource.startsWith(normalizedBaseRoot)) normalizedSource.relativeTo(normalizedBaseRoot) else source.fileName
-                copyInput(
+                inputs.add(
                     ApplicationPackageItemKind.ComponentPri,
                     source,
                     projectPriRoot.resolve(relativeTarget),
-                    items,
-                    priorities,
                     COMPONENT_PRI_PRIORITY,
                 )
             }
@@ -134,43 +127,38 @@ internal class ProjectPriInputStager(
 
     private fun stageExplicitResources(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
-        stageExplicitFileTree(sources, ApplicationPackageItemKind.PriResource, projectPriRoot, items, priorities)
+        stageExplicitFileTree(sources, ApplicationPackageItemKind.PriResource, projectPriRoot, inputs)
     }
 
     private fun stageExplicitLayoutResources(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
-        val inputs = explicitFileTree(sources, ::isProjectPriLayoutFile)
+        val layouts = explicitFileTree(sources, ::isProjectPriLayoutFile)
             .map { ProjectPriLayoutInput(it.source, projectPriRoot.resolve(initialPath).resolve(it.relativeTarget)) }
             .toList()
-        stageFilteredLayoutInputs(inputs, items, priorities, EXPLICIT_RESOURCE_PRIORITY)
+        stageFilteredLayoutInputs(layouts, inputs, EXPLICIT_RESOURCE_PRIORITY)
     }
 
     private fun stageExplicitContentResources(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
-        stageExplicitFileTree(sources, ApplicationPackageItemKind.Content, projectPriRoot, items, priorities)
+        stageExplicitFileTree(sources, ApplicationPackageItemKind.Content, projectPriRoot, inputs)
     }
 
     private fun stageExplicitEmbedFiles(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
-        stageExplicitFileTree(sources, ApplicationPackageItemKind.Embed, projectPriRoot.resolve("embed"), items, priorities)
+        stageExplicitFileTree(sources, ApplicationPackageItemKind.Embed, projectPriRoot.resolve("embed"), inputs)
     }
 
     private fun stageDefaultResources(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
         val root = projectResourceRoot ?: return
         sources.asSequence()
@@ -180,12 +168,10 @@ internal class ProjectPriInputStager(
             .forEach { source ->
                 val normalizedSource = source.toAbsolutePath().normalize()
                 if (normalizedSource.startsWith(root)) {
-                    copyInput(
+                    inputs.add(
                         ApplicationPackageItemKind.PriResource,
                         source,
                         projectPriRoot.resolve(initialPath).resolve(normalizedSource.relativeTo(root)),
-                        items,
-                        priorities,
                         DEFAULT_RESOURCE_PRIORITY,
                     )
                 }
@@ -194,11 +180,10 @@ internal class ProjectPriInputStager(
 
     private fun stageDefaultLayoutResources(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
         val root = projectResourceRoot ?: return
-        val inputs = sources.asSequence()
+        val layouts = sources.asSequence()
             .filter { it.isRegularFile() && isProjectPriLayoutFile(it) }
             .filterNot { it.isExcludedFromBuild() }
             .sortedBy { it.toAbsolutePath().normalize().toString().lowercase() }
@@ -207,13 +192,12 @@ internal class ProjectPriInputStager(
                 if (normalizedSource.startsWith(root)) ProjectPriLayoutInput(source, projectPriRoot.resolve(initialPath).resolve(normalizedSource.relativeTo(root))) else null
             }
             .toList()
-        stageFilteredLayoutInputs(inputs, items, priorities, DEFAULT_RESOURCE_PRIORITY)
+        stageFilteredLayoutInputs(layouts, inputs, DEFAULT_RESOURCE_PRIORITY)
     }
 
     private fun stageDefaultContentResources(
         sources: Collection<Path>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
         val root = projectResourceRoot ?: return
         sources.asSequence()
@@ -223,12 +207,10 @@ internal class ProjectPriInputStager(
             .forEach { source ->
                 val normalizedSource = source.toAbsolutePath().normalize()
                 if (normalizedSource.startsWith(root)) {
-                    copyInput(
+                    inputs.add(
                         ApplicationPackageItemKind.Content,
                         source,
                         projectPriRoot.resolve(initialPath).resolve(normalizedSource.relativeTo(root)),
-                        items,
-                        priorities,
                         DEFAULT_RESOURCE_PRIORITY,
                     )
                 }
@@ -239,17 +221,14 @@ internal class ProjectPriInputStager(
         sources: Collection<Path>,
         kind: ApplicationPackageItemKind,
         targetRoot: Path,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        inputs: SelectedInputs,
     ) {
         explicitFileTree(sources) { true }
             .forEach { input ->
-                copyInput(
+                inputs.add(
                     kind,
                     input.source,
                     targetRoot.resolve(initialPath).resolve(input.relativeTarget),
-                    items,
-                    priorities,
                     EXPLICIT_RESOURCE_PRIORITY,
                 )
             }
@@ -285,74 +264,81 @@ internal class ProjectPriInputStager(
             }
 
     private fun stageFilteredLayoutInputs(
-        inputs: List<ProjectPriLayoutInput>,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
+        layouts: List<ProjectPriLayoutInput>,
+        inputs: SelectedInputs,
         priority: Int,
     ) {
-        val xbfTargets = inputs.asSequence()
+        val xbfTargets = layouts.asSequence()
             .filter { it.source.name.endsWith(".xbf", ignoreCase = true) }
             .map { it.target.toNormalizedPackagePathKey() }
             .toSet()
         val embedRoot = projectPriRoot.resolve("embed")
-        inputs.forEach { input ->
+        layouts.forEach { input ->
             if (input.source.name.endsWith(".xaml", ignoreCase = true) && input.target.toXbfTargetKey() in xbfTargets) {
-                recordInput(ApplicationPackageItemKind.ExcludedLayout, input.source, input.target, items, priorities, priority)
+                inputs.add(ApplicationPackageItemKind.ExcludedLayout, input.source, input.target, priority)
                 return@forEach
             }
             if (input.source.name.endsWith(".xbf", ignoreCase = true)) {
                 val embedTarget = embedRoot.resolve(input.target.relativeTo(embedRoot.parent))
-                copyInput(ApplicationPackageItemKind.Embed, input.source, embedTarget, items, priorities, priority)
+                inputs.add(ApplicationPackageItemKind.Embed, input.source, embedTarget, priority)
                 return@forEach
             }
-            copyInput(ApplicationPackageItemKind.Layout, input.source, input.target, items, priorities, priority)
+            inputs.add(ApplicationPackageItemKind.Layout, input.source, input.target, priority)
         }
     }
 
-    private fun copyInput(
-        kind: ApplicationPackageItemKind,
-        source: Path,
-        target: Path,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
-        priority: Int,
-    ): Boolean {
-        val item = applicationPackageItem(kind, source, target)
-        val existing = items.firstOrNull { it.targetKey == item.targetKey }
-        if (existing != null) {
-            val existingPriority = priorities[existing.targetKey] ?: DEFAULT_RESOURCE_PRIORITY
-            if (priority < existingPriority) return false
-            if (priority == existingPriority && existing.source != item.source) {
-                throw GradleException(
-                    "Conflicting project PRI inputs target the same package path " +
-                        "${item.target}: ${existing.source} and ${item.source}.",
-                )
+    private class SelectedInputs {
+        private data class Entry(val item: ApplicationPackageItem, val priority: Int)
+        private val entries = linkedMapOf<String, Entry>()
+
+        fun add(kind: ApplicationPackageItemKind, source: Path, target: Path, priority: Int) {
+            val item = applicationPackageItem(kind, source, target)
+            val existing = entries[item.targetKey]
+            if (existing != null) {
+                if (priority < existing.priority) return
+                if (priority == existing.priority) {
+                    if (kind == ApplicationPackageItemKind.ExcludedLayout) return
+                    if (existing.item.source != item.source) {
+                        throw GradleException(
+                            "Conflicting project PRI inputs target the same package path " +
+                                "${item.target}: ${existing.item.source} and ${item.source}.",
+                        )
+                    }
+                }
+                entries.remove(item.targetKey)
             }
-            items.remove(existing)
+            entries[item.targetKey] = Entry(item, priority)
         }
-        items.add(item)
-        priorities[item.targetKey] = priority
-        GradleFileOperations.copyFile(source, target)
-        return true
-    }
 
-    private fun recordInput(
-        kind: ApplicationPackageItemKind,
-        source: Path,
-        target: Path,
-        items: MutableSet<ApplicationPackageItem>,
-        priorities: MutableMap<String, Int>,
-        priority: Int,
-    ): Boolean {
-        val item = applicationPackageItem(kind, source, target)
-        val existing = items.firstOrNull { it.targetKey == item.targetKey }
-        if (existing != null) {
-            val existingPriority = priorities[existing.targetKey] ?: DEFAULT_RESOURCE_PRIORITY
-            if (priority <= existingPriority) return false
-            items.remove(existing)
+        fun stage(root: Path): StagedProjectPriInputs {
+            val stagingRoot = makePriRoot(root)
+            val items = entries.values.mapTo(linkedSetOf()) { (item) ->
+                val staged = if (root == stagingRoot) item else {
+                    applicationPackageItem(item.kind, item.source, stagingRoot.resolve(item.target.relativeTo(root)))
+                }
+                if (staged.kind != ApplicationPackageItemKind.ExcludedLayout) {
+                    GradleFileOperations.copyFile(staged.source, staged.target)
+                }
+                staged
+            }
+            return StagedProjectPriInputs(stagingRoot, items)
         }
-        priorities[item.targetKey] = priority
-        return items.add(item)
+
+        private fun makePriRoot(root: Path): Path {
+            // MakePri in SDKs 26100 and 28000 fails with PRI252 at exactly MAX_PATH.
+            // It handles longer inputs. Check the entire set before copying, since
+            // shifting one XBF away from the boundary can put a sibling on it.
+            val lengths = entries.values.asSequence()
+                .map { it.item }
+                .filter { it.kind != ApplicationPackageItemKind.ExcludedLayout && !it.kind.isPackagePayload }
+                .map { it.target.toString().length }
+                .toSet()
+            var candidate = root
+            while (MAX_PATH - (candidate.toString().length - root.toString().length) in lengths) {
+                candidate = candidate.resolve("inputs")
+            }
+            return candidate
+        }
     }
 
     private fun Path.explicitTargetPath(): Path? {
@@ -389,6 +375,7 @@ internal class ProjectPriInputStager(
     private data class ProjectPriLayoutInput(val source: Path, val target: Path)
 }
 
+private const val MAX_PATH = 260
 private const val DEFAULT_RESOURCE_PRIORITY = 10
 private const val APPX_RESOURCE_PRIORITY = 20
 private const val EXPLICIT_RESOURCE_PRIORITY = 30

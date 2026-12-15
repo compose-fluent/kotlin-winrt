@@ -33,7 +33,7 @@ class CompileWinUIXamlTaskTest {
             explicitEmbedFiles = emptyList(), defaultResourceFiles = emptyList(),
             defaultLayoutFiles = listOf(original), defaultContentFiles = emptyList(),
             includeDefaultProjectResources = true,
-        )
+        ).items
         val embedded = items.single { it.kind == ApplicationPackageItemKind.Embed }
         assertEquals(priRoot.resolve("embed/views/MainPage.xbf"), embedded.target)
         assertArrayEquals(Files.readAllBytes(xbf), Files.readAllBytes(embedded.target))

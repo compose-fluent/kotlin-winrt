@@ -778,11 +778,11 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
             logger.warn("Skipping application PRI generation because makepri.exe was not found.")
             return
         }
-        val projectPriRoot = temporaryDir.toPath().resolve("project-pri")
-        GradleFileOperations.cleanDirectory(projectPriRoot)
-        Files.createDirectories(projectPriRoot)
-        val copiedProjectPriItems = ProjectPriInputStager(
-            projectPriRoot = projectPriRoot,
+        val priDirectory = temporaryDir.toPath().resolve("project-pri")
+        GradleFileOperations.cleanDirectory(priDirectory)
+        Files.createDirectories(priDirectory)
+        val (projectPriRoot, copiedProjectPriItems) = ProjectPriInputStager(
+            projectPriRoot = priDirectory,
             projectPriInitialPath = projectPriInitialPath.get(),
             defaultProjectResourceRoot = defaultProjectPriResourceRoot.orNull?.asFile?.toPath(),
             targetPaths = projectPriTargetPaths.get(),

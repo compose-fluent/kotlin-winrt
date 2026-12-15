@@ -11,6 +11,43 @@ import java.nio.file.Files
 
 class StageWinAppPackagePriTest {
     @Test
+    fun long_variant_name_does_not_hide_an_embedded_xbf_from_makepri() {
+        assumeTrue(System.getProperty("os.name").contains("Windows", ignoreCase = true))
+        val makePri = findWindowsSdk()?.tool("makepri.exe", "x64")
+        assumeNotNull(makePri)
+        val project = ProjectBuilder.builder().build()
+        val root = project.projectDir.toPath()
+        val names = listOf("Control.xbf", "ControlDetails.xbf", "ControlDetailsA.xbf", "ControlDetailsBPage.xbf")
+        val files = names.map { Files.write(root.resolve(it), byteArrayOf(0x58, 0x42, 0x46)) }
+        // At MAX_PATH the SDK reports PRI252 (file not found) even when the XBF exists.
+        val suffix = "project-pri/embed/Views/ControlDetails.xbf"
+        val tempRoot = project.tasks.register("probe").get().temporaryDir.toPath().parent
+        val overhead = tempRoot.resolve(suffix).toString().length + 1
+        val variant = "stage".padEnd(260 - overhead, 'X')
+        val task = project.tasks.register(
+            variant, StageWinAppPackageTask::class.java,
+        ) { registered ->
+            registered.runtimeAssetsDirectory.set(root.resolve("runtime").toFile())
+            registered.outputDirectory.set(root.resolve("package").toFile())
+            registered.projectPriIndexName.set("Contoso.App")
+            registered.projectPriDefaultLanguage.set("en-US")
+            registered.projectPriInitialPath.set("Views")
+            registered.projectPriEmbedFiles.from(files)
+            registered.makePriExecutable.set(requireNotNull(makePri).toString())
+            registered.runtimeIdentifier.set("win-x64")
+        }.get()
+        assertEquals(260, task.temporaryDir.toPath().resolve(suffix).toString().length)
+
+        task.stage()
+
+        val dump = task.temporaryDir.toPath().resolve("resources.pri.dump.xml")
+        val mappings = PriResourceMapValidator.readDump(dump)
+        for (name in names) {
+            assertEquals("EmbeddedData", mappings.single { it.resourceUri.endsWith("/Views/$name") }.candidateType)
+        }
+    }
+
+    @Test
     fun runtime_component_payload_is_copied_without_reindexing_its_pri_resources() {
         // Microsoft.WinUI.References.targets supplies component assets as ReferenceCopyLocalPaths,
         // not application Content. Preserve that distinction when merging component PRI files.

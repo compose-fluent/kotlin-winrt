@@ -528,15 +528,15 @@ abstract class StageWinAppPackageTask : DefaultTask() {
                 .sorted()
                 .toList()
         }
-        val projectPriRoot = temporaryDir.toPath().resolve("project-pri")
-        GradleFileOperations.cleanDirectory(projectPriRoot)
-        Files.createDirectories(projectPriRoot)
+        val priDirectory = temporaryDir.toPath().resolve("project-pri")
+        GradleFileOperations.cleanDirectory(priDirectory)
+        Files.createDirectories(priDirectory)
         val selectedPayloadInputs = selectedPayloads.mapNotNull { decision ->
             val source = decision.source.toAbsolutePath().normalize()
             if (source.isRegularFile()) AppxResourceInput(source, decision.target) else null
         }
-        val copiedProjectPriItems = ProjectPriInputStager(
-            projectPriRoot = projectPriRoot,
+        val (projectPriRoot, copiedProjectPriItems) = ProjectPriInputStager(
+            projectPriRoot = priDirectory,
             projectPriInitialPath = projectPriInitialPath.get(),
             defaultProjectResourceRoot = defaultProjectPriResourceRoot.orNull?.asFile?.toPath(),
             targetPaths = projectPriTargetPaths.get(),
