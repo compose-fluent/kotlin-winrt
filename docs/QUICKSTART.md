@@ -23,6 +23,7 @@ hello-winrt/
 ## 1. Resolve the Gradle plugin
 
 Add Maven Central to the repositories in `settings.gradle.kts` and map the Windows toolkit plugin ID to its published module.
+When building this branch from source, the JVM runtime uses AndroidX Collection. Allow Google Maven for its two AndroidX dependency groups in `dependencyResolutionManagement`.
 
 ```kotlin
 pluginManagement {
@@ -42,7 +43,15 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositories { mavenCentral() }
+    repositories {
+        google {
+            content {
+                includeGroup("androidx.collection")
+                includeGroup("androidx.annotation")
+            }
+        }
+        mavenCentral()
+    }
 }
 
 rootProject.name = "hello-winrt"
@@ -53,7 +62,7 @@ include(":app", ":winrt-projections")
 
 Start with **both `mingwX64` and JVM targets** and two modules: `app` for shared Kotlin/XAML application sources, and `winrt-projections` for SDK projections. The examples use toolkit **0.1.0** from Maven Central with Kotlin **2.4.0**. That release also supports **2.4.20**. Source builds and projects generated with the IDE plugin built from this branch default to **2.5.0**.
 
-Keep SDK generation in `winrt-projections/build.gradle.kts`:
+Keep SDK generation in `winrt-projections/build.gradle.kts`. This module belongs to your build and needs no prebuilt projection packages. The IDE templates use the same arrangement. Select individual types with `type(...)` or use `namespace(...)` when you need a whole family of APIs. Other modules should depend on this one and avoid generating the same SDK types again.
 
 ```kotlin
 plugins {

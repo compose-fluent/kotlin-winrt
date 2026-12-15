@@ -51,11 +51,17 @@ Gradle builds running on JDK 21 can declare the Windows toolkit with `apply fals
 
 ## Dependency setup
 
+Follow the [repository configuration](QUICKSTART.md#1-resolve-the-gradle-plugin) in the quick start.
+The JVM runtime built from this branch uses AndroidX Collection internally. Make the `androidx.collection`
+and `androidx.annotation` groups available from Google Maven or a mirror in your dependency
+repositories. The plugin repositories can stay unchanged.
+
 `type` and `namespace` are optional projection filters. An explicit local WinMD input
 without either filter keeps its complete projection surface, including when other libraries
 already own dependency types. Dependency and authoring roots expand an explicit filter;
-they never turn an unfiltered input into a dependency-only selection. Reuse published SDK
-projections for routine consumers; generating an entire SDK locally still has an initial cost.
+they never turn an unfiltered input into a dependency-only selection. Start with the types your
+project uses and share their generated declarations in one library. Generating the entire SDK
+increases the cost of the first build.
 With explicit filters, authored base types, interfaces, overrides and activation/static factories
 are additional roots for both reference and implementation declarations. Their metadata signature
 closure is retained. Types reached only through dynamic names must be included explicitly (or
@@ -245,6 +251,12 @@ Native CCW input discovery follows retained instance bindings and converges with
 type/inheritance demand closure. A required CCW retains its complete interface and discovers
 further parameter dependencies before emission. Unused instance signatures no longer root
 CCW factories and marshaling bodies. Static paths and unknown bindings remain conservative.
+After that analysis, the generator follows the remaining signatures a second time.
+Types and closed generic helpers reachable only through omitted members can drop out of
+the implementation KLIB. Declaration planning still uses every original signature to
+preserve overload names, delegate shapes and vtable slots. In `demand-report.txt`,
+`contract-types` counts the initial closure and `closure` counts the implementation
+closure. Each owner's line counts only the types supplied by that owner.
 Native usage manifests also distinguish construction from type references. Activation and
 composable factories, their constructors and marshaling call sites are emitted only for
 constructed types, exposed inheritance and name-based uses, including the required base chain.
@@ -307,7 +319,9 @@ is recorded separately. WinMD versions and generator implementation fingerprints
 
 Use the complete [Maven Central plugin resolution example](../README.md#create-your-application) in the root README. While Gradle Plugin Portal approval is pending, map the plugin ID directly to the Maven Central implementation module with `useModule`. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.1.0-SNAPSHOT`.
 
-The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Add runtime dependencies manually only when using the runtime without the plugin:
+For JVM consumers of this branch, allow Google Maven for `androidx.collection` and `androidx.annotation` in the [dependency repositories](QUICKSTART.md#1-resolve-the-gradle-plugin). The Native runtime keeps its platform implementation and has no AndroidX Collection dependency.
+
+The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Only projects using the runtime directly need to declare it themselves.
 
 ```kotlin
 dependencies {
@@ -332,7 +346,9 @@ kotlin {
 
 ## Projecting WinRT APIs
 
-For a `mingwX64` + JVM project:
+Generate bindings locally with the toolkit and runtime from the same build. Supply the Windows SDK or other WinMD inputs and the matching native components. The SDK declaration defaults to `generateProjection = false`, so enable generation explicitly. Start with `type("Windows.Data.Json.JsonObject")` for a small surface or use `namespace("Windows.Data.Json")` to include the namespace. The generator follows signature dependencies in either case.
+
+The following example targets both `mingwX64` and JVM.
 
 ```kotlin
 plugins {
@@ -390,9 +406,29 @@ fun readProfile(json: String): String =
     }
 ```
 
+### Sharing one projection across libraries
+
+Keep the SDK selection in one KMP module, for example `:bindings`. In each library that returns a generated type in its public API, use `api(project(":bindings"))` in `winuiMain`. Use `implementation` for private uses. The application can then depend on both libraries. This gives the Kotlin declarations, COM identity registration and Native implementation a single owner. The [consumer fixture](../windows-toolkit-gradle-plugin/local-projection-consumer-fixture) exercises this arrangement outside the source build.
+
+To migrate, remove the old `winrt-projections-*` coordinates, including any brought in by another library. Move the corresponding `windowsSdk`, NuGet and type selections to the shared module, then rebuild every consumer with the matching toolkit and runtime. Check the final binary with `-Xpartial-linkage-loglevel=error` and run the generated calls. A successful compilation alone can miss references to runtime symbols used by an older KLIB.
+
+If a library has no Kotlin types referenced by XAML, set `xaml { exportLibrarySchema = false }` inside its `windows` block. This avoids compiling dependencies for XAML schema export during a Native-only DLL build. Keep the export enabled for libraries that supply types to markup. In an entirely XAML-free build, the equivalent Gradle property is `kotlinWinRT.xaml.exportLibrarySchema=false`.
+
+### Native bridge contracts in source builds
+
+Read the binary `WinRTMetadataType` annotation from the generated declaration or a compiler symbol. Its `name` is the WinMD definition name, including the arity suffix on generic definitions. Its `kind` is `RuntimeClass`, `Interface`, `Delegate`, `Enum` or `Struct`. Use `WindowsRuntimeType.guidSignature` for IID composition. An interface signature can contain a GUID with no recoverable type name. Keep target language mappings in the bridge. For example, a .NET bridge can map `Windows.Foundation.Uri` to `System.Uri` and keep `Windows.Media.Core.MediaSource` unchanged.
+
+`nativeObject.acquireOwnedPointer()` adds one reference to the current interface in the calling apartment. The receiver must release that reference once or transfer ownership. The exported reference survives closing the wrapper. The deprecated `getRefPointer()` forwards to the same operation. The `pointer` property is borrowed.
+
+The stored IID can differ from the default IID. To export a specific interface, use `nativeObject.queryInterface(iid).getOrThrow().use { it.acquireOwnedPointer() }`. The temporary interface closes after the export. Calls on non-agile objects still need to respect apartment boundaries.
+
+This branch selects compiler plugins for Kotlin 2.4.0, 2.4.20 and 2.5.0 exactly. A project consuming older libraries on 2.4.10 must select a supported compiler before enabling the current toolkit.
+
 ## Prebuilt Projections
 
-For the default Windows SDK and one XAML family, prefer the prebuilt projection artifacts. Applications select the Windows SDK coordinate independently, then choose either the UWP `Windows.UI.Xaml` family or the Windows App SDK / WinUI 3 family:
+Existing builds can opt into prebuilt projection artifacts. Select the Windows SDK coordinate independently, then choose either the UWP `Windows.UI.Xaml` family or the Windows App SDK / WinUI 3 family. Leave local generation disabled for APIs supplied by those dependencies.
+
+The coordinates below illustrate the layout of older releases. Use them only with the corresponding toolchain and runtime. A Windows SDK version alone cannot establish binary compatibility. With Kotlin 2.5.0 and the runtime built from this branch, the published `winrt-projections-windows-sdk:10.0.19041.0` KLIB compiled but failed strict Native linking on missing call-site constructors, pointer conversions and event methods. The `10.0.26100.0` artifact failed earlier, during metadata validation, because its projection version information was incomplete. These are projection artifact versions. You can still [generate bindings from Windows SDK metadata](#sharing-one-projection-across-libraries) such as `windowsSdk("10.0.26100.0", generateProjection = true)`.
 
 ```kotlin
 dependencies {
@@ -438,7 +474,7 @@ The WebView2 Core projection is a separate artifact, matching the `Microsoft.Web
 
 Prebuilt projections are never selected implicitly from a Windows SDK or NuGet version declaration. Add the prebuilt projection artifact to `dependencies` when you want to use it. A `nugetPackage(...)` declaration defaults to local projection generation; set `generateProjection = false` only when the projection surface is supplied by an explicit dependency and the NuGet package is needed for runtime assets.
 
-When a project intentionally needs a local projection from a NuGet package, keep projection generation enabled:
+To generate a projection locally from a NuGet package, keep projection generation enabled.
 
 ```kotlin
 windows {
@@ -623,7 +659,7 @@ UWP uses package activation and a separate development runner; follow
 framework dependencies and launch options. UWP designer, Hot Reload and
 `--debug-output` are not implemented.
 
-Start with a `mingwX64` + JVM application and use the packaged AppX development runs (`runWinAppPackage...`) by default, as shown in the [README](../README.md#get-started). Direct host and executable commands below describe advanced launch options.
+Start with a `mingwX64` + JVM application and use the packaged AppX development runs (`runWinAppPackage...`) by default, as shown in the [Gallery quick start](../README.md#run-the-gallery). Direct host and executable commands below describe advanced launch options.
 
 Enable the application model only in the final executable app module:
 

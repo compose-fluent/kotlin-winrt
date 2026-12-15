@@ -56,6 +56,7 @@ hello-winrt/
 ```
 
 Resolve the Windows toolkit from Maven Central by mapping its Gradle plugin ID to the published module in `settings.gradle.kts`.
+When building this branch from source, the JVM runtime uses AndroidX Collection. Allow Google Maven for its two AndroidX dependency groups in `dependencyResolutionManagement`.
 
 ```kotlin
 pluginManagement {
@@ -75,7 +76,15 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositories { mavenCentral() }
+    repositories {
+        google {
+            content {
+                includeGroup("androidx.collection")
+                includeGroup("androidx.annotation")
+            }
+        }
+        mavenCentral()
+    }
 }
 
 rootProject.name = "hello-winrt"
@@ -124,7 +133,7 @@ Once the [application setup](docs/QUICKSTART.md) is complete, run either target 
 
 - Call WinRT APIs through generated Kotlin bindings, including the implemented activation, delegates, collections and async surfaces.
 - Write WinUI layouts with Kotlin code-behind, named controls, events, compiled bindings, resources and templates.
-- Generate projections from Windows SDK, NuGet or local WinMD files, or consume [prebuilt projections](docs/USAGE.md#prebuilt-projections). The prebuilt Windows App SDK coordinate is `io.github.compose-fluent:winrt-projections-windows-app-sdk:2.5.1`.
+- [Generate the APIs you need](docs/USAGE.md#projecting-winrt-apis) from Windows SDK, NuGet or local WinMD files. Share the generated module between libraries. Existing projects can still select [prebuilt projections](docs/USAGE.md#prebuilt-projections) explicitly.
 - Build JVM launchers and Native executables, author WinRT components, and create/sign MSIX packages through Gradle.
 
 The implementation follows Microsoft's [CsWinRT](https://github.com/microsoft/CsWinRT) and [C++/WinRT](https://github.com/microsoft/cppwinrt) projection model. See [CHANGELOG.md](CHANGELOG.md) for the initial release's scope.
