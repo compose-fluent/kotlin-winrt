@@ -269,17 +269,11 @@ internal val WinRTProjectionCallSiteRecipe.inboundDecodeConsumesOwnedComReferenc
         callables?.fromAbiConsumesOwnedReference == true
 
 internal val WinRTProjectionCallSiteRecipe.requiresNativeOwnership: Boolean
-    get() = when (kind) {
-        WinRTProjectionCallSiteRecipeKind.HSTRING,
-        WinRTProjectionCallSiteRecipeKind.COM_REFERENCE,
-        WinRTProjectionCallSiteRecipeKind.ARRAY -> true
-        WinRTProjectionCallSiteRecipeKind.ENUM,
-        WinRTProjectionCallSiteRecipeKind.PROJECTION -> children.any { child -> child.requiresNativeOwnership }
-        WinRTProjectionCallSiteRecipeKind.STRUCT ->
-            callables?.disposeAbi?.isNotEmpty() == true || fields.any { field -> field.recipe.requiresNativeOwnership }
-        WinRTProjectionCallSiteRecipeKind.VALUE,
-        WinRTProjectionCallSiteRecipeKind.GUID -> false
-    }
+    get() = kind.requiresNativeOwnership(
+        childOwnsResources = { children.any { it.requiresNativeOwnership } },
+        hasDisposer = { callables?.disposeAbi?.isNotEmpty() == true },
+        fieldOwnsResources = { fields.any { it.recipe.requiresNativeOwnership } },
+    )
 
 internal val WinRTProjectionCallSiteRecipe.projectedKotlinTypeName: String
     get() = structuralProjectedKotlinTypeName()

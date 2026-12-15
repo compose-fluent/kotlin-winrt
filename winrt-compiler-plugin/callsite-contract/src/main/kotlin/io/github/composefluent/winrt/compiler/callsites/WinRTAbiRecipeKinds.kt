@@ -19,7 +19,20 @@ enum class WinRTProjectionCallSiteRecipeKind {
     STRUCT,
     COM_REFERENCE,
     ARRAY,
-    PROJECTION,
+    PROJECTION;
+
+    /** Inspect only the storage participating in the recipe. The two planners keep their
+     * own callable and type representations and never have to copy a recipe tree. */
+    inline fun requiresNativeOwnership(
+        childOwnsResources: () -> Boolean,
+        hasDisposer: () -> Boolean,
+        fieldOwnsResources: () -> Boolean,
+    ): Boolean = when (this) {
+        HSTRING, COM_REFERENCE, ARRAY -> true
+        ENUM, PROJECTION -> childOwnsResources()
+        STRUCT -> hasDisposer() || fieldOwnsResources()
+        VALUE, GUID -> false
+    }
 }
 
 enum class WinRTProjectionCallSiteValueTransform {
