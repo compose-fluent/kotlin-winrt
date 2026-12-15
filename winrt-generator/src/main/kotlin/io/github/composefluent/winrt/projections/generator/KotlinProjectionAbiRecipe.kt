@@ -73,25 +73,10 @@ internal data class WinRTProjectionCallSiteSlot(
     val recipe: WinRTProjectionCallSiteRecipe,
 ) {
     val abiCarriers: List<WinRTProjectionCallSiteAbiCarrier>
-        get() = when (direction) {
-            WinRTProjectionCallSiteSlotDirection.IN,
-            WinRTProjectionCallSiteSlotDirection.PASS_ARRAY,
-            WinRTProjectionCallSiteSlotDirection.FILL_ARRAY -> recipe.abiCarriers
-            WinRTProjectionCallSiteSlotDirection.REF,
-            WinRTProjectionCallSiteSlotDirection.CALLER_OUT -> listOf(WinRTProjectionCallSiteAbiCarrier.ADDRESS)
-            WinRTProjectionCallSiteSlotDirection.OUT,
-            WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY,
-            WinRTProjectionCallSiteSlotDirection.RETURN ->
-                List(recipe.abiCarriers.size) { WinRTProjectionCallSiteAbiCarrier.ADDRESS }
-        }
+        get() = direction.abiCarriers(recipe.abiCarriers)
 
     val functionParameterCount: Int
-        get() = when (direction) {
-            WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY,
-            WinRTProjectionCallSiteSlotDirection.RETURN,
-            WinRTProjectionCallSiteSlotDirection.CALLER_OUT -> 0
-            else -> 1
-        }
+        get() = direction.functionParameterCount
 }
 
 internal data class WinRTProjectionCallSiteDescriptor(
@@ -102,10 +87,7 @@ internal data class WinRTProjectionCallSiteDescriptor(
         get() = slots.sumOf(WinRTProjectionCallSiteSlot::functionParameterCount)
 
     val returnSlot: WinRTProjectionCallSiteSlot?
-        get() = slots.lastOrNull()?.takeIf { slot ->
-            slot.direction == WinRTProjectionCallSiteSlotDirection.RETURN ||
-                slot.direction == WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY
-        }
+        get() = slots.lastOrNull()?.takeIf { it.direction.isProjectedResult }
 
     val resultSlot: WinRTProjectionCallSiteSlot?
         get() = returnSlot

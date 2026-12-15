@@ -60,6 +60,23 @@ enum class WinRTProjectionCallSiteSlotDirection {
             REF, OUT, CALLER_OUT, FILL_ARRAY, RECEIVE_ARRAY, RETURN -> WinRTProjectionCallSiteOwnership.OWNED
         }
     }
+
+    fun abiCarriers(storage: List<WinRTProjectionCallSiteAbiCarrier>): List<WinRTProjectionCallSiteAbiCarrier> =
+        when (this) {
+            IN, PASS_ARRAY, FILL_ARRAY -> storage
+            REF, CALLER_OUT -> listOf(WinRTProjectionCallSiteAbiCarrier.ADDRESS)
+            OUT, RECEIVE_ARRAY, RETURN -> List(storage.size) { WinRTProjectionCallSiteAbiCarrier.ADDRESS }
+        }
+
+    /** The caller supplies a single Kotlin array even when its ABI consumes length and data. */
+    val functionParameterCount: Int
+        get() = when (this) {
+            IN, REF, OUT, PASS_ARRAY, FILL_ARRAY -> 1
+            CALLER_OUT, RECEIVE_ARRAY, RETURN -> 0
+        }
+
+    val isProjectedResult: Boolean
+        get() = this == RETURN || this == RECEIVE_ARRAY
 }
 
 enum class WinRTProjectionCallSiteOwnership {

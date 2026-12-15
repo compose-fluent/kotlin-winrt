@@ -213,25 +213,10 @@ internal data class WinRTProjectionCallSiteSlot(
     }
 
     val abiCarriers: List<WinRTProjectionCallSiteAbiCarrier>
-        get() = when (direction) {
-            WinRTProjectionCallSiteSlotDirection.IN,
-            WinRTProjectionCallSiteSlotDirection.PASS_ARRAY,
-            WinRTProjectionCallSiteSlotDirection.FILL_ARRAY -> recipe.abiCarriers
-            WinRTProjectionCallSiteSlotDirection.REF,
-            WinRTProjectionCallSiteSlotDirection.CALLER_OUT -> listOf(WinRTProjectionCallSiteAbiCarrier.ADDRESS)
-            WinRTProjectionCallSiteSlotDirection.OUT,
-            WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY,
-            WinRTProjectionCallSiteSlotDirection.RETURN ->
-                List(recipe.abiCarriers.size) { WinRTProjectionCallSiteAbiCarrier.ADDRESS }
-        }
+        get() = direction.abiCarriers(recipe.abiCarriers)
 
     val functionParameterCount: Int
-        get() = when (direction) {
-            WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY,
-            WinRTProjectionCallSiteSlotDirection.RETURN,
-            WinRTProjectionCallSiteSlotDirection.CALLER_OUT -> 0
-            else -> 1
-        }
+        get() = direction.functionParameterCount
 }
 
 internal data class WinRTProjectionCallSiteDescriptor(
@@ -389,10 +374,6 @@ private val WinRTProjectionCallSiteRecipe.isLowerableOutput: Boolean
             abiCarriers == listOf(WinRTProjectionCallSiteAbiCarrier.ADDRESS) &&
                 callables?.fromAbi?.isNotBlank() == true
     }
-
-private val WinRTProjectionCallSiteSlotDirection.isProjectedResult: Boolean
-    get() = this == WinRTProjectionCallSiteSlotDirection.RETURN ||
-        this == WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY
 
 private val WinRTProjectionCallSiteAbiCarrier.storageSizeBytes: Int
     get() = when (this) {
