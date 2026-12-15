@@ -1254,8 +1254,8 @@ internal fun KotlinProjectionRenderer.collectionReferenceAdapterCode(
     if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface && typeBinding.typeArguments.isEmpty()) {
         val signature = abiTypeSignature(typeBinding, hoistMetadata) ?: return null
         return hoistAdapter(projectedType, CodeBlock.of(
-            "%T.generatedInterface(%S, %L, %T.Metadata.TYPE_HANDLE) { %T.Metadata.wrap(it) }",
-            WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME, projectedTypeName, signature, projectedType, projectedType,
+            "%T.generatedInterface(%T::class, %S, %L, %T.Metadata.TYPE_HANDLE) { %T.Metadata.wrap(it) }",
+            WINRT_REFERENCE_VALUE_ADAPTERS_CLASS_NAME, projectedClassLiteralType, projectedTypeName, signature, projectedType, projectedType,
         ))
     }
     val projector = when (typeBinding.kind) {
@@ -1311,6 +1311,42 @@ internal fun KotlinProjectionRenderer.mutableListProjectionDescriptorCode(
         ),
         initializer = expression,
         deferredInitialization = true,
+    )
+}
+
+internal fun KotlinProjectionRenderer.hoistedVectorViewReader(binding: KotlinProjectionAbiTypeBinding): CodeBlock? {
+    val element = binding.typeArguments.singleOrNull() ?: return null
+    val adapter = collectionReferenceAdapterCode(element, hoistMetadata = true) ?: return null
+    val iid = closedVectorViewInterfaceId(element) ?: collectionInterfaceIdCode(binding, hoistMetadata = true) ?: return null
+    return hoistModuleMetadata(
+        identity = binding.moduleMetadataIdentity("owned-vector-view-result-reader"),
+        type = WINRT_CLOSED_COLLECTION_READER_CLASS_NAME.parameterizedBy(mappedCollectionProjectedType(binding)),
+        initializer = CodeBlock.of("%T.ownedReader(%L, %L)", WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, adapter, iid),
+        deferredInitialization = true,
+    )
+}
+
+internal fun KotlinProjectionRenderer.vectorSizeReaderProvider(binding: KotlinProjectionAbiTypeBinding): String? {
+    val module = modulePlatformAbiCalls?.takeIf { it.sharesTypedInputs } ?: return null
+    val genericId = when (binding.kind) {
+        KotlinProjectionAbiValueKind.MappedVector -> WinRTCollectionInterfaceIds.iVector
+        KotlinProjectionAbiValueKind.MappedVectorView -> WinRTCollectionInterfaceIds.iVectorView
+        else -> return null
+    }
+    val element = binding.typeArguments.singleOrNull() ?: return null
+    if (closedVectorSignature(genericId, element) == null) return null
+    val (reader, type) = if (binding.kind == KotlinProjectionAbiValueKind.MappedVector) {
+        val descriptor = mutableListProjectionDescriptorCode(binding, hoistMetadata = true) ?: return null
+        descriptor to WINRT_LIST_PROJECTION_DESCRIPTOR_CLASS_NAME.parameterizedBy(mappedCollectionArgumentProjectedType(element))
+    } else {
+        val descriptor = hoistedVectorViewReader(binding) ?: return null
+        descriptor to WINRT_CLOSED_COLLECTION_READER_CLASS_NAME.parameterizedBy(mappedCollectionProjectedType(binding))
+    }
+    val identity = binding.moduleMetadataIdentity("temporary-vector-size-reader")
+    return module.registerVectorSizeReaderProvider(
+        identity = identity,
+        type = com.squareup.kotlinpoet.LambdaTypeName.get(returnType = type),
+        initializer = CodeBlock.of("{ %L }", reader),
     )
 }
 
