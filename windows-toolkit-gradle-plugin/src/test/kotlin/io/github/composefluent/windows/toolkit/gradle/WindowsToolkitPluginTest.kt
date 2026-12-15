@@ -3998,11 +3998,15 @@ class WindowsToolkitPluginTest {
         ).get()
 
         assertTrue(launcherTask.launcherOnly.get())
-        assertTrue(
-            launcherTask.outputDirectory.get().asFile.toPath().toString().contains("application-launcher"),
-        )
+        val launcherOutput = launcherTask.outputDirectory.get().asFile.toPath().normalize()
+        val hostOutput = hostTask.outputDirectory.get().asFile.toPath().normalize()
+        // Cleaning either task's output must leave the other task's files intact.
+        assertFalse(launcherOutput.startsWith(hostOutput) || hostOutput.startsWith(launcherOutput))
         assertTrue("launcher task must feed the aggregate host", "compileWinAppLauncherWinuiJvmMain" in taskDependencyNames(hostTask))
-        assertTrue(hostTask.launcherExecutable.isPresent)
+        assertEquals(
+            launcherOutput.resolve("${launcherTask.executableBaseName.get()}.exe"),
+            hostTask.launcherExecutable.get().asFile.toPath().normalize(),
+        )
     }
 
     @Test
