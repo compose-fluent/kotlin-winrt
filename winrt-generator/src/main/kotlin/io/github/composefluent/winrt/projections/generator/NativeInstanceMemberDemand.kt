@@ -19,6 +19,45 @@ class NativeInstanceMemberDemand private constructor(
     internal fun retainsFactories(owner: String): Boolean = constructionTypes?.contains(owner) != false
     internal fun retain(owner: String, name: String): Boolean = name !in omittedMembers[owner].orEmpty()
 
+    internal fun dependencies(model: WinRTMetadataModel, abiOnlyInterfaces: Set<String>): WinRTMetadataModel =
+        model.copy(namespaces = model.namespaces.map { namespace ->
+            namespace.copy(types = namespace.types.map { type ->
+                if (type.qualifiedName in abiOnlyInterfaces) type else dependencyShape(type)
+            })
+        })
+
+    private fun dependencyShape(type: WinRTTypeDefinition): WinRTTypeDefinition {
+        val owner = type.qualifiedName
+        if (constructionTypes == null || omittedMembers[owner].isNullOrEmpty() || owner in ccwInputTypes) return type
+        // Keep unknown special methods, constructors, factories and static surfaces. Accessors
+        // also occur as MethodDefs, so discarding only a PropertyDef would keep the same edge.
+        val omittedAccessors = mutableSetOf<String>()
+        val properties = type.properties.filter { property ->
+            val keep = property.isStatic || retain(owner, property.name.replaceFirstChar(Char::lowercase))
+            if (!keep) {
+                property.getterMethodName?.let(omittedAccessors::add)
+                property.setterMethodName?.let(omittedAccessors::add)
+            }
+            keep
+        }
+        val events = type.events.filter { event ->
+            val keep = event.isStatic || retain(owner, event.name.replaceFirstChar(Char::lowercase))
+            if (!keep) {
+                event.addMethodName?.let(omittedAccessors::add)
+                event.removeMethodName?.let(omittedAccessors::add)
+            }
+            keep
+        }
+        val methods = type.methods.filter { method ->
+            when {
+                method.isOrdinaryProjectedMethod() -> retain(owner, method.projectedMethodName())
+                method.isSpecialName && !method.isStatic -> method.name !in omittedAccessors
+                else -> true
+            }
+        }
+        return type.copy(methods = methods, properties = properties, events = events)
+    }
+
     // Forwarding proxy caches only: fast-ABI object-reference caches may be shared
     // with other retained interfaces and must not be removed by this predicate.
     internal fun requiresInstanceSurface(owner: String): Boolean = owner !in omittedSurfaces

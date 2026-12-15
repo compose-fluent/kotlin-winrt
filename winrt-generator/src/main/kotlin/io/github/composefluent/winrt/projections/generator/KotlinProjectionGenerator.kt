@@ -230,11 +230,28 @@ class KotlinProjectionGenerator(
         )
     }
 
-    fun generateTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
-        val normalizedModel = completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences()
-        val plans = planner.plan(normalizedModel, projectionContext)
-        val semanticHelpers = normalizedModel.semanticHelpers()
-        validateGeneratorContracts(normalizedModel, plans, semanticHelpers)
+    fun generateTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary =
+        generateTo(model, outputRoot, implementationTypes = null)
+
+    internal fun generateTo(
+        model: WinRTMetadataModel,
+        outputRoot: Path,
+        implementationTypes: Set<String>?,
+    ): KotlinProjectionWriteSummary {
+        // Even a discarded member can contribute a delegate signature, inherited ABI slot
+        // or overload name. Resolve and validate those against the complete contract first.
+        val contracts = completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences()
+        val contractPlans = planner.plan(contracts, projectionContext)
+        val contractHelpers = contracts.semanticHelpers()
+        validateGeneratorContracts(contracts, contractPlans, contractHelpers)
+        val normalizedModel = implementationTypes?.let(contracts::selectProjectionDefinitions) ?: contracts
+        // Closed generic helpers are implementation code too. Discover them from the
+        // same signatures that contributed edges to the implementation graph.
+        val semanticHelpers = if (implementationTypes == null || nativeInstanceMemberDemand == null) contractHelpers
+            else nativeInstanceMemberDemand.dependencies(normalizedModel, nativeAbiOnlyInterfaces).semanticHelpers()
+        val plans = if (implementationTypes == null) contractPlans else contractPlans.filter {
+            it.type.qualifiedName in implementationTypes
+        }
         val authoredTypeNames = authoredProjectedTypeNames(normalizedModel)
         // File grouping changes only the output container. Keep the projected attributes on the
         // planned declarations so a layout choice cannot change the public projection surface.

@@ -172,11 +172,12 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
         val members = manifestsWithUses.flatMap { it.staticMembers }.toSortedSet()
         val instances = manifestsWithUses.flatMap { it.instanceMembers }.toSortedSet()
         val exposed = manifestsWithUses.flatMap { it.exposedTypes }.toSortedSet()
-        val closure = NativeProjectionRecipe.closure(recipes.map { it.second }, uses)
+        val contracts = NativeProjectionRecipe.closure(recipes.map { it.second }, uses)
         val constructed = manifestsWithUses.flatMap { it.constructionTypes }.toSortedSet()
-        val abiOnlyInterfaces = closure.staticFactoryInterfacesWithoutProjectedUses(uses,
+        val abiOnlyInterfaces = contracts.staticFactoryInterfacesWithoutProjectedUses(uses,
             ::redirectedWinUIXamlProjectionSurfaceTypeReferences)
-        val instanceDemand = NativeInstanceMemberDemand.create(closure, instances, exposed, constructed, members, abiOnlyInterfaces)
+        val instanceDemand = NativeInstanceMemberDemand.create(contracts, instances, exposed, constructed, members, abiOnlyInterfaces)
+        val closure = NativeProjectionRecipe.implementationClosure(contracts, uses, instanceDemand, abiOnlyInterfaces)
         val names = closure.namespaces.flatMap { it.types }.map { it.qualifiedName }.toSet()
         val output = outputDirectory.get().asFile.apply { mkdirs() }
         val sourceRoot = output.resolve("sources").toPath()
@@ -205,7 +206,8 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             visit(module)
             return selected.toList()
         }
-        val report = mutableListOf("roots=${uses.size}", "closure=${names.size}", "static-member-roots=${members.size}",
+        val report = mutableListOf("roots=${uses.size}", "closure=${names.size}",
+            "contract-types=${contracts.namespaces.sumOf { it.types.size }}", "static-member-roots=${members.size}",
             "abi-only-static-interfaces=${abiOnlyInterfaces.size}", "instance-member-roots=${instances.size}",
             "exposed-type-roots=${exposed.size}", "omitted-instance-owner-members=${instanceDemand.omittedMembers.values.sumOf { it.size }}")
         val recipeIndices = recipes.mapIndexed { index, recipe -> recipe.first to index }.toMap()
@@ -227,7 +229,7 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
                 GradleFileOperations.deleteDirectory(source)
                 source.toFile().mkdirs()
                 source.resolve("Empty.kt").toFile().writeText("package io.github.composefluent.winrt.projections.empty\n")
-            } else recipe.generate(closure, source, members, abiOnlyInterfaces, instanceDemand)
+            } else recipe.generateImplementation(contracts, names, source, members, abiOnlyInterfaces, instanceDemand)
             val library = output.resolve("projection-$i.klib")
             retained += library.name
             val sources = source.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }

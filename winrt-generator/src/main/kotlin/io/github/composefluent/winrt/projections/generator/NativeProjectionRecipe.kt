@@ -6,6 +6,12 @@ import kotlinx.serialization.json.*
 import java.nio.file.Files
 import java.nio.file.Path
 
+internal fun WinRTMetadataModel.selectProjectionDefinitions(names: Set<String>): WinRTMetadataModel =
+    copy(namespaces = namespaces.mapNotNull { namespace ->
+        namespace.types.filter { it.qualifiedName in names }.takeIf { it.isNotEmpty() }
+            ?.let { WinRTNamespace(namespace.name, it) }
+    })
+
 /** Portable generation inputs, not generated SDK bodies. Corresponds to CsWinRT 3's
  * projection modules consumed by InteropGenerator.Discover/Emit. Module identity is
  * supplied by the Native publication, independently of the selected implementation. */
@@ -97,14 +103,21 @@ object NativeProjectionRecipe {
 
         fun generate(closure: WinRTMetadataModel, output: Path, staticMembers: Set<String>? = null,
             abiOnlyInterfaces: Set<String> = emptySet(),
-            instanceDemand: NativeInstanceMemberDemand? = null): KotlinProjectionWriteSummary {
-            val selected = closure.namespaces.flatMap { it.types }.map { it.qualifiedName }.toSet()
+            instanceDemand: NativeInstanceMemberDemand? = null): KotlinProjectionWriteSummary =
+            generateImplementation(closure, null, output, staticMembers, abiOnlyInterfaces, instanceDemand)
+
+        fun generateImplementation(
+            contracts: WinRTMetadataModel,
+            implementationTypes: Set<String>?,
+            output: Path,
+            staticMembers: Set<String>?,
+            abiOnlyInterfaces: Set<String>,
+            instanceDemand: NativeInstanceMemberDemand?,
+        ): KotlinProjectionWriteSummary {
+            val selected = contracts.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
             // Each owner keeps its original shape/context. A higher SDK's metadata must
             // not introduce source additions or change declarations in a lower SDK owner.
-            val selectedModel = WinRTMetadataModel(model.namespaces.mapNotNull { namespace ->
-                namespace.types.filter { it.qualifiedName in selected }.takeIf { it.isNotEmpty() }
-                    ?.let { WinRTNamespace(namespace.name, it) }
-            }, windowsSdkSelections = model.windowsSdkSelections)
+            val selectedModel = model.selectProjectionDefinitions(selected)
             return KotlinProjectionGenerator(
                 emitSupportFiles = true,
                 projectionContext = context,
@@ -118,7 +131,7 @@ object NativeProjectionRecipe {
                 nativeAbiOnlyInterfaces = abiOnlyInterfaces,
                 nativeInstanceMemberDemand = instanceDemand,
                 resolveSupplementalMetadata = false,
-            ).generateTo(selectedModel, output)
+            ).generateTo(selectedModel, output, implementationTypes)
         }
     }
 
@@ -128,5 +141,26 @@ object NativeProjectionRecipe {
         val model = WinRTMetadataModel(recipes.flatMap { it.model.namespaces }).normalized()
         return model.filterProjectionSurface(types = roots,
             additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences)
+    }
+
+    /**
+     * Walk the graph again after override families and exposed interfaces are known.
+     * An omitted instance member cannot make its parameter and result types reachable.
+     * Use the filtered shapes only for traversal. Recipe.generate always takes declaration
+     * shapes (including every original vtable slot) from the producer's model.
+     */
+    fun implementationClosure(
+        contracts: WinRTMetadataModel,
+        roots: Set<String>,
+        demand: NativeInstanceMemberDemand,
+        abiOnlyInterfaces: Set<String>,
+    ): WinRTMetadataModel {
+        if (roots.isEmpty()) return WinRTMetadataModel(emptyList())
+        val shapes = demand.dependencies(contracts, abiOnlyInterfaces)
+        val reachable = shapes.filterProjectionSurface(
+            types = roots,
+            additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
+        ).namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
+        return contracts.selectProjectionDefinitions(reachable)
     }
 }

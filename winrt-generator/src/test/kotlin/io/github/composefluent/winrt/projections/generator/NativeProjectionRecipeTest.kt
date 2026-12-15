@@ -7,6 +7,48 @@ import org.junit.Test
 import java.nio.file.Files
 
 class NativeProjectionRecipeTest {
+    @Test fun implementation_walk_ignores_only_proven_unused_members_and_keeps_the_original_slots() {
+        fun state(name: String) = WinRTTypeDefinition("Shared", name, WinRTTypeKind.Enum,
+            enumUnderlyingType = WinRTIntegralType.Int32)
+        val owner = WinRTTypeDefinition("App", "IApi", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555575"),
+            methods = listOf(
+                WinRTMethodDefinition("Unused", "Shared.Unused", methodRowId = 1),
+                WinRTMethodDefinition("get_Hidden", "Shared.Hidden", isSpecialName = true, methodRowId = 2),
+                WinRTMethodDefinition("Read", "Shared.State", methodRowId = 3),
+            ),
+            properties = listOf(WinRTPropertyDefinition("Hidden", "Shared.Hidden",
+                getterMethodName = "get_Hidden", getterMethodRowId = 2)),
+        )
+        val contracts = WinRTMetadataModel(listOf(
+            WinRTNamespace("App", listOf(owner)),
+            WinRTNamespace("Shared", listOf(state("State"), state("Unused"), state("Hidden"))),
+        )).normalized()
+        fun selected(
+            members: Set<String> = setOf("App.IApi\tread"),
+            roots: Set<String> = setOf("App.IApi"),
+            exposed: Set<String> = emptySet(),
+            abiOnly: Set<String> = emptySet(),
+            construction: Set<String>? = emptySet(),
+        ): WinRTMetadataModel {
+            val demand = NativeInstanceMemberDemand.create(contracts, members, exposed, construction)
+            return NativeProjectionRecipe.implementationClosure(contracts, roots, demand, abiOnly)
+        }
+        fun WinRTMetadataModel.names() = namespaces.flatMap { it.types }.map { it.qualifiedName }.toSet()
+        val implementation = selected()
+        assertEquals(setOf("App.IApi", "Shared.State"), implementation.names())
+        assertSame(contracts.namespaces.first().types.single(), implementation.namespaces.first().types.single())
+        assertEquals(listOf(1, 2, 3), implementation.namespaces.first().types.single().methods.map { it.methodRowId })
+        assertEquals(setOf("App.IApi", "Shared.Hidden"), selected(setOf("App.IApi\thidden")).names())
+        assertTrue(selected(roots = emptySet()).namespaces.isEmpty())
+        assertEquals(contracts.names(), selected(setOf("App.IApi\t*")).names())
+        assertEquals(contracts.names(), selected(exposed = setOf("App.IApi")).names())
+        assertEquals(contracts.names(), selected(abiOnly = setOf("App.IApi")).names())
+        assertEquals(contracts.names(), selected(construction = null).names())
+        assertEquals(setOf("App.IApi", "Shared.State", "Shared.Hidden"),
+            selected(roots = setOf("App.IApi", "Shared.Hidden")).names())
+    }
+
     @Test fun abi_only_static_interface_retains_declarations_and_slots_without_object_proxy() {
         val statics = WinRTTypeDefinition("App", "IStatics", WinRTTypeKind.Interface, isExclusiveTo = true,
             iid = Guid("11111111-2222-3333-4444-555555555569"),
@@ -23,6 +65,39 @@ class NativeProjectionRecipeTest {
         assertFalse(contract, contract.contains("class NativeProjection"))
         assertFalse(contract, contract.contains("fun wrap("))
         assertTrue(files.getValue("app/Tools.kt").contains("fun read("))
+    }
+
+    @Test fun discarded_signatures_are_validated_but_do_not_emit_closed_generic_helpers() {
+        val generic = WinRTTypeDefinition("App", "IBox", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555570"), genericParameterCount = 1,
+            methods = listOf(WinRTMethodDefinition("Get", "T0", methodRowId = 1)))
+        val state = WinRTTypeDefinition("App", "State", WinRTTypeKind.Enum,
+            enumUnderlyingType = WinRTIntegralType.Int32)
+        val unused = state.copy(name = "Discarded")
+        val reader = WinRTTypeDefinition("App", "IReader", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555571"),
+            methods = listOf(
+                WinRTMethodDefinition("Skip", "App.IBox<App.Discarded>", methodRowId = 2),
+                WinRTMethodDefinition("Read", "App.IBox<App.State>", methodRowId = 3),
+            ))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(generic, state, unused, reader)))).normalized()
+        val demand = NativeInstanceMemberDemand.create(model, setOf("App.IReader\tread"), emptySet(), emptySet())
+        val closure = NativeProjectionRecipe.implementationClosure(model, setOf("App.IReader"), demand, emptySet())
+        val types = closure.namespaces.flatMap { it.types }.mapTo(sortedSetOf()) { it.qualifiedName }
+        assertEquals(setOf("App.IReader", "App.IBox", "App.State"), types)
+        val output = Files.createTempDirectory("native-implementation")
+        try {
+            KotlinProjectionGenerator(emitSupportFiles = true, nativeInstanceMemberDemand = demand)
+                .generateTo(model, output, types)
+            val emitted = output.toFile().walkTopDown().filter { it.extension == "kt" }.toList()
+            val api = emitted.single { it.name == "IReader.kt" }.readText()
+            assertTrue(api, api.contains("fun read("))
+            assertFalse(api, api.contains("fun skip("))
+            assertTrue(emitted.any { it.readText().contains("IBox<State>") })
+            assertEquals(emptyList<String>(), emitted.filter { it.readText().contains("Discarded") }.map { it.name })
+        } finally {
+            output.toFile().deleteRecursively()
+        }
     }
 
     @Test fun static_member_demand_preserves_contract_slots_and_overload_families() {
