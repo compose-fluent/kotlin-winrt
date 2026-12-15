@@ -22,6 +22,7 @@ internal object EventSourceCache {
             // registration or a reused address has a different immutable cache entry.
             val reused = obj.comPtr.withCallPointer { pointer ->
                 lock.withLock {
+                    if (state.disposed) return@withLock true
                     if (caches[PlatformAbi.pointerKey(pointer)] !== knownPublisher) return@withLock false
                     knownPublisher.setState(index, state)
                     true
@@ -33,7 +34,11 @@ internal object EventSourceCache {
         val retired = ComWrappersSupport.withProjectionFailureCleanup<AutoCloseable?>(target) {
             val key = PlatformAbi.pointerKey(obj.pointer)
             withPublisher(key) { entry, alive ->
-                if (entry != null && alive) {
+                // Acquiring or resolving the weak reference can reenter unsubscribe.
+                // Return the unused weak owner for release outside the cache lock.
+                if (state.disposed) {
+                    target
+                } else if (entry != null && alive) {
                     entry.setState(index, state)
                     target
                 } else {
@@ -79,29 +84,20 @@ internal object EventSourceCache {
             action(entry, alive)
         }
 
-    /**
-     * Resolves the cached publisher only when shutdown cleanup actually runs.
-     *
-     * Event registration already acquired and owns the publisher weak reference here. Keeping
-     * shutdown bookkeeping keyed to this cache avoids repeating the weak-reference QI on every
-     * subscription while preserving the ability to recover after the projected wrapper is gone.
-     */
-    fun resolveTarget(
+    // Check identity and apartment on the same entry before resolving its weak
+    // reference. A missing target allows fallback to the original wrapper. A
+    // foreign apartment must skip cleanup because it may no longer pump calls.
+    inline fun resolveForShutdown(
         objectPointerKey: Long,
+        state: EventSourceState.CacheReference,
         interfaceId: Guid,
-    ): ComObjectReference? =
-        lock.withLock {
-            caches[objectPointerKey]?.resolveTarget(interfaceId)
-        }
-
-    /**
-     * Whether the cached publisher of [objectPointerKey] can be resolved, and released, on the
-     * calling thread. A publisher without an entry needs no call at all.
-     */
-    fun isTargetCallableInCurrentContext(objectPointerKey: Long): Boolean =
-        lock.withLock {
-            caches[objectPointerKey]?.isTargetCallableInCurrentContext ?: true
-        }
+        onForeignApartment: () -> Nothing,
+    ): ComObjectReference? = lock.withLock {
+        val entry = caches[objectPointerKey] ?: return null
+        if (entry.identity !== state.publisherIdentity) return null
+        if (!entry.isTargetCallableInCurrentContext) onForeignApartment()
+        entry.resolveTarget(interfaceId)
+    }
 
     fun remove(
         objectPointerKey: Long,
@@ -132,18 +128,29 @@ internal object EventSourceCache {
     internal class CacheEntry(
         private val target: WeakReferenceReference,
     ) : AutoCloseable {
-        // Keep the common single-event owner as fixed fields, like C++/WinRT's
-        // compact event owner. Kotlin still preserves shared weak state across
-        // wrapper churn; a map is needed only for additional event indices.
+        // Addresses can be reused while a detached delegate still owns its token.
+        // Share only this marker with registrations so they cannot retain the
+        // cache entry, its other event states or its closed weak COM reference.
+        val identity = Any()
+
+        // Keep the primary event in fixed fields. Additional storage is null, one
+        // CacheReference whose cleanup index matches its published key, or our index map.
         private var firstIndex = 0
         private var firstState: EventSourceState.CacheReference? = null
-        private var additionalStates: MutableMap<Int, EventSourceState.CacheReference>? = null
+        private var additionalStates: Any? = null
 
         val isEmpty: Boolean
             get() = firstState == null && additionalStates == null
 
         fun getState(index: Int): EventSourceState.CacheReference? =
-            if (index == firstIndex) firstState else additionalStates?.get(index)
+            if (index == firstIndex) firstState else additionalStates?.let { getAdditionalState(it, index) }
+
+        private fun getAdditionalState(additional: Any, index: Int): EventSourceState.CacheReference? =
+            if (additional is EventSourceState.CacheReference) {
+                if (additional.index == index) additional else null
+            } else {
+                indexMap(additional)[index]
+            }
 
         fun setState(
             index: Int,
@@ -155,15 +162,28 @@ internal object EventSourceCache {
                 firstIndex = index
                 firstState = state
             } else {
-                val additional = additionalStates
-                if (additional != null) {
-                    additional[index] = state
-                } else {
-                    val created = mutableMapOf<Int, EventSourceState.CacheReference>()
-                    created[index] = state
-                    additionalStates = created
+                setAdditionalState(index, state)
+            }
+            state.publisherIdentity = identity
+        }
+
+        private fun setAdditionalState(index: Int, state: EventSourceState.CacheReference) {
+            val previous = when (val additional = additionalStates) {
+                null -> null
+                is EventSourceState.CacheReference -> additional
+                else -> {
+                    indexMap(additional)[index] = state
+                    return
                 }
             }
+            if (state.index == index && (previous == null || previous.index == index)) {
+                additionalStates = state
+                return
+            }
+            val entries = mutableMapOf<Int, EventSourceState.CacheReference>()
+            if (previous != null && previous.index != index) entries[previous.index] = previous
+            entries[index] = state
+            additionalStates = entries
         }
 
         fun removeState(
@@ -175,11 +195,24 @@ internal object EventSourceCache {
                 return
             }
             val additional = additionalStates ?: return
-            if (additional[index] === state) {
-                additional.remove(index)
-                if (additional.isEmpty()) additionalStates = null
+            removeAdditionalState(additional, index, state)
+        }
+
+        private fun removeAdditionalState(additional: Any, index: Int, state: EventSourceState.CacheReference) {
+            if (additional is EventSourceState.CacheReference) {
+                if (additional === state && additional.index == index) additionalStates = null
+                return
+            }
+            val entries = indexMap(additional)
+            if (entries[index] === state) {
+                entries.remove(index)
+                if (entries.isEmpty()) additionalStates = null
             }
         }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun indexMap(additional: Any): MutableMap<Int, EventSourceState.CacheReference> =
+            additional as MutableMap<Int, EventSourceState.CacheReference>
 
         val isTargetCallableInCurrentContext: Boolean
             get() = target.isCallableInCurrentContext

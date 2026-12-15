@@ -5,6 +5,52 @@ import kotlin.test.assertEquals
 import windows.foundation.EventRegistrationToken
 
 class EventShutdownRegistrationLifecycleTest {
+    @Test
+    fun shutdown_does_not_send_a_retired_publishers_token_to_a_reused_address() =
+        checkPublisherReplacement(retirePublisher = true)
+
+    @Test
+    fun shutdown_can_still_resolve_the_same_publisher_after_state_replacement() =
+        checkPublisherReplacement(retirePublisher = false)
+
+    private fun checkPublisherReplacement(retirePublisher: Boolean) {
+        if (!PlatformRuntime.isWindows) return
+        EventSourceCache.clearForTests()
+        EventSourceShutdownRegistry.clearForTests()
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.activateInstance("Windows.Data.Json.JsonObject").getOrThrow().use { owner ->
+                val pointer = owner.pointer.asRawAddress()
+                val old = State(pointer, 41)
+                val current = State(pointer, 41)
+                val removed = mutableListOf<Long>()
+                val remove: (ComObjectReference, EventRegistrationToken) -> Unit = { _, token -> removed += token.value }
+                try {
+                    owner.queryInterface(owner.interfaceId).getOrThrow().use { original ->
+                        assertEquals(pointer, original.pointer.asRawAddress())
+                        EventSourceCache.create(original, 41, old.getWeakReferenceForCache())
+                        EventSourceShutdownRegistry.registerCallback(
+                            original, old.getWeakReferenceForCache(), EventRegistrationToken(1), remove,
+                        )
+                    }
+                    // Force the same address and index without relying on allocator reuse.
+                    // Only the retired case installs a different publisher cache entry.
+                    if (retirePublisher) EventSourceCache.clearForTests()
+                    EventSourceCache.create(owner, 41, current.getWeakReferenceForCache())
+                    assertEquals(current.getWeakReferenceForCache(), EventSourceCache.getState(owner, 41))
+                    EventSourceShutdownRegistry.closeAllForTests()
+                    assertEquals(if (retirePublisher) emptyList() else listOf(1L), removed)
+                    assertEquals(current.getWeakReferenceForCache(), EventSourceCache.getState(owner, 41))
+                } finally {
+                    old.close()
+                    current.close()
+                    EventSourceShutdownRegistry.clearForTests()
+                    EventSourceCache.clearForTests()
+                    winRTKeepAlive(remove)
+                }
+            }
+        }
+    }
+
     // C++/WinRT event_revoker owns the weak publisher, token and revoke method
     // together. The Kotlin process registry must also allow revoke/reentry after
     // a shutdown snapshot has detached its registrations from the live registry.

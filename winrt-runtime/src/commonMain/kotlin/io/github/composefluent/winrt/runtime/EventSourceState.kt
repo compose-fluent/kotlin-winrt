@@ -1,6 +1,24 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
 import windows.foundation.EventRegistrationToken
+
+// A registration may outlive its Kotlin facade. The sequence has no reference to the source or publisher.
+internal class EventSourceTokenSequence {
+    private val next = atomic(Long.MIN_VALUE)
+
+    fun reserve(): Long = next.getAndIncrement()
+}
+
+internal class EventSourceRegistration(val sequence: EventSourceTokenSequence) {
+    // Subscribe may reenter. Assign the facade token only after native subscription succeeds.
+    @kotlin.concurrent.Volatile
+    var token: EventRegistrationToken? = null
+
+    // Only the owning state's lock protects positions and links.
+    var position = 0
+    var next: EventSourceRegistration? = null
+}
 
 /**
  * Immutable handler state published at registration/removal time.
@@ -55,7 +73,23 @@ abstract class EventSourceState<T : Any> private constructor(
     // Neither holds the state alive after the last handler is released.
     private val cacheEntry = CacheReference(PlatformAbi.pointerKey(thisPtr), index, this)
     private val cacheCleanupRegistration = if (delegateOwnsCacheCleanup) null else finalizationHook.create(cacheEntry::removeFromCache)
-    private var disposed = false
+
+    // A native remove can synchronously subscribe through any wrapper for this publisher.
+    internal val retiring: Boolean get() = cacheEntry.phase != ACTIVE
+
+    internal fun cancelRemoval() {
+        lock.withLock {
+            if (cacheEntry.phase == REMOVING) cacheEntry.phase = ACTIVE
+        }
+    }
+
+    // Shutdown and last-handler removal must claim the same token before calling
+    // native code. Either callback can reenter the other path through another wrapper.
+    internal fun beginShutdownRemoval(): Boolean = lock.withLock {
+        if (retiring) return@withLock false
+        cacheEntry.phase = REMOVING
+        true
+    }
     // Publish the single target directly. Multicast dispatch and older inlined callers
     // use an immutable snapshot so callbacks can change subscriptions during traversal.
     @PublishedApi
@@ -130,8 +164,14 @@ abstract class EventSourceState<T : Any> private constructor(
         if (handler is EventSourceHandlerSnapshot<*>) EventSourceHandlerSnapshot(singleHandler = handler) else handler
 
     @Suppress("UNCHECKED_CAST")
-    internal fun addHandler(handler: T) {
+    internal fun addHandler(handler: T): Boolean = addHandler(handler, null)
+
+    private var registrations: EventSourceRegistration? = null
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun addHandler(handler: T, registration: EventSourceRegistration?): Boolean {
         lock.withLock {
+            if (retiring) return false
             val current = handlerStorage
             handlerStorage = when (current) {
                 null -> storeSingle(handler)
@@ -142,30 +182,98 @@ abstract class EventSourceState<T : Any> private constructor(
                 }
                 else -> EventSourceHandlerSnapshot(manyHandlers = EventHandlerPair(current as T, handler))
             }
+            if (registration != null) {
+                registration.position = when (current) {
+                    null -> 0
+                    is EventSourceHandlerSnapshot<*> -> current.manyHandlers?.size ?: 1
+                    else -> 1
+                }
+                registration.next = registrations
+                registrations = registration
+            }
+            return true
+        }
+    }
+
+    internal fun removeRegistration(sequence: EventSourceTokenSequence, token: EventRegistrationToken): Boolean = lock.withLock {
+        if (retiring) return@withLock false
+        var entry = registrations
+        while (entry != null) {
+            if (entry.sequence === sequence && entry.token == token) {
+                return@withLock removeAt(entry.position, retireLast = true, recordNested = nestedRemovals != null)
+            }
+            entry = entry.next
+        }
+        false
+    }
+
+    private fun forgetPosition(position: Int) {
+        var entry = registrations
+        var previous: EventSourceRegistration? = null
+        while (entry != null && entry.position >= position) {
+            if (entry.position == position) {
+                if (previous == null) registrations = entry.next else previous.next = entry.next
+                entry.next = null
+                return
+            }
+            entry.position--
+            previous = entry
+            entry = entry.next
+        }
+    }
+
+    // Equality can recursively change subscriptions under the same lock. Adds append,
+    // so only nested removals shift an earlier snapshot's indices. Track those shifts
+    // until the outer comparison returns, even if the same handler is registered again.
+    private var nestedRemovals: List<Int>? = null
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun removeHandler(handler: T, retireLast: Boolean = false): Boolean = lock.withLock {
+        val current = handlerStorage ?: return@withLock false
+        val snapshot = current as? EventSourceHandlerSnapshot<T>
+        val many = snapshot?.manyHandlers
+        val outer = nestedRemovals
+        val start = outer?.size ?: 0
+        if (outer == null) nestedRemovals = emptyList()
+        try {
+            var index = many?.lastIndex ?: 0
+            if (many == null) {
+                if ((snapshot?.singleHandler ?: current) != handler) return@withLock false
+            } else {
+                while (index >= 0 && many[index] != handler) index--
+                if (index < 0) return@withLock false
+            }
+
+            val removed = checkNotNull(nestedRemovals)
+            for (i in start until removed.size) {
+                val previous = removed[i]
+                if (previous == index) return@withLock false
+                if (previous < index) index--
+            }
+            // Equality can itself drain the shutdown registry.
+            if (retireLast && retiring) return@withLock false
+            removeAt(index, retireLast, recordNested = outer != null)
+        } finally {
+            if (outer == null) nestedRemovals = null
         }
     }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun removeHandler(handler: T): Boolean = lock.withLock {
-        val current = handlerStorage ?: return@withLock false
-        val snapshot = current as? EventSourceHandlerSnapshot<T>
-        val many = snapshot?.manyHandlers
-        if (many == null) {
-            if ((snapshot?.singleHandler ?: current) != handler) return@withLock false
-            handlerStorage = null
-        } else {
-            var index = many.lastIndex
-            while (index >= 0 && many[index] != handler) index--
-            if (index < 0) return@withLock false
-            handlerStorage = if (many.size == 2) {
-                storeSingle(many[1 - index])
-            } else {
-                EventSourceHandlerSnapshot(manyHandlers = buildList(many.size - 1) {
-                    many.forEachIndexed { i, value -> if (i != index) add(value) }
-                })
-            }
+    private fun removeAt(index: Int, retireLast: Boolean, recordNested: Boolean): Boolean {
+        val latest = handlerStorage ?: return false
+        val handlers = (latest as? EventSourceHandlerSnapshot<T>)?.manyHandlers
+        val next = when {
+            handlers == null -> null
+            handlers.size == 2 -> storeSingle(handlers[1 - index])
+            else -> EventSourceHandlerSnapshot(manyHandlers = buildList(handlers.size - 1) {
+                handlers.forEachIndexed { i, value -> if (i != index) add(value) }
+            })
         }
-        true
+        if (recordNested) nestedRemovals = checkNotNull(nestedRemovals) + index
+        forgetPosition(index)
+        handlerStorage = next
+        if (retireLast && next == null) cacheEntry.phase = REMOVING
+        return !retireLast || next == null
     }
 
     internal fun hasHandlers(): Boolean = handlerStorage != null
@@ -192,23 +300,12 @@ abstract class EventSourceState<T : Any> private constructor(
     }
 
     internal fun installShutdownRegistration(registration: AutoCloseable) {
-        val previous =
-            lock.withLock {
-                shutdownRegistration.also {
-                    shutdownRegistration = registration
-                }
-            }
-        previous?.close()
-    }
-
-    internal fun clearShutdownRegistration() {
-        val previous =
-            lock.withLock {
-                shutdownRegistration.also {
-                    shutdownRegistration = null
-                }
-            }
-        previous?.close()
+        val toClose = lock.withLock {
+            // The publisher can reenter close() before its add method returns a token.
+            if (cacheEntry.disposed) registration
+            else shutdownRegistration.also { shutdownRegistration = registration }
+        }
+        toClose?.close()
     }
 
     internal fun hasComReferences(): Boolean {
@@ -225,8 +322,9 @@ abstract class EventSourceState<T : Any> private constructor(
     override fun close() {
         var handle: WinRTDelegateHandle? = null
         val registration = lock.withLock {
-            if (disposed) return
-            disposed = true
+            if (cacheEntry.disposed) return
+            cacheEntry.phase = CLOSED
+            registrations = null
             handlerStorage = null
             if (cacheCleanupRegistration == null) cacheEntry.removeFromCache() else cacheCleanupRegistration.close()
             eventInvokeHost = null
@@ -240,14 +338,23 @@ abstract class EventSourceState<T : Any> private constructor(
 
     internal class CacheReference(
         private val objectPointerKey: Long,
-        private val index: Int,
+        val index: Int,
         state: EventSourceState<*>,
     ) : (Any?) -> Unit {
+        // Read and written only under the event source cache lock.
+        var publisherIdentity: Any? = null
+        // Close publishes this before cache eviction. Admission reads it under a different lock.
+        @kotlin.concurrent.Volatile
+        var phase = ACTIVE
+        val disposed: Boolean get() = phase == CLOSED
+
         private val target = ManagedWeakTarget.of(state)
 
         fun get(): EventSourceState<*>? = target.get()
 
         fun removeFromCache() {
+            // Finalization can also evict a reference after the state itself is gone.
+            if (!disposed) phase = CLOSED
             EventSourceCache.remove(objectPointerKey, index, this)
         }
 
@@ -262,6 +369,10 @@ abstract class EventSourceState<T : Any> private constructor(
     }
 
     companion object {
+        private const val ACTIVE = 0
+        private const val REMOVING = 1
+        private const val CLOSED = 2
+
         private val emptyToken = EventRegistrationToken()
         private val finalizationHook = FinalizationHook()
     }
