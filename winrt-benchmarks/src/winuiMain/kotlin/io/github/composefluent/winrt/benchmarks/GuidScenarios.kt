@@ -12,6 +12,14 @@ import windows.foundation.AsyncActionCompletedHandler
 import windows.foundation.AsyncStatus
 import windows.storage.FileAttributes
 
+import kotlin.concurrent.Volatile
+
+@Volatile
+private var guidChecksumSalt: Int = 0
+
+private fun guidData1(value: Guid): Long =
+    (value.abiLowBits.toInt() xor guidChecksumSalt).toUInt().toLong()
+
 private class GuidPerf {
     fun getClassGuid(): Guid = GuidGenerator.getIID(ClassWithMarshalingRoutines::class)
 
@@ -58,6 +66,10 @@ private class GuidPerf {
 
 internal fun guidScenarios(): List<BenchmarkScenario> =
     listOf(
+        referenceValueScenario("ProjectionGuidPerf.ReadClassIidData1", ::GuidPerf,
+            invoke = GuidPerf::getClassGuid, checksum = ::guidData1, expectedSingleChecksum = 0x2b0a2c7eL),
+        referenceValueScenario("ProjectionGuidPerf.ReadStringDictionaryIidData1", ::GuidPerf,
+            invoke = GuidPerf::createDictionaryWithStringKeyGuid, checksum = ::guidData1, expectedSingleChecksum = 0x2ef50ef9L),
         scenario("GetClassGuid") { it.getClassGuid() },
         scenario("GetDelegateGuid") { it.getDelegateGuid() },
         scenario("CreateListGuid") { it.createListGuid() },

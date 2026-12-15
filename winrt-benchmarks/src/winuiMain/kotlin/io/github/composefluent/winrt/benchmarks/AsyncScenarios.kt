@@ -15,6 +15,12 @@ private class AsyncPerf {
         requireNotNull(instance.complete()).await()
     }
 
+    suspend fun completeAndClose() {
+        requireNotNull(instance.complete()).use { it.await() }
+    }
+
+    suspend fun returnAndClose(): Int = requireNotNull(instance.`return`(5)).use { it.await() }
+
     suspend fun yieldComplete() {
         requireNotNull(instance.yieldComplete()).await()
     }
@@ -30,6 +36,12 @@ internal fun asyncScenarios(): List<BenchmarkScenario> =
         asyncVoidScenario("YieldComplete") { it.yieldComplete() },
         asyncIntScenario("Return") { it.returnValue() },
         asyncIntScenario("YieldReturn") { it.yieldReturn() },
+    )
+
+internal fun scopedAsyncScenarios(): List<BenchmarkScenario> =
+    listOf(
+        asyncVoidScenario("CompleteAndClose") { it.completeAndClose() },
+        asyncIntScenario("ReturnAndClose") { it.returnAndClose() },
     )
 
 private fun asyncVoidScenario(

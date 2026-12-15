@@ -6,6 +6,10 @@ import io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic
 fun main(args: Array<String>) {
     RuntimeScope.initializeMultithreaded().use {
         WinRTProjectionSupportIntrinsic.ensureInitialized()
+        if (args.firstOrNull() == "--scoped-async-controls") {
+            runBenchmarkSuite(args.drop(1).toTypedArray(), scopedAsyncScenarios())
+            return
+        }
         val scenarios = buildList {
             addAll(queryInterfaceScenarios())
             addAll(eventScenarios())
@@ -28,4 +32,4 @@ fun main(args: Array<String>) {
     }
 }
 
-private const val EXPECTED_SCENARIO_COUNT: Int = 97 + 10 // Reference + supplemental workloads.
+private const val EXPECTED_SCENARIO_COUNT: Int = 97 + 16 // Reference + supplemental workloads.

@@ -7,7 +7,7 @@ internal static class ReferenceScenarios
     private static object? objectResultSink;
     internal static void ClearResultSink() => Volatile.Write(ref objectResultSink, null);
 
-    internal const int ExpectedScenarioCount = 97 + 10; // Reference + supplemental workloads.
+    internal const int ExpectedScenarioCount = 97 + 16; // Reference + supplemental workloads.
 
     internal static IReadOnlyList<BenchmarkScenarioDefinition> Definitions { get; } =
         QueryInterfaceDefinitions()
@@ -87,6 +87,10 @@ internal static class ReferenceScenarios
 
     private static IEnumerable<BenchmarkScenarioDefinition> EventDefinitions()
     {
+        yield return Value<EventPerf, int>("ProjectionEventPerf.RegisterAndRaiseIntAndDouble", null,
+            _ => RegisterAndRaiseIntAndDouble(), value => value, expectedSingleChecksum: 17);
+        yield return Value<EventPerf, int>("ProjectionEventPerf.RaiseThreeIntHandlers", null,
+            _ => RaiseThreeIntHandlers(), value => value, expectedSingleChecksum: 273);
         yield return Object<EventPerf>("EventPerf.IntEventOverhead", Setup, value => value.IntEventOverhead());
         yield return Object<EventPerf>("EventPerf.AddIntEventToNewEventSource", Setup, value => value.AddIntEventToNewEventSource());
         yield return Object<EventPerf>("EventPerf.AddMultipleEventsToNewEventSource", Setup, value => value.AddMultipleEventsToNewEventSource());
@@ -105,8 +109,41 @@ internal static class ReferenceScenarios
         static void Setup(EventPerf value) => value.Setup();
     }
 
+    private static int RegisterAndRaiseIntAndDouble()
+    {
+        var source = new BenchmarkComponent.ClassWithMarshalingRoutines { IntProperty = 1 };
+        int observed = 0;
+        source.IntPropertyChanged += (_, value) => observed += value;
+        source.DoublePropertyChanged += (_, value) => observed += 16 * (int)value;
+        source.RaiseIntChanged();
+        source.RaiseDoubleChanged();
+        return observed;
+    }
+
+    private static int RaiseThreeIntHandlers()
+    {
+        var source = new BenchmarkComponent.ClassWithMarshalingRoutines { IntProperty = 1 };
+        int observed = 0;
+        source.IntPropertyChanged += (_, value) => observed += value;
+        source.IntPropertyChanged += (_, value) => observed += 16 * value;
+        source.IntPropertyChanged += (_, value) => observed += 256 * value;
+        source.RaiseIntChanged();
+        return observed;
+    }
+
+    private static volatile uint guidChecksumSalt = 0;
+
+    private static long GuidData1(Guid value) =>
+        System.Runtime.CompilerServices.Unsafe.As<Guid, uint>(ref value) ^ guidChecksumSalt;
+
     private static IEnumerable<BenchmarkScenarioDefinition> GuidDefinitions()
     {
+        yield return Value<GuidPerf, Guid>("ProjectionGuidPerf.ReadClassIidData1", null,
+            _ => WinRT.GuidGenerator.GetIID(typeof(BenchmarkComponent.IClassWithMarshalingRoutines)), GuidData1,
+            expectedSingleChecksum: 0x2b0a2c7e);
+        yield return Value<GuidPerf, Guid>("ProjectionGuidPerf.ReadStringDictionaryIidData1", null,
+            _ => WinRT.GuidGenerator.CreateIID(typeof(IDictionary<string, BenchmarkComponent.ClassWithMarshalingRoutines>)), GuidData1,
+            expectedSingleChecksum: 0x2ef50ef9);
         yield return Object<GuidPerf>("GuidPerf.GetClassGuid", null, value => value.GetClassGuid());
         yield return Object<GuidPerf>("GuidPerf.GetDelegateGuid", null, value => value.GetDelegateGuid());
         yield return Object<GuidPerf>("GuidPerf.CreateListGuid", null, value => value.CreateListGuid());
@@ -137,6 +174,12 @@ internal static class ReferenceScenarios
         yield return Object<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup2", Setup, value => value.ExistingDictionaryLookup2());
         yield return Object<ExistingDictionaryPerf>("ProjectionValuePerf.TryGetExistingDictionaryValue", null,
             value => value.Dictionary.TryGetValue("a", out var result) ? result : null);
+        yield return Value<BenchmarkComponent.ClassWithMarshalingRoutines, int>(
+            "ProjectionValuePerf.CountExistingDictionaryHits100", null, CountExistingDictionaryHits100,
+            value => value, expectedSingleChecksum: 100);
+        yield return Value<BenchmarkComponent.ClassWithMarshalingRoutines, int>(
+            "ProjectionValuePerf.RetainExistingDictionaryValues1000", null, RetainExistingDictionaryValues1000,
+            value => value, expectedSingleChecksum: 1000);
         yield return Object<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup3", Setup, value => value.ExistingDictionaryLookup3());
         yield return Value<ReflectionPerf, int>("ReflectionPerf.GetNullableInt", Setup, value => value.GetNullableInt(), value => value);
         yield return Void<ReflectionPerf>("ReflectionPerf.SetNullableInt", Setup, value => value.SetNullableInt());
@@ -241,6 +284,31 @@ internal static class ReferenceScenarios
             if (previous?.Invoke() != 4) throw new InvalidOperationException("Invalid retained delegate.");
             previous = null;
         }
+    }
+
+    private static int CountExistingDictionaryHits100(BenchmarkComponent.ClassWithMarshalingRoutines instance)
+    {
+        var dictionary = instance.ExistingDictionary;
+        int count = 0;
+        for (int index = 0; index < 100; index++)
+        {
+            if (dictionary.TryGetValue("a", out var current) && current is not null) count++;
+        }
+        return count;
+    }
+
+    private static int RetainExistingDictionaryValues1000(BenchmarkComponent.ClassWithMarshalingRoutines instance)
+    {
+        var dictionary = instance.ExistingDictionary;
+        BenchmarkComponent.WrappedClass? previous = null;
+        int count = 0;
+        for (int index = 0; index < 1000; index++)
+        {
+            dictionary.TryGetValue("a", out var current);
+            if (current is not null && (index == 0 || ReferenceEquals(current, previous))) count++;
+            previous = current;
+        }
+        return count;
     }
 
     private sealed class ExistingDictionaryPerf

@@ -385,6 +385,30 @@ namespace benchmark
                 operations.AddIntEvent();
             }
 
+            int32_t RegisterAndRaiseIntAndDouble() const
+            {
+                int32_t observed{};
+                ClassWithMarshalingRoutines source;
+                source.IntProperty(1);
+                source.IntPropertyChanged([&observed](IInspectable const&, int32_t value) { observed += value; });
+                source.DoublePropertyChanged([&observed](IInspectable const&, double value) { observed += 16 * static_cast<int32_t>(value); });
+                source.RaiseIntChanged();
+                source.RaiseDoubleChanged();
+                return observed;
+            }
+
+            int32_t RaiseThreeIntHandlers() const
+            {
+                int32_t observed{};
+                ClassWithMarshalingRoutines source;
+                source.IntProperty(1);
+                source.IntPropertyChanged([&observed](IInspectable const&, int32_t value) { observed += value; });
+                source.IntPropertyChanged([&observed](IInspectable const&, int32_t value) { observed += 16 * value; });
+                source.IntPropertyChanged([&observed](IInspectable const&, int32_t value) { observed += 256 * value; });
+                source.RaiseIntChanged();
+                return observed;
+            }
+
             ClassWithMarshalingRoutines IntEventOverhead() const
             {
                 ClassWithMarshalingRoutines value;
@@ -507,6 +531,10 @@ namespace benchmark
         {
             auto setup = [](EventPerf& value) { value.Setup(); };
             return {
+                scenario<EventPerf>("ProjectionEventPerf.RegisterAndRaiseIntAndDouble", 17, [](auto&) {},
+                    [](auto& value) { return value.RegisterAndRaiseIntAndDouble(); }),
+                scenario<EventPerf>("ProjectionEventPerf.RaiseThreeIntHandlers", 273, [](auto&) {},
+                    [](auto& value) { return value.RaiseThreeIntHandlers(); }),
                 object_scenario<EventPerf>("EventPerf.IntEventOverhead", setup, [](auto& value) { return value.IntEventOverhead(); }),
                 object_scenario<EventPerf>("EventPerf.AddIntEventToNewEventSource", setup, [](auto& value) { return value.AddIntEventToNewEventSource(); }),
                 object_scenario<EventPerf>("EventPerf.AddMultipleEventsToNewEventSource", setup, [](auto& value) { return value.AddMultipleEventsToNewEventSource(); }),
@@ -523,6 +551,8 @@ namespace benchmark
                 object_scenario<EventPerf>("EventPerf.AddAndRemoveNativeIntEventOnNewEventSource", setup, [](auto& value) { return value.AddAndRemoveNativeIntEventOnNewEventSource(); }),
             };
         }
+
+        volatile std::uint32_t guid_checksum_salt{};
 
         class GuidPerf
         {
@@ -544,6 +574,10 @@ namespace benchmark
         {
             auto setup = [](GuidPerf&) {};
             return {
+                scenario<GuidPerf>("ProjectionGuidPerf.ReadClassIidData1", 0x2b0a2c7e, setup,
+                    [](auto& value) { return value.GetClassGuid().Data1 ^ guid_checksum_salt; }),
+                scenario<GuidPerf>("ProjectionGuidPerf.ReadStringDictionaryIidData1", 0x2ef50ef9, setup,
+                    [](auto& value) { return value.CreateDictionaryWithStringKeyGuid().Data1 ^ guid_checksum_salt; }),
                 object_scenario<GuidPerf>("GuidPerf.GetClassGuid", setup, [](auto& value) { return value.GetClassGuid(); }),
                 object_scenario<GuidPerf>("GuidPerf.GetDelegateGuid", setup, [](auto& value) { return value.GetDelegateGuid(); }),
                 object_scenario<GuidPerf>("GuidPerf.CreateListGuid", setup, [](auto& value) { return value.CreateListGuid(); }),
@@ -606,6 +640,38 @@ namespace benchmark
             ClassWithMarshalingRoutines instance;
             ProvideInt previous{ nullptr };
         };
+
+        WrappedClass try_get_dictionary_value(IMap<hstring, WrappedClass> const& dictionary)
+        {
+            if (!dictionary.HasKey(L"a")) return nullptr;
+            try { return dictionary.Lookup(L"a"); }
+            catch (hresult_out_of_bounds const&) { return nullptr; }
+        }
+
+        int32_t count_existing_dictionary_hits_100(ClassWithMarshalingRoutines const& instance)
+        {
+            auto dictionary = instance.ExistingDictionary();
+            int32_t count{};
+            for (int index = 0; index < 100; ++index)
+            {
+                if (try_get_dictionary_value(dictionary)) ++count;
+            }
+            return count;
+        }
+
+        int32_t retain_existing_dictionary_values_1000(ClassWithMarshalingRoutines const& instance)
+        {
+            auto dictionary = instance.ExistingDictionary();
+            WrappedClass previous{ nullptr };
+            int32_t count{};
+            for (int index = 0; index < 1000; ++index)
+            {
+                auto current = try_get_dictionary_value(dictionary);
+                if (current && (index == 0 || get_abi(current) == get_abi(previous))) ++count;
+                previous = std::move(current);
+            }
+            return count;
+        }
 
         class ReflectionPerf
         {
@@ -687,9 +753,7 @@ namespace benchmark
             WrappedClass ExistingDictionaryLookup2() const { return instance_dictionary.Lookup(L"a"); }
             WrappedClass TryGetExistingDictionaryValue() const
             {
-                if (!instance_dictionary.HasKey(L"a")) return nullptr;
-                try { return instance_dictionary.Lookup(L"a"); }
-                catch (hresult_out_of_bounds const&) { return nullptr; }
+                return try_get_dictionary_value(instance_dictionary);
             }
             WrappedClass ExistingDictionaryLookup3() const { return instance.ExistingDictionary().Lookup(L"a"); }
             int32_t GetNullableInt() const { return instance.NullableInt().Value(); }
@@ -800,6 +864,10 @@ namespace benchmark
                 object_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookupCached", setup, [](auto& value) { return value.ExistingDictionaryLookupCached(); }),
                 object_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup2", setup, [](auto& value) { return value.ExistingDictionaryLookup2(); }),
                 object_scenario<ReflectionPerf>("ProjectionValuePerf.TryGetExistingDictionaryValue", setup, [](auto& value) { return value.TryGetExistingDictionaryValue(); }),
+                scenario<ClassWithMarshalingRoutines>("ProjectionValuePerf.CountExistingDictionaryHits100", 100,
+                    [](auto&) {}, count_existing_dictionary_hits_100),
+                scenario<ClassWithMarshalingRoutines>("ProjectionValuePerf.RetainExistingDictionaryValues1000", 1000,
+                    [](auto&) {}, retain_existing_dictionary_values_1000),
                 object_scenario<ReflectionPerf>("ReflectionPerf.ExistingDictionaryLookup3", setup, [](auto& value) { return value.ExistingDictionaryLookup3(); }),
                 int_scenario<ReflectionPerf>("ReflectionPerf.GetNullableInt", setup, [](auto& value) { return value.GetNullableInt(); }),
                 void_scenario<ReflectionPerf>("ReflectionPerf.SetNullableInt", setup, [](auto& value) { value.SetNullableInt(); }),
@@ -861,10 +929,38 @@ namespace benchmark
 
             void Complete() const { instance.Complete().get(); }
             void YieldComplete() const { instance.YieldComplete().get(); }
+
+            void CompleteAndClose() const
+            {
+                read_and_close(instance.Complete(), [](auto const& action) { action.get(); return 0; });
+            }
+
+            int32_t ReturnAndClose() const
+            {
+                return read_and_close(instance.Return(5), [](auto const& operation) { return operation.get(); });
+            }
             int32_t Return() const { return instance.Return(5).get(); }
             int32_t YieldReturn() const { return instance.YieldReturn(5).get(); }
 
         private:
+            template <typename TAsync, typename TRead>
+            static int32_t read_and_close(TAsync value, TRead read)
+            {
+                int32_t result;
+                try
+                {
+                    result = read(value);
+                }
+                catch (...)
+                {
+                    // Preserve the read failure, as Kotlin use does when its close also fails.
+                    try { value.Close(); } catch (...) {}
+                    throw;
+                }
+                value.Close();
+                return result;
+            }
+
             ClassWithAsync instance{ nullptr };
         };
 
@@ -1096,6 +1192,15 @@ namespace benchmark
                     cleanup),
             };
         }
+    }
+
+    std::vector<benchmark_scenario> scoped_async_scenarios()
+    {
+        auto setup = [](AsyncPerf& value) { value.Setup(); };
+        return {
+            void_scenario<AsyncPerf>("AsyncPerf.CompleteAndClose", setup, [](auto& value) { value.CompleteAndClose(); }),
+            int_scenario<AsyncPerf>("AsyncPerf.ReturnAndClose", setup, [](auto& value) { return value.ReturnAndClose(); }),
+        };
     }
 
     std::vector<benchmark_scenario> reference_scenarios()

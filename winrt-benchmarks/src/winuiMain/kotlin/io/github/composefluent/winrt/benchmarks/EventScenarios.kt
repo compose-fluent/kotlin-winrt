@@ -52,14 +52,16 @@ private class EventPerf {
     private var z4 = 0
     private lateinit var events: ManagedEvents
     private lateinit var operations: EventOperations
+    private lateinit var handler: EventHandler<Int>
+    private lateinit var checkedHandler: EventHandler<Int>
 
     fun setup() {
         instance = ClassWithMarshalingRoutines()
-        val handler: EventHandler<Int> = { _, value -> z2 = value }
+        handler = { _, value -> z2 = value }
         instance.intPropertyChanged += handler
 
         instance2 = ClassWithMarshalingRoutines()
-        val checkedHandler: EventHandler<Int> = { sender, value ->
+        checkedHandler = { sender, value ->
             z4 = if (sender == this) value else value * 3
         }
         instance2.intPropertyChanged += checkedHandler
@@ -67,6 +69,19 @@ private class EventPerf {
         events = ManagedEvents()
         operations = EventOperations(events)
         operations.addIntEvent()
+    }
+
+    fun cleanup() {
+        // Both subscriptions capture this fixture. Remove them before releasing the publishers.
+        try {
+            instance.nativeObject.use { instance.intPropertyChanged -= handler }
+        } finally {
+            try {
+                instance2.nativeObject.use { instance2.intPropertyChanged -= checkedHandler }
+            } finally {
+                operations.nativeObject.use { operations.removeIntEvent() }
+            }
+        }
     }
 
     fun intEventOverhead(): Any {
@@ -136,6 +151,28 @@ private class EventPerf {
         return instance
     }
 
+    fun registerAndRaiseIntAndDouble(): Int {
+        val source = ClassWithMarshalingRoutines()
+        source.intProperty = 1
+        var observed = 0
+        source.intPropertyChanged += { _, value -> observed += value }
+        source.doublePropertyChanged += { _, value -> observed += 16 * value.toInt() }
+        source.raiseIntChanged()
+        source.raiseDoubleChanged()
+        return observed
+    }
+
+    fun raiseThreeIntHandlers(): Int {
+        val source = ClassWithMarshalingRoutines()
+        source.intProperty = 1
+        var observed = 0
+        source.intPropertyChanged += { _, value -> observed += value }
+        source.intPropertyChanged += { _, value -> observed += 16 * value }
+        source.intPropertyChanged += { _, value -> observed += 256 * value }
+        source.raiseIntChanged()
+        return observed
+    }
+
     fun nativeIntEventOverhead(): Any = EventOperations(ManagedEvents())
 
     fun addNativeIntEventToNewEventSource(): Any =
@@ -166,6 +203,10 @@ private class EventPerf {
 
 internal fun eventScenarios(): List<BenchmarkScenario> =
     listOf(
+        referenceValueScenario("ProjectionEventPerf.RegisterAndRaiseIntAndDouble", ::EventPerf,
+            invoke = EventPerf::registerAndRaiseIntAndDouble, checksum = Int::toLong, expectedSingleChecksum = 17),
+        referenceValueScenario("ProjectionEventPerf.RaiseThreeIntHandlers", ::EventPerf,
+            invoke = EventPerf::raiseThreeIntHandlers, checksum = Int::toLong, expectedSingleChecksum = 273),
         objectScenario("IntEventOverhead") { it.intEventOverhead() },
         objectScenario("AddIntEventToNewEventSource") { it.addIntEventToNewEventSource() },
         objectScenario("AddMultipleEventsToNewEventSource") { it.addMultipleEventsToNewEventSource() },
@@ -183,10 +224,10 @@ internal fun eventScenarios(): List<BenchmarkScenario> =
     )
 
 private inline fun objectScenario(method: String, crossinline invoke: (EventPerf) -> Any?): BenchmarkScenario =
-    referenceObjectScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke)
+    referenceObjectScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke, EventPerf::cleanup)
 
 private inline fun intScenario(method: String, crossinline invoke: (EventPerf) -> Int): BenchmarkScenario =
-    referenceValueScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke, Int::toLong)
+    referenceValueScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke, Int::toLong, EventPerf::cleanup)
 
 private inline fun voidScenario(method: String, crossinline invoke: (EventPerf) -> Unit): BenchmarkScenario =
-    referenceVoidScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke)
+    referenceVoidScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke, EventPerf::cleanup)

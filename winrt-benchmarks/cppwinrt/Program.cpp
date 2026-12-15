@@ -22,7 +22,7 @@
 namespace
 {
     constexpr int schema_version = 4;
-    constexpr std::size_t expected_scenario_count = 97 + 10; // Reference + supplemental workloads.
+    constexpr std::size_t expected_scenario_count = 97 + 16; // Reference + supplemental workloads.
     constexpr double target_batch_nanoseconds = 5'000'000.0;
     constexpr int max_calibrated_iterations = 100'000;
     constexpr int max_calibration_steps = 8;
@@ -413,13 +413,15 @@ int wmain(int argc, wchar_t** argv)
     try
     {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
-        benchmark_options const options = parse_options(argc, argv);
+        bool const scoped_async = argc > 1 && std::wstring_view(argv[1]) == L"--scoped-async-controls";
+        benchmark_options const options = scoped_async ? parse_options(argc - 1, argv + 1) : parse_options(argc, argv);
         bool const trace = GetEnvironmentVariableW(L"KOTLIN_WINRT_BENCHMARK_TRACE", nullptr, 0) != 0;
-        std::vector<benchmark::benchmark_scenario> const scenarios = benchmark::reference_scenarios();
-        if (scenarios.size() != expected_scenario_count)
+        auto const scenarios = scoped_async ? benchmark::scoped_async_scenarios() : benchmark::reference_scenarios();
+        auto const expected_count = scoped_async ? 2u : expected_scenario_count;
+        if (scenarios.size() != expected_count)
         {
             throw std::runtime_error(
-                "Expected " + std::to_string(expected_scenario_count) +
+                "Expected " + std::to_string(expected_count) +
                 " total scenarios, got " + std::to_string(scenarios.size()) + ".");
         }
 

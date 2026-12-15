@@ -105,12 +105,7 @@ private class ReflectionPerf {
     }
 
     fun existingDictionaryLookup(): Int {
-        val dictionary = requireNotNull(instance.existingDictionary)
-        var count = 0
-        repeat(100) {
-            if (dictionary["a"] != null) count++
-        }
-        return count
+        return countExistingDictionaryHits100(instance)
     }
 
     fun existingDictionaryLookupCached(): Any? {
@@ -208,6 +203,27 @@ private class ReflectionPerf {
     fun getWeakReferenceOfNativeObject(): Any = WeakReference(instance)
 }
 
+private fun countExistingDictionaryHits100(instance: ClassWithMarshalingRoutines): Int {
+    val dictionary = requireNotNull(instance.existingDictionary)
+    var count = 0
+    repeat(100) {
+        if (dictionary["a"] != null) count++
+    }
+    return count
+}
+
+private fun retainExistingDictionaryValues1000(instance: ClassWithMarshalingRoutines): Int {
+    val dictionary = requireNotNull(instance.existingDictionary)
+    var previous: WrappedClass? = null
+    var count = 0
+    repeat(1000) { index ->
+        val current = dictionary["a"]
+        if (current != null && (index == 0 || current === previous)) count++
+        previous = current
+    }
+    return count
+}
+
 internal fun reflectionScenarios(): List<BenchmarkScenario> =
     listOf(
         objectScenario("ExecuteMarshalingForNewKeyValuePair") { it.executeMarshalingForNewKeyValuePair() },
@@ -230,6 +246,16 @@ internal fun reflectionScenarios(): List<BenchmarkScenario> =
             invoke = ReflectionPerf::existingDictionaryLookup2,
         ),
         objectScenario("ExistingDictionaryLookup3") { it.existingDictionaryLookup3() },
+        referenceValueScenario(
+            name = "ProjectionValuePerf.CountExistingDictionaryHits100",
+            create = { ClassWithMarshalingRoutines() },
+            invoke = ::countExistingDictionaryHits100, checksum = Int::toLong, expectedSingleChecksum = 100,
+        ),
+        referenceValueScenario(
+            name = "ProjectionValuePerf.RetainExistingDictionaryValues1000",
+            create = { ClassWithMarshalingRoutines() },
+            invoke = ::retainExistingDictionaryValues1000, checksum = Int::toLong, expectedSingleChecksum = 1000,
+        ),
         intScenario("GetNullableInt") { it.getNullableInt() },
         voidScenario("SetNullableInt") { it.setNullableInt() },
         objectScenario("GetNullableBittableStruct") { it.getNullableBittableStruct() },
