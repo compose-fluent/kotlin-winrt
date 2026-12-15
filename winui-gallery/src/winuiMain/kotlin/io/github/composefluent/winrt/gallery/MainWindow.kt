@@ -238,6 +238,7 @@ internal class MainWindow : UserControl() {
     }
 
     private fun updateJumpList() {
+        if (GalleryXamlValidation.frames != null) return
         tasks.launch {
             // Shell integration is best effort, as in WinUI Gallery's JumpListHelper.
             try { updateGalleryJumpList() }
@@ -325,6 +326,7 @@ internal class MainWindow : UserControl() {
         // the same single host while making every sample route deterministic.
         host.content = content
         updateNavigationSelection(route)
+        GalleryXamlValidation.frames?.displayed(route, content)
     }
 
     private fun index(title: String,pages: List<GalleryPageInfo>): UIElement = io.github.composefluent.winrt.gallery.pages.AllControlsPage(title,pages)

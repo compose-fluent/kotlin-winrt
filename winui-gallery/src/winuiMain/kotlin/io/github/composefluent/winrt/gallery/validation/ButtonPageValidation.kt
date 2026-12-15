@@ -16,6 +16,12 @@ import microsoft.ui.xaml.controls.SelectorBar
 import uwppackage.Segmented as SelectorBar
 // #endif
 
+internal fun ButtonPage.standardClickApplied(): Boolean =
+    textOutput.text == "You clicked: Standard XAML button"
+
+internal fun ButtonPage.disableStateApplied(disabled: Boolean): Boolean =
+    disableButton.isChecked == disabled && standardButton.isEnabled == !disabled
+
 internal fun validateButtonPage(page: ButtonPage) = with(page) {
     GalleryXamlValidation.onLoaded("Button", this, trigger = {
         ButtonAutomationPeer(standardButton).invoke()
@@ -23,9 +29,9 @@ internal fun validateButtonPage(page: ButtonPage) = with(page) {
         ToggleButtonAutomationPeer(disableButton).toggle()
         textExample.sourcePresenter.isExpanded = true
     }, verify = {
-        check(textOutput.text == "You clicked: Standard XAML button")
+        check(standardClickApplied())
         check(imageOutput.text == "You clicked: Image button")
-        check(disableButton.isChecked == true && !standardButton.isEnabled)
+        check(disableStateApplied(true))
         check(checkNotNull(content).asWinRT<StackPanel>().children!!.size == 4)
         check(accentButton.style != null && subtleButton.style != null)
         check(wrappedFirst.maxWidth == 240.0 && wrappedSecond.maxWidth == 240.0)
