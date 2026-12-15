@@ -21926,16 +21926,10 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_binds_windows_app_sdk_item_collection_vector_changed_from_filtered_winmd() {
-        val winmd = java.nio.file.Path.of(
-            System.getProperty("user.home"),
-            ".nuget",
-            "packages",
-            "microsoft.windowsappsdk.winui",
-            "2.1.0",
-            "metadata",
-            "Microsoft.UI.Xaml.winmd",
-        )
-        assumeTrue("Windows App SDK 2.1.0 WinMD not available at $winmd", java.nio.file.Files.isRegularFile(winmd))
+        val packages = System.getenv("NUGET_PACKAGES")?.takeIf(String::isNotBlank)?.let { Path.of(it) }
+            ?: Path.of(System.getProperty("user.home"), ".nuget", "packages")
+        val winmd = packages.resolve("microsoft.windowsappsdk.winui/2.1.0/metadata/Microsoft.UI.Xaml.winmd")
+        assumeTrue("Windows App SDK 2.1.0 WinMD not available at $winmd", Files.isRegularFile(winmd))
 
         val model = WinRTMetadataLoader.loadSources(
             listOf(
