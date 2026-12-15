@@ -49,6 +49,11 @@ annotation class WinRTAbiCallSite
 @Retention(AnnotationRetention.BINARY)
 annotation class WinRTVectorResultGetter(val slot: Int, val iid: String, val view: Boolean)
 
+/** The reader provider identifies the exact closed Kotlin collection mapping used by the getter. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTMappedVectorResultGetter(val slot: Int, val view: Boolean, val readerProvider: String)
+
 /** A sealed default-interface getter returning one ABI-owned delegate pointer. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)

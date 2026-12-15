@@ -6,6 +6,31 @@ import kotlin.test.assertSame
 
 class EventCacheMultipleIndexLifetimeTest {
     @Test
+    fun late_admission_with_a_known_publisher_preserves_the_replacement() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.activateInstance("Windows.Data.Json.JsonObject").getOrThrow().use { owner ->
+                val pointer = owner.pointer.asRawAddress()
+                State(pointer, 41).use { anchor ->
+                    State(pointer, 42).use { old ->
+                        State(pointer, 42).use { replacement ->
+                            EventSourceCache.create(owner, 41, anchor.getWeakReferenceForCache())
+                            lateinit var publisher: EventSourceCache.CacheEntry
+                            assertNull(EventSourceCache.getState(owner, 42) { publisher = it })
+                            old.close()
+                            kotlin.test.assertTrue(old.getWeakReferenceForCache().disposed)
+                            val current = replacement.getWeakReferenceForCache()
+                            EventSourceCache.create(owner, 42, current, publisher)
+                            EventSourceCache.create(owner, 42, old.getWeakReferenceForCache(), publisher)
+                            assertSame(current, EventSourceCache.getState(owner, 42))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun replacing_and_removing_one_event_preserves_other_published_indices() {
         // C++/WinRT's weak event owner does not require an eager dictionary.
         // Compact Kotlin storage must still preserve independent event tokens
@@ -108,6 +133,44 @@ class EventCacheMultipleIndexLifetimeTest {
                             old(null)
                             assertSame(second, EventSourceCache.getState(owner, 62))
                             assertSame(third, EventSourceCache.getState(owner, 63))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun explicitly_published_key_survives_promotion_and_cleanup_of_another_index() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.activateInstance("Windows.Data.Json.JsonObject").getOrThrow().use { owner ->
+                val pointer = owner.pointer.asRawAddress()
+                State(pointer, 81).use { first ->
+                    State(pointer, 82).use { second ->
+                        State(pointer, 83).use { replacement ->
+                            val firstRef = first.getWeakReferenceForCache()
+                            val secondRef = second.getWeakReferenceForCache()
+                            val replacementRef = replacement.getWeakReferenceForCache()
+                            EventSourceCache.create(owner, 81, firstRef)
+                            EventSourceCache.create(owner, 82, secondRef)
+                            EventSourceCache.create(owner, 82, replacementRef)
+                            EventSourceCache.remove(PlatformAbi.pointerKey(pointer), 82, secondRef)
+                            assertSame(replacementRef, EventSourceCache.getState(owner, 82))
+                            assertNull(EventSourceCache.getState(owner, 83))
+                            EventSourceCache.create(owner, 82, secondRef)
+                            assertSame(secondRef, EventSourceCache.getState(owner, 82))
+                            // A custom state factory can supply a cleanup index different from its event.
+                            EventSourceCache.create(owner, 83, secondRef)
+                            assertSame(firstRef, EventSourceCache.getState(owner, 81))
+                            assertSame(secondRef, EventSourceCache.getState(owner, 82))
+                            assertSame(secondRef, EventSourceCache.getState(owner, 83))
+                            EventSourceCache.create(owner, 83, replacementRef)
+                            second.close()
+                            assertNull(EventSourceCache.getState(owner, 82))
+                            assertSame(replacementRef, EventSourceCache.getState(owner, 83))
+                            EventSourceCache.remove(PlatformAbi.pointerKey(pointer), 83, secondRef)
+                            assertSame(replacementRef, EventSourceCache.getState(owner, 83))
                         }
                     }
                 }

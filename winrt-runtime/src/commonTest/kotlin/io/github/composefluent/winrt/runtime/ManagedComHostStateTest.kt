@@ -5,12 +5,38 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ManagedComHostStateTest {
+    @Test
+    fun final_baseline_release_waits_for_an_outstanding_publication() = runBlocking {
+        val cleaned = CompletableDeferred<Unit>()
+        val state = ManagedComHostState.Standalone { check(cleaned.complete(Unit)) }
+        assertTrue(state.tryBeginInboundCachePublication())
+        val release = async(Dispatchers.Default) { state.releaseBaselineReference() }
+        try {
+            // Observe the released count while retaining access to its storage.
+            // The last publisher must leave before cleanup can recycle that storage.
+            withTimeout(10_000) {
+                while (state.currentReferenceCount() != 0) yield()
+            }
+            assertTrue(!cleaned.isCompleted)
+            assertTrue(!release.isCompleted)
+        } finally {
+            state.endInboundCachePublication()
+        }
+        assertEquals(0, release.await())
+        assertTrue(cleaned.isCompleted)
+        assertTrue(!state.tryBeginInboundCachePublication())
+        assertEquals(0, state.releaseBaselineReference())
+    }
+
+
     @Test
     fun concurrent_tracker_references_preserve_the_independent_com_owner() = runBlocking {
         // CsWinRT ComWrappers tracks COM and tracker ownership independently.

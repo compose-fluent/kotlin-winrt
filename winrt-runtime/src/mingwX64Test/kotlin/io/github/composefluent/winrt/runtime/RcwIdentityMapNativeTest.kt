@@ -23,6 +23,484 @@ import platform.windows.GetTickCount64
 import platform.windows.Sleep
 
 class RcwIdentityMapNativeTest {
+    @WindowsRuntimeType("rc(Tests.WeakLoopValue;{AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90})")
+    private class WeakLoopValue(reference: IInspectableReference, type: WinRTTypeHandle) :
+        WinRTObjectBase<IInspectableReference>(reference, type)
+
+    // Exercise the operator through the public Map type as well as the ABI helpers.
+    private fun readPublicSequence(
+        source: Map<String, WeakLoopValue?>, key: (Int) -> String,
+    ): List<WeakLoopValue?> {
+        val map = source
+        val results = mutableListOf<WeakLoopValue?>()
+        repeat(3) { step -> results.add(map[key(step)]) }
+        return results
+    }
+
+    @kotlin.native.NoInline
+    private fun readAndForget(
+        type: WinRTTypeHandle,
+        reference: IInspectableReference,
+        source: MutableMap<String, WeakLoopValue?>,
+        map: Map<String, WeakLoopValue?>,
+        selected: WinRTReferenceValueAdapter<*>,
+        owner: ComPtr,
+    ): WeakReference<WeakLoopValue> {
+        val value = WeakLoopValue(reference, type)
+        ComWrappersSupport.registerRuntimeClassWrapper(value, reference)
+        source["present"] = value
+        repeat(8) { assertSame(value, readTypedWinRTMap(map, "present", selected, owner, selectPreviousMapType(selected))) }
+        source.clear()
+        return WeakReference(value)
+    }
+
+    @Test
+    fun a_selected_map_read_does_not_root_the_last_result_or_reuse_it_after_collection() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("Tests.WeakLoopValue", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            WeakLoopValue::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        try {
+            WinRTInspectableComObject.inspectableBox("weak", type.projectedTypeName).use { host ->
+                val keys = WinRTReferenceValueAdapters.string
+                val values = WinRTReferenceValueAdapters.nullableReference(
+                    WinRTReferenceValueAdapters.generatedRuntimeClass(WeakLoopValue::class, type) {
+                        it.close()
+                        error("Live wrapper was published")
+                    },
+                )
+                val source = mutableMapOf<String, WeakLoopValue?>()
+                val pointer = WinRTDictionaryProjection.fromManaged(source, keys, values)
+                checkNotNull(WinRTDictionaryProjection.fromAbi(pointer, keys, values)).use { map ->
+                    val selected = checkNotNull(selectWinRTMapValues(map))
+                    val owner = checkNotNull(selectWinRTMapOwner(map, selected))
+                    repeat(2) {
+                        val raw = host.createReference(IID.IInspectable).use { it.acquireOwnedPointer() }
+                        IInspectableReference(raw, type.interfaceId).use { reference ->
+                            val before = host.currentReferenceCount()
+                            val forgotten = readAndForget(type, reference, source, map, selected, owner)
+                            repeat(3) { GC.collect() }
+                            assertNull(forgotten.get())
+                            assertEquals(before, host.currentReferenceCount())
+                            assertNull(readTypedWinRTMap(map, "present", selected, owner, selectPreviousMapType(selected)))
+                        }
+                    }
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun selected_map_read_rechecks_the_same_address_after_reentrant_replacement_and_failure() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("Tests.WeakLoopValue", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            WeakLoopValue::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        val owned = mutableListOf<IInspectableReference>()
+        val host = WinRTInspectableComObject.inspectableBox("same", type.projectedTypeName)
+        fun publish(): WeakLoopValue {
+            val raw = host.createReference(IID.IInspectable).use { it.acquireOwnedPointer() }
+            val owner = IInspectableReference(raw, type.interfaceId)
+            owned.add(owner)
+            return WeakLoopValue(owner, type).also { ComWrappersSupport.registerRuntimeClassWrapper(it, owner) }
+        }
+        try {
+            val original = publish()
+            val source = mutableMapOf("key" to original)
+            var onLookup: (() -> Unit)? = null
+            val backing = object : MutableMap<String, WeakLoopValue> by source {
+                override fun get(key: String): WeakLoopValue? {
+                    val callback = onLookup
+                    onLookup = null
+                    callback?.invoke()
+                    return source[key]
+                }
+            }
+            val keys = WinRTReferenceValueAdapters.string
+            val values = WinRTReferenceValueAdapters.generatedRuntimeClass(WeakLoopValue::class, type) {
+                it.close()
+                error("Each replacement has already been registered")
+            }
+            val abi = WinRTDictionaryProjection.fromManaged(backing, keys, values)
+            checkNotNull(WinRTDictionaryProjection.fromAbi(abi, keys, values)).use { map ->
+                val selected = checkNotNull(selectWinRTMapValues(map))
+                val owner = checkNotNull(selectWinRTMapOwner(map, selected))
+                fun read() = readTypedWinRTMap(map, "key", selected, owner, selectPreviousMapType(selected))
+                repeat(8) { assertSame(original, read()) }
+                val before = host.currentReferenceCount()
+                onLookup = {
+                    assertSame(original, read())
+                    original.nativeObject.close()
+                    source["key"] = publish()
+                }
+                var evaluated = 0
+                val results = readPublicSequence(map) { step ->
+                    assertEquals(evaluated++, step)
+                    if (step == 0) "absent" else "key"
+                }
+                assertEquals(3, evaluated)
+                assertNull(results[0])
+                val result = checkNotNull(results[1])
+                assertSame(result, results[2])
+                assertNull(onLookup)
+                assertTrue(result !== original)
+                assertSame(source["key"], result)
+                repeat(8) { assertSame(result, read()) }
+                assertEquals(before, host.currentReferenceCount())
+                onLookup = { throw WinRTIllegalStateException("Lookup failed", KnownHResults.E_FAIL) }
+                val failure = kotlin.test.assertFailsWith<WinRTRuntimeException> { read() }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertNull(onLookup)
+                assertSame(result, read())
+                assertEquals(before, host.currentReferenceCount())
+            }
+        } finally {
+            owned.forEach { it.close() }
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun selected_map_preserves_virtual_dispatch_and_checks_disposal_after_key_evaluation() {
+        val missing = object : Map<String, String> by emptyMap() {
+            var reads = 0
+            override fun get(key: String): String {
+                reads++
+                return key.reversed()
+            }
+        }
+        val absent = selectWinRTMapValues(missing)
+        assertNull(absent)
+        val fallback = selectWinRTMapOwner(missing, absent)
+        assertNull(fallback)
+        assertEquals("esrever", readTypedWinRTMap(missing, "reverse", absent, fallback, selectPreviousMapType(absent)))
+        assertEquals(1, missing.reads)
+
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("Tests.WeakLoopValue", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            WeakLoopValue::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        try {
+            val values = WinRTReferenceValueAdapters.nullableReference(
+                WinRTReferenceValueAdapters.generatedRuntimeClass(WeakLoopValue::class, type) {
+                    it.close()
+                    error("No non-null value")
+                },
+            )
+            val keys = WinRTReferenceValueAdapters.string
+            val source = mapOf<String, WeakLoopValue?>("known" to null)
+            val pointer = WinRTReadOnlyDictionaryProjection.fromManaged(source, keys, values)
+            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(pointer, keys, values)).use { map ->
+                val adapter = checkNotNull(selectWinRTMapValues(map))
+                val owner = checkNotNull(selectWinRTMapOwner(map, adapter))
+                assertTrue(values === adapter)
+                assertSame(map.nativeObject.comPtr, owner)
+                assertNull(readTypedWinRTMap(map, "known", adapter, owner, selectPreviousMapType(adapter)))
+                assertNull(readTypedWinRTMap(map, "absent", adapter, owner, selectPreviousMapType(adapter)))
+                var reads = 0
+                fun closeAndSelect(): String {
+                    reads++
+                    map.close()
+                    return "known"
+                }
+                kotlin.test.assertFailsWith<WinRTObjectDisposedException> {
+                    readTypedWinRTMap(map, closeAndSelect(), adapter, owner, selectPreviousMapType(adapter))
+                }
+                assertEquals(1, reads)
+                kotlin.test.assertFailsWith<WinRTObjectDisposedException> {
+                    readPublicSequence(map) { closeAndSelect() }
+                }
+                assertEquals(2, reads)
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    private class RetainedLoopValue(reference: IInspectableReference, type: WinRTTypeHandle) :
+        WinRTObjectBase<IInspectableReference>(reference, type)
+
+    @kotlin.native.NoInline
+    private fun readRetainedAndForget(
+        type: WinRTTypeHandle,
+        reference: IInspectableReference,
+        source: MutableMap<String, RetainedLoopValue?>,
+        map: Map<String, RetainedLoopValue?>,
+        selected: WinRTReferenceValueAdapter<*>,
+        owner: ComPtr,
+    ): WeakReference<RetainedLoopValue> {
+        val value = RetainedLoopValue(reference, type)
+        ComWrappersSupport.registerRuntimeClassWrapper(value, reference)
+        source["present"] = value
+        val witness = WinRTMapResultWitness()
+        val expected = checkNotNull(selectPreviousMapType(selected))
+        var prior: RetainedLoopValue? = null
+        repeat(8) {
+            val result = readSelectedMapWithPrevious(map, "present", prior, witness, selected, owner, expected)
+            assertSame(value, result)
+            prior = result
+        }
+        assertTrue(witness.entry != null && !witness.inUse)
+        source.clear()
+        return WeakReference(value)
+    }
+
+    @Test
+    fun a_selected_retained_map_read_does_not_root_the_last_result_or_reuse_it_after_collection() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("Tests.RetainedLoopValue", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            RetainedLoopValue::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        try {
+            WinRTInspectableComObject.inspectableBox("weak", type.projectedTypeName).use { host ->
+                val keys = WinRTReferenceValueAdapters.string
+                val values = WinRTReferenceValueAdapters.nullableReference(
+                    WinRTReferenceValueAdapters.generatedRuntimeClass(RetainedLoopValue::class, type) {
+                        it.close()
+                        error("Live wrapper was published")
+                    },
+                )
+                val source = mutableMapOf<String, RetainedLoopValue?>()
+                val pointer = WinRTDictionaryProjection.fromManaged(source, keys, values)
+                checkNotNull(WinRTDictionaryProjection.fromAbi(pointer, keys, values)).use { map ->
+                    val selected = checkNotNull(selectWinRTMapValues(map))
+                    val owner = checkNotNull(selectWinRTMapOwner(map, selected))
+                    repeat(2) {
+                        val raw = host.createReference(IID.IInspectable).use { it.acquireOwnedPointer() }
+                        IInspectableReference(raw, type.interfaceId).use { reference ->
+                            val before = host.currentReferenceCount()
+                            val forgotten = readRetainedAndForget(type, reference, source, map, selected, owner)
+                            repeat(3) { GC.collect() }
+                            assertNull(forgotten.get())
+                            assertEquals(before, host.currentReferenceCount())
+                            assertNull(readSelectedMapWithPrevious(
+                                map, "present", null, WinRTMapResultWitness(), selected, owner, selectPreviousMapType(selected),
+                            ))
+                        }
+                    }
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun selected_retained_map_read_rechecks_the_same_address_after_reentrant_replacement_and_failure() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("Tests.RetainedLoopValue", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            RetainedLoopValue::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        val owned = mutableListOf<IInspectableReference>()
+        val host = WinRTInspectableComObject.inspectableBox("same", type.projectedTypeName)
+        fun publish(): RetainedLoopValue {
+            val raw = host.createReference(IID.IInspectable).use { it.acquireOwnedPointer() }
+            val owner = IInspectableReference(raw, type.interfaceId)
+            owned.add(owner)
+            return RetainedLoopValue(owner, type).also { ComWrappersSupport.registerRuntimeClassWrapper(it, owner) }
+        }
+        try {
+            val original = publish()
+            val source = mutableMapOf("key" to original)
+            var onLookup: (() -> Unit)? = null
+            val backing = object : MutableMap<String, RetainedLoopValue> by source {
+                override fun get(key: String): RetainedLoopValue? {
+                    val callback = onLookup
+                    onLookup = null
+                    callback?.invoke()
+                    return source[key]
+                }
+            }
+            val keys = WinRTReferenceValueAdapters.string
+            val values = WinRTReferenceValueAdapters.generatedRuntimeClass(RetainedLoopValue::class, type) {
+                it.close()
+                error("Each replacement has already been registered")
+            }
+            val abi = WinRTDictionaryProjection.fromManaged(backing, keys, values)
+            checkNotNull(WinRTDictionaryProjection.fromAbi(abi, keys, values)).use { map ->
+                val selected = checkNotNull(selectWinRTMapValues(map))
+                val owner = checkNotNull(selectWinRTMapOwner(map, selected))
+                val witness = WinRTMapResultWitness()
+                val expected = checkNotNull(selectPreviousMapType(selected))
+                var previous: RetainedLoopValue? = null
+                fun read() = readSelectedMapWithPrevious(map, "key", previous, witness, selected, owner, expected)
+                    .also { previous = it }
+                repeat(8) { assertSame(original, read()) }
+                assertTrue(witness.entry != null && !witness.inUse)
+                val first = witness.entry
+                val before = host.currentReferenceCount()
+                onLookup = {
+                    assertTrue(witness.inUse)
+                    assertSame(original, read())
+                    original.nativeObject.close()
+                    source["key"] = publish()
+                }
+                val result = read()
+                assertNull(onLookup)
+                assertTrue(result !== original)
+                assertTrue(witness.entry !== first && !witness.inUse)
+                assertSame(source["key"], result)
+                repeat(8) { assertSame(result, read()) }
+                assertEquals(before, host.currentReferenceCount())
+                onLookup = { throw WinRTIllegalStateException("Lookup failed", KnownHResults.E_FAIL) }
+                val failure = kotlin.test.assertFailsWith<WinRTRuntimeException> { read() }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertTrue(witness.entry == null && !witness.inUse)
+                assertNull(onLookup)
+                assertSame(result, read())
+                assertEquals(before, host.currentReferenceCount())
+            }
+        } finally {
+            owned.forEach { it.close() }
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun selected_retained_map_preserves_virtual_dispatch_and_checks_disposal_after_key_evaluation() {
+        val missing = object : Map<String, String> by emptyMap() {
+            var reads = 0
+            override fun get(key: String): String {
+                reads++
+                return key.reversed()
+            }
+        }
+        val absent = selectWinRTMapValues(missing)
+        assertNull(absent)
+        val fallback = selectWinRTMapOwner(missing, absent)
+        assertNull(fallback)
+        assertEquals("esrever", readSelectedMapWithPrevious(
+            missing, "reverse", null, WinRTMapResultWitness(), absent, fallback, selectPreviousMapType(absent),
+        ))
+        assertEquals(1, missing.reads)
+
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("Tests.RetainedLoopValue", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            RetainedLoopValue::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        try {
+            val values = WinRTReferenceValueAdapters.nullableReference(
+                WinRTReferenceValueAdapters.generatedRuntimeClass(RetainedLoopValue::class, type) {
+                    it.close()
+                    error("No non-null value")
+                },
+            )
+            val keys = WinRTReferenceValueAdapters.string
+            val source = mapOf<String, RetainedLoopValue?>("known" to null)
+            val pointer = WinRTReadOnlyDictionaryProjection.fromManaged(source, keys, values)
+            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(pointer, keys, values)).use { map ->
+                val adapter = checkNotNull(selectWinRTMapValues(map))
+                val owner = checkNotNull(selectWinRTMapOwner(map, adapter))
+                assertTrue(values === adapter)
+                assertSame(map.nativeObject.comPtr, owner)
+                val witness = WinRTMapResultWitness()
+                val expected = checkNotNull(selectPreviousMapType(adapter))
+                assertNull(readSelectedMapWithPrevious(map, "known", null, witness, adapter, owner, expected))
+                assertNull(readSelectedMapWithPrevious(map, "absent", null, witness, adapter, owner, expected))
+                var reads = 0
+                fun closeAndSelect(): String {
+                    reads++
+                    map.close()
+                    return "known"
+                }
+                kotlin.test.assertFailsWith<WinRTObjectDisposedException> {
+                    readSelectedMapWithPrevious(map, closeAndSelect(), null, witness, adapter, owner, expected)
+                }
+                assertEquals(1, reads)
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun displaced_reader_survives_a_hint_collision_only_until_its_own_identity_retires() {
+        val table = RcwIdentityMap()
+        val readers = RcwIdentityReaders()
+        val original = Any()
+        val neighbor = Any()
+        val replacement = Any()
+        val key = 51L
+        val hash = rcwIdentityHash(key)
+        val collision = generateSequence(key + 1) { it + 1 }.first {
+            val other = rcwIdentityHash(it)
+            rcwStorageIndex(other) == rcwStorageIndex(hash) && rcwReaderIndex(other) == rcwReaderIndex(hash)
+        }
+        try {
+            val entry = table.put(key, original)
+            readers.publish(hash, entry)
+            readers.publish(rcwIdentityHash(collision), table.put(collision, neighbor))
+            assertNull(readers.get(key))
+            assertSame(neighbor, readers.get(collision)?.getHotValue())
+            assertSame(original, entry.getHotValueWithPrevious(original))
+            val next = table.put(key, replacement)
+            assertNull(entry.getHotValueWithPrevious(original))
+            assertSame(replacement, next.getHotValue())
+            table.clear()
+            assertNull(next.getHotValueWithPrevious(replacement))
+        } finally {
+            table.clear()
+            winRTKeepAlive(original)
+            winRTKeepAlive(neighbor)
+            winRTKeepAlive(replacement)
+        }
+    }
+
+    @Test
+    fun retired_reader_rejects_a_still_live_previous_result_at_the_same_address() {
+        val cache = RcwIdentityMap()
+        val previous = Any()
+        val replacement = Any()
+        val old = cache.put(51L, previous)
+        try {
+            assertSame(previous, old.getHotValueWithPrevious(previous))
+            assertTrue(cache.removeIfSame(51L, previous))
+            val current = cache.put(51L, replacement)
+            assertNull(old.getHotValueWithPrevious(previous))
+            assertSame(replacement, current.getHotValueWithPrevious(null))
+        } finally {
+            cache.clear()
+            winRTKeepAlive(previous)
+            winRTKeepAlive(replacement)
+        }
+    }
+
+    @Test
+    fun growth_preserves_sparse_readers_and_bare_handles_in_the_same_shard() {
+        val map = RcwIdentityMap()
+        val keys = generateSequence(1L) { it + 1 }
+            .filter { rcwStorageIndex(rcwIdentityHash(it)) == 0 }.take(1024).toList()
+        val owners = keys.map { Any() }
+        val readers = mutableMapOf<Int, RcwIdentityReference>()
+        try {
+            keys.forEachIndexed { index, key ->
+                assertNull(map.compareAndPublish(key, null, owners[index], null))
+                if (index % 97 == 0) readers[index] = requireNotNull(map.reference(key))
+            }
+            GC.collect()
+            keys.forEachIndexed { index, key ->
+                val reader = requireNotNull(map.reference(key))
+                readers[index]?.let { assertSame(it, reader) }
+                assertSame(owners[index], reader.get())
+            }
+            map.clear()
+            readers.values.forEach { assertNull(it.get()) }
+        } finally {
+            map.clear()
+            winRTKeepAlive(owners)
+        }
+    }
+
     @Test
     fun clearing_the_map_retires_published_readers_from_all_four_shards() {
         val map = RcwIdentityMap()
@@ -214,6 +692,7 @@ class RcwIdentityMapNativeTest {
             assertSame(winners.first(), cache.reference(17L)?.get())
             assertTrue(!cache.removeIfSame(17L, original))
             assertNull(entry.getHotValue())
+            assertNull(entry.getHotValueWithPrevious(original))
             repeat(8) { GC.collect() }
             assertSame(winners.first(), cache.reference(17L)?.get())
             winRTKeepAlive(winners)
@@ -247,7 +726,11 @@ class RcwIdentityMapNativeTest {
             repeat(2) {
                 assertSame(first, map.readValue(a, readers))
                 assertSame(second, map.readValue(b, readers))
+                assertNull(readers.get(a))
+                assertNull(readers.get(b))
             }
+            assertSame(first, map.readValue(a, readers))
+            assertSame(second, map.readValue(b, readers))
             val retired = checkNotNull(readers.get(a))
             assertSame(first, retired.get())
             assertSame(second, checkNotNull(readers.get(b)).get())
@@ -467,9 +950,16 @@ class RcwIdentityMapNativeTest {
                 val key = index.toLong()
                 val value = IdentityValue(key)
                 val entry = cache.put(key, value)
-                if (index % 2 != 0) repeat(3) { assertSame(value, entry.getHotValue()) }
+                // Cover untouched entries, promotion in progress, and already promoted reads.
+                val reads = when (index % 3) {
+                    0 -> 0
+                    1 -> 1
+                    else -> 3
+                }
+                repeat(reads) { assertSame(value, entry.getHotValue()) }
                 readers.entry.store(entry)
                 if (index % 2 == 0) cache.remove(key) else cache.clear()
+                assertNull(entry.getHotValue(), "A retired reader must stay invalid during concurrent promotion")
                 if (index % 256 == 0) GC.collect()
                 winRTKeepAlive(value)
             }

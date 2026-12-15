@@ -640,6 +640,294 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun custom_collection_result_rejects_an_unrelated_cached_wrapper() =
+        verifyCustomCollectionTypeCollision(alreadyCached = true)
+
+    @Test
+    fun custom_collection_result_rejects_an_unrelated_publication_winner() =
+        verifyCustomCollectionTypeCollision(alreadyCached = false)
+
+    private fun verifyCustomCollectionTypeCollision(alreadyCached: Boolean) {
+        ComWrappersSupport.clearRegistriesForTests()
+        registerRuntimeClassInheritance()
+        val host = WinRTInspectableComObject.inspectableBox("payload", "test.BaseRuntimeClass")
+        val type = WinRTTypeHandle("test.BaseRuntimeClass", IID.IInspectable)
+        val pointer = host.ownedInspectablePointer()
+        val reference = IInspectableReference(pointer.asRawComPtr(), IID.IInspectable)
+        val unrelated = TestTypedWrapper(type, reference)
+        var projected: TestBaseRuntimeClassWrapper? = null
+        try {
+            if (alreadyCached) ComWrappersSupport.registerRuntimeClassWrapper(unrelated, reference)
+            val before = requireNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            var fallbackCalls = 0
+            val adapter = WinRTReferenceValueAdapters.runtimeClass(TestBaseRuntimeClassWrapper::class, type) { ref ->
+                fallbackCalls++
+                if (!alreadyCached) ComWrappersSupport.registerRuntimeClassWrapper(unrelated, reference)
+                object : TestBaseRuntimeClassWrapper(ref) {
+                    override val primaryTypeHandle = type
+                }.also {
+                    projected = it
+                    assertSame(unrelated, ComWrappersSupport.findObject(pointer, TestTypedWrapper::class))
+                }
+            }
+            val result = adapter.projectOwnedAbi(host.ownedInspectablePointer())
+            assertSame(projected, result)
+            assertSame(result, adapter.projectOwnedAbi(host.ownedInspectablePointer()))
+            assertEquals(1, fallbackCalls)
+            assertEquals(before + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            result.nativeObject.close()
+            assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertFalse(unrelated.nativeObject.isDisposed)
+        } finally {
+            projected?.nativeObject?.close()
+            reference.close()
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+    }
+
+    @Test
+    fun retained_generated_map_result_revalidates_a_replaced_wrapper_and_forgets_misses() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("test.DelayedNativeObject", IID.IInspectable)
+        registerGeneratedProjectionTypeIndex(
+            DelayedNativeObject::class, type.projectedTypeName, "RuntimeClass", "", IID.IInspectable.toString(),
+        )
+        val host = WinRTInspectableComObject.inspectableBox("payload", type.projectedTypeName)
+        val owned = mutableListOf<IInspectableReference>()
+        val adapter = WinRTReferenceValueAdapters.generatedRuntimeClass(DelayedNativeObject::class, type) {
+            it.close()
+            error("Both live wrappers were registered")
+        }
+        fun create(): DelayedNativeObject {
+            val reference = IInspectableReference(host.ownedInspectablePointer().asRawComPtr(), type.interfaceId)
+            owned += reference
+            return DelayedNativeObject(type).also {
+                it.initialize(reference)
+                ComWrappersSupport.registerRuntimeClassWrapper(it, reference)
+            }
+        }
+        val pointer = host.ownedInspectablePointer()
+        try {
+            val original = create()
+            val source = mutableMapOf<String, DelayedNativeObject?>("present" to original)
+            var onLookup: (() -> Unit)? = null
+            val backing = object : MutableMap<String, DelayedNativeObject?> by source {
+                override fun get(key: String): DelayedNativeObject? {
+                    val callback = onLookup
+                    onLookup = null
+                    callback?.invoke()
+                    return source[key]
+                }
+            }
+            val keys = WinRTReferenceValueAdapters.string
+            val values = WinRTReferenceValueAdapters.nullableReference(adapter)
+            val abi = WinRTDictionaryProjection.fromManaged(backing, keys, values)
+            checkNotNull(WinRTDictionaryProjection.fromAbi(abi, keys, values)).use { map ->
+                val witness = WinRTMapResultWitness()
+                var previous: DelayedNativeObject? = null
+                fun read(key: String = "present"): DelayedNativeObject? {
+                    val before = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+                    previous = readWinRTMapWithPrevious(map, key, previous, witness)
+                    assertFalse(witness.inUse)
+                    assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    return previous
+                }
+                // Native admits a shared reader only after repeated accesses. Read again
+                // to seed the local witness before exercising a hit and then replacement.
+                repeat(4) { assertSame(original, read()) }
+                val admitted = witness.entry
+                if (supportsConditionalRcwPublication) assertTrue(admitted != null)
+                assertSame(original, read())
+                assertSame(admitted, witness.entry)
+                var next: DelayedNativeObject? = null
+                onLookup = {
+                    // Lookup may reenter the caller before it hands over an owned result.
+                    if (supportsConditionalRcwPublication) assertTrue(witness.inUse)
+                    val suspended = witness.entry
+                    assertSame(original, readWinRTMapWithPrevious(map, "present", original, witness))
+                    assertSame(suspended, witness.entry)
+                    original.nativeObject.close()
+                    next = create()
+                    source["present"] = next
+                }
+                val changed = read()
+                val replacement = checkNotNull(next)
+                assertSame(replacement, changed)
+                repeat(3) { assertSame(replacement, read()) }
+                val beforeFailure = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+                onLookup = { throw WinRTIllegalStateException("Lookup failed", KnownHResults.E_FAIL) }
+                val failure = assertFailsWith<WinRTRuntimeException> {
+                    readWinRTMapWithPrevious(map, "present", previous, witness)
+                }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertNull(onLookup)
+                assertNull(witness.entry)
+                assertFalse(witness.inUse)
+                assertEquals(beforeFailure, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                assertSame(replacement, read())
+                assertNull(read("absent"))
+                assertNull(witness.entry)
+                assertSame(replacement, read())
+                backing["present"] = null
+                assertNull(read())
+                assertNull(witness.entry)
+            }
+        } finally {
+            owned.forEach { it.close() }
+            WinRTPlatformApi.releaseRaw(pointer)
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+    }
+
+    @Test
+    fun dictionary_previous_result_preserves_derived_identity_and_releases_replaced_and_absent_results() {
+        ComWrappersSupport.clearRegistriesForTests()
+        registerRuntimeClassInheritance()
+        val hosts = List(2) { WinRTInspectableComObject.inspectableBox("payload", "test.DerivedRuntimeClass") }
+        val wrappers = mutableListOf<TestBaseRuntimeClassWrapper>()
+        val adapter = WinRTReferenceValueAdapters.generatedRuntimeClass(
+            TestBaseRuntimeClassWrapper::class, WinRTTypeHandle("test.BaseRuntimeClass", IID.IInspectable),
+        ) { reference ->
+            ComWrappersSupport.wrapRuntimeClass(reference, TestBaseRuntimeClassWrapper::class) {
+                error("Expected the registered derived factory")
+            }
+        }
+        val pointers = mutableListOf<RawAddress>()
+        try {
+            hosts.forEach { host -> wrappers += adapter.projectOwnedAbi(host.ownedInspectablePointer()) }
+            pointers += wrappers.map { it.nativeObject.pointer.asRawAddress() }
+            val counts = pointers.map { checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(it)) }
+            val keys = WinRTReferenceValueAdapters.string
+            val values = WinRTReferenceValueAdapters.nullableReference(adapter)
+            val backing = mutableMapOf<String, TestBaseRuntimeClassWrapper?>()
+            val witness = WinRTMapResultWitness()
+            fun checkReads(map: Map<String, TestBaseRuntimeClassWrapper?>) {
+                backing["value"] = wrappers[0]
+                var previous = readWinRTMapWithPrevious(map, "value", null, witness)
+                assertSame(wrappers[0], previous)
+                previous = readWinRTMapWithPrevious(map, "value", previous, witness)
+                assertSame(wrappers[0], previous)
+                backing["value"] = wrappers[1]
+                previous = readWinRTMapWithPrevious(map, "value", previous, witness)
+                assertSame(wrappers[1], previous)
+                backing["value"] = null
+                previous = readWinRTMapWithPrevious(map, "value", previous, witness)
+                assertNull(previous)
+                assertNull(readWinRTMapWithPrevious(map, "missing", previous, witness))
+            }
+            val mapAbi = WinRTDictionaryProjection.fromManaged(backing, keys, values)
+            checkNotNull(WinRTDictionaryProjection.fromAbi(mapAbi, keys, values)).use(::checkReads)
+            val viewAbi = WinRTReadOnlyDictionaryProjection.fromManaged(backing, keys, values)
+            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(viewAbi, keys, values)).use(::checkReads)
+            assertEquals(counts, pointers.map { WinRTInspectableComObject.tryProbeReferenceCount(it) })
+        } finally {
+            wrappers.forEach { it.nativeObject.close() }
+            hosts.forEach { it.close() }
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+        pointers.forEach { assertNull(WinRTInspectableComObject.tryProbeReferenceCount(it)) }
+    }
+
+    @Test
+    fun a_generated_map_cache_miss_preserves_nullable_layers_class_checks_and_ownership() {
+        ComWrappersSupport.clearRegistriesForTests()
+        registerRuntimeClassInheritance()
+        val host = WinRTInspectableComObject.inspectableBox("payload", "test.BaseRuntimeClass")
+        val type = WinRTTypeHandle("test.BaseRuntimeClass", IID.IInspectable)
+        val pointer = host.ownedInspectablePointer()
+        val reference = IInspectableReference(pointer.asRawComPtr(), type.interfaceId)
+        val unrelated = TestTypedWrapper(type, reference)
+        var projected: TestBaseRuntimeClassWrapper? = null
+        var calls = 0
+        val adapter = WinRTReferenceValueAdapters.generatedRuntimeClass(TestBaseRuntimeClassWrapper::class, type) { ref ->
+            calls++
+            if (calls > 1) {
+                ref.close()
+                error("rejected owner")
+            }
+            ComWrappersSupport.wrapRuntimeClass(ref, TestBaseRuntimeClassWrapper::class) {
+                TestBaseRuntimeClassWrapper(it)
+            }
+        }
+        val optional = WinRTReferenceValueAdapters.nullableReference(WinRTReferenceValueAdapters.nullableReference(adapter))
+        try {
+            ComWrappersSupport.registerRuntimeClassWrapper(unrelated, reference)
+            val before = requireNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            val expected = checkNotNull(WinRTReferenceValueAdapters.generatedMapValueType(optional))
+            assertEquals(TestBaseRuntimeClassWrapper::class, expected)
+            assertNull(optional.projectAfterMapCacheMiss(RawAddress.Null))
+            assertFailsWith<WinRTInvalidCastException> { adapter.projectAfterMapCacheMiss(RawAddress.Null) }
+            val owned = host.ownedInspectablePointer()
+            assertNull(ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(owned, expected))
+            val result = checkNotNull(optional.projectAfterMapCacheMiss(owned))
+            projected = result
+            assertEquals(1, calls)
+            assertEquals(before + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            // Registration alone cannot displace the unrelated live identity.
+            val probe = host.ownedInspectablePointer()
+            val cached = ComWrappersSupport.tryConsumeExistingRcwForOwnedRuntimeClass(probe, TestTypedWrapper::class)
+            if (cached == null) WinRTPlatformApi.releaseRaw(probe)
+            assertSame(unrelated, cached)
+            assertFalse(unrelated.nativeObject.isDisposed)
+            reference.close()
+            // After it retires, another reader can publish between the two cache probes.
+            val late = host.ownedInspectablePointer()
+            assertNull(ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(late, expected))
+            ComWrappersSupport.registerRuntimeClassWrapper(result, result.nativeObject)
+            assertSame(result, optional.projectAfterMapCacheMiss(late))
+            assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertEquals(1, calls)
+            result.nativeObject.close()
+            assertFailsWith<IllegalStateException> { optional.projectAfterMapCacheMiss(host.ownedInspectablePointer()) }
+            assertEquals(2, calls)
+            assertEquals(before - 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        } finally {
+            projected?.nativeObject?.close()
+            reference.close()
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+    }
+
+    @Test
+    fun generated_collection_result_rejects_an_unrelated_wrapper_with_the_same_type_handle() {
+        ComWrappersSupport.clearRegistriesForTests()
+        registerRuntimeClassInheritance()
+        val host = WinRTInspectableComObject.inspectableBox("payload", "test.BaseRuntimeClass")
+        val type = WinRTTypeHandle("test.BaseRuntimeClass", IID.IInspectable)
+        val pointer = host.ownedInspectablePointer()
+        val reference = IInspectableReference(pointer.asRawComPtr(), IID.IInspectable)
+        val unrelated = TestTypedWrapper(type, reference)
+        var projected: TestBaseRuntimeClassWrapper? = null
+        try {
+            ComWrappersSupport.registerRuntimeClassWrapper(unrelated, reference)
+            val before = requireNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            val adapter = WinRTReferenceValueAdapters.generatedRuntimeClass(TestBaseRuntimeClassWrapper::class, type) { ref ->
+                ComWrappersSupport.wrapRuntimeClass(ref, TestBaseRuntimeClassWrapper::class) {
+                    TestBaseRuntimeClassWrapper(it)
+                }
+            }
+            val result = adapter.projectOwnedAbi(host.ownedInspectablePointer())
+            projected = result
+            assertEquals(before + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            result.nativeObject.close()
+            assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertFalse(unrelated.nativeObject.isDisposed)
+        } finally {
+            projected?.nativeObject?.close()
+            reference.close()
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+    }
+
+    @Test
     fun generated_collection_result_preserves_derived_identity_and_consumes_each_abi_owner() {
         // CsWinRT WindowsRuntimeUnsealedObjectMarshaller.ConvertToManaged supplies the
         // class callback. The callback, not the collection, chooses and publishes a derived RCW.
@@ -848,6 +1136,11 @@ class ComWrappersSupportTest {
                     expectedType = TestDerivedRuntimeClassWrapper::class,
                 ),
             )
+            val witness = WinRTMapResultWitness()
+            assertNull(ComWrappersSupport.tryConsumePreviousRcwForOwnedRuntimeClass(
+                ownedPointer, TestDerivedRuntimeClassWrapper::class, null, null, witness,
+            ))
+            assertNull(witness.entry)
             assertEquals(
                 before,
                 WinRTInspectableComObject.tryProbeReferenceCount(ownedPointer),
@@ -877,15 +1170,18 @@ class ComWrappersSupportTest {
                 WinRTInspectableComObject.tryProbeReferenceCount(first.nativeObject.pointer.asRawAddress()),
             )
 
-            val duplicatePointer = host.ownedInspectablePointer()
-            val beforeCacheHit = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(duplicatePointer))
-            val second = ComWrappersSupport.createRcwForOwnedComObject(duplicatePointer)
+            // Exercise promotion and repeated weak hits before verifying final release.
+            repeat(8) {
+                val duplicatePointer = host.ownedInspectablePointer()
+                val beforeCacheHit = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(duplicatePointer))
+                val second = ComWrappersSupport.createRcwForOwnedComObject(duplicatePointer)
 
-            assertSame(first, second)
-            assertEquals(
-                beforeCacheHit - 1u,
-                WinRTInspectableComObject.tryProbeReferenceCount(first.nativeObject.pointer.asRawAddress()),
-            )
+                assertSame(first, second)
+                assertEquals(
+                    beforeCacheHit - 1u,
+                    WinRTInspectableComObject.tryProbeReferenceCount(first.nativeObject.pointer.asRawAddress()),
+                )
+            }
         } finally {
             first.nativeObject.close()
             host.close()
@@ -1219,13 +1515,6 @@ class ComWrappersSupportTest {
                 ComWrappersSupport.tryConsumeCachedRcwForOwnedComObject<Any>(probeOwnedPointer, typeHandle)
             }
             assertSame(expectedFailure, probeFailure)
-            assertEquals(retainedCount, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
-
-            val typedClassPointer = reference.acquireOwnedPointer().asRawAddress()
-            val typedClassFailure = assertFailsWith<IllegalStateException> {
-                ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(typedClassPointer, typeHandle, Any::class)
-            }
-            assertSame(expectedFailure, typedClassFailure)
             assertEquals(retainedCount, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
 
             // Generated class returns and collection adapters consume their owned input

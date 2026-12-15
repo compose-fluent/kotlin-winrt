@@ -659,19 +659,162 @@ internal actual fun <V> stringMapLookup(
 ): (String) -> V? {
     val owner = reference.comPtr
     return { key ->
-        val length = key.length
-        val pinned = key.toNativePinnable()
-        val result = try {
-            owner.withCallPointer { instance ->
-                kotlin_winrt_hstring_map_try_lookup(
-                    instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
-                    winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
-                )
-            }
-        } finally {
-            winRTKeepAlive(pinned)
-        }
+        val result = readStringMapResult(owner, key)
         projectMapLookupResult(result.getLongAt(1), values) { RawAddress(result.getLongAt(0)) }
+    }
+}
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readStringMapResult(owner: ComPtr, key: String): Vector128 {
+    val length = key.length
+    val pinned = key.toNativePinnable()
+    return try {
+        owner.withReservedCallPointer { instance ->
+            kotlin_winrt_hstring_map_try_lookup(
+                instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
+                winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+            )
+        }
+    } finally {
+        winRTKeepAlive(pinned)
+    }
+}
+
+// Bind only final fields of our own projections. A string reference lookup
+// already captures these references at construction. No ABI calls, pointer
+// resolution, ownership changes or value projection take place here.
+@PublishedApi
+internal fun selectWinRTMapValues(map: Any?): WinRTReferenceValueAdapter<*>? = when (map) {
+    is WinRTDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
+    is WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
+    else -> null
+}
+
+@PublishedApi
+internal fun selectWinRTMapOwner(map: Any?, values: WinRTReferenceValueAdapter<*>?): ComPtr? =
+    if (values == null) null else (map as IWinRTObject).nativeObject.comPtr
+
+// Select the same generated class as projectOwnedAbi. Never retain a result
+// or consume the ABI pointer twice if the primary cache misses.
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+internal inline fun <K, V> readTypedWinRTMap(
+    map: Map<K, V>,
+    key: K,
+    values: WinRTReferenceValueAdapter<*>?,
+    owner: ComPtr?,
+    expected: kotlin.reflect.KClass<*>?,
+): V? {
+    if (values == null || owner == null || key !is String) return map[key]
+    val result = readStringMapResult(owner, key)
+    return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
+        if (expected == null) values.projectOwnedAbi(pointer)
+        else ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(pointer, expected)
+            ?: projectMapCacheMiss(values, pointer)
+    } as V?
+}
+
+@PublishedApi
+internal fun projectMapCacheMiss(values: WinRTReferenceValueAdapter<*>, pointer: RawAddress): Any? =
+    values.projectAfterMapCacheMiss(pointer)
+
+// Only a generated adapter with the compiler's own class implementation
+// has a side-effect-free type test. A supplied KClass can reenter or throw.
+@PublishedApi
+internal fun selectPreviousMapType(values: WinRTReferenceValueAdapter<*>?): kotlin.reflect.KClass<*>? {
+    val type = values?.let(WinRTReferenceValueAdapters::generatedMapValueType) ?: return null
+    return if (type::class == (Any::class)::class) type else null
+}
+
+@PublishedApi
+internal fun WinRTMapResultWitness.startSelectedRead(): Boolean {
+    if (inUse) return false
+    inUse = true
+    return true
+}
+
+@PublishedApi
+internal fun WinRTMapResultWitness.finishSelectedRead(projected: Boolean) {
+    if (!projected) entry = null
+    inUse = false
+}
+
+@PublishedApi
+internal fun WinRTMapResultWitness.matchesPreviousResult(pointer: RawAddress, previous: WinRTObjectBase<*>): Boolean {
+    val prior = entry ?: return false
+    return prior.key == PlatformAbi.pointerKey(pointer) && prior.getHotValueWithPrevious(previous) != null &&
+        isLiveRuntimeClassRcwCandidate(previous)
+}
+
+@PublishedApi
+internal fun WinRTMapResultWitness.projectSelectedResult(
+    values: WinRTReferenceValueAdapter<*>, pointer: RawAddress, previous: Any?,
+): Any? {
+    val prior = entry
+    entry = null
+    return values.projectOwnedAbiWithPrevious(pointer, previous, prior, this)
+}
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+internal inline fun <K, V> readSelectedMapWithPrevious(
+    map: Map<K, V>,
+    key: K,
+    previous: V?,
+    witness: WinRTMapResultWitness,
+    values: WinRTReferenceValueAdapter<*>?,
+    owner: ComPtr?,
+    expected: kotlin.reflect.KClass<*>?,
+): V? {
+    if (values == null || owner == null || expected == null || key !is String || !witness.startSelectedRead()) {
+        return readWinRTMapWithPrevious(map, key, previous, witness)
+    }
+    var projected = false
+    try {
+        val result = readStringMapResult(owner, key)
+        return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
+            // Only the preceding successful projection can populate this
+            // caller's slot. Check for retirement after both reentrant calls.
+            if (previous is WinRTObjectBase<*> && !PlatformAbi.isNull(pointer) &&
+                ComWrappersSupport.withProjectionFailureCleanup(pointer) {
+                    witness.matchesPreviousResult(pointer, previous) && expected.isInstance(previous)
+                }
+            ) {
+                WinRTPlatformApi.releaseRaw(pointer)
+                projected = true
+                previous
+            } else {
+                witness.projectSelectedResult(values, pointer, previous).also { projected = true }
+            }
+        } as V?
+    } finally {
+        witness.finishSelectedRead(projected)
+    }
+}
+
+@PublishedApi
+@Suppress("UNCHECKED_CAST")
+internal actual fun <K, V> readWinRTMapWithPrevious(
+    map: Map<K, V>, key: K, previous: V?, witness: WinRTMapResultWitness,
+): V? {
+    if (witness.inUse) return map[key]
+    val priorEntry = witness.entry
+    witness.entry = null
+    witness.inUse = true
+    try {
+        if (key !is String) return map[key]
+        val values = when (map) {
+            is WinRTDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
+            is WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
+            else -> null
+        } ?: return map[key]
+        val result = readStringMapResult((map as IWinRTObject).nativeObject.comPtr, key)
+        return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
+            values.projectOwnedAbiWithPrevious(pointer, previous, priorEntry, witness)
+        } as V?
+    } finally {
+        witness.inUse = false
     }
 }
 
@@ -1272,7 +1415,8 @@ private fun MutableList<Byte>.emitReferenceScalarResult(boxLocal: Int) {
     emit(0x85, 0xC0) // test eax, eax (producer HRESULT)
     val producerFailed = branch(0x88) // js failure
     emitLoadRspToRegister(registerCodeRcX, boxLocal)
-    emitTestRegister(registerCodeRcX)
+    // An IReference pointer can be non-null even when its low 32 bits are zero.
+    emitTestRegister(registerCodeRcX, qword = true)
     val nullBox = branch(0x84) // jz failure/null transport
     emitZeroQwordRsp(valueLocal)
     emitLoadEffectiveAddressRsp(registerCodeRdX, valueLocal)
@@ -1381,7 +1525,7 @@ private fun MutableList<Byte>.emitRecipeHStringHeaders(
             emitOrRegisterImmediate(registerCodeRdX, 1)
             emitStoreRspFromRegister(headerOffset, registerCodeRdX)
             // Argument placement uses the length to pass a null handle for an empty string.
-            emitTestRegister(registerCodeR11)
+            emitTestRegister(registerCodeR11, qword = false)
             emit(0x74, 0) // jz next header
             val empty = lastIndex
             emitLoadEntryArgumentToRegister(pointerPosition, frameSize, registerCodeR10)
@@ -1456,7 +1600,7 @@ private fun MutableList<Byte>.emitCallRecipeArgument(
         val headerOffset = headerStart + headerIndex * recipeHStringFrameSizeBytes
         emitLoadEffectiveAddressRsp(registerCodeR10, headerOffset)
         emitLoadDwordRspToRegister(registerCodeR11, headerOffset + 4)
-        emitTestRegister(registerCodeR11)
+        emitTestRegister(registerCodeR11, qword = false)
         emitConditionalMoveZero(registerCodeR10, registerCodeR11)
         if (targetPosition < 4) {
             emitMoveRegister(targetPosition.gprRegisterCode(), registerCodeR10)
@@ -1632,8 +1776,8 @@ private fun MutableList<Byte>.emitZeroRegister(register: Int) {
     emit(rex, 0x31, 0xC0 or ((register and 7) shl 3) or (register and 7))
 }
 
-private fun MutableList<Byte>.emitTestRegister(register: Int) {
-    val rex = 0x40 or if (register >= 8) 0x05 else 0
+private fun MutableList<Byte>.emitTestRegister(register: Int, qword: Boolean) {
+    val rex = (if (qword) 0x48 else 0x40) or if (register >= 8) 0x05 else 0
     emit(rex, 0x85, 0xC0 or ((register and 7) shl 3) or (register and 7))
 }
 

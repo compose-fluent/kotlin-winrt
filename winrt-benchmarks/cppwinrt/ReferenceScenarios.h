@@ -22,4 +22,5 @@ namespace benchmark
     };
 
     std::vector<benchmark_scenario> reference_scenarios();
+    std::vector<benchmark_scenario> scoped_async_scenarios();
 }

@@ -84,6 +84,10 @@ private inline fun releaseAfterTracking(crossinline release: () -> Unit) {
     release()
 }
 
+internal fun releaseOwnedActionAfterTracking(pointer: RawAddress) {
+    releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
+}
+
 private inline fun withClaimedRegistration(cleaner: Any?, release: () -> Unit) {
     try {
         if (cleaner == null || nativeClaimPointerCleaner(nativePointerCleanerRecord(cleaner))) {
@@ -238,6 +242,29 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     }
 }
 
+// A fixed native delegate is the exact no-IID ComObjectReference that
+// MarshalDelegate would borrow. Direct owners, managed callbacks and null
+// still need the full projected-input path.
+@PublishedApi
+internal fun tryBeginEmbeddedDelegateCall(value: WinRTProjectedDelegate?): WinRTGeneratedDelegateReference? {
+    if (value !is WinRTGeneratedDelegateReference || value.directOwner != null) return null
+    value.beginDelegateCall()
+    return value
+}
+
+@PublishedApi
+internal inline fun embeddedDelegateCallAbi(reference: WinRTGeneratedDelegateReference): RawAddress =
+    reference.leasedPointer.asRawAddress()
+
+@PublishedApi
+internal fun endEmbeddedDelegateCall(reference: WinRTGeneratedDelegateReference) {
+    try {
+        reference.endDelegateCall()
+    } finally {
+        winRTKeepAlive(reference)
+    }
+}
+
 internal actual fun createProjectedResultOwner(
     raw: RawComPtr,
     interfaceId: Guid,
@@ -340,6 +367,17 @@ internal actual fun constructUnpublishedGeneratedDelegate(
 }
 
 internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership() = persistUnpublishedBinding()
+internal actual fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation) {
+    // Removal excludes all observers. Only the scoped call may remain, and
+    // its lease protects the pointer until retirement releases it.
+    if (removed && invocation.reusesUnobservedShells && retireForReuse(invocation, 1)) return
+    try {
+        endDelegateCall()
+    } finally {
+        finishScopedOwnership(removed, invocation)
+    }
+}
+
 internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
     if (removed && invocation != null && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
     if (removed || hasUnpublishedBinding()) close()
@@ -395,8 +433,8 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     // Removal held the identity map lock and established that no observer retained this shell.
     // The shell is private to this thread until the next identity publication.
-    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation): Boolean {
-        if (!hasUnpublishedBinding() || !leases.compareAndSet(0, UNBOUND_DELEGATE)) return false
+    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation, activeCalls: Int = 0): Boolean {
+        if (!hasUnpublishedBinding() || !leases.compareAndSet(activeCalls, UNBOUND_DELEGATE)) return false
         val previous = raw
         raw = PlatformAbi.nullComPtr
         TemporaryDelegateShell.keep(invocation, this)

@@ -11,6 +11,37 @@ import kotlin.test.assertTrue
 
 class ReferenceTrackerInteropTest {
     @Test
+    fun agile_activation_discovers_the_tracker_once_and_balances_both_activation_references() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val activate = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                    PlatformAbi.writePointer(args.single() as RawAddress, host.objectPointer)
+                    KnownHResults.S_OK.value
+                }
+                WinRTInspectableComObject(
+                    interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IActivationFactory, listOf(activate))),
+                    defaultInterfaceId = IID.IActivationFactory,
+                ).use { factoryHost ->
+                    val raw = checkNotNull(factoryHost.tryCreateDetachedReference(IID.IActivationFactory))
+                    ActivationFactoryReference(raw.asRawComPtr()).use { factory ->
+                        factory.activateDefaultInstance(IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile).use { instance ->
+                            assertTrue(instance.comPtr.hasReferenceTracker)
+                            assertEquals(1, host.trackerQueries)
+                            assertEquals(1, host.trackerConnectCalls)
+                            assertEquals(1, host.objectReleaseCalls)
+                        }
+                        host.releaseDisconnectedReferenceSources()
+                        assertEquals(2, host.objectReleaseCalls)
+                        assertEquals(1, host.trackerDisconnectCalls)
+                        assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun a_returned_delegate_reports_tracker_obligations_after_promotion() {
         RuntimeScope.initializeMultithreaded().use {
             FakeReferenceTrackerHost.create().use { tracker ->
@@ -552,7 +583,7 @@ class ReferenceTrackerInteropTest {
         }
     }
 
-    private class FakeReferenceTrackerHost private constructor(
+    internal class FakeReferenceTrackerHost private constructor(
         private val scope: NativeScope,
         private val callbacks: List<NativeCallbackHandle>,
         val objectPointer: RawAddress,
@@ -566,6 +597,8 @@ class ReferenceTrackerInteropTest {
         var objectReleaseCalls: Int = 0
             private set
         var trackerReleaseCalls: Int = 0
+            private set
+        var trackerQueries: Int = 0
             private set
         var trackerAddRefFromSourceCalls: Int = 0
             private set
@@ -623,7 +656,7 @@ class ReferenceTrackerInteropTest {
 
                 IID.IInspectable -> objectPointer
 
-                IID.IReferenceTracker -> trackerPointer
+                IID.IReferenceTracker -> trackerPointer.also { trackerQueries++ }
                 IID.IReferenceTrackerManager -> managerPointer
                 else -> PlatformAbi.nullPointer
             }

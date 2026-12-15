@@ -189,6 +189,25 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ReceiverStateSymbols(begin, pointer, end)
     }
 
+    // A previous runtime has only the generic fallback. Require all three
+    // symbols so the implementation that lends the pointer also ends the call.
+    private val embeddedDelegateState: ReceiverStateSymbols? by lazy {
+        if (!directCallBackend.supportsNativeRecipeThunks) return@lazy null
+        val prefix = WINRT_RUNTIME_PACKAGE_FQ_NAME.asString()
+        val reference = "$prefix.WinRTGeneratedDelegateReference"
+        val begin = resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "tryBeginEmbeddedDelegateCall",
+            listOf("$prefix.WinRTProjectedDelegate?"), "$reference?",
+        ) ?: return@lazy null
+        val pointer = resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "embeddedDelegateCallAbi", listOf(reference), WINRT_RAW_ADDRESS_FQ_NAME.asString(),
+        ) ?: return@lazy null
+        val end = resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "endEmbeddedDelegateCall", listOf(reference), "kotlin.Unit",
+        ) ?: return@lazy null
+        ReceiverStateSymbols(begin, pointer, end)
+    }
+
     private val acquireScalarScratchFrame: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
             "acquireNativeScalarScratchFrame",
@@ -2507,13 +2526,20 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         }
         return builder.irBlock(resultType = function.returnType) {
             val input = irTemporary(value, nameHint = "delegateInput", isMutable = false)
-            val local = irTemporary(codec("tryAcquireLocalCallReference", builder.irGet(input)),
-                nameHint = "localDelegateOwner", isMutable = false)
+            val hooks = embeddedDelegateState
+            val embedded = hooks?.let {
+                irTemporary(resolver.topLevelCall(builder, it.begin, listOf(builder.irGet(input))), "embeddedDelegate")
+            }
+            val acquireLocal = codec("tryAcquireLocalCallReference", builder.irGet(input))
+            val local = irTemporary(if (embedded == null) acquireLocal else builder.irIfNull(
+                type = acquireLocal.type, subject = builder.irGet(embedded),
+                thenPart = acquireLocal, elsePart = builder.irNull(acquireLocal.type),
+            ), nameHint = "localDelegateOwner", isMutable = false)
             fun localOwner() = builder.irAs(builder.irGet(local), local.type.makeNotNull())
             val findNative = codec("nativeCallReference", builder.irGet(input))
             val native = irTemporary(builder.irNull(findNative.type), nameHint = "delegateRcw", isMutable = true)
             val localAbi = codec("localCallReferenceAbi", localOwner())
-            val abi = irTemporary(builder.irIfNull(
+            val prepared = builder.irIfNull(
                 type = localAbi.type,
                 subject = builder.irGet(local),
                 thenPart = builder.irBlock(resultType = localAbi.type) {
@@ -2521,7 +2547,18 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     +codec("acquireFallbackCallAbi", builder.irGet(input), builder.irGet(native))
                 },
                 elsePart = localAbi,
-            ), nameHint = "delegateAbi", isMutable = false)
+            )
+            fun select(symbol: IrSimpleFunctionSymbol?, fallback: IrExpression): IrExpression {
+                if (symbol == null || embedded == null) return fallback
+                val reference = builder.irAs(builder.irGet(embedded), embedded.type.makeNotNull())
+                return builder.irIfNull(
+                    type = fallback.type,
+                    subject = builder.irGet(embedded),
+                    thenPart = fallback,
+                    elsePart = resolver.topLevelCall(builder, symbol, listOf(reference)),
+                )
+            }
+            val abi = irTemporary(select(hooks?.pointer, prepared), nameHint = "delegateAbi", isMutable = false)
             val carrier = normalizeCarrier(builder, recipe.abiCarriers.single(), builder.irGet(abi))
                 ?: abortCallSiteLowering()
             val downstream = continuation(PreparedInput(
@@ -2532,10 +2569,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 type = function.returnType,
                 tryResult = downstream,
                 catches = emptyList(),
-                finallyExpression = builder.irIfNull(
+                finallyExpression = select(hooks?.end, builder.irIfNull(
                     type = releaseNative.type, subject = builder.irGet(local),
                     thenPart = releaseNative, elsePart = codec("disposeLocalCallReference", localOwner()),
-                ),
+                )),
             )
         }
     }

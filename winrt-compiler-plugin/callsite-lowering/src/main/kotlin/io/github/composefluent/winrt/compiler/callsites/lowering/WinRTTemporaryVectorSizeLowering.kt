@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.ir.builders.irInt
 import org.jetbrains.kotlin.ir.builders.irLong
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
+import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrVariable
@@ -39,6 +40,8 @@ import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrWhen
+import org.jetbrains.kotlin.ir.types.IrTypeSystemContextImpl
+import org.jetbrains.kotlin.ir.types.isSubtypeOf
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isNullable
 import org.jetbrains.kotlin.ir.types.isSubtypeOfClass
@@ -55,10 +58,16 @@ import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
-private val vectorGetter = FqName("io.github.composefluent.winrt.runtime.WinRTVectorResultGetter")
+private val vectorGetter = FqName("io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter")
 private val delegateGetter = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter")
+private val actionResultMethod = FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod")
+private val immediateActionAwaitMarker = FqName("io.github.composefluent.winrt.runtime.WinRTImmediateActionAwait")
+private val actionReference = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionReference"))
+private val awaitAction = CallableId(actionResultMethod.parent(), Name.identifier("await"))
+private val awaitTemporaryAction = CallableId(actionResultMethod.parent(), Name.identifier("awaitTemporaryAsyncAction"))
 private val readDelegateNull = CallableId(delegateGetter.parent(), Name.identifier("isTemporaryDelegateResultNull"))
-private val readSize = CallableId(vectorGetter.parent(), Name.identifier("readTemporaryVectorSize"))
+private val readMutableSize = CallableId(vectorGetter.parent(), Name.identifier("readTemporaryMutableVectorSize"))
+private val readViewSize = CallableId(vectorGetter.parent(), Name.identifier("readTemporaryVectorViewSize"))
 private val collectionOwners = setOf("kotlin.collections.Collection", "kotlin.collections.MutableCollection",
     "kotlin.collections.List", "kotlin.collections.MutableList")
 
@@ -80,6 +89,7 @@ private fun IrCall.temporaryDelegateSlot(): Int? {
 
 /** Only an immediately consumed result can use the owned interface within the calling apartment. */
 internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrPluginContext) {
+    val typeSystem by lazy { IrTypeSystemContextImpl(plugin.irBuiltIns) }
     val noInlineName = FqName("kotlin.native.NoInline")
     val noInline by lazy { plugin.referenceConstructors(ClassId.topLevel(noInlineName)).singleOrNull() }
     module.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
@@ -147,21 +157,68 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
             val receiver = get.finalGetterReceiver() ?: return null
             val metadata = get.symbol.owner.getAnnotation(vectorGetter) ?: return null
             val slot = (metadata.arguments[0] as? IrConst)?.value as? Int ?: return null
-            val iid = (metadata.arguments[1] as? IrConst)?.value as? String ?: return null
-            val view = (metadata.arguments[2] as? IrConst)?.value as? Boolean ?: return null
-            if (slot < 6) return null
-            val (low, high) = runCatching { guidAbiWords(iid) }.getOrNull() ?: return null
-            val helper = plugin.finderForSource(currentFile).findFunctions(readSize).singleOrNull() ?: return null
+            val view = (metadata.arguments[1] as? IrConst)?.value as? Boolean ?: return null
+            val provider = (metadata.arguments[2] as? IrConst)?.value as? String ?: return null
+            if (slot < 6 || '.' !in provider) return null
+            val finder = plugin.finderForSource(currentFile)
+            val helper = finder.findFunctions(if (view) readViewSize else readMutableSize).singleOrNull() ?: return null
             val receiverClass = helper.owner.parameters.first().type.classOrNull ?: return null
             if (!receiver.type.isSubtypeOfClass(receiverClass)) return null
+            val property = FqName(provider)
+            val holder = finder.findClass(ClassId.topLevel(property.parent())) ?: return null
+            if (holder.owner.kind != org.jetbrains.kotlin.descriptors.ClassKind.OBJECT) return null
+            val getter = holder.owner.declarations.filterIsInstance<IrProperty>()
+                .singleOrNull { it.name == property.shortName() }?.getter ?: return null
+            if (getter.parameters.singleOrNull()?.kind != IrParameterKind.DispatchReceiver ||
+                !getter.returnType.isSubtypeOf(helper.owner.parameters.last().type, typeSystem)) return null
             val scope = currentScope?.scope?.scopeOwnerSymbol ?: return null
             val builder = DeclarationIrBuilder(plugin, scope, call.startOffset, call.endOffset)
             return builder.irCall(helper).apply {
                 arguments[0] = receiver
                 arguments[1] = builder.irInt(slot)
-                arguments[2] = builder.irLong(low)
-                arguments[3] = builder.irLong(high)
-                arguments[4] = builder.irBoolean(view)
+                arguments[2] = builder.irCall(getter.symbol).apply { arguments[0] = builder.irGetObject(holder) }
+            }
+        }
+
+        private fun immediateActionAwait(call: IrCall): IrExpression? {
+            val await = call.symbol.owner
+            if (!await.isSuspend || await.fqNameWhenAvailable != awaitAction.asSingleFqName() ||
+                await.getAnnotation(immediateActionAwaitMarker) == null) return null
+            val checked = call.arguments.singleOrNull() as? IrCall ?: return null
+            if (checked.symbol.owner.fqNameWhenAvailable?.asString() != "kotlin.requireNotNull") return null
+            val result = checked.arguments.singleOrNull() as? IrCall ?: return null
+            val method = result.symbol.owner
+            val slot = (method.getAnnotation(actionResultMethod)?.arguments?.singleOrNull() as? IrConst)?.value as? Int
+                ?: return null
+            val owner = method.parent as? IrClass ?: return null
+            val receiver = result.arguments.singleOrNull() ?: return null
+            if (slot < 6 || owner.modality != Modality.FINAL || receiver.type.classOrNull != owner.symbol ||
+                result.superQualifierSymbol != null || method.parameters.singleOrNull()?.kind != IrParameterKind.DispatchReceiver ||
+                !result.type.isNullable()) return null
+
+            // Other await overloads and user extensions must retain their own behavior.
+            val finder = plugin.finderForSource(currentFile)
+            val action = finder.findClass(actionReference) ?: return null
+            val extension = await.parameters.singleOrNull() ?: return null
+            if (extension.kind != IrParameterKind.ExtensionReceiver || extension.type.classOrNull != action ||
+                extension.type.isNullable() || await.typeParameters.isNotEmpty() || result.type.classOrNull != action ||
+                call.type != plugin.irBuiltIns.unitType) return null
+            val helper = finder.findFunctions(awaitTemporaryAction).singleOrNull() ?: return null
+            val receiverClass = helper.owner.parameters.firstOrNull()?.type?.classOrNull ?: return null
+            val declaration = helper.owner
+            if (!declaration.isSuspend || declaration.returnType != plugin.irBuiltIns.unitType ||
+                declaration.typeParameters.isNotEmpty() || declaration.parameters.size != 2 ||
+                declaration.parameters.any { it.kind != IrParameterKind.Regular } ||
+                declaration.parameters.first().type.isNullable() ||
+                receiverClass.owner.fqNameWhenAvailable?.asString() != "io.github.composefluent.winrt.runtime.IWinRTObject" ||
+                declaration.parameters[1].type != plugin.irBuiltIns.intType ||
+                !receiver.type.isSubtypeOfClass(receiverClass)
+            ) return null
+            val scope = currentScope?.scope?.scopeOwnerSymbol ?: return null
+            val builder = DeclarationIrBuilder(plugin, scope, call.startOffset, call.endOffset)
+            return builder.irCall(helper).apply {
+                arguments[0] = receiver
+                arguments[1] = builder.irInt(slot)
             }
         }
 
@@ -283,6 +340,7 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
 
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
+            immediateActionAwait(call)?.let { return it }
             (operandComparedToNull(call) as? IrCall)?.let { get -> delegateNullTest(get)?.let { return it } }
             val target = call.symbol.owner
             val size = target.correspondingPropertySymbol?.owner?.name?.asString() == "size" &&

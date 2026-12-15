@@ -348,6 +348,7 @@ internal object InteropRuntimeHooks {
         if (iidWord == 0L) return KnownHResults.E_POINTER.value
         val live = target() ?: return KnownHResults.S_OK.value
         val interfaceId = PlatformAbi.readGuid(RawAddress(iidWord))
+        if (live is WinRTInspectableComObject) return live.resolveWeakInterface(interfaceId, resultOut)
         PlatformAbi.writePointer(resultOut, ComWrappersSupport.acquireOwnedCcwForMarshaling(
             live, interfaceId.abiLowBits, interfaceId.abiHighBits,
         ))
@@ -363,7 +364,8 @@ internal fun getManagedWeakReferenceAtAbi(thisWord: Long, resultWord: Long): Int
     if (resultWord == 0L) return KnownHResults.E_POINTER.value
     val out = RawAddress(resultWord)
     PlatformAbi.writePointer(out, RawAddress.Null)
-    val target = winRTProjectionInboundManagedValue(thisWord) ?: return KnownHResults.E_POINTER.value
+    val target = winRTProjectionInboundBinding(thisWord)?.host?.weakReferenceTarget()
+        ?: return KnownHResults.E_POINTER.value
     PlatformAbi.writePointer(out, createManagedWeakReferencePointer(target))
     return KnownHResults.S_OK.value
 }

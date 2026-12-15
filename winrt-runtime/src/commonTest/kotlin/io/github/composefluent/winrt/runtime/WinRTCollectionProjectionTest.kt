@@ -9,6 +9,112 @@ import kotlin.test.assertTrue
 
 class WinRTCollectionProjectionTest {
     @Test
+    fun string_vector_append_keeps_borrowed_input_through_nested_append_and_close() {
+        val descriptor = WinRTListProjection.descriptor(WinRTReferenceValueAdapters.string)
+        val observed = mutableListOf<String>()
+        lateinit var list: WinRTListProjection.FromAbiHelper<String>
+        var nested = false
+        val append = WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
+            val input = args[0] as RawAddress
+            val outer = !nested
+            if (outer) {
+                nested = true
+                list.add("inner")
+                list.close()
+            }
+            // Read only after reentry so overwriting the outer frame is observable.
+            observed += NativeStringMarshaller.fromAbi(input)
+            if (outer) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
+        }
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignature.of()) { _: List<Any?> ->
+            KnownHResults.E_NOTIMPL.value
+        }
+        val methods = List(WinRTCollectionSlots.VectorAppend - IInspectableVftblSlots.FirstCustom) { unused } + append
+        val definition = WinRTInspectableInterfaceDefinition(descriptor.interfaceId, methods)
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = descriptor.interfaceId).use { host ->
+            host.createPrimaryReference().use { reference ->
+                list = checkNotNull(WinRTListProjection.fromAbi(reference.acquireOwnedPointer().asRawAddress(), descriptor))
+                list.use {
+                    val failure = assertFailsWith<WinRTRuntimeException> { it.add("outer\u0000value") }
+                    assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                }
+            }
+        }
+        assertEquals(listOf("inner", "outer\u0000value"), observed)
+    }
+
+    @Test
+    fun string_vector_append_preserves_utf16_across_reentry_and_close() {
+        val values = mutableListOf<String>()
+        lateinit var projected: WinRTListProjection.FromAbiHelper<String>
+        val managed = object : MutableList<String> by values {
+            override fun add(element: String): Boolean {
+                if (element == "outer") projected.add("nested")
+                return values.add(element)
+            }
+        }
+        val descriptor = WinRTListProjection.descriptor(WinRTReferenceValueAdapters.string)
+        projected = checkNotNull(WinRTListProjection.fromAbi(WinRTListProjection.fromManaged(managed, descriptor), descriptor))
+        val inputs = listOf("", "a\u0000b", "\uD83D\uDE03", "界".repeat(255), "x".repeat(256))
+        projected.use { list ->
+            inputs.forEach { list.add(it) }
+            list.add("outer")
+            assertEquals(inputs + listOf("nested", "outer"), list.toList())
+        }
+        assertFailsWith<WinRTObjectDisposedException> { projected.add("closed") }
+        assertEquals(inputs + listOf("nested", "outer"), values.toList())
+    }
+
+    @Test
+    fun restoring_a_closed_alias_preserves_a_winner_published_during_canonical_validation() {
+        val primary = Guid("9a084ea8-7014-4f8e-b38d-2754b035cc05")
+        val text = WinRTReferenceValueAdapters.string
+        val iid = mapInterfaceIdFor(text, text)
+        val definitions = listOf(primary, iid).map { WinRTInspectableInterfaceDefinition(it, emptyList()) }
+        ComWrappersSupport.clearRuntimeCache()
+        try {
+            WinRTInspectableComObject(definitions, defaultInterfaceId = primary).use { host ->
+                host.createPrimaryReference().use { root ->
+                    root.queryInterface(iid).getOrThrow().use { view ->
+                        val pointer = view.pointer.asRawAddress()
+                        val alias = PlatformAbi.pointerKey(pointer)
+                        val canonical = ComWrappersSupport.rcwCacheKey(pointer)
+                        assertTrue(alias != canonical)
+                        fun project() = requireNotNull(WinRTDictionaryProjection.fromAbi(
+                            view.acquireOwnedPointer().asRawAddress(), text, text, iid,
+                        ))
+                        // Only IUnknown is invoked. Clearing the cache lets the same
+                        // host supply two live views without a timing-dependent race.
+                        project().use { previous ->
+                            ComWrappersSupport.clearRuntimeCache()
+                            project().use { winner ->
+                                val stale = object : IWinRTObject {
+                                    override val nativeObject get() = view
+                                    override val primaryTypeHandle: WinRTTypeHandle? get() {
+                                        ComWrappersSupport.cacheClosedInterfaceRcw(canonical, iid, winner)
+                                        return null
+                                    }
+                                }
+                                ComWrappersSupport.cacheClosedInterfaceRcw(alias, iid, previous)
+                                ComWrappersSupport.cacheClosedInterfaceRcw(canonical, iid, stale)
+                                val before = requireNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                                assertTrue(project() === winner, "The reentrant canonical winner must survive alias restoration")
+                                assertTrue(ComWrappersSupport.findClosedInterfaceRcw(canonical, iid) === winner)
+                                assertTrue(ComWrappersSupport.findClosedInterfaceRcw(alias, iid) === winner)
+                                assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                                winRTKeepAlive(stale)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRuntimeCache()
+        }
+    }
+
+
+    @Test
     fun generated_interface_elements_own_the_exact_view_and_keep_borrowed_calls_alive() {
         val primary = Guid("9a084ea8-7014-4f8e-b38d-2754b035cc05")
         val secondary = Guid("8bf9e164-827c-488a-9462-558c4be0adcf")
@@ -531,6 +637,75 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun reentrant_closed_projection_releases_the_unpublished_owner() =
+        checkUnpublishedOwner { publish -> publish() }
+
+    @Test
+    fun closed_projection_releases_the_unpublished_owner_when_another_thread_wins() =
+        checkUnpublishedOwner { publish ->
+            runReferenceContentionWorkers(1) {
+                RuntimeScope.initializeMultithreaded().use { publish() }
+            }
+        }
+
+    private fun checkUnpublishedOwner(publishDuringConstruction: (() -> Unit) -> Unit) =
+        RuntimeScope.initializeMultithreaded().use {
+            checkUnpublishedOwnerInApartment(publishDuringConstruction)
+        }
+
+    private fun checkUnpublishedOwnerInApartment(publishDuringConstruction: (() -> Unit) -> Unit) {
+        val text = WinRTReferenceValueAdapters.string
+        val iid = mapInterfaceIdFor(text, text)
+        WinRTInspectableComObject(
+            WinRTDictionaryProjection.ccwInterfaceDefinitions(text, text),
+            defaultInterfaceId = iid,
+            managedValue = mutableMapOf("key" to "value"),
+        ).use { host ->
+            host.createReference(iid).use { original ->
+                val pointer = original.pointer.asRawAddress()
+                fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                val initial = count()
+                lateinit var winner: WinRTDictionaryProjection.FromAbiHelper<String, String>
+                lateinit var unpublished: WinRTCollectionReferenceBase
+                // Reenter while the real map wrapper selects its lookup implementation.
+                var hasPublished = false
+                val keys = object : WinRTReferenceValueAdapter<String>(
+                    text.projectedTypeName, text.typeSignature, text.projector, text.marshaller,
+                ) {
+                    override fun <V> mapLookup(
+                        reference: WinRTCollectionReferenceBase,
+                        values: WinRTReferenceValueAdapter<V>,
+                    ): (String) -> V? {
+                        if (!hasPublished) {
+                            unpublished = reference
+                            hasPublished = true
+                            val sameKeys = this
+                            publishDuringConstruction {
+                                winner = requireNotNull(WinRTDictionaryProjection.fromAbi(
+                                    original.acquireOwnedPointer().asRawAddress(), sameKeys, text, iid,
+                                ))
+                            }
+                        }
+                        return text.mapLookup(reference, values)
+                    }
+                }
+                val result = WinRTDictionaryProjection.fromAbi(
+                    original.acquireOwnedPointer().asRawAddress(), keys, text, iid,
+                )
+                winner.use {
+                    unpublished.use {
+                        assertSame(winner, result)
+                        assertEquals(initial + 1u, count())
+                        assertTrue(unpublished.isDisposed)
+                        assertEquals("value", winner["key"])
+                    }
+                }
+                assertEquals(initial, count())
+            }
+        }
+    }
+
+    @Test
     fun a_reentrant_type_check_preserves_the_new_closed_projection() {
         val text = WinRTReferenceValueAdapters.string
         val iid = mapInterfaceIdFor(text, text)
@@ -550,6 +725,36 @@ class WinRTCollectionProjectionTest {
                 ComWrappersSupport.cacheClosedInterfaceRcw(address, iid, previous)
                 assertNull(ComWrappersSupport.findClosedInterfaceRcw(address, iid))
                 assertSame(replacement, ComWrappersSupport.findClosedInterfaceRcw(address, iid))
+            }
+        } finally { ComWrappersSupport.clearRuntimeCache() }
+    }
+
+    @Test
+    fun publication_preserves_a_reentrant_replacement_of_an_invalid_entry() {
+        val text = WinRTReferenceValueAdapters.string
+        val iid = mapInterfaceIdFor(text, text)
+        fun project(value: String) = requireNotNull(WinRTDictionaryProjection.fromAbi(
+            WinRTDictionaryProjection.fromManaged(mutableMapOf("key" to value), text, text), text, text, iid,
+        ))
+
+        val canonical = 17L
+        val alias = 18L
+        ComWrappersSupport.clearRuntimeCache()
+        try {
+            project("candidate").use { candidate ->
+                project("replacement").use { replacement ->
+                    val stale = object : IWinRTObject {
+                        override val nativeObject get() = replacement.nativeObject
+                        override val primaryTypeHandle: WinRTTypeHandle? get() {
+                            ComWrappersSupport.cacheClosedInterfaceRcw(canonical, iid, replacement)
+                            return null
+                        }
+                    }
+                    ComWrappersSupport.cacheClosedInterfaceRcw(canonical, iid, stale)
+                    assertSame(replacement, ComWrappersSupport.publishClosedInterfaceRcw(candidate, canonical, alias, iid))
+                    assertSame(replacement, ComWrappersSupport.findClosedInterfaceRcw(canonical, iid))
+                    assertSame(replacement, ComWrappersSupport.findClosedInterfaceRcw(alias, iid))
+                }
             }
         } finally { ComWrappersSupport.clearRuntimeCache() }
     }
@@ -583,6 +788,114 @@ class WinRTCollectionProjectionTest {
         } finally {
             ComWrappersSupport.clearRuntimeCache()
         }
+    }
+
+    @Test
+    fun dictionary_projection_preserves_each_requested_value_mapping_on_the_same_interface() {
+        val strings = WinRTReferenceValueAdapters.string
+        data class TextValue(val text: String)
+        val wrappedText = object : WinRTReferenceValueAdapter<TextValue>(
+            strings.projectedTypeName, strings.typeSignature,
+            { error("String values are projected through the HSTRING ABI") },
+            { error("String values are marshalled through the HSTRING ABI") },
+        ) {
+            override val abiValueIsComReference: Boolean get() = false
+            override fun createInputMarshaler(value: TextValue) = strings.createInputMarshaler(value.text)
+            override fun createOutputMarshaler(value: TextValue) = strings.createOutputMarshaler(value.text)
+            override fun projectAbi(pointer: RawAddress) = TextValue(strings.projectAbi(pointer))
+            override fun projectOwnedAbi(pointer: RawAddress) = TextValue(strings.projectOwnedAbi(pointer))
+            override fun disposeAbi(pointer: RawAddress) = strings.disposeAbi(pointer)
+        }
+        val regularList = WinRTListProjection.referenceAdapter("List", strings)
+        val wrappedList = WinRTListProjection.referenceAdapter("List", wrappedText)
+        val nested = WinRTDictionaryProjection.fromManaged(mutableMapOf<String, MutableList<String>>(), strings, regularList)
+        IUnknownReference(nested.asRawComPtr()).use { owner ->
+            val regular = checkNotNull(WinRTDictionaryProjection.fromAbi(
+                owner.acquireOwnedPointer().asRawAddress(), strings, regularList,
+            ))
+            try {
+                val wrapped = checkNotNull(WinRTDictionaryProjection.fromAbi(
+                    owner.acquireOwnedPointer().asRawAddress(), strings, wrappedList,
+                ))
+                try {
+                    assertNotSame<Any>(regular, wrapped)
+                } finally {
+                    wrapped.close()
+                }
+            } finally {
+                regular.close()
+            }
+        }
+        for (wrappedFirst in listOf(false, true)) {
+            val abi = WinRTDictionaryProjection.fromManaged(linkedMapOf("key" to "mapped"), strings, strings)
+            IUnknownReference(abi.asRawComPtr()).use { owner ->
+                fun readRegular() = checkNotNull(WinRTDictionaryProjection.fromAbi(
+                    owner.acquireOwnedPointer().asRawAddress(), strings, strings))
+                fun readWrapped() = checkNotNull(WinRTDictionaryProjection.fromAbi(
+                    owner.acquireOwnedPointer().asRawAddress(), strings, wrappedText))
+                val firstWrapped = if (wrappedFirst) readWrapped() else null
+                val regular = readRegular()
+                val wrapped = firstWrapped ?: readWrapped()
+                try {
+                    // Reject incompatible cached views before performing any typed element access.
+                    assertNotSame<Any>(regular, wrapped)
+                    assertSame(regular, readRegular())
+                    assertSame(wrapped, readWrapped())
+                    assertEquals(regular.nativeObject.pointer.asRawAddress(), wrapped.nativeObject.pointer.asRawAddress())
+                    assertEquals("mapped", regular["key"])
+                    assertEquals(TextValue("mapped"), wrapped["key"])
+                    val witness = WinRTMapResultWitness()
+                    val before = readWinRTMapWithPrevious(wrapped, "key", null, witness)
+                    assertEquals(TextValue("mapped"), before)
+                    val after = readWinRTMapWithPrevious(wrapped, "key", before, witness)
+                    assertEquals(TextValue("mapped"), after)
+                    assertNotSame(before, after)
+                    wrapped.close()
+                    assertEquals("mapped", regular["key"])
+                } finally {
+                    wrapped.close()
+                    regular.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun dictionary_reuses_views_for_equivalent_standard_adapter_factories() {
+        val keys = WinRTReferenceValueAdapters.string
+        fun <T> checkFactory(factory: () -> WinRTReferenceValueAdapter<T>) {
+            val original = factory()
+            val equivalent = factory()
+            assertNotSame(original, equivalent)
+            val pointer = WinRTDictionaryProjection.fromManaged(mutableMapOf<String, T>(), keys, original)
+            IUnknownReference(pointer.asRawComPtr()).use { owner ->
+                fun project(adapter: WinRTReferenceValueAdapter<T>) =
+                    checkNotNull(WinRTDictionaryProjection.fromAbi(owner.acquireOwnedPointer().asRawAddress(), keys, adapter))
+                val first = project(original)
+                try {
+                    val second = project(equivalent)
+                    try {
+                        assertSame(first, second)
+                        assertEquals(0, second.size)
+                    } finally {
+                        if (second !== first) second.close()
+                    }
+                } finally {
+                    first.close()
+                }
+            }
+        }
+        checkFactory { WinRTReferenceValueAdapters.valueType(Int::class, "Int32", WinRTTypeSignature.int32()) }
+        checkFactory { WinRTReferenceValueAdapters.nullableReference(WinRTReferenceValueAdapters.inspectable) }
+        checkFactory { WinRTIterableProjection.referenceAdapter("Iterable<String>", keys) }
+        checkFactory { WinRTListProjection.referenceAdapter("MutableList<String>", keys) }
+        checkFactory { WinRTReadOnlyListProjection.referenceAdapter("List<String>", keys) }
+        checkFactory { WinRTDictionaryProjection.referenceAdapter("MutableMap<String, String>", keys, keys) }
+        checkFactory { WinRTReadOnlyDictionaryProjection.referenceAdapter("Map<String, String>", keys, keys) }
+        checkFactory { winRTKeyValuePairAdapter(keys, keys) }
+        val signature = WinRTCollectionInterfaceIds.iteratorSignature(keys.typeSignature)
+        val iteratorId = ParameterizedInterfaceId.createFromSignature(signature)
+        checkFactory { WinRTIteratorProjection.referenceAdapter("Iterator<String>", signature, iteratorId, keys) }
     }
 
     @Test

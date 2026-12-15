@@ -19,13 +19,15 @@ internal open class ContextCallbackReference(
     open fun releaseCapture() = close()
 }
 
-internal expect fun dispatchForeignContextCallback(reference: ContextCallbackReference, action: () -> Unit): Boolean
+internal expect fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int
 
-/** IContextCallback reports dispatch failure to the caller, which owns any fallback. */
-internal inline fun tryDispatchContextCallback(call: () -> Int): Boolean = try {
-    call() >= 0
-} catch (_: Throwable) {
-    false
+internal fun dispatchForeignContextCallback(reference: ContextCallbackReference, action: () -> Unit): Boolean =
+    dispatchForeignContextCallbackResult(reference, action) >= 0
+
+internal inline fun tryDispatchContextCallback(call: () -> Int): Int = try {
+    call()
+} catch (error: Throwable) {
+    platformHResultFromThrowable(error).value
 }
 
 internal fun invokeContextCallbackAction(action: () -> Unit): Int = try {
@@ -88,28 +90,29 @@ internal object Context {
         callback: (T) -> Unit,
         onFail: ((T) -> Unit)? = null,
         state: T,
-    ) {
+    ): HResult {
         if (contextCallback == null || PlatformAbi.isNull(contextToken)) {
             callback(state)
-            return
+            return KnownHResults.S_OK
         }
 
         val currentToken = WinRTPlatformApi.withContextTokenResult { hr, value ->
             if (hr == KnownHResults.CO_E_NOTINITIALIZED.value) {
-                RuntimeScope.initializeMultithreaded().use {
+                return RuntimeScope.initializeMultithreaded().use {
                     callInContext(contextCallback, contextToken, callback, onFail, state)
                 }
-                return
             }
             HResult(hr).requireSuccess("CoGetContextToken")
             value
         }
         if (PlatformAbi.pointerKey(currentToken) == PlatformAbi.pointerKey(contextToken)) {
             callback(state)
-            return
+            return KnownHResults.S_OK
         }
 
-        if (!dispatchForeignContextCallback(contextCallback) { callback(state) }) onFail?.invoke(state)
+        val result = dispatchForeignContextCallbackResult(contextCallback) { callback(state) }
+        if (result < 0) onFail?.invoke(state)
+        return HResult(result)
     }
 
     fun disposeContextCallback(contextCallback: ContextCallbackReference?) {
@@ -133,7 +136,7 @@ internal class ObjectReferenceContext private constructor(
     // agile reference only after leaving the original apartment. In particular,
     // an ordinary same-apartment reference needs neither native locks nor maps.
     private val currentContextReferences = atomic<ForeignContextReferences?>(null)
-    // null before first use, then the registered reference or UnavailableAgileReference.
+    // null before first use, then the registered reference or ClosedRegistration.
     private val agileRegistration = atomic<Any?>(null)
 
     fun pointerForCurrentContext(): RawComPtr {
@@ -148,7 +151,8 @@ internal class ObjectReferenceContext private constructor(
         val contextKey = PlatformAbi.pointerKey(currentToken)
         val references = currentContextReferences.value
         references?.get(contextKey)?.let { return it.pointer }
-        val resolved = getAgileReference()?.getReference(interfaceId()) ?: return originalPointer
+        val resolved = getAgileReference().getReference(interfaceId())
+            ?: throwHResultFailure(KnownHResults.E_NOINTERFACE, "Resolving the agile reference returned no interface")
         if (references != null) return references.publish(contextKey, resolved).pointer
         if (currentContextReferences.compareAndSet(null, ForeignContextReferences(contextKey, resolved))) {
             return resolved.pointer
@@ -198,7 +202,7 @@ internal class ObjectReferenceContext private constructor(
             currentContextReferences.getAndSet(null)?.close()
         } finally {
             try {
-                (agileRegistration.getAndSet(UnavailableAgileReference) as? AgileReference)?.close()
+                (agileRegistration.getAndSet(ClosedRegistration) as? AgileReference)?.close()
             } finally {
                 Context.disposeContextCallback(captured)
             }
@@ -209,13 +213,14 @@ internal class ObjectReferenceContext private constructor(
         if (!callsAreFreeThreaded) getAgileReference()
     }
 
-    private fun getAgileReference(): AgileReference? {
-        agileRegistration.value?.let { return it as? AgileReference }
-        // An STA can prepare while a foreign caller is waiting to enter that STA.
-        // Hold no lock across COM dispatch. The owning context publishes the result.
-        Context.callInContext(callback, token, ObjectReferenceContext::registerAgileReference,
-            onFail = { it.agileRegistration.compareAndSet(null, UnavailableAgileReference) }, state = this)
-        return agileRegistration.value as? AgileReference
+    private fun getAgileReference(): AgileReference {
+        agileRegistration.value?.let { return it as? AgileReference ?: throwDisposedObjectReference() }
+        // Hold no lock across COM dispatch. A concurrent or reentrant registration may
+        // succeed even if this dispatch fails. Leave failures retryable in other apartments.
+        val result = Context.callInContext(callback, token, ObjectReferenceContext::registerAgileReference, state = this)
+        agileRegistration.value?.let { return it as? AgileReference ?: throwDisposedObjectReference() }
+        result.requireSuccess("Registering an agile reference in the owning context")
+        throwHResultFailure(KnownHResults.E_FAIL, "Context callback did not register an agile reference")
     }
 
     private fun registerAgileReference() {
@@ -225,7 +230,7 @@ internal class ObjectReferenceContext private constructor(
         if (!agileRegistration.compareAndSet(null, candidate)) candidate.close()
     }
 
-    private object UnavailableAgileReference
+    private object ClosedRegistration
 
     private fun interfaceId(): Guid =
         knownInterfaceId ?: Guid.fromAbiWords(interfaceIdLowBits, interfaceIdHighBits)

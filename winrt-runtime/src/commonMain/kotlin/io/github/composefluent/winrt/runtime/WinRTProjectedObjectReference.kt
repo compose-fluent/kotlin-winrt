@@ -71,6 +71,8 @@ internal expect fun constructUnpublishedGeneratedDelegate(
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 internal expect fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership()
+internal expect fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation)
+
 internal expect fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation? = null)
 
 internal inline fun constructDelegateWithOwner(

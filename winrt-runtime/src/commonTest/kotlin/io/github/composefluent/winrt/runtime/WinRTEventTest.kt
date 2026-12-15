@@ -9,6 +9,285 @@ import windows.foundation.EventRegistrationToken
 /** Kotlin token bookkeeping around CsWinRT EventSource's subscribe/unsubscribe contract. */
 class WinRTEventTest {
     @Test
+    fun identity_handlers_keep_order_across_removal_refill_and_promotion() {
+        val descriptor = WinRTDelegateDescriptor(Guid("397dc211-1ac5-4e36-a603-87a4728a017d"), emptyList())
+        fun handler() = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> Unit }, descriptor)
+        val first = handler()
+        val second = handler()
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>({ EventRegistrationToken(++next) }, { removed += it.value })
+        event.add(first)
+        val middle = event.add(second)
+        event.add(first)
+        event.add(second)
+        event.remove(middle)
+        assertTrue(event.remove(first))
+        event.add(first)
+        event.add(second)
+        event.add(first)
+        repeat(3) { assertTrue(event.remove(first)) }
+        assertFalse(event.remove(first))
+        repeat(2) { assertTrue(event.remove(second)) }
+        assertFalse(event.remove(second))
+        assertEquals(listOf(2L, 3L, 7L, 5L, 1L, 6L, 4L), removed)
+    }
+
+    @Test
+    fun token_removal_before_first_handler_lookup_survives_reentrant_hashing() {
+        val descriptor = WinRTDelegateDescriptor(Guid("397dc211-1ac5-4e36-a603-87a4728a017d"), emptyList())
+        val handler = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> Unit }, descriptor)
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>({ EventRegistrationToken(++next) }, { removed += it.value })
+        event.add(handler)
+        val middle = event.add(handler)
+        event.add(handler)
+        event.remove(middle)
+
+        val probe = object {
+            override fun hashCode(): Int {
+                event.add(handler)
+                return 0
+            }
+        }
+        assertFalse(event.remove(probe))
+        repeat(3) { assertTrue(event.remove(handler)) }
+        assertFalse(event.remove(handler))
+        assertEquals(listOf(2L, 4L, 3L, 1L), removed)
+    }
+
+    @Test
+    fun custom_lookup_can_reenter_after_identity_handler_removal() {
+        val descriptor = WinRTDelegateDescriptor(Guid("397dc211-1ac5-4e36-a603-87a4728a017d"), emptyList())
+        val handler = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> Unit }, descriptor)
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>({ EventRegistrationToken(++next) }, { removed += it.value })
+        repeat(3) { event.add(handler) }
+        assertTrue(event.remove(handler))
+        val probe = object {
+            override fun hashCode(): Int {
+                event.remove(EventRegistrationToken(1))
+                return 0
+            }
+        }
+        assertFalse(event.remove(probe))
+        assertTrue(event.remove(handler))
+        assertFalse(event.remove(handler))
+        assertEquals(listOf(3L, 1L, 2L), removed)
+    }
+
+    @Test
+    fun reused_token_keeps_its_last_owner_when_a_later_hash_interrupts_indexing() {
+        val tokens = listOf(1L, 2L, 3L, 1L, 4L).iterator()
+        val removed = mutableListOf<Any>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(tokens.next()) },
+            unsubscribe = { removed += it.value },
+            unsubscribeHandler = { removed += it },
+        )
+        val failing = object {
+            override fun hashCode(): Int = error("handler hash")
+        }
+        event.add("first")
+        event.add("second")
+        event.add("third")
+        event.add("replacement")
+        kotlin.test.assertFailsWith<IllegalStateException> { event.add(failing) }
+        assertTrue(event.remove(failing))
+        event.remove(EventRegistrationToken(1))
+        assertFalse(event.remove("replacement"))
+        assertTrue(event.remove("first"))
+        assertTrue(event.remove("second"))
+        assertTrue(event.remove("third"))
+        assertEquals(listOf<Any>(failing, "replacement", 1L, "second", "third"), removed)
+    }
+
+    @Test
+    fun removal_hash_can_resubscribe_the_same_handler_without_reviving_the_old_token() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        val handler = object {
+            var armed = false
+            override fun hashCode(): Int {
+                if (armed) {
+                    armed = false
+                    event.add(this)
+                }
+                return 42
+            }
+        }
+        val first = event.add(handler)
+        repeat(2) { event.add(Any()) }
+        handler.armed = true
+        event.remove(first)
+        assertTrue(event.remove(handler))
+        assertFalse(event.remove(handler))
+        assertEquals(listOf(1L, 4L), removed)
+    }
+
+    @Test
+    fun adding_to_an_existing_index_survives_removal_of_all_previous_tokens_during_hashing() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        repeat(3) { event.add(Any()) }
+        val fourth = object {
+            var entered = false
+            override fun hashCode(): Int {
+                if (!entered) {
+                    entered = true
+                    for (token in 1L..3L) event.remove(EventRegistrationToken(token))
+                }
+                return 42
+            }
+        }
+        event.add(fourth)
+        assertTrue(fourth.entered)
+        assertTrue(event.remove(fourth))
+        assertEquals(listOf(1L, 2L, 3L, 4L), removed)
+    }
+
+    @Test
+    fun failed_index_build_keeps_successful_subscriptions_removable() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        val first = object {
+            override fun hashCode(): Int = error("handler hash")
+        }
+        val second = Any()
+        val third = Any()
+        event.add(first)
+        event.add(second)
+        kotlin.test.assertFailsWith<IllegalStateException> { event.add(third) }
+        assertTrue(event.remove(third))
+        assertTrue(event.remove(first))
+        assertTrue(event.remove(second))
+        assertEquals(listOf(3L, 1L, 2L), removed)
+    }
+
+    @Test
+    fun repeated_handler_growth_preserves_reverse_removal_after_token_removal() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        val handler = Any()
+        repeat(32) { event.add(handler) }
+        event.remove(EventRegistrationToken(17))
+        repeat(31) { assertTrue(event.remove(handler)) }
+        assertFalse(event.remove(handler))
+        assertEquals(listOf(17L) + (32L downTo 1L).filter { it != 17L }, removed)
+    }
+
+
+    @Test
+    fun promotion_exposes_the_new_token_and_preserves_nested_duplicate_order() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        val repeated = Any()
+        val first = object {
+            var entered = false
+            override fun hashCode(): Int {
+                if (entered) return 42
+                entered = true
+                event.add(repeated)
+                assertTrue(event.remove(repeated))
+                assertTrue(event.remove(repeated))
+                return 42
+            }
+        }
+        event.add(first)
+        event.add(Any())
+        event.add(repeated)
+        assertEquals(listOf(4L, 3L), removed)
+        assertFalse(event.remove(repeated))
+        assertTrue(event.remove(first))
+    }
+
+    @Test
+    fun promotion_does_not_restore_a_token_removed_during_equality_comparison() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        var armed = true
+        class Handler {
+            override fun hashCode() = 1
+            override fun equals(other: Any?): Boolean {
+                if (armed && other is Handler && other !== this) {
+                    armed = false
+                    event.remove(EventRegistrationToken(1))
+                }
+                return this === other
+            }
+        }
+        val first = Handler()
+        val second = Handler()
+        val third = Handler()
+        event.add(first)
+        event.add(second)
+        event.add(third)
+        assertFalse(armed)
+        assertFalse(event.remove(first))
+        assertTrue(event.remove(second))
+        assertTrue(event.remove(third))
+        assertEquals(listOf(1L, 2L, 3L), removed)
+    }
+
+    @Test
+    fun promotion_preserves_registration_added_by_handler_hash() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>(
+            subscribe = { EventRegistrationToken(++next) },
+            unsubscribe = { removed += it.value },
+        )
+        val nested = Any()
+        val first = object {
+            var added = false
+            override fun hashCode(): Int {
+                if (!added) {
+                    added = true
+                    event.add(nested)
+                }
+                return 17
+            }
+        }
+        val second = Any()
+        val third = Any()
+        event.add(first)
+        event.add(second)
+        event.add(third)
+        assertTrue(first.added)
+        assertTrue(event.remove(nested))
+        assertTrue(event.remove(third))
+        assertTrue(event.remove(second))
+        assertTrue(event.remove(first))
+        assertEquals(listOf(4L, 3L, 2L, 1L), removed)
+    }
+
+    @Test
     fun null_handler_returns_zero_without_subscribing_or_allocating_a_token() {
         // CsWinRT EventRegistrationTokenTable<T>.AddEventHandler(null) returns default.
         var subscriptions = 0

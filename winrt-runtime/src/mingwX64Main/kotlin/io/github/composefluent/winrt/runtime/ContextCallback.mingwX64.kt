@@ -12,7 +12,7 @@ import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.staticCFunction
 
-internal actual fun dispatchForeignContextCallback(reference: ContextCallbackReference, action: () -> Unit): Boolean {
+internal actual fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int {
     // IContextCallback is synchronous. Only the action crosses the GC boundary;
     // the native call frame and its stable handle remain valid through reentry.
     val pinned = StableRef.create(action)

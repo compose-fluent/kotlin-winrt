@@ -5,10 +5,36 @@ package io.github.composefluent.winrt.runtime
 import kotlin.native.ref.WeakReference
 import kotlin.native.runtime.GC
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class WeakValueCacheReclamationNativeTest {
+    @Test
+    fun delayed_sweep_preserves_replacements_after_removal_and_reinsertion() {
+        val cache = WeakValueCache<Int, Any>().also { it.enableGcReclamation() }
+        val survivor = Any()
+        fun replace(): WeakReference<Any> {
+            val old = Any()
+            cache[1] = old
+            cache[1] = survivor
+            cache[2] = old
+            assertSame(old, cache.remove(2))
+            cache[2] = survivor
+            cache[3] = old
+            assertTrue(cache.removeIfSame(3, old))
+            cache[3] = survivor
+            return WeakReference(old)
+        }
+        val old = replace()
+        repeat(4) { GC.collect() }
+        assertNull(old.get())
+        assertEquals(3, cache.size)
+        for (key in 1..3) assertSame(survivor, cache[key])
+        winRTKeepAlive(survivor)
+    }
+
     @Test
     fun active_gc_notifications_allow_their_caches_to_be_collected() {
         // CLR owns the weak identity tables in WindowsRuntimeComWrappers. Native

@@ -30,6 +30,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_indexed_poin
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_indexed_word_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_property_type_and_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_pointer_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_string_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_consume_pointer_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_reference_scalar_result
 import kotlinx.cinterop.ByteVar
@@ -329,10 +330,15 @@ internal actual fun <T : Any> tryConsumeQueriedReferenceScalar(
 
 internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int? = withCallPointer { active ->
     if (!canUseScopedQueryInterfaceLease) return@withCallPointer readOptionalQueriedInt32WithLease(active, interfaceId, slot)
+    readAgileOptionalQueriedInt32(active, interfaceId, slot)
+}
+
+// Both callers own this exact agile interface for the entire query.
+internal fun readAgileOptionalQueriedInt32(active: RawComPtr, interfaceId: Guid, slot: Int): Int? {
     val result = kotlin_winrt_optional_queried_int32(
         active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(), slot,
     )
-    if (result.getIntAt(3) != 0) return@withCallPointer null
+    if (result.getIntAt(3) != 0) return null
     val hr = result.getIntAt(2)
     if (hr < 0) {
         try {
@@ -341,12 +347,39 @@ internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int
             WinRTPlatformApi.releaseRaw(RawAddress(result.getLongAt(0)))
         }
     }
-    result.getIntAt(0)
+    return result.getIntAt(0)
 }
 
 /** C++/WinRT Commands().Size() keeps the returned interface in this apartment for one call. */
 @PublishedApi
 internal fun readTemporaryVectorSize(receiver: IWinRTObject, slot: Int, iidLow: Long, iidHigh: Long, view: Boolean): Int? {
+    return readTemporaryVectorSizeWithShape(receiver, slot, view) {
+        ClosedProjectionShape(Guid.fromAbiWords(iidLow, iidHigh))
+    }
+}
+
+@PublishedApi
+internal fun readTemporaryMutableVectorSize(
+    receiver: IWinRTObject,
+    slot: Int,
+    descriptor: () -> WinRTListProjection.Descriptor<*>,
+): Int? = readTemporaryVectorSizeWithShape(receiver, slot, view = false) { descriptor().cacheShape }
+
+@PublishedApi
+internal fun readTemporaryVectorViewSize(
+    receiver: IWinRTObject,
+    slot: Int,
+    reader: () -> WinRTClosedCollectionReader<List<*>>,
+): Int? = readTemporaryVectorSizeWithShape(receiver, slot, view = true) {
+    (reader() as WinRTReadOnlyListProjection.OwnedReader<*>).shape
+}
+
+private inline fun readTemporaryVectorSizeWithShape(
+    receiver: IWinRTObject,
+    slot: Int,
+    view: Boolean,
+    shape: () -> ClosedProjectionShape,
+): Int? {
     val pointer = receiver.nativeObject.comPtr.withCallPointer { active ->
         withVtablePointerResult(active, slot) { hr, result ->
             if (hr < 0) throwOwnedInterfaceResultFailure(hr, result, "WinRT call")
@@ -355,7 +388,7 @@ internal fun readTemporaryVectorSize(receiver: IWinRTObject, slot: Int, iidLow: 
     }
     if (PlatformAbi.isNull(pointer)) return null
     val cached = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
-        ComWrappersSupport.lookupClosedInterfaceRcw(pointer, pointer.value, Guid.fromAbiWords(iidLow, iidHigh)) {}
+        ComWrappersSupport.lookupClosedInterfaceRcw(pointer, pointer.value, shape()) {}
     }
     if (cached != null) {
         WinRTPlatformApi.releaseRaw(pointer)
@@ -1439,14 +1472,7 @@ internal actual fun createOwnedHString(value: String): RawAddress {
     // need a trailing NUL, and the returned HSTRING owns a separate copy.
     val pinnedValue = value.toNativePinnable()
     try {
-        return acquireNativeScalarScratchFrame(clear = false).use { frame ->
-            WinRTPlatformApi.checkSucceededRaw(
-                WinRTPlatformApi.windowsCreateStringRaw(
-                    winRTStringAddress(pinnedValue, value.length), value.length, frame.pointer,
-                ),
-            )
-            frame.readPointer()
-        }
+        return WinRTPlatformApi.createOwnedString(winRTStringAddress(pinnedValue, value.length), value.length)
     } finally {
         winRTKeepAlive(pinnedValue)
     }
@@ -1835,6 +1861,14 @@ actual object WinRTPlatformApi {
 
     actual fun coTaskMemFreeRaw(pointer: RawAddress) {
         coTaskMemFreeProc?.invoke(pointer.toOpaquePointer())
+    }
+
+    internal fun createOwnedString(characters: RawAddress, length: Int): RawAddress {
+        val result = kotlin_winrt_owned_string_result(
+            windowsCreateStringProc.rawValue.toLong().toULong(), characters.value.toULong(), length.toUInt(),
+        )
+        checkSucceededRaw(result.getIntAt(2))
+        return RawAddress(result.getLongAt(0))
     }
 
     actual fun windowsCreateStringRaw(utf16Chars: RawAddress, length: Int, outHandle: RawAddress): Int =

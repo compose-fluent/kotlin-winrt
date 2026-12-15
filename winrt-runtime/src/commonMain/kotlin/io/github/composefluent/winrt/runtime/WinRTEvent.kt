@@ -1,6 +1,17 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
 import windows.foundation.EventRegistrationToken
+
+// Only private bookkeeping holds this lock. Hashing and equality may run arbitrary caller code.
+private inline fun <R> PlatformLock.outsideEventBookkeeping(block: () -> R): R {
+    exit()
+    return try {
+        block()
+    } finally {
+        enter()
+    }
+}
 
 open class WinRTEvent<T : Any> private constructor(
     private val subscribe: ((T) -> EventRegistrationToken)?,
@@ -17,7 +28,9 @@ open class WinRTEvent<T : Any> private constructor(
     internal open fun subscribeHandler(handler: T): EventRegistrationToken = checkNotNull(subscribe)(handler)
 
     internal open fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
-        if (handler != null && unsubscribeHandler != null) {
+        if (subscribe is EventSourceSubscription<*>) {
+            if (handler != null) subscribe.unsubscribe(token)
+        } else if (handler != null && unsubscribeHandler != null) {
             unsubscribeHandler.invoke(handler)
         } else {
             checkNotNull(unsubscribe)(token)
@@ -27,14 +40,22 @@ open class WinRTEvent<T : Any> private constructor(
     // CsWinRT 3 EventSourceState<T> stores its target delegate and token directly.
     // Keep the first two tokens with their handlers. Larger sets use both
     // indexes for lookup by token and removal of the last matching handler.
-    private var registrations: Registrations<T>? = null
+    private val lockSlot = atomic<PlatformLock?>(null)
+    private val registrations = atomic<Registrations<T>?>(null)
+
+    private fun lockForRegistrations(): PlatformLock {
+        lockSlot.value?.let { return it }
+        val candidate = PlatformLock()
+        return if (lockSlot.compareAndSet(null, candidate)) candidate else checkNotNull(lockSlot.value)
+    }
 
     constructor(eventSource: EventSource<T>) : this(EventSourceSubscription(eventSource))
 
     private constructor(subscription: EventSourceSubscription<T>) : this(
-        subscribe = subscription::subscribe,
-        unsubscribe = {},
-        unsubscribeHandler = subscription::unsubscribe,
+        subscribe = subscription,
+        unsubscribe = null,
+        unsubscribeHandler = null,
+        directSource = Unit,
     )
 
     fun add(handler: T?): EventRegistrationToken {
@@ -42,12 +63,28 @@ open class WinRTEvent<T : Any> private constructor(
         if (handler == null) return EventRegistrationToken()
         val token = subscribeHandler(handler)
         // Subscribe can reenter add/remove, so read the current state afterwards.
-        when (val current = registrations) {
-            null -> registrations = SmallRegistrations(handler, token)
-            is SmallRegistrations -> registrations = current.append(handler, token)
-            is MultipleRegistrations -> current.add(handler, token)
-        }
+        if (registrations.value == null && registrations.compareAndSet(null, SmallRegistrations(handler, token))) return token
+        val lock = lockForRegistrations()
+        lock.withLock { record(handler, token, lock) }
         return token
+    }
+
+    private fun record(handler: T, token: EventRegistrationToken, lock: PlatformLock) {
+        while (true) {
+            when (val current = registrations.value) {
+                null -> if (!registrations.compareAndSet(null, SmallRegistrations(handler, token))) continue
+                is SmallRegistrations -> if (!current.tryAppend(handler, token)) {
+                    val entries = MultipleRegistrations<T>(lock)
+                    entries.record(current.handler, current.token)
+                    current.secondHandler?.let { entries.record(it, current.secondToken) }
+                    entries.record(handler, token)
+                    registrations.value = entries
+                    entries.initializeIndex()
+                }
+                is MultipleRegistrations -> current.add(handler, token)
+            }
+            return
+        }
     }
 
     operator fun plusAssign(handler: T?) {
@@ -56,36 +93,64 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(token: EventRegistrationToken) {
         if (token.value == 0L) return
-        val handler = when (val current = registrations) {
+        val handler = lockForRegistrations().withLock { takeRegistration(token) }
+        unsubscribeRegistration(token, handler)
+    }
+
+    private fun takeRegistration(token: EventRegistrationToken): T? =
+        when (val current = registrations.value) {
             null -> null
             is SmallRegistrations -> when (token) {
                 current.token -> {
-                    registrations = current.secondHandler?.let { SmallRegistrations(it, current.secondToken) }
+                    registrations.value = current.secondHandler?.let { SmallRegistrations(it, current.secondToken) }
                     current.handler
                 }
                 current.secondToken -> current.removeSecond()
                 else -> null
             }
             is MultipleRegistrations -> current.remove(token).also {
-                if (current.tokensByHandler.isEmpty()) registrations = null
+                if (current.isEmpty && registrations.value === current) registrations.value = null
             }
         }
-        // CsWinRT EventSource.Unsubscribe drops the handler before native removal.
-        // This also lets a reentrant unsubscribe install a fresh registration.
-        unsubscribeRegistration(token, handler)
-    }
 
     fun remove(handler: T?): Boolean {
         if (handler == null) return false
-        val token = when (val current = registrations) {
-            null -> null
-            is SmallRegistrations -> current.secondToken.takeIf { handler == current.secondHandler }
-                ?: current.token.takeIf { handler == current.handler }
-            is MultipleRegistrations -> current.tokensByHandler[handler]?.lastOrNull()
-        } ?: return false
-        remove(token)
+        var owner: T? = null
+        val lock = lockForRegistrations()
+        val token = lock.withLock {
+            val found = when (val current = registrations.value) {
+                null -> null
+                is SmallRegistrations -> {
+                    val second = current.secondHandler
+                    val secondToken = current.secondToken
+                    val match = lock.outsideEventBookkeeping {
+                        when {
+                            handler == second -> secondToken
+                            handler == current.handler -> current.token
+                            else -> null
+                        }
+                    }
+                    // A nested or concurrent removal may have consumed this registration while comparing.
+                    val original = if (second != null && match === secondToken) second else current.handler
+                    match?.takeIf { stillRegistered(original, it) }
+                }
+                is MultipleRegistrations -> current.lastToken(handler).takeIf { registrations.value === current }
+            } ?: return false
+            if (found.value == 0L) return true
+            owner = takeRegistration(found)
+            found
+        }
+        unsubscribeRegistration(token, owner)
         return true
     }
+
+    private fun stillRegistered(handler: T, token: EventRegistrationToken): Boolean =
+        when (val current = registrations.value) {
+            null -> false
+            is SmallRegistrations -> (current.handler === handler && current.token == token) ||
+                (current.secondHandler === handler && current.secondToken == token)
+            is MultipleRegistrations -> current.contains(handler, token)
+        }
 
     operator fun minusAssign(handler: T?) {
         remove(handler)
@@ -102,20 +167,11 @@ open class WinRTEvent<T : Any> private constructor(
         var secondToken = token
             private set
 
-        fun append(handler: T, token: EventRegistrationToken): Registrations<T> {
-            val second = secondHandler
-            if (second == null && token != this.token) {
-                secondHandler = handler
-                secondToken = token
-                return this
-            }
-            // Custom subscription functions can reuse a token. The full indexes
-            // preserve which handler owns its last registration.
-            return MultipleRegistrations<T>().also { entries ->
-                entries.add(this.handler, this.token)
-                if (second != null) entries.add(second, secondToken)
-                entries.add(handler, token)
-            }
+        fun tryAppend(handler: T, token: EventRegistrationToken): Boolean {
+            if (secondHandler != null || token == this.token) return false
+            secondHandler = handler
+            secondToken = token
+            return true
         }
 
         fun removeSecond(): T? = secondHandler.also {
@@ -124,21 +180,146 @@ open class WinRTEvent<T : Any> private constructor(
         }
     }
 
-    private class MultipleRegistrations<T : Any> : Registrations<T> {
-        val tokensByHandler = mutableMapOf<T, MutableList<EventRegistrationToken>>()
-        private val handlersByToken = mutableMapOf<EventRegistrationToken, T>()
+    private class HandlerTokens(private var first: EventRegistrationToken) {
+        private var more: MutableList<EventRegistrationToken>? = null
+        val last get() = more?.lastOrNull() ?: first
 
-        fun add(handler: T, token: EventRegistrationToken) {
-            tokensByHandler.getOrPut(handler) { mutableListOf() }.add(token)
-            handlersByToken[token] = handler
+        fun append(token: EventRegistrationToken) {
+            (more ?: mutableListOf<EventRegistrationToken>().also { more = it }).add(token)
         }
 
-        fun remove(token: EventRegistrationToken): T? =
-            handlersByToken.remove(token)?.also { handler ->
-                val tokens = tokensByHandler[handler]
-                tokens?.remove(token)
-                if (tokens.isNullOrEmpty()) tokensByHandler.remove(handler)
+        fun removeAndIsEmpty(token: EventRegistrationToken): Boolean {
+            val rest = more
+            if (token != first) {
+                rest?.remove(token)
+            } else {
+                if (rest.isNullOrEmpty()) return true
+                first = rest.removeAt(0)
             }
+            return false
+        }
+    }
+
+    private class MultipleRegistrations<T : Any>(private val lock: PlatformLock) : Registrations<T> {
+        // Token order is authoritative and never invokes handler code. A custom
+        // subscriber can reuse a token, in which case only its last owner handles
+        // unsubscribe, but older registrations remain visible by handler.
+        private val owners = linkedMapOf<EventRegistrationToken, T>()
+        private var repeated: MutableList<Pair<T, EventRegistrationToken>>? = null
+        private var index: MutableMap<T, HandlerTokens>? = null
+        private var revision = 0L
+
+        val isEmpty get() = repeated?.isEmpty() ?: owners.isEmpty()
+
+        fun contains(handler: T, token: EventRegistrationToken): Boolean =
+            repeated?.any { it.first === handler && it.second == token } ?: (owners[token] === handler)
+
+        fun record(handler: T, token: EventRegistrationToken) {
+            if (repeated == null && owners.containsKey(token)) {
+                repeated = owners.mapTo(mutableListOf()) { it.value to it.key }
+            }
+            repeated?.add(handler to token)
+            owners[token] = handler
+            revision++
+        }
+
+        // Hashing and equality may reenter any public operation. Hide the
+        // derived index until the update finishes. A nested mutation or thrown
+        // exception leaves ordered lookup available without replaying callbacks.
+        private inline fun update(map: MutableMap<T, HandlerTokens>, block: () -> Unit) {
+            val before = revision
+            index = null
+            block()
+            if (revision == before) index = map
+        }
+
+        private fun MutableMap<T, HandlerTokens>.insert(handler: T, token: EventRegistrationToken) {
+            val tokens = get(handler)
+            if (tokens == null) put(handler, HandlerTokens(token)) else tokens.append(token)
+        }
+
+        // A null index during reentry or after a failed update must stay hidden.
+        // Only defer a fresh index whose handlers cannot run user code. Until
+        // the next add or handler lookup, token removal needs only owners.
+        private var deferredIndex = false
+
+        fun initializeIndex() {
+            deferredIndex = repeated == null && owners.values.all(::hasIdentityEventHandlerEquality)
+            if (!deferredIndex) buildIndex()
+        }
+
+        private fun ensureIndex() {
+            if (deferredIndex) {
+                deferredIndex = false
+                buildIndex(identityOnly = true)
+            }
+        }
+
+        private fun buildIndex(identityOnly: Boolean = false) {
+            val map = mutableMapOf<T, HandlerTokens>()
+            val before = revision
+            val history = repeated
+            if (history == null) {
+                for ((token, handler) in owners) {
+                    if (identityOnly) map.insert(handler, token)
+                    else lock.outsideEventBookkeeping { map.insert(handler, token) }
+                    if (revision != before) return
+                }
+            } else {
+                for ((handler, token) in history) {
+                    lock.outsideEventBookkeeping { map.insert(handler, token) }
+                    if (revision != before) return
+                }
+            }
+            index = map
+        }
+
+        fun add(handler: T, token: EventRegistrationToken) {
+            ensureIndex()
+            record(handler, token)
+            val map = index ?: return
+            update(map) { lock.outsideEventBookkeeping { map.insert(handler, token) } }
+        }
+
+        fun lastToken(handler: T): EventRegistrationToken? {
+            ensureIndex()
+            val map = index
+            if (map != null) {
+                var token: EventRegistrationToken? = null
+                update(map) { token = lock.outsideEventBookkeeping { map[handler]?.last } }
+                if (index === map) return token
+            }
+            val snapshot = repeated?.toList() ?: owners.map { it.value to it.key }
+            val found = lock.outsideEventBookkeeping { snapshot.lastOrNull { handler == it.first } } ?: return null
+            return found.second.takeIf { contains(found.first, it) }
+        }
+
+        fun remove(token: EventRegistrationToken): T? {
+            val handler = owners.remove(token) ?: return null
+            revision++
+            val map = index
+            if (map == null) {
+                forgetRepeated(handler, token)
+            } else {
+                update(map) {
+                    forgetRepeated(handler, token)
+                    lock.outsideEventBookkeeping {
+                        if (map[handler]?.removeAndIsEmpty(token) == true) map.remove(handler)
+                    }
+                }
+            }
+            return handler
+        }
+
+        private fun forgetRepeated(handler: T, token: EventRegistrationToken) {
+            val history = repeated ?: return
+            val snapshot = history.toList()
+            val entry = lock.outsideEventBookkeeping {
+                snapshot.firstOrNull { it.second == token && handler == it.first }
+            } ?: return
+            val position = history.indexOfFirst { it === entry }
+            if (position >= 0) history.removeAt(position)
+        }
     }
 
     companion object {
@@ -147,33 +328,37 @@ open class WinRTEvent<T : Any> private constructor(
     }
 
     // CsWinRT EventSourceState<T> owns the target delegate and token directly.
-    // Kotlin's token facade also keeps its synthetic counter in the same wrapper.
+    // Each facade has its own token sequence. The shared native callback can serve several facades.
     private class SourceEvent<T : Any>(private val source: EventSource<T>) :
         WinRTEvent<T>(null, null, null, Unit) {
-        private var nextSyntheticToken = Long.MIN_VALUE
+        private val sequence = EventSourceTokenSequence()
 
-        override fun subscribeHandler(handler: T): EventRegistrationToken {
-            source.subscribe(handler)
-            return EventRegistrationToken(nextSyntheticToken++)
-        }
+        override fun subscribeHandler(handler: T): EventRegistrationToken =
+            subscribeSource(source, sequence, handler)
 
         override fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
-            if (handler != null) source.unsubscribe(handler)
+            if (handler != null) source.unsubscribe(sequence, token)
         }
     }
 
     private class EventSourceSubscription<T : Any>(
-        private val eventSource: EventSource<T>,
-    ) {
-        private var nextSyntheticToken = Long.MIN_VALUE
+        private val source: EventSource<T>,
+    ) : (T) -> EventRegistrationToken {
+        private val sequence = EventSourceTokenSequence()
 
-        fun subscribe(handler: T): EventRegistrationToken {
-            eventSource.subscribe(handler)
-            return EventRegistrationToken(nextSyntheticToken++)
-        }
+        override fun invoke(handler: T): EventRegistrationToken =
+            subscribeSource(source, sequence, handler)
 
-        fun unsubscribe(handler: T) {
-            eventSource.unsubscribe(handler)
+        fun unsubscribe(token: EventRegistrationToken) {
+            source.unsubscribe(sequence, token)
         }
     }
+}
+
+private fun <T : Any> subscribeSource(
+    source: EventSource<T>, sequence: EventSourceTokenSequence, handler: T,
+): EventRegistrationToken {
+    val registration = EventSourceRegistration(sequence)
+    source.subscribe(handler, registration)
+    return EventRegistrationToken(sequence.reserve()).also { registration.token = it }
 }

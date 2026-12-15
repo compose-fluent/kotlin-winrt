@@ -740,6 +740,11 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
     arg1: RawAddress,
 ): Int = ComVtableInvoker.invokeArgs(instance, slot, arg0, arg1)
 
+@PublishedApi
+internal actual fun <K, V> readWinRTMapWithPrevious(
+    map: Map<K, V>, key: K, previous: V?, witness: WinRTMapResultWitness,
+): V? = map[key]
+
 internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,
     values: WinRTReferenceValueAdapter<V>,

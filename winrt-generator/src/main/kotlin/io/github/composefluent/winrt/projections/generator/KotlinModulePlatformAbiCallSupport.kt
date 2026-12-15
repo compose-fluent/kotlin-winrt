@@ -160,6 +160,15 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
     }
 
+    /** Consumer IR names this provider even when the reference and implementation use different shard counts. */
+    internal fun registerVectorSizeReaderProvider(identity: String, type: TypeName, initializer: CodeBlock): String {
+        val reference = registerMetadataExpression(identity, type, initializer, deferredInitialization = true, owner = className)
+        retainMetadataReference(reference)
+        return "${className.canonicalName}.${metadataPropertyName(identity)}"
+    }
+
+    private fun metadataPropertyName(identity: String): String = "metadata_${stableCodecHash("metadata", identity)}"
+
     /**
      * Publishes one immutable module-owned value derived from closed WinMD metadata.
      *
@@ -173,10 +182,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         type: TypeName,
         initializer: CodeBlock,
         deferredInitialization: Boolean = false,
+        owner: ClassName = metadataSupportClassName(identity),
     ): CodeBlock {
         if (!emitSupportFile) return initializer
-        val owner = metadataSupportClassName(identity)
-        val name = "metadata_${stableCodecHash("metadata", identity)}"
+        val name = metadataPropertyName(identity)
         val value = KotlinProjectionModuleMetadata(
             identity = identity,
             name = name,

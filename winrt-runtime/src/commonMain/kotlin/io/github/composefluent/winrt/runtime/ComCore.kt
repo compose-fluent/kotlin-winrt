@@ -97,7 +97,12 @@ internal sealed class ComPtr private constructor(
         return if (state != null) state.pointerForCurrentContext() else (this as AgilePointerOwner).ownedPointer
     }
 
-    internal inline fun <T> withCallPointer(block: (RawComPtr) -> T): T {
+    internal inline fun <T> withCallPointer(block: (RawComPtr) -> T): T =
+        withReservedCallPointer(block)
+
+    // Also used from inlined Native callers. Keep withCallPointer's existing JVM name.
+    @PublishedApi
+    internal inline fun <T> withReservedCallPointer(block: (RawComPtr) -> T): T {
         val state = eagerSupport
         try {
             if (state != null) state.beginCall() else (this as AgilePointerOwner).beginPointerCall()

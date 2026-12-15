@@ -60,6 +60,11 @@ private abstract class AdaptedEventHandler<TArgs, TCallback : Any>(
     }
 }
 
+// These final adapters inherit identity equality and hashing. Their callbacks
+// cannot observe when the event builds its handler index.
+internal fun hasIdentityEventHandlerEquality(handler: Any): Boolean =
+    handler is EventHandlerValueAdapter<*> || handler is FunctionEventHandlerValueAdapter<*>
+
 private class EventHandlerValueAdapter<TArgs>(
     callback: EventHandler<TArgs>,
     descriptor: WinRTDelegateDescriptor,

@@ -13,6 +13,43 @@ import kotlin.test.assertTrue
 
 class WeakReferenceInteropTest {
 
+    private fun withPublishedEvent(host: FakeWeakReferenceHost, check: (ComObjectReference) -> Unit) {
+        host.createProjectedTarget().nativeObject.use { owner ->
+            val state = object : EventSourceState<() -> Unit>(owner.pointer.asRawAddress(), 41) {
+                override fun createEventInvoke(): () -> Unit = {}
+            }
+            state.use {
+                EventSourceCache.create(owner, 41, state.getWeakReferenceForCache())
+                assertEquals(1, host.weakReferenceOwnedBalance)
+                check(owner)
+                assertEquals(1, host.targetOwnedBalance)
+            }
+            assertEquals(0, host.weakReferenceOwnedBalance)
+        }
+    }
+
+    @Test
+    fun second_event_index_discards_expired_publisher_even_with_the_same_owner() {
+        FakeWeakReferenceHost.create().use { host ->
+            withPublishedEvent(host) { owner ->
+                host.targetAlive = false
+                assertNull(EventSourceCache.getState(owner, 42) { error("Expired publisher reused") })
+                assertEquals(0, host.weakReferenceOwnedBalance)
+            }
+        }
+    }
+
+    @Test
+    fun second_event_index_propagates_failed_resolve_and_releases_its_output() {
+        FakeWeakReferenceHost.create(resolveResult = KnownHResults.E_FAIL).use { host ->
+            withPublishedEvent(host) { owner ->
+                val failure = assertFailsWith<WinRTRuntimeException> { EventSourceCache.getState(owner, 42) }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertEquals(1, host.weakReferenceOwnedBalance)
+            }
+        }
+    }
+
     @Test
     fun get_weak_reference_checks_output_and_clears_it_for_a_missing_target() {
         if (!PlatformRuntime.isWindows) return

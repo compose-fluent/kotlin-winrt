@@ -51,7 +51,6 @@ import org.jetbrains.kotlin.ir.expressions.IrFunctionAccessExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetValue
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.impl.IrCatchImpl
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrValueSymbol
 import org.jetbrains.kotlin.ir.symbols.impl.IrVariableSymbolImpl
@@ -188,7 +187,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
                 return symbols.entryPointExpression(
                     builder = DeclarationIrBuilder(
                         pluginContext,
-                        entry.symbol,
+                        requireNotNull(currentScope).scope.scopeOwnerSymbol,
                         transformed.startOffset,
                         transformed.endOffset,
                     ),
@@ -497,17 +496,7 @@ private class InboundRuntimeSymbols private constructor(
                 .functionN(signatureTypes.size - 1)
                 .symbol
                 .typeWith(signatureTypes)
-            val functionReference = IrFunctionReferenceImpl(
-                constructorIndicator = null,
-                startOffset = entry.startOffset,
-                endOffset = entry.endOffset,
-                type = functionType,
-                origin = null,
-                symbol = entry.symbol,
-                reflectionTarget = entry.symbol,
-            ).apply {
-                initializeTargetShapeFromSymbol()
-            }
+            val functionReference = nativeFunctionReference(pluginContext, builder.scope.getLocalDeclarationParent(), entry, functionType)
             val staticFunctionPointer = builder.irCallWithSubstitutedType(
                 callee = staticCFunction,
                 typeArguments = signatureTypes,

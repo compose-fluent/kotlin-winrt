@@ -86,6 +86,48 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun sealed_vector_size_getters_retain_their_reader_providers_in_generated_support() {
+        val properties = listOf("IVector", "IVectorView").mapIndexed { index, collection ->
+            WinRTPropertyDefinition(
+                name = "Items$index",
+                typeName = "Windows.Foundation.Collections.$collection<String>",
+                getterMethodName = "get_Items$index",
+                getterMethodRowId = 10 + index,
+            )
+        }
+        val primary = WinRTTypeDefinition(
+            namespace = "Sample", name = "IPrimary", kind = WinRTTypeKind.Interface,
+            iid = Guid("12345678-1234-1234-1234-1234567890b0"),
+            methods = properties.map {
+                WinRTMethodDefinition(requireNotNull(it.getterMethodName), it.typeName,
+                    isSpecialName = true, methodRowId = it.getterMethodRowId)
+            },
+            properties = properties,
+        )
+        val owner = WinRTTypeDefinition(
+            namespace = "Sample", name = "Owner", kind = WinRTTypeKind.RuntimeClass,
+            isSealedType = true, defaultInterfaceName = primary.qualifiedName,
+            methods = primary.methods, properties = properties,
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(primary.qualifiedName, isDefault = true)),
+        )
+        val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace("Sample", listOf(primary, owner))))
+        fun providersFor(shards: Int): Set<String> {
+            val files = KotlinProjectionGenerator(emitSupportFiles = true, abiSupportShardCountOverride = shards).generate(model)
+            val facade = files.single { it.relativePath.endsWith("/Owner.kt") }.contents
+            val providers = Regex("""readerProvider\s*=\s*"([\w.]+)"""").findAll(facade)
+                .map { it.groupValues[1] }.toSet()
+            assertEquals(facade, 2, providers.size)
+            for (provider in providers) {
+                val holder = provider.substringBeforeLast('.').substringAfterLast('.')
+                val support = files.single { it.relativePath.endsWith("/$holder.kt") }.contents
+                assertTrue(support, support.contains("internal val ${provider.substringAfterLast('.')}:"))
+            }
+            return providers
+        }
+        assertEquals(providersFor(1), providersFor(4))
+    }
+
+    @Test
     fun sealed_class_reuses_each_secondary_field_for_its_exact_input_type() {
         // C++/WinRT consume_ passes the selected interface pointer to the ABI.
         val interfaces = listOf("IPrimary", "IFirst", "ISecond").mapIndexed { index, name ->
@@ -16873,6 +16915,7 @@ class KotlinProjectionGeneratorTest {
                             namespace = "Sample.Foundation",
                             name = "Widget",
                             kind = WinRTTypeKind.RuntimeClass,
+                            isSealedType = true,
                             defaultInterfaceName = "Sample.Foundation.IWidget",
                             implementedInterfaces = listOf(
                                 io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidget", isDefault = true),
@@ -16918,6 +16961,10 @@ class KotlinProjectionGeneratorTest {
             .single { file -> file.relativePath.endsWith("/WinRTModulePlatformAbiCall.kt") }
             .contents
 
+        val widgetContents = filesByPath.getValue("sample/foundation/Widget.kt").contents.normalizedSource()
+        assertTrue(widgetContents, widgetContents.contains("@WinRTAsyncActionResultMethod(slot = 6) override fun refreshAsync()"))
+        assertEquals(1, Regex("@WinRTAsyncActionResultMethod").findAll(widgetContents).count())
+        assertFalse(interfaceContents.contains("@WinRTAsyncActionResultMethod"))
         assertFalse(interfaceContents.contains("CompletableFuture"))
         assertTrue(interfaceContents.contains("fun refreshAsync(): WinRTAsyncActionReference"))
         assertTrue(interfaceContents.contains("fun fetchAsync(): WinRTAsyncOperationReference<String>"))

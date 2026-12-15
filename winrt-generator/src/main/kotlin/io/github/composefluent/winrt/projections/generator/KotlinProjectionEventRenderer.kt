@@ -656,15 +656,31 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                 plan.staticInterfaceBindings
                     .filter { it.iid != null }
                     .forEach { binding ->
-                        val interfaceConstantName = binding.qualifiedName.substringAfterLast('.').uppercase()
                         val ownerAccessorName = binding.qualifiedName.substringAfterLast('.').replaceFirstChar(Char::lowercase)
+                        // Only the winner returned by PUBLICATION may escape. The lazy keeps
+                        // that same owner even after close, so the fast read never reactivates it.
+                        val published = "__published_$ownerAccessorName"
+                        addProperty(
+                            PropertySpec.builder(published, IUNKNOWN_REFERENCE_CLASS_NAME.copy(nullable = true))
+                                .addModifiers(KModifier.PRIVATE)
+                                .addAnnotation(ClassName("kotlin.concurrent", "Volatile"))
+                                .mutable(true)
+                                .initializer("null")
+                                .build(),
+                        )
                         addFunction(
                             FunSpec.builder(ownerAccessorName)
                                 .returns(IUNKNOWN_REFERENCE_CLASS_NAME)
                                 .addCode(
                                     CodeBlock.of(
-                                        "return _%L\n",
+                                        "val cached = %N\n" +
+                                            "if (cached != null) return cached\n" +
+                                            "val owner = _%L\n" +
+                                            "%N = owner\n" +
+                                            "return owner\n",
+                                        published,
                                         ownerAccessorName,
+                                        published,
                                     ),
                                 )
                                 .build(),

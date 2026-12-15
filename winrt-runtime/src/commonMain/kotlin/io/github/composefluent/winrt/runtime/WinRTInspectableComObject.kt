@@ -618,6 +618,22 @@ internal class WinRTInspectableComObject private constructor(
     private inline fun interfaceObjectPointer(index: Int): RawAddress =
         RawAddress(interfaceObjectMemory.value + index * managedComInterfaceObjectSizeBytes)
 
+    // This is the same local QI table as queryInterface. The acquired owner can
+    // transfer directly to any local sibling. Hold it across a foreign fallback.
+    internal fun resolveWeakInterface(interfaceId: Guid, result: RawAddress): Int {
+        if (addReferenceCount() == 0) return KnownHResults.S_OK.value
+        var transferred = false
+        try {
+            val local = interfacePointerValueOrZero(interfaceId)
+            if (local == 0L) return queryInterface(interfaceId, result)
+            PlatformAbi.writePointer(result, RawAddress(local))
+            transferred = true
+            return KnownHResults.S_OK.value
+        } finally {
+            if (!transferred) releaseKnownLocalReference()
+        }
+    }
+
     private fun queryInterface(
         requestedInterfaceId: Guid,
         resultPointer: RawAddress,
@@ -830,6 +846,12 @@ internal class WinRTInspectableComObject private constructor(
     // Store optional lifetime hooks on the ABI host itself. A delegate without a
     // hook needs no separate cleanup state or bound-method object. Hooks must not
     // capture the managed target: COM/tracker ownership lives in the inbound binding.
+    // EventSource installs its final-release action before publishing the delegate.
+    // That action excludes host recycling. Only this host can resolve the private
+    // registration, even if Kotlin still holds the callback after native retirement.
+    internal fun weakReferenceTarget(): Any? =
+        if (cleanupAction is EventSourceState.CacheReference) this else get()
+
     internal fun addCleanupAction(action: (Any?) -> Unit) {
         if (nativeCaptureFactory != null) materializeNativeCapture()
         val previous = cleanupAction

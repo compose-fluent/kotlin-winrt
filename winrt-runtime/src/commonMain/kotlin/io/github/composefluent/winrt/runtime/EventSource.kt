@@ -55,20 +55,23 @@ abstract class EventSource<T : Any> private constructor(
 
     protected abstract fun createEventSourceState(): EventSourceState<T>
 
-    fun subscribe(handler: T) {
+    fun subscribe(handler: T) = subscribe(handler, null)
+
+    internal fun subscribe(handler: T, registration: EventSourceRegistration?) {
         lock.withLock {
             var knownPublisher: EventSourceCache.CacheEntry? = null
-            var state = getStateUnsafe { knownPublisher = it }
-            val shouldRegister = state == null || !state.hasComReferences()
-            if (shouldRegister) {
-                state?.close()
-                state = createEventSourceState()
+            while (true) {
+                val existing = getStateUnsafe { knownPublisher = it } ?: break
+                if (!existing.hasComReferences()) {
+                    if (!existing.retiring) existing.close()
+                    break
+                }
+                if (existing.addHandler(handler, registration)) return@withLock
+                // Last removal won the state lock. Look up its replacement.
+                knownPublisher = null
             }
-            state.addHandler(handler)
-            if (!shouldRegister) {
-                this.state = state.getWeakReferenceForCache()
-                return@withLock
-            }
+            val state = createEventSourceState()
+            state.addHandler(handler, registration)
             val stateReference = state.getWeakReferenceForCache()
             val eventInvokeHandle = createMarshaler(state.eventInvoke)
             state.eventInvokeHandle = eventInvokeHandle
@@ -116,38 +119,51 @@ abstract class EventSource<T : Any> private constructor(
             } catch (error: Throwable) {
                 eventInvokeHandle.close()
                 state.close()
-                this.state = null
+                if (this.state === stateReference) this.state = null
                 throw error
             }
         }
     }
 
-    fun unsubscribe(handler: T) {
+    fun unsubscribe(handler: T) = unsubscribeIf { it.removeHandler(handler, retireLast = true) }
+
+    internal fun unsubscribe(sequence: EventSourceTokenSequence, token: EventRegistrationToken) =
+        unsubscribeIf { it.removeRegistration(sequence, token) }
+
+    private inline fun unsubscribeIf(removeAndCheckEmpty: (EventSourceState<T>) -> Boolean) {
         lock.withLock {
             val resolvedState = getStateUnsafe() ?: return@withLock
-            if (!resolvedState.removeHandler(handler) || resolvedState.hasHandlers()) {
-                this.state = resolvedState.getWeakReferenceForCache()
+            if (!removeAndCheckEmpty(resolvedState)) {
+                // getStateUnsafe already cached the state. Equality may have replaced it.
                 return@withLock
             }
+            unregisterNative(resolvedState)
+        }
+    }
+
+    private fun unregisterNative(resolvedState: EventSourceState<T>) {
+        try {
             if (shutdownRemoveHandlerSlot != null) {
                 StandardDelegates.removeEventHandler(objectReference, shutdownRemoveHandlerSlot, resolvedState.token)
             } else {
                 requireNotNull(removeHandler)(objectReference, resolvedState.token)
             }
-            resolvedState.clearShutdownRegistration()
-            resolvedState.close()
-            this.state = null
+        } catch (error: Throwable) {
+            resolvedState.cancelRemoval()
+            throw error
         }
+        resolvedState.close()
+        if (this.state === resolvedState.getWeakReferenceForCache()) this.state = null
     }
 
     @Suppress("UNCHECKED_CAST")
     private inline fun getStateUnsafe(rememberPublisher: (EventSourceCache.CacheEntry) -> Unit = {}): EventSourceState<T>? {
         val local = state?.get() as? EventSourceState<T>
-        if (local != null) {
+        if (local != null && !local.retiring) {
             return local
         }
         val cached = EventSourceCache.getState(objectReference, index, rememberPublisher)
         state = cached
-        return cached?.get() as? EventSourceState<T>
+        return (cached?.get() as? EventSourceState<T>)?.takeUnless { it.retiring }
     }
 }

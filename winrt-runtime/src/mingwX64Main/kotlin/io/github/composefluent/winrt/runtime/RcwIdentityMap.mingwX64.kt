@@ -215,8 +215,8 @@ private class NativeRcwIdentityStorage {
         enter()
         return try { action() } finally { exit() }
     }
-    // The map lock protects bare weak handles. Only a reader which escapes the
-    // lock needs the leased retirement protocol of RcwIdentityReference.
+    // Under the map lock a live slot holds either an external weak handle or a
+    // published reader. The sign bit tracks delegate ownership in either form.
     private inner class Slots(val size: Int) {
         // Bare weak handles need no managed reader storage until the first promotion.
         private var readerPages: Array<Array<RcwIdentityReference?>?>? = null
@@ -259,8 +259,26 @@ private class NativeRcwIdentityStorage {
         fun clearedLanes(group: Int): Long {
             val live = groups.atomicGet(group * 8) and SEVEN_LIVE_BITS
             if (live == 0L) return 0L
-            val cleared = clearedIdentityLanes(handles.rcwWordAddress(group * 7), live)
-            winRTKeepAlive(handles)
+            val page = readerPages?.get(group ushr 3)
+            var bare = live
+            var cleared = 0L
+            if (page != null) {
+                var lanes = live
+                while (lanes != 0L) {
+                    val bit = lanes and -lanes
+                    val lane = lanes.countTrailingZeroBits() ushr 3
+                    val reader = page[(group and 7) * 8 + lane]
+                    if (reader != null) {
+                        bare = bare xor bit
+                        if (reader.get() == null) cleared = cleared or bit
+                    }
+                    lanes = lanes xor bit
+                }
+            }
+            if (bare != 0L) {
+                cleared = cleared or clearedIdentityLanes(handles.rcwWordAddress(group * 7), bare)
+                winRTKeepAlive(handles)
+            }
             return cleared
         }
 
@@ -366,10 +384,11 @@ private class NativeRcwIdentityStorage {
 
         fun value(index: Int): Any? {
             val bits = handle(index)
-            return if (bits == 0L) null else dereferenceExternalRCRefOrNull(nativeAddressBits(bits and Long.MAX_VALUE))
+            return if (bits and Long.MAX_VALUE == 0L) existingReader(index)?.get()
+            else dereferenceExternalRCRefOrNull(nativeAddressBits(bits and Long.MAX_VALUE))
         }
 
-        // An ordinary reader shares this table-owned weak handle. Transfer a separate
+        // The sign bit records delegate ownership. Transfer a separate
         // Cleaner only when a live target loses its entry or exports its ComPtr.
         fun prepareReplacement(index: Int, current: Any?) {
             val bits = handle(index)
@@ -391,17 +410,23 @@ private class NativeRcwIdentityStorage {
             val bits = handle(index)
             if (!ownsDelegate(bits)) return
             val weak = bits and Long.MAX_VALUE
-            if (dereferenceExternalRCRefOrNull(nativeAddressBits(weak)) !== target) return
+            if (value(index) !== target) return
             target.detachBindingFromIdentity(persist)
             setHandle(index, weak)
             ownedDelegateCount--
             if (!persist) retireEntry(this, index)
         }
 
-        fun reader(index: Int): RcwIdentityReference {
+        fun reader(index: Int, value: Any): RcwIdentityReference {
             val page = writablePage(index)
             val offset = index and 63
-            return page[offset] ?: RcwIdentityReference(key(index), nativeAddressBits(handle(index) and Long.MAX_VALUE)).also { page[offset] = it }
+            page[offset]?.let { return it }
+            val reader = RcwIdentityReference(key(index), value)
+            val bits = handle(index)
+            page[offset] = reader
+            setHandle(index, bits and Long.MIN_VALUE)
+            disposeExternalRCRef(nativeAddressBits(bits and Long.MAX_VALUE))
+            return reader
         }
 
         // An empty lane or a group that no key ever crossed ends all probes.
@@ -420,12 +445,11 @@ private class NativeRcwIdentityStorage {
             val bits = handle(index)
             val page = readerPages?.get(index ushr 6)
             val reader = page?.get(index and 63)
-            if (reader == null) {
-                disposeExternalRCRef(nativeAddressBits(bits))
-            } else {
+            if (reader != null) {
                 reader.retire()
                 page[index and 63] = null
             }
+            if (reader == null) disposeExternalRCRef(nativeAddressBits(bits))
             setHandle(index, newHandle)
         }
     }
@@ -495,6 +519,7 @@ private class NativeRcwIdentityStorage {
     @kotlin.concurrent.Volatile
     private var lookupSlots = slots
     private val lastReadKeys = LongArray(RCW_READER_SLOT_COUNT)
+    private var repeatedReadSlots = 0
     private var count = 0
     private var occupied = 0
     private var sweepGroupCursor = 0
@@ -507,15 +532,22 @@ private class NativeRcwIdentityStorage {
 
     private val sizeLocked: Int get() = count + activeCalls.count { it != null }
 
-    fun reference(key: Long, hash: Long): RcwIdentityReference? = withLiveEntry(key, hash) { index, _ -> slots.reader(index) }
+    fun reference(key: Long, hash: Long): RcwIdentityReference? = withLiveEntry(key, hash) { index, value -> slots.reader(index, value) }
 
     fun readValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? =
         withLiveEntry(key, hash) { index, value ->
-            // A stream of fresh results stays in the weak table. Admit a leased
-            // reader only after this address recurs in the same publication slot.
+            // An event sender may be projected twice and never read again.
+            // Keep those reads in the table before allocating a weak reader.
             val readerIndex = rcwReaderIndex(hash)
-            if (lastReadKeys[readerIndex] == key) publication.publish(hash, slots.reader(index))
-            lastReadKeys[readerIndex] = key
+            val bit = 1 shl readerIndex
+            if (lastReadKeys[readerIndex] != key) {
+                lastReadKeys[readerIndex] = key
+                repeatedReadSlots = repeatedReadSlots and bit.inv()
+            } else if (repeatedReadSlots and bit == 0) {
+                repeatedReadSlots = repeatedReadSlots or bit
+            } else {
+                publication.publish(hash, slots.reader(index, value))
+            }
             value
         }
 
@@ -540,14 +572,14 @@ private class NativeRcwIdentityStorage {
         observeActive(key, hash)
         val found = slots.locate(key, hash, inserting = true)
         // A confirmed alias already owns the right weak handle. Preserve any
-        // leased reader too; a distinct target still retires the previous handle.
+        // published reader too. Replacing the target retires the previous entry.
         val current = if (found >= 0) slots.value(found) else null
-        if (current === value) return@withLock slots.reader(found)
+        if (current === value) return@withLock slots.reader(found, value)
         val index = reserveInsertion(key, hash, found)
         if (found >= 0) slots.prepareReplacement(index, current)
         val page = slots.writablePage(index)
         val entry = RcwIdentityReference(key, value)
-        storeEntry(index, key, hash, entry.valueHandle.toLong(), replacing = found >= 0)
+        storeEntry(index, key, hash, 0L, replacing = found >= 0)
         page[index and 63] = entry
         if (!cleanupArmed) {
             cleanupArmed = true
@@ -562,15 +594,15 @@ private class NativeRcwIdentityStorage {
         val found = slots.locate(key, hash, inserting = true)
         val currentValue = if (found >= 0) slots.value(found) else null
         if (currentValue != null && currentValue !== expected) {
-            publication?.publish(hash, slots.reader(found))
+            publication?.publish(hash, slots.reader(found, currentValue))
             return@withLock currentValue
         }
         val index = reserveInsertion(key, hash, found)
         if (found >= 0) slots.prepareReplacement(index, currentValue)
         val page = if (publication != null) slots.writablePage(index) else null
         val entry = if (page != null) RcwIdentityReference(key, value) else null
-        val handle = if (entry == null) createUnretainedExternalRCRef(value) else entry.valueHandle
-        storeEntry(index, key, hash, handle.toLong(), replacing = found >= 0)
+        val handle = if (entry == null) createUnretainedExternalRCRef(value).toLong() else 0L
+        storeEntry(index, key, hash, handle, replacing = found >= 0)
         if (page != null) page[index and 63] = entry
         publication?.publish(hash, entry)
         if (!cleanupArmed) {
@@ -759,6 +791,7 @@ private class NativeRcwIdentityStorage {
         slots = next
         lookupSlots = next
         lastReadKeys.fill(0L)
+        repeatedReadSlots = 0
         nextOwnershipCollection = MIN_NEW_DELEGATE_OWNERS
         count = 0
         occupied = 0
@@ -868,63 +901,26 @@ private class NativeRcwIdentityStorage {
 
 }
 
-internal actual class RcwIdentityReference(actual val key: Long, internal val valueHandle: NativePtr) {
-    // Unlike a Kotlin WeakReferenceImpl, an external weak handle does not add
-    // per-target weak-reference object metadata. The map owns its retirement;
-    // a hot entry can outlive removal, so every unlocked read leases the handle.
-    constructor(key: Long, value: Any) : this(key, createUnretainedExternalRCRef(value))
-    private val readers = atomic(0)
-    @kotlin.concurrent.Volatile
-    private var reuseObserved = false
-    @kotlin.concurrent.Volatile
-    internal var reusableWeakReference: WeakReferenceImpl? = null
+internal actual class RcwIdentityReference(actual val key: Long, value: Any) {
+    // The shard supplies a live target before publishing the reader. Only retirement
+    // writes the slot afterwards, so an earlier read cannot republish a stale target.
+    @Volatile
+    internal var weakTarget: WeakReferenceImpl? = getWeakReferenceImpl(value)
         private set
 
-    actual fun get(): Any? {
-        // A reused identity benefits from GC-owned weak storage: its readers no
-        // longer need to lease a disposable native handle. Delay that metadata
-        // until reuse, rather than allocating it for every short-lived RCW. The
-        // first read also covers a generated constructor's publication check.
-        reusableWeakReference?.let { return it.get() }
-        while (true) {
-            val current = readers.value
-            if (current < 0) return null
-            check(current != Int.MAX_VALUE) { "RCW weak handle reader count overflowed." }
-            if (readers.compareAndSet(current, current + 1)) break
-        }
-        return try {
-            val value = dereferenceExternalRCRefOrNull(valueHandle)
-            if (value != null) {
-                if (reuseObserved) reusableWeakReference = getWeakReferenceImpl(value)
-                else reuseObserved = true
-            }
-            value
-        } finally {
-            if (readers.decrementAndGet() == Int.MIN_VALUE) {
-                // A retiring map may have cleared the fast reference before an
-                // active reader promoted it. The last leased reader clears it
-                // again before releasing the native handle exactly once.
-                reusableWeakReference = null
-                disposeExternalRCRef(valueHandle)
-            }
-        }
-    }
+    actual fun get(): Any? = weakTarget?.get()
 
     internal fun retire() {
-        while (true) {
-            val current = readers.value
-            if (current < 0) return
-            if (readers.compareAndSet(current, current or Int.MIN_VALUE)) {
-                reusableWeakReference = null
-                if (current == 0) disposeExternalRCRef(valueHandle)
-                return
-            }
-        }
+        weakTarget = null
     }
 }
 
 @Suppress("NOTHING_TO_INLINE")
-internal actual inline fun RcwIdentityReference.getHotValue(): Any? {
-    val weak = reusableWeakReference
-    return if (weak != null) weak.get() else get()
+internal actual inline fun RcwIdentityReference.getHotValue(): Any? = weakTarget?.get()
+
+@Suppress("NOTHING_TO_INLINE")
+internal actual inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any? {
+    // An entry has a single weak target for its entire lifetime. Retirement clears this slot.
+    val weak = weakTarget ?: return null
+    return previous ?: weak.get()
 }

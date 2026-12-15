@@ -799,10 +799,10 @@ class XamlSemanticExportTest {
             // Test-only access installs an in-memory transport registry. Production
             // event forwarding uses only compiler-generated typed calls, never reflection.
             val registryClass = Class.forName("io.github.composefluent.winrt.runtime.WinUIXamlHotReloadRegistry")
-            val registry = registryClass.constructors.single { it.parameterCount == 5 }.newInstance(
+            val registry = registryClass.constructors.single { it.parameterCount == 6 }.newInstance(
                 { { task: () -> Unit -> task(); true } },
                 { _: kotlin.reflect.KClass<*>, text: String -> text },
-                { _: String -> emptyMap<Any?, Any?>() }, { _: String -> Any() }, null)
+                { _: String -> emptyMap<Any?, Any?>() }, { _: String -> Any() }, null, null)
             val configuration = Class.forName("io.github.composefluent.winrt.runtime.WinUIXamlHotReloadConfiguration")
             val instance = configuration.getDeclaredField("INSTANCE").apply { isAccessible = true }.get(null)
             val field = configuration.getDeclaredField("registry").apply { isAccessible = true }

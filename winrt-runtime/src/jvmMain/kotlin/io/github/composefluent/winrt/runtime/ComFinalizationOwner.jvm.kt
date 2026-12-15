@@ -69,6 +69,14 @@ internal actual fun constructUnpublishedGeneratedDelegate(
 
 // JVM RCWs already hold a persistent ComPtr backed by the Java Cleaner.
 internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership() = Unit
+internal actual fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation) {
+    try {
+        endDelegateCall()
+    } finally {
+        finishScopedOwnership(removed, invocation)
+    }
+}
+
 internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
     if (removed) close()
 }

@@ -142,7 +142,35 @@ abstract class WinRTTemporaryDelegateInvocation protected constructor(
     fun releaseCached(pointer: Long) = WinRTPlatformApi.releaseRaw(RawAddress(pointer))
 
     /** The generated caller consumes a non-null result once, with its concrete scalar return type. */
-    inline fun <R> consumeAfterLookup(pointer: Long, candidateHint: Any?, invoke: (Any) -> R): R {
+    inline fun <R> consumeAfterLookup(pointer: Long, candidateHint: Any?, invoke: (Any) -> R): R =
+        consumeWithScope(pointer, candidateHint, invoke) { key, candidate ->
+            try {
+                invoke(candidate)
+            } finally {
+                ComWrappersSupport.finishTemporaryDelegate(key, candidate, this)
+            }
+        }
+
+    /** Generated zero-argument scalar delegates only. The decoder interprets the ABI result word. */
+    inline fun <R> consumeScalarAfterLookup(
+        pointer: Long, candidateHint: Any?, decode: (Long) -> R, invoke: (Any) -> R,
+    ): R = consumeWithScope(pointer, candidateHint, invoke) { key, candidate ->
+        if (candidate.directOwner == null) {
+            decode(ComWrappersSupport.invokeTemporaryScalar(key, candidate, this))
+        } else {
+            try {
+                invoke(candidate)
+            } finally {
+                ComWrappersSupport.finishTemporaryDelegate(key, candidate, this)
+            }
+        }
+    }
+
+    @PublishedApi
+    internal inline fun <R> consumeWithScope(
+        pointer: Long, candidateHint: Any?, invoke: (Any) -> R,
+        scoped: (Long, WinRTGeneratedDelegateReference) -> R,
+    ): R {
         val raw = RawAddress(pointer)
         var key = pointer
         val cached = ComWrappersSupport.lookupTemporaryDelegateAfterHint(raw, type, candidateHint) { key = it }
@@ -150,10 +178,6 @@ abstract class WinRTTemporaryDelegateInvocation protected constructor(
         val candidate = ComWrappersSupport.constructTemporaryDelegate(raw, key, this)
         val published = ComWrappersSupport.publishTemporaryDelegate(key, pointer, type, candidate)
         if (published != null) return invoke(published)
-        try {
-            return invoke(candidate)
-        } finally {
-            ComWrappersSupport.finishTemporaryDelegate(key, candidate, this)
-        }
+        return scoped(key, candidate)
     }
 }

@@ -86,6 +86,17 @@ static inline uint64_t kotlin_winrt_map_try_lookup(
  * Keep an ordinary cinterop transition: QueryInterface may reenter Kotlin. */
 typedef uint64_t kotlin_winrt_query_result __attribute__((vector_size(16)));
 
+/* WindowsCreateString copies the counted input. Only the owned handle escapes. */
+static inline kotlin_winrt_query_result kotlin_winrt_owned_string_result(
+        uint64_t create, uint64_t characters, uint32_t length) {
+    typedef HRESULT (WINAPI *create_fn)(const WCHAR *, UINT32, HSTRING *);
+    HSTRING value = NULL;
+    HRESULT hr = create
+        ? ((create_fn)(uintptr_t)create)((const WCHAR *)(uintptr_t)characters, length, &value)
+        : E_NOTIMPL;
+    return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)value, (uint32_t)hr };
+}
+
 /* The caller holds a live interface for this potentially reentrant COM call. */
 static inline kotlin_winrt_query_result kotlin_winrt_pointer_result(uint64_t address, int32_t slot) {
     typedef int32_t (__stdcall *get_pointer_fn)(void*, void**);
@@ -123,6 +134,41 @@ static inline kotlin_winrt_query_result kotlin_winrt_array_result(uint64_t addre
     return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)data, ((uint64_t)count << 32) | (uint32_t)hr };
 }
 
+/* Published text and its SDK header remain immutable for the lifetime of the
+ * image. A concurrent or reentrant caller can always use its own stack slot. */
+static inline int32_t kotlin_winrt_map_char_reference(
+    uint16_t code_unit, void *fallback_memory, void *header_memory, void *key_memory) {
+    const WCHAR unit = (WCHAR)code_unit;
+    WCHAR *fallback = (WCHAR *)fallback_memory;
+    HSTRING_HEADER *header = (HSTRING_HEADER *)header_memory;
+    HSTRING *key = (HSTRING *)key_memory;
+    struct char_slot {
+        uint32_t state;
+        WCHAR text[2];
+        HSTRING_HEADER header;
+        HSTRING value;
+    };
+    static struct char_slot slots[64];
+    struct char_slot *slot = &slots[unit % 64];
+    const uint32_t ready = (uint32_t)unit + 2;
+    uint32_t state = __atomic_load_n(&slot->state, __ATOMIC_ACQUIRE);
+    if (state == ready) {
+        *key = slot->value;
+        return S_OK;
+    }
+    if (state == 0 && __atomic_compare_exchange_n(&slot->state, &state, 1, 0,
+            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        slot->text[0] = unit;
+        HRESULT hr = WindowsCreateStringReference(slot->text, 1, &slot->header, key);
+        if (SUCCEEDED(hr)) slot->value = *key;
+        __atomic_store_n(&slot->state, SUCCEEDED(hr) ? ready : 0, __ATOMIC_RELEASE);
+        return hr;
+    }
+    fallback[0] = unit;
+    fallback[1] = 0;
+    return WindowsCreateStringReference(fallback, 1, header, key);
+}
+
 /* C++/WinRT param::hstring borrows a terminated UTF-16 span. Kotlin strings
  * carry a length and need space for the terminator. Keep up to 255 code units
  * in this call frame and give longer keys a Windows-owned HSTRING. */
@@ -136,6 +182,8 @@ static inline kotlin_winrt_query_result kotlin_winrt_hstring_map_try_lookup(
     HRESULT hr = 0;
     if (owned) {
         hr = WindowsCreateString(source, length, &key);
+    } else if (length == 1) {
+        hr = kotlin_winrt_map_char_reference(source[0], buffer, &header, &key);
     } else if (length) {
         memcpy(buffer, source, length * sizeof(buffer[0]));
         buffer[length] = 0;
@@ -514,12 +562,17 @@ static inline kotlin_winrt_query_result kotlin_winrt_consume_queried_reference_s
     return result;
 }
 
+/* The getter writes exactly one DWORD. Preserve the full interface pointer
+ * on failure so Kotlin can translate the thread error before Release. */
 static inline kotlin_winrt_query_result kotlin_winrt_owned_int32_at_slot(uint64_t queried, int32_t slot) {
-    void** vtable = *(void***)(uintptr_t)queried;
-    kotlin_winrt_query_result result = kotlin_winrt_owned_reference_scalar_result(
-        queried, (uint64_t)(uintptr_t)vtable[slot], (uint64_t)(uintptr_t)vtable[2]);
-    if ((int32_t)result[1] < 0) result[0] = queried;
-    return result;
+    void* object = (void*)(uintptr_t)queried;
+    void** vtable = *(void***)object;
+    kotlin_winrt_ref_count_function release = (kotlin_winrt_ref_count_function)vtable[2];
+    uint64_t packed = kotlin_winrt_packed_result_no_args(queried, slot);
+    uint32_t hr = (uint32_t)(packed >> 32);
+    if ((int32_t)hr < 0) return (kotlin_winrt_query_result){ queried, hr };
+    release(object);
+    return (kotlin_winrt_query_result){ (uint32_t)packed, hr };
 }
 
 /* Optional QI accepts only S_OK and a non-null interface. A getter failure

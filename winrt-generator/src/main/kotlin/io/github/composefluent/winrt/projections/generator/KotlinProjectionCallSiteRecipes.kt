@@ -1079,6 +1079,10 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
     require(binding.typeArguments.size == adapter.inputTypeArgumentAdapterCount) {
         "Mapped WinMD output '${binding.typeName}' expected ${adapter.inputTypeArgumentAdapterCount} closed adapters."
     }
+    if (binding.kind == KotlinProjectionAbiValueKind.MappedVectorView && modulePlatformAbiCalls?.sharesTypedInputs == true) {
+        val reader = requireNotNull(hoistedVectorViewReader(binding))
+        return renderProjectionExpressionResult(binding, CodeBlock.of("%L.fromAbi(__abi)", reader))
+    }
     val arguments = if (binding.kind == KotlinProjectionAbiValueKind.MappedVector) {
         mutableListOf(
             mutableListProjectionDescriptorCode(binding, hoistMetadata = true)
@@ -1097,10 +1101,10 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
             ?: error("Mapped WinMD output '${binding.typeName}' has no collection IID.")
         if (modulePlatformAbiCalls?.sharesTypedInputs == true) {
             val reader = hoistModuleMetadata(
-                identity = binding.moduleMetadataIdentity(if (mapResult) "owned-map-result-reader" else "owned-vector-view-result-reader"),
+                identity = binding.moduleMetadataIdentity("owned-map-result-reader"),
                 type = WINRT_CLOSED_COLLECTION_READER_CLASS_NAME.parameterizedBy(returnType.copy(nullable = false)),
                 initializer = CodeBlock.builder().add("%T.ownedReader(", owner).apply {
-                    val readerArguments = if (mapResult) arguments + closedMapIterationArguments(binding) else arguments
+                    val readerArguments = arguments + closedMapIterationArguments(binding)
                     readerArguments.forEachIndexed { index, argument ->
                         if (index > 0) add(", ")
                         add("%L", argument)

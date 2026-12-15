@@ -11,26 +11,36 @@ internal enum class WinRTTypeKind {
     Custom,
 }
 
-internal data class ManagedTypeName(val name: String, val kind: WinRTTypeKind) {
+internal class ManagedTypeName(val type: KClass<*>?, val name: String, val kind: WinRTTypeKind) {
     val length = winRTStringLength(name)
     // CsWinRT TypeNameCache retains a string that is already UTF-16 and NUL-terminated.
     // Prepare Kotlin/Native's equivalent once per cache entry, not on every input call.
     val pinnedName = winRTPinString(name, length)
 }
 
-private val emptyManagedTypeName = ManagedTypeName("", WinRTTypeKind.Primitive)
+private val emptyManagedTypeName = ManagedTypeName(null, "", WinRTTypeKind.Primitive)
 
 @OptIn(ExperimentalAtomicApi::class)
 private object ManagedTypeNameCache {
-    // Do not initialize TypeProjection's ABI layout or an OS-backed map on registration.
-    private val entries = AtomicReference<ConcurrentCacheMap<KClass<*>, ManagedTypeName>?>(null)
+    class Generation {
+        val names = ConcurrentCacheMap<KClass<*>, ManagedTypeName>()
 
-    fun getOrCreate(): ConcurrentCacheMap<KClass<*>, ManagedTypeName> {
-        while (true) {
-            entries.load()?.let { return it }
-            val candidate = ConcurrentCacheMap<KClass<*>, ManagedTypeName>()
-            if (entries.compareAndSet(null, candidate)) return candidate
-        }
+        // Publish the immutable key and classification together. A lookup racing
+        // registration can only publish into the generation it already captured.
+        @kotlin.concurrent.Volatile
+        var recent: ManagedTypeName? = null
+    }
+
+    // Do not initialize TypeProjection's ABI layout or an OS-backed map on registration.
+    private val entries = AtomicReference<Generation?>(null)
+
+    fun current(): Generation? = entries.load()
+
+    fun install(): Generation {
+        // Publish only an empty generation. A racing registration can detach
+        // either winner before classification, just as it can after current().
+        val candidate = Generation()
+        return entries.compareAndExchange(null, candidate) ?: candidate
     }
 
     fun invalidate() {
@@ -76,10 +86,22 @@ internal object TypeProjection {
         }
         // CsWinRT 3 ABI.System.TypeMarshaller caches ManagedTypeReference (name/kind).
         // Native scratch frames and the strong string root remain scoped to each ABI call.
-        val cache = ManagedTypeNameCache.getOrCreate()
-        val reference = cache[value] ?: cache.computeIfAbsent(value, ::computeManagedTypeName)
-        if (FeatureSwitches.traceCcw) println("winrt-typename: $value -> ${reference.name} (${reference.kind})")
+        val cache = ManagedTypeNameCache.current()
+        val recent = cache?.recent
+        val reference = if (recent != null && recent.type === value) recent else lookupManagedTypeName(cache, value)
+        if (FeatureSwitches.traceCcw) traceManagedTypeName(value, reference)
         return reference
+    }
+
+    private fun lookupManagedTypeName(generation: ManagedTypeNameCache.Generation?, value: KClass<*>): ManagedTypeName {
+        val cache = generation ?: ManagedTypeNameCache.install()
+        val found = cache.names[value] ?: cache.names.computeIfAbsent(value, ::computeManagedTypeName)
+        cache.recent = found
+        return found
+    }
+
+    private fun traceManagedTypeName(value: KClass<*>, reference: ManagedTypeName) {
+        println("winrt-typename: $value -> ${reference.name} (${reference.kind})")
     }
 
     private fun computeManagedTypeName(value: KClass<*>): ManagedTypeName {
@@ -97,7 +119,7 @@ internal object TypeProjection {
             } else {
                 intrinsic?.canonicalRuntimeName ?: TypeNameSupport.getNameForType(value)
             }
-        return ManagedTypeName(typeName, kind)
+        return ManagedTypeName(value, typeName, kind)
     }
 
     /** CsWinRT Type.Pinnable/GetAbi(ref) borrow the name only for the synchronous input call. */

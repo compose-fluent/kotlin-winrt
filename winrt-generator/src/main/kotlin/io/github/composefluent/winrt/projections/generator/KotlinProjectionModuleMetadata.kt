@@ -82,7 +82,10 @@ private fun KotlinProjectionAbiTypeBinding.hasGeneratedRuntimeClassSignature(): 
 internal fun closedVectorSignature(genericIid: Guid, element: KotlinProjectionAbiTypeBinding): String? {
     if (!element.hasUnmappedIidArgument()) return null
     // Direct and generic-substituted bindings for the same WinRT primitive share one ABI reader.
-    val signature = element.guidSignature ?: winRTFundamentalTypeForName(element.typeName)?.guidSignatureFragment() ?: return null
+    val signature = when (element.kind) {
+        KotlinProjectionAbiValueKind.Object -> WinRTTypeSignature.object_().render()
+        else -> element.guidSignature ?: winRTFundamentalTypeForName(element.typeName)?.guidSignatureFragment()
+    } ?: return null
     return parameterizedProjectionSignature(genericIid, signature)
 }
 

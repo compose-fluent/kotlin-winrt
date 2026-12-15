@@ -15,6 +15,26 @@ private fun callWithReentrantInputClose(receiver: ComObjectReference, slot: Int,
 
 class ComCallLifetimeTest {
     @Test
+    fun composable_static_borrow_only_exposes_the_outer_interface_without_retaining_it() {
+        val iid = Guid("431f84cf-428b-42e9-9c63-9494aa1130b3")
+        val sibling = Guid("7a6c167e-16ab-4f50-9425-c41a99910213")
+        val definitions = listOf(iid, sibling).map { WinRTInspectableInterfaceDefinition(it, emptyList()) }
+        WinRTInspectableComObject(definitions, defaultInterfaceId = iid).use { host ->
+            val instance = IInspectableReference(host.acquireReference(iid).asRawComPtr(), iid)
+            val outer = host.createPrimaryReference()
+            val pointer = host.borrowCachedInterfacePointer(iid)
+            val before = WinRTInspectableComObject.tryProbeReferenceCount(pointer)!!
+            WinRTComposableObjectReference(instance, instance, null, outer, false, host, cleanup = {}).use { reference ->
+                repeat(3) {
+                    assertEquals(pointer, reference.tryBorrowStaticCallAbi(Guid(iid.value)))
+                    assertEquals(RawAddress.Null, reference.tryBorrowStaticCallAbi(sibling))
+                }
+                assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            }
+        }
+    }
+
+    @Test
     fun composable_close_releases_cached_interfaces_before_host_cleanup() {
         // CsWinRT owns QI results in the RCW graph. Kotlin's deterministic close
         // must close that graph too, without letting the cleaner root it.

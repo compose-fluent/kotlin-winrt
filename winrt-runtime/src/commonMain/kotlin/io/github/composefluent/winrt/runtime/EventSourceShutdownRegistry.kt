@@ -113,20 +113,24 @@ internal object EventSourceShutdownRegistry {
             if (!closed.compareAndSet(0, 1)) return
             runCatching {
                 val resolvedState = state.get() ?: return@runCatching
-                if (!EventSourceCache.isTargetCallableInCurrentContext(objectPointerKey) ||
-                    publisher.get()?.takeUnless { it.isDisposed }?.isCallableInCurrentContext == false
-                ) return@runCatching
+                if (publisher.get()?.takeUnless { it.isDisposed }?.isCallableInCurrentContext == false) return@runCatching
+                val resolved = EventSourceCache.resolveForShutdown(objectPointerKey, state, interfaceId) {
+                    return@runCatching
+                }
+                if (!resolvedState.beginShutdownRemoval()) {
+                    resolved?.close()
+                    return@runCatching
+                }
                 try {
-                    withResolvedPublisher { remove(it) }
+                    if (resolved != null) {
+                        resolved.use { remove(it) }
+                    } else {
+                        publisher.get()?.takeUnless { it.isDisposed }?.let { remove(it) }
+                    }
                 } finally {
                     resolvedState.close()
                 }
             }
-        }
-
-        private inline fun withResolvedPublisher(action: (ComObjectReference) -> Unit) {
-            EventSourceCache.resolveTarget(objectPointerKey, interfaceId)?.use(action)?.let { return }
-            publisher.get()?.takeUnless { it.isDisposed }?.let(action)
         }
 
         protected abstract fun remove(objectReference: ComObjectReference)
