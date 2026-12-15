@@ -69,9 +69,6 @@ actual class ConcurrentCacheMap<K, V> {
     }
 
     // Sequential search; it visits entries without allocating them.
-    internal actual fun firstValueOrNull(predicate: (K, V) -> Boolean): V? =
-        delegate.search(Long.MAX_VALUE) { key, value -> value.takeIf { predicate(key, value) } }
-
     actual val size: Int
         get() = delegate.size
 

@@ -83,8 +83,7 @@ private var projectionMappingsRegistering = false
 internal fun ensureProjectionMappingsRegistered() {
     if (projectionMappingsRegistered) return
 
-    // Resolve Projections before taking its lock. Its initializer also requests
-    // mappings, so acquiring a separate lock first could invert the lock order.
+    // Built-ins, generated type owners and dynamic updates share this recursive lock.
     Projections.mappingRegistrationLock.withLock {
         // Registration calls back into Projections. Only the registering thread
         // can reenter the recursive lock and observe registration in progress.

@@ -10,6 +10,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.time.Duration.Companion.milliseconds
@@ -76,6 +77,72 @@ class WinRTTypeRegistrySynchronizationTest {
     }
 
     @Test
+    fun exact_name_wins_and_folded_matches_follow_the_iid_and_active_spelling_order() {
+        fun lookup(name: String, iid: Guid = IID.IUnknown) =
+            WinRTTypeRegistry.findByTypeHandle(WinRTTypeHandle(name, iid))
+        val first = WinRTTypeId(Writer0::class, "Test.Widget", iid = IID.IUnknown, aliases = setOf("Test.First"))
+        val second = WinRTTypeId(Writer1::class, "TEST.WIDGET", iid = IID.IUnknown)
+        val distinct = WinRTTypeId(Writer2::class, "test.WIDGET", iid = IID.IInspectable)
+        for (entry in listOf(first, second, distinct)) WinRTTypeRegistry.register(entry)
+        assertSame(first, lookup("Test.Widget", IID.IInspectable))
+        assertSame(first, lookup("test.widget"))
+        assertSame(distinct, lookup("test.widget", IID.IInspectable))
+        assertNull(lookup("test.widget", IID.IActivationFactory))
+        assertSame(first, lookup("test.first"))
+        val generation = WinRTTypeRegistry.referenceArgumentGeneration
+        val changed = first.copy(iid = IID.IActivationFactory, aliases = setOf("Test.Second"))
+        WinRTTypeRegistry.register(changed)
+        assertNotSame(generation, WinRTTypeRegistry.referenceArgumentGeneration)
+        assertSame(second, lookup("test.widget"))
+        assertSame(changed, lookup("test.widget", IID.IActivationFactory))
+        assertNull(lookup("test.first"))
+        assertSame(changed, lookup("test.second", IID.IActivationFactory))
+        // Another class takes over an exact spelling. Removing its former owner cannot erase it.
+        val replacement = distinct.copy(aliases = setOf("Test.Second"))
+        WinRTTypeRegistry.register(replacement)
+        WinRTTypeRegistry.register(first.copy(projectedTypeName = "Test.Moved"))
+        assertSame(replacement, lookup("test.second", IID.IInspectable))
+        assertNull(lookup("test.second", IID.IActivationFactory))
+        assertSame(second, lookup("test.widget"))
+        WinRTTypeRegistry.register(second.copy(iid = null))
+        assertNull(lookup("test.widget"))
+        assertSame(replacement, lookup("test.widget", IID.IInspectable))
+    }
+
+    @Test
+    fun repeated_registration_and_renames_keep_only_current_nonblank_spellings() {
+        val initial = WinRTTypeId(
+            Writer0::class, "Test.Name", iid = IID.IUnknown,
+            runtimeClassName = "Test.Name", boxedName = "Test.Box",
+            aliases = setOf("Test.Name", "Test.Box", "Test.Keep", " "),
+        )
+        repeat(2) { WinRTTypeRegistry.register(initial) }
+        assertSame(initial, WinRTTypeRegistry.findByName("Test.Name"))
+        assertSame(initial, WinRTTypeRegistry.findByName("Test.Box"))
+        assertNull(WinRTTypeRegistry.findByName(" "))
+        val renamed = initial.copy(
+            projectedTypeName = "Test.Keep", runtimeClassName = "Test.New", boxedName = "Test.New", aliases = emptySet(),
+        )
+        WinRTTypeRegistry.register(renamed)
+        for (name in listOf("Test.Name", "Test.Box", "Test.Keep", "Test.New")) {
+            val expected = renamed.takeIf { name == "Test.Keep" || name == "Test.New" }
+            assertSame(expected, WinRTTypeRegistry.findByName(name))
+            assertSame(expected, WinRTTypeRegistry.findByTypeHandle(WinRTTypeHandle(name.lowercase(), IID.IUnknown)))
+        }
+    }
+
+    @Test
+    fun handle_lookup_matches_kotlin_case_rules_including_non_ascii_aliases() {
+        val names = setOf("Sample.Σ", "Sample.İ", "Sample.K", "Sample.𐐀")
+        val id = WinRTTypeId(Writer0::class, "Test.Handle", iid = IID.IInspectable, aliases = names)
+        WinRTTypeRegistry.register(id)
+        for (name in listOf("sample.ς", "sample.i", "sample.k", "sample.𐐨", "sample.notpresent")) {
+            val expected = id.takeIf { names.any { it.equals(name, ignoreCase = true) } }
+            assertSame(expected, WinRTTypeRegistry.findByTypeHandle(WinRTTypeHandle(name, IID.IInspectable)), name)
+        }
+    }
+
+    @Test
     fun concurrent_registrations_and_lookups_keep_every_entry() {
         // Probabilistic on unsynchronized maps, deterministic once the registry is thread-safe.
         val writers = writerTypes.size
@@ -83,14 +150,14 @@ class WinRTTypeRegistrySynchronizationTest {
         val progress = AtomicInt(0)
         val finished = AtomicInt(0)
         val failure = AtomicReference<Throwable?>(null)
-        // Differs in case from every registered name, so the lookup always scans `byName`.
+        // This miss exercises the folded index during writes.
         val unknownHandle = WinRTTypeHandle("test.registryrace.unknown", Guid("8e2c2a7d-0b5b-4b8e-9f6a-3c1d2e4f5a6b"))
         runReferenceContentionWorkers(writers + 1) { worker ->
             ready.fetchAndAdd(1)
             while (ready.load() != writers + 1) referenceContentionYield()
             try {
                 if (worker == writers) {
-                    // At most one scan per writer step. Back-to-back scans hold Native's map lock and starve the writers.
+                    // Interleave lookups with the writers without monopolizing a core.
                     var seen = -1
                     while (finished.load() != writers) {
                         val current = progress.load()
@@ -103,8 +170,11 @@ class WinRTTypeRegistrySynchronizationTest {
                     }
                 } else {
                     repeat(registrationsPerWriter) { i ->
-                        // Renaming the type swaps its `byName` entry while the reader scans.
-                        WinRTTypeRegistry.register(WinRTTypeId(writerTypes[worker], "Test.RegistryRace.W$worker.N$i"))
+                        // Each rename must replace both exact and folded entries.
+                        val name = "Test.RegistryRace.W$worker.N$i"
+                        val entry = WinRTTypeId(writerTypes[worker], name, iid = IID.IUnknown)
+                        WinRTTypeRegistry.register(entry)
+                        assertSame(entry, WinRTTypeRegistry.findByTypeHandle(WinRTTypeHandle(name.lowercase(), IID.IUnknown)))
                         WinRTTypeRegistry.registerRuntimeClassInfo("Test.RegistryRace.W$worker.R$i")
                         progress.fetchAndAdd(1)
                     }

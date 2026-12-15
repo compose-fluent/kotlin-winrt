@@ -10,7 +10,7 @@ import kotlin.reflect.KClass
  */
 private object GeneratedProjectionTypeOwners {
     data class Owner(val type: KClass<*>, val kind: String, val base: String, val iid: Guid?)
-    val lock = WinRTProjectionLock()
+    val lock get() = Projections.mappingRegistrationLock
     val owners = mutableMapOf<String, Owner>()
 }
 

@@ -19,10 +19,8 @@ object Projections {
     private val runtimeClassToDefaultInterfaceMappings = ConcurrentCacheMap<KClass<*>, KClass<*>>()
     private val isTypeWindowsRuntimeTypeCache = ConcurrentCacheMap<KClass<*>, Boolean>()
 
-    init {
-        ensureProjectionMappingsRegistered()
-    }
-
+    // Bootstrap from the public operations below. Class initialization must never wait for a
+    // registering thread that may itself need Projections while evaluating an update.
     fun registerCustomHelperTypeMapping(
         publicType: KClass<*>,
         helperType: KClass<*>,
