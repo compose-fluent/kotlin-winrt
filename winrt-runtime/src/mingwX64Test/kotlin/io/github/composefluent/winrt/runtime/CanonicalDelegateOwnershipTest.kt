@@ -3,6 +3,8 @@
 package io.github.composefluent.winrt.runtime
 
 import kotlin.native.runtime.GC
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -25,6 +27,118 @@ private fun interface CanonicalNumber {
             }
         fun own(pointer: RawAddress): WinRTGeneratedDelegateReference =
             checkNotNull(ComWrappersSupport.createRcwForOwnedDelegateResult(pointer, type, ::createRcw))
+    }
+}
+
+private class HeldProjectedArgument(owner: WinRTObjectReferenceOwner?) :
+    WinRTGeneratedDelegateReference(owner), WinRTProjectedDelegate {
+    override val primaryTypeHandle get() = CanonicalNumber.type
+    override fun createWinRTDelegateHandle(): WinRTDelegateHandle = error("Native argument was not unwrapped")
+}
+
+@WinRTProjectionCallSite
+private fun passHeldArgument(receiver: ComObjectReference, slot: Int, argument: WinRTProjectedDelegate?): Unit =
+    TODO("Lowered to a scoped delegate argument")
+
+class HeldDelegateInputTest {
+    @Test
+    fun embedded_delegate_survives_nested_call_promotion_and_close_until_native_return() {
+        RuntimeScope.initializeSingleThreaded().use {
+            for (otherThread in listOf(false, true)) for (fail in listOf(false, true)) {
+                checkTransfer(otherThread, fail)
+            }
+        }
+    }
+
+    private fun checkTransfer(otherThread: Boolean, fail: Boolean) {
+        val type = CanonicalNumber.type
+        val interfaces = listOf(
+            WinRTInspectableInterfaceDefinition(type.interfaceId, emptyList()),
+            WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+        )
+        WinRTInspectableComObject(interfaces, defaultInterfaceId = type.interfaceId).use { host ->
+            val initial = host.currentReferenceCount()
+            val pointer = checkNotNull(host.tryCreateDetachedReference(type.interfaceId))
+            val delegate = constructGeneratedDelegate(pointer.asRawComPtr(), type.interfaceId, ::HeldProjectedArgument)
+                as HeldProjectedArgument
+            assertNull(delegate.directOwner)
+            var depth = 0
+            lateinit var receiver: ComObjectReference
+            val method = WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
+                assertEquals(pointer, args.single() as RawAddress)
+                assertEquals(initial + 1, host.currentReferenceCount())
+                if (++depth == 1) {
+                    passHeldArgument(receiver, 6, delegate)
+                    assertTrue(delegate.isDisposed)
+                    assertEquals(initial + 1, host.currentReferenceCount())
+                    GC.collect()
+                    // An independent owner may escape the original call, even on failure.
+                    WinRTPlatformApi.addRefRaw(pointer)
+                    if (fail) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
+                } else {
+                    fun promote() {
+                        val shared = delegate.comPtr
+                        delegate.close()
+                        assertTrue(shared.isDisposed)
+                    }
+                    if (otherThread) runBlocking(Dispatchers.Default) {
+                        RuntimeScope.initializeMultithreaded().use { promote() }
+                    } else promote()
+                    assertEquals(initial + 1, host.currentReferenceCount())
+                    KnownHResults.S_OK.value
+                }
+            }
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, listOf(method)))).use { sink ->
+                sink.createPrimaryReference().use {
+                    receiver = it
+                    if (fail) {
+                        val failure = assertFailsWith<WinRTRuntimeException> { passHeldArgument(it, 6, delegate) }
+                        assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                    } else passHeldArgument(receiver, 6, delegate)
+                    try {
+                        assertEquals(2, depth)
+                        assertEquals(initial + 1, host.currentReferenceCount())
+                        assertFailsWith<WinRTObjectDisposedException> { passHeldArgument(receiver, 6, delegate) }
+                        assertEquals(2, depth)
+                    } finally {
+                        WinRTPlatformApi.releaseRaw(pointer)
+                    }
+                    assertEquals(initial, host.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun a_direct_borrowed_delegate_needs_a_distinct_owner_even_when_the_wrapper_is_generated() {
+        val type = CanonicalNumber.type
+        val iid = type.interfaceId
+        WinRTInspectableComObject(
+            listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())), defaultInterfaceId = iid,
+        ).use { host ->
+            val initial = host.currentReferenceCount()
+            host.createPrimaryReference().use { external ->
+                val argument = HeldProjectedArgument(
+                    IUnknownReference(external.pointer, iid, preventReleaseOnDispose = true).comPtr,
+                )
+                checkNotNull(argument.directOwner)
+                var seen = false
+                val method = WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Pointer)) { args ->
+                    assertEquals(external.pointer.asRawAddress(), args.single() as RawAddress)
+                    assertEquals(initial + 2, host.currentReferenceCount())
+                    argument.close()
+                    external.close()
+                    assertEquals(initial + 1, host.currentReferenceCount())
+                    seen = true
+                    KnownHResults.S_OK.value
+                }
+                WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, listOf(method)))).use { sink ->
+                    sink.createPrimaryReference().use { passHeldArgument(it, 6, argument) }
+                }
+                assertTrue(seen)
+                assertEquals(initial, host.currentReferenceCount())
+            }
+        }
     }
 }
 
