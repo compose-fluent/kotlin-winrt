@@ -6,7 +6,6 @@ import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
-import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.irAnnotation
@@ -59,33 +58,15 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
 private val vectorGetter = FqName("io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter")
-private val delegateGetter = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter")
 private val actionResultMethod = FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod")
 private val immediateActionAwaitMarker = FqName("io.github.composefluent.winrt.runtime.WinRTImmediateActionAwait")
 private val actionReference = ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionReference"))
 private val awaitAction = CallableId(actionResultMethod.parent(), Name.identifier("await"))
 private val awaitTemporaryAction = CallableId(actionResultMethod.parent(), Name.identifier("awaitTemporaryAsyncAction"))
-private val readDelegateNull = CallableId(delegateGetter.parent(), Name.identifier("isTemporaryDelegateResultNull"))
 private val readMutableSize = CallableId(vectorGetter.parent(), Name.identifier("readTemporaryMutableVectorSize"))
 private val readViewSize = CallableId(vectorGetter.parent(), Name.identifier("readTemporaryVectorViewSize"))
 private val collectionOwners = setOf("kotlin.collections.Collection", "kotlin.collections.MutableCollection",
     "kotlin.collections.List", "kotlin.collections.MutableList")
-
-private fun IrCall.finalGetterReceiver(): IrExpression? {
-    val getter = symbol.owner
-    val owner = getter.parent as? IrClass ?: return null
-    val receiver = arguments.singleOrNull() ?: return null
-    if (owner.modality != Modality.FINAL || receiver.type.classOrNull != owner.symbol || superQualifierSymbol != null ||
-        getter.correspondingPropertySymbol?.owner?.getter != getter ||
-        getter.parameters.singleOrNull()?.kind != IrParameterKind.DispatchReceiver) return null
-    return receiver
-}
-
-private fun IrCall.temporaryDelegateSlot(): Int? {
-    val annotation = symbol.owner.getAnnotation(delegateGetter) ?: return null
-    val slot = (annotation.arguments.singleOrNull() as? IrConst)?.value as? Int ?: return null
-    return slot.takeIf { it >= 6 }
-}
 
 /** Only an immediately consumed result can use the owned interface within the calling apartment. */
 internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrPluginContext) {
@@ -190,11 +171,8 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
             val method = result.symbol.owner
             val slot = (method.getAnnotation(actionResultMethod)?.arguments?.singleOrNull() as? IrConst)?.value as? Int
                 ?: return null
-            val owner = method.parent as? IrClass ?: return null
-            val receiver = result.arguments.singleOrNull() ?: return null
-            if (slot < 6 || owner.modality != Modality.FINAL || receiver.type.classOrNull != owner.symbol ||
-                result.superQualifierSymbol != null || method.parameters.singleOrNull()?.kind != IrParameterKind.DispatchReceiver ||
-                !result.type.isNullable()) return null
+            if (slot < 6 || !result.type.isNullable()) return null
+            val receiver = result.finalProjectionReceiver() ?: return null
 
             // Other await overloads and user extensions must retain their own behavior.
             val finder = plugin.finderForSource(currentFile)
@@ -222,22 +200,8 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
             }
         }
 
-        private fun delegateNullTest(get: IrCall): IrExpression? {
-            // A non-null Kotlin getter may enforce its contract even if a broken
-            // ABI implementation returns S_OK and a null pointer.
-            if (!get.type.isNullable()) return null
-            val slot = get.temporaryDelegateSlot() ?: return null
-            val receiver = get.finalGetterReceiver() ?: return null
-            val helper = plugin.finderForSource(currentFile).findFunctions(readDelegateNull).singleOrNull() ?: return null
-            val receiverClass = helper.owner.parameters.first().type.classOrNull ?: return null
-            if (!receiver.type.isSubtypeOfClass(receiverClass)) return null
-            val scope = currentScope?.scope?.scopeOwnerSymbol ?: return null
-            val builder = DeclarationIrBuilder(plugin, scope, get.startOffset, get.endOffset)
-            return builder.irCall(helper).apply {
-                arguments[0] = receiver
-                arguments[1] = builder.irInt(slot)
-            }
-        }
+        private fun delegateNullTest(get: IrCall): IrExpression? =
+            get.lowerDelegateNullTest(plugin, currentFile, currentScope?.scope?.scopeOwnerSymbol)
 
         override fun visitTypeOperator(expression: IrTypeOperatorCall): IrExpression {
             val op = super.visitTypeOperator(expression) as IrTypeOperatorCall
@@ -258,17 +222,6 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
             }
         }
 
-        private fun operandComparedToNull(call: IrCall): IrExpression? {
-            if (call.symbol != plugin.irBuiltIns.eqeqSymbol && call.symbol != plugin.irBuiltIns.eqeqeqSymbol) return null
-            val left = call.arguments[0]
-            val right = call.arguments[1]
-            return when {
-                left is IrConst && left.value == null -> right
-                right is IrConst && right.value == null -> left
-                else -> null
-            }
-        }
-
         // Only move a getter across adjacent val-to-val copies into the first
         // operation of the terminal expression. No user call, branch or capture
         // may run between acquiring the delegate and observing or invoking it.
@@ -282,7 +235,7 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
                 return initializer as? IrGetValue
             }
             val call = expression as? IrCall ?: return null
-            (operandComparedToNull(call) as? IrGetValue)?.let { return it }
+            (call.operandComparedToNull(plugin) as? IrGetValue)?.let { return it }
             val target = call.symbol.owner
             val argument = call.arguments.singleOrNull() ?: return null
             if (target.name.asString() == "not" && target.parent == plugin.irBuiltIns.booleanClass.owner) {
@@ -341,7 +294,7 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
             immediateActionAwait(call)?.let { return it }
-            (operandComparedToNull(call) as? IrCall)?.let { get -> delegateNullTest(get)?.let { return it } }
+            (call.operandComparedToNull(plugin) as? IrCall)?.let { get -> delegateNullTest(get)?.let { return it } }
             val target = call.symbol.owner
             val size = target.correspondingPropertySymbol?.owner?.name?.asString() == "size" &&
                 call.type == plugin.irBuiltIns.intType &&
