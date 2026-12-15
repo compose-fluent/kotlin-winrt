@@ -6,7 +6,7 @@ import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment
 plugins {
     alias(libs.plugins.kotlinMultiplatform)
     id("io.github.compose-fluent.windows-toolkit")
-    id("com.google.devtools.ksp") version "2.3.10"
+    alias(libs.plugins.ksp)
 }
 
 val galleryWinUIVersion = providers.gradleProperty("kotlinWinRT.gallery.winuiVersion").orElse("3").get()
