@@ -2,6 +2,13 @@ package io.github.composefluent.winrt.runtime
 
 import io.github.composefluent.winrt.projections.support.FallbackIndexedRuntimeClass
 import io.github.composefluent.winrt.projections.support.GeneratedRegistrarRuntimeClass
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.runBlocking
 import kotlin.jvm.JvmInline
 import kotlin.reflect.KClass
 import kotlin.test.Test
@@ -18,6 +25,32 @@ import windows.foundation.EventRegistrationToken
 import windows.foundation.IClosableProjection
 
 class ProjectionRegistryTest {
+    @Test
+    fun concurrent_first_lookups_see_completed_foundation_mappings() = runBlocking {
+        val expected = "Windows.Foundation.IClosable"
+        suspend fun readTogether(lookup: () -> String?) = coroutineScope {
+            val start = CompletableDeferred<Unit>()
+            val readers = List(4) {
+                async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+                    start.await()
+                    lookup()
+                }
+            }
+            start.complete(Unit)
+            assertEquals(List(readers.size) { expected }, readers.awaitAll())
+        }
+
+        try {
+            readTogether { TypeNameSupport.getNameForType(AutoCloseable::class) }
+            repeat(8) {
+                WinRTTypeRegistry.clearForTests()
+                readTogether { Projections.findCustomAbiTypeNameForType(AutoCloseable::class) }
+            }
+        } finally {
+            Projections.clearRegistriesForTests()
+        }
+    }
+
     @Test
     fun borrowed_type_name_input_survives_reentry_and_reports_hresult() {
         if (!PlatformRuntime.isWindows) return

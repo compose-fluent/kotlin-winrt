@@ -1,10 +1,44 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class TypeProjectionCacheTest {
+    @Test
+    fun concurrent_first_reads_use_the_registered_name_after_each_replacement() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            Projections.registerCustomAbiTypeMapping(CacheProbe::class, CacheProbe::class, "Test.Initial")
+            runBlocking {
+                repeat(16) { generation ->
+                    val name = "Test.Probe$generation"
+                    val start = CompletableDeferred<Unit>()
+                    val readers = List(4) {
+                        async(Dispatchers.Default) {
+                            start.await()
+                            repeat(4) {
+                                assertEquals(name to WinRTTypeKind.Metadata.ordinal, readType(CacheProbe::class))
+                                assertEquals("Int32" to WinRTTypeKind.Primitive.ordinal, readType(Int::class))
+                            }
+                        }
+                    }
+                    WinRTTypeRegistry.register(WinRTTypeId(CacheProbe::class, name, isWindowsRuntimeType = true))
+                    start.complete(Unit)
+                    readers.awaitAll()
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
     @Test
     fun decoded_type_names_compare_the_full_text_and_follow_registration_changes() {
         if (!PlatformRuntime.isWindows) return
