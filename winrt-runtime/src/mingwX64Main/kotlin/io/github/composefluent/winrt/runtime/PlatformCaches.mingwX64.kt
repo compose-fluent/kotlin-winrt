@@ -90,6 +90,11 @@ actual class ConcurrentCacheMap<K, V> {
         }
     }
 
+    internal actual fun firstValueOrNull(predicate: (K, V) -> Boolean): V? =
+        lock.withLock {
+            delegate.entries.firstOrNull { (key, value) -> predicate(key, value) }?.value
+        }
+
     actual val size: Int
         get() =
             lock.withLock {

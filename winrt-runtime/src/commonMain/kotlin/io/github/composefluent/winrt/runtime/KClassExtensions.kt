@@ -100,5 +100,7 @@ internal fun ensureProjectionMappingsRegistered() {
 }
 
 internal fun clearProjectionMappingsForTests() {
-    projectionMappingsRegistered = false
+    Projections.mappingRegistrationLock.withLock {
+        projectionMappingsRegistered = false
+    }
 }

@@ -42,6 +42,9 @@ expect class ConcurrentCacheMap<K, V>() {
 
     fun clear()
 
+    /** Returns the first value matching [predicate] without copying the map. */
+    internal fun firstValueOrNull(predicate: (K, V) -> Boolean): V?
+
     val size: Int
     val values: Collection<V>
     val entries: Set<Map.Entry<K, V>>
