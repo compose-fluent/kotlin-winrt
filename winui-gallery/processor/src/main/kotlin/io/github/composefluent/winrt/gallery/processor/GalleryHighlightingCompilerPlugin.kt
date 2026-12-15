@@ -164,7 +164,7 @@ private class GalleryHighlightCheckers(session: FirSession, private val index: S
                         recordTypeName(reference.source, reference.name.asString(), kind)
                     }
                 }
-                if (expression is FirResolvedQualifier) expression.symbol?.let {
+                if (expression is FirResolvedQualifier) expression.qualifierSymbol?.let {
                     recordTypeName(expression.source, it.name.asString(), symbolKind(it) ?: KotlinCodeKind.Type)
                 }
             }
@@ -176,7 +176,7 @@ private class GalleryHighlightCheckers(session: FirSession, private val index: S
             context(context: CheckerContext, reporter: DiagnosticReporter)
             override fun check(typeRef: FirResolvedTypeRef) {
                 val type = typeRef.coneType as? ConeTypeParameterType ?: return
-                recordTypeName(typeRef.source, type.lookupTag.typeParameterSymbol.name.asString(), KotlinCodeKind.TypeParameter)
+                recordTypeName(typeRef.source, type.lookupTag.name.asString(), KotlinCodeKind.TypeParameter)
             }
         })
     }
