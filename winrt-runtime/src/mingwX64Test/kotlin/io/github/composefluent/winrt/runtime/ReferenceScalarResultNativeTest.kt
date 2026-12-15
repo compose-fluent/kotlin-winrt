@@ -7,12 +7,50 @@ import kotlin.native.runtime.GC
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import platform.windows.MEM_COMMIT
+import platform.windows.MEM_RELEASE
+import platform.windows.MEM_RESERVE
+import platform.windows.PAGE_READWRITE
+import platform.windows.VirtualAlloc
+import platform.windows.VirtualFree
 
 private typealias ReferenceResultThunk = CFunction<(Long, Long) -> Vector128>
 private typealias MixedReferenceResultThunk = CFunction<(Long, Long, Long, Long, Long, Long, Long) -> Vector128>
 
 /** C++/WinRT IReference<T>::Value reads a native local and releases the temporary on every exit. */
 class ReferenceScalarResultNativeTest {
+    @Test
+    fun consumesBoxWhenOnlyTheUpperAddressBitsAreSet() {
+        val box = allocateAlignedReferenceBox()
+        try {
+            ReferenceResultFixture().use { fixture ->
+                val address = box.rawValue.toLong()
+                check(address != 0L && address.toInt() == 0)
+                repeat(7) { box[it] = fixture.box[it] }
+                fixture.producer[1] = address
+
+                val result = fixture.invoke()
+                assertEquals(1, result.getIntAt(3))
+                assertEquals(17, result.getIntAt(2))
+                assertEquals(123L, result.getLongAt(0))
+                assertEquals(1L, box[3])
+
+                box[2] = KnownHResults.E_BOUNDS.value.toLong()
+                val failure = fixture.invoke()
+                assertEquals(0, failure.getIntAt(3))
+                assertEquals(address, failure.getLongAt(0))
+                assertEquals(1L, box[3])
+                val error = assertFailsWith<WinRTRuntimeException> {
+                    winRTCheckReferenceScalarResultFailure(failure.getLongAt(0), failure.getIntAt(2))
+                }
+                assertEquals(KnownHResults.E_BOUNDS, error.hResult)
+                assertEquals(2L, box[3])
+            }
+        } finally {
+            check(VirtualFree(box, 0u, MEM_RELEASE.toUInt()) != 0)
+        }
+    }
+
     @Test
     fun preservesFullScalarBitsAndDistinguishesZeroFromNull() {
         ReferenceResultFixture().use { fixture ->
@@ -94,6 +132,23 @@ class ReferenceScalarResultNativeTest {
             assertEquals(1L, fixture.box[3])
         }
     }
+}
+
+private fun allocateAlignedReferenceBox(): CPointer<LongVar> {
+    // Only the data page needs a special address. Try another 4 GiB boundary
+    // if this region of the test process is already in use.
+    for (page in 1L..128L) {
+        val address = page shl 32
+        val storage = VirtualAlloc(
+            address.toCPointer<COpaque>(),
+            (7 * Long.SIZE_BYTES).convert(),
+            MEM_RESERVE.toUInt() or MEM_COMMIT.toUInt(),
+            PAGE_READWRITE.toUInt(),
+        ) ?: continue
+        if (storage.rawValue.toLong() == address) return storage.reinterpret()
+        check(VirtualFree(storage, 0u, MEM_RELEASE.toUInt()) != 0)
+    }
+    error("Could not reserve a test box with the low 32 address bits clear")
 }
 
 private class ReferenceResultFixture(mixed: Boolean = false) : AutoCloseable {

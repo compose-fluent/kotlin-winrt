@@ -18,11 +18,12 @@ class FreshSecondaryGetterTest {
     @Test
     fun only_fresh_receivers_scope_the_query_and_release_it_even_on_failure() {
         var calls = 0
-        var failure = false
+        var value = Int.MIN_VALUE
+        var getterHr = KnownHResults.S_OK
         val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
             ++calls
-            PlatformAbi.writeInt32(args.single() as RawAddress, Int.MIN_VALUE)
-            if (failure) KnownHResults.E_NOINTERFACE.value else KnownHResults.S_OK.value
+            PlatformAbi.writeInt32(args.single() as RawAddress, value)
+            getterHr.value
         }
         val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { error("wrong slot") }
         WinRTInspectableComObject(
@@ -46,7 +47,7 @@ class FreshSecondaryGetterTest {
                     assertEquals(17, held.value)
                     assertEquals(Int.MIN_VALUE, SecondaryGetterFixture(owner).value)
                     assertEquals(count, host.currentReferenceCount())
-                    failure = true
+                    getterHr = KnownHResults.E_NOINTERFACE
                     val thrown = assertFailsWith<WinRTRuntimeException> { SecondaryGetterFixture(owner).value }
                     assertEquals(KnownHResults.E_NOINTERFACE, thrown.hResult)
                     assertEquals(count, host.currentReferenceCount())
@@ -63,11 +64,18 @@ class FreshSecondaryGetterTest {
                     createProjectedResultOwner(local.pointer, getterId, WinRTObjectReferenceMarshalingType.Agile).use { compact ->
                         val fixture = SecondaryGetterFixture(IUnknownReference(compact))
                         assertNull(compact.installedSupport)
-                        failure = false
+                        getterHr = KnownHResults.S_OK
                         assertEquals(Int.MIN_VALUE, compact.readOptionalQueriedInt32(getterId, 7))
                         assertNull(compact.readOptionalQueriedInt32(absent, 7))
                         assertEquals(Int.MIN_VALUE.toLong(), tryReadFreshSecondaryInt32(fixture, getterId.abiLowBits, getterId.abiHighBits, 7))
-                        failure = true
+                        getterHr = KnownHResults.S_FALSE
+                        for (bits in listOf(0, -1, Int.MAX_VALUE, Int.MIN_VALUE)) {
+                            value = bits
+                            assertEquals(bits, compact.readOptionalQueriedInt32(getterId, 7))
+                            assertEquals(bits.toLong(), tryReadFreshSecondaryInt32(fixture, getterId.abiLowBits, getterId.abiHighBits, 7))
+                            assertEquals(count + 1, host.currentReferenceCount())
+                        }
+                        getterHr = KnownHResults.E_NOINTERFACE
                         val getterFailure = assertFailsWith<WinRTRuntimeException> { compact.readOptionalQueriedInt32(getterId, 7) }
                         assertEquals(KnownHResults.E_NOINTERFACE, getterFailure.hResult)
                         assertNull(compact.installedSupport)
