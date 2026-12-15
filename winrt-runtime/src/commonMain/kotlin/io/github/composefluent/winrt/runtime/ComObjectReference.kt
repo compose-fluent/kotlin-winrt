@@ -192,13 +192,21 @@ open class ComObjectReference internal constructor(
     internal val referenceTrackerHandle: RawComPtr
         get() = ownerForInspection?.referenceTrackerHandle ?: PlatformAbi.nullComPtr
 
-    /** Acquires an ABI reference. The caller must release it or transfer it to another owner. */
+    /**
+     * Acquires one COM reference (AddRef) to the current [interfaceId] in the calling apartment.
+     * The reference outlives this wrapper. Release it once or transfer it to another owner.
+     * For a different IID, use [queryInterface] first. Apartment restrictions still apply.
+     */
     fun acquireOwnedPointer(): RawComPtr =
         readOwnedAbiResult { pointer ->
             val abi = pointer.asRawAddress()
             WinRTPlatformApi.addRefRaw(abi)
             abi
         }.asRawComPtr()
+
+    /** Acquires one owned reference, with the same lifetime as [acquireOwnedPointer]. */
+    @Deprecated("Use acquireOwnedPointer() to make the AddRef explicit.", ReplaceWith("acquireOwnedPointer()"))
+    fun getRefPointer(): RawComPtr = acquireOwnedPointer()
 
     open fun tryQueryInterface(requestedInterfaceId: Guid): ComObjectReference? =
         comPtr.tryQueryInterface(requestedInterfaceId)?.let(::wrapQueriedReference)

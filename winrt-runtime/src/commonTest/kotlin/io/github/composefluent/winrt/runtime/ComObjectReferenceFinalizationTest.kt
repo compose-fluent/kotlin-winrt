@@ -9,6 +9,39 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class ComObjectReferenceFinalizationTest {
+    @Suppress("DEPRECATION")
+    @Test
+    fun exported_interface_survives_close_and_transfers_exactly_one_reference() {
+        for (legacy in listOf(false, true)) {
+            FakeOwnedReferenceHost.create(supportAgileInspectable = true).use { host ->
+                val wrapper = host.createReference()
+                val exported = wrapper.use { parent ->
+                    parent.queryInterface(IID.IUnknown).getOrThrow().use { current ->
+                        assertEquals(IID.IUnknown, current.interfaceId)
+                        assertEquals(true, parent.sameIdentity(current))
+                        val balance = host.ownedReferenceBalance
+                        val pointer = if (legacy) current.getRefPointer() else current.acquireOwnedPointer()
+                        assertEquals(current.pointer, pointer)
+                        assertEquals(balance + 1, host.ownedReferenceBalance)
+                        pointer
+                    }
+                }
+                assertEquals(1, host.ownedReferenceBalance)
+                IUnknownReference(exported, IID.IUnknown).use { external ->
+                    external.queryInterface(IID.IInspectable).getOrThrow().use { alias ->
+                        assertEquals(true, external.sameIdentity(alias))
+                    }
+                    assertNull(external.tryQueryInterface(IID.IActivationFactory))
+                    assertFailsWith<WinRTObjectDisposedException> {
+                        if (legacy) wrapper.getRefPointer() else wrapper.acquireOwnedPointer()
+                    }
+                    assertEquals(1, host.ownedReferenceBalance)
+                }
+                assertEquals(0, host.ownedReferenceBalance)
+            }
+        }
+    }
+
     @Test
     fun owned_abi_disposal_releases_once_without_querying_or_wrapping_the_pointer() {
         // WindowsRuntimeUnknownMarshaller.Free works for any COM ABI pointer and
