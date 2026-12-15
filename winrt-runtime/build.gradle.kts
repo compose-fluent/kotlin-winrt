@@ -189,6 +189,10 @@ kotlin {
             implementation(libs.kotlinx.io.core)
         }
 
+        jvmMain.dependencies {
+            implementation(libs.androidx.collection)
+        }
+
         commonTest.dependencies {
             implementation(kotlin("test"))
         }

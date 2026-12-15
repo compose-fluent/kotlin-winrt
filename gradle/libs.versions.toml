@@ -1,6 +1,7 @@
 [versions]
 kotlin = "2.5.0"
 atomicfu = "0.33.0"
+androidx-collection = "1.7.0"
 junit = "4.13.2"
 kotlinx-serialization = "1.9.0"
 kotlinx-coroutines = "1.10.2"
@@ -11,6 +12,7 @@ gradlePluginPublish = "2.2.1"
 jvmTarget = "25"
 
 [libraries]
+androidx-collection = { module = "androidx.collection:collection", version.ref = "androidx-collection" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
 kotlin-testJunit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
 junit = { module = "junit:junit", version.ref = "junit" }

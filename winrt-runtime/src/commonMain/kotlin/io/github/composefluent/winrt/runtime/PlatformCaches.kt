@@ -4,6 +4,14 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.reflect.KClass
 
+/** Caller holds the event cache lock. Entries retired by an update are closed after unlocking. */
+internal expect class EventPublisherTable() {
+    operator fun get(key: Long): EventSourceCache.CacheEntry?
+    fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry?
+    fun remove(key: Long): EventSourceCache.CacheEntry?
+    fun drain(): List<EventSourceCache.CacheEntry>
+}
+
 /** One resolution cache for managed names and the borrowed UTF-16 view of an ABI TypeName. */
 internal expect class TypeNameLookupCache(resolve: (String) -> KClass<*>?) {
     fun get(name: String): KClass<*>?

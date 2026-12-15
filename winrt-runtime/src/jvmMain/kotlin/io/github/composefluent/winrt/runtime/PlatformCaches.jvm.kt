@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+import androidx.collection.MutableLongObjectMap
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.reflect.KClass
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -9,6 +10,23 @@ import java.lang.ref.Reference
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+
+internal actual class EventPublisherTable actual constructor() {
+    private val entries = MutableLongObjectMap<EventSourceCache.CacheEntry>()
+
+    actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
+
+    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? =
+        entries.put(key, value)
+
+    actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
+
+    actual fun drain(): List<EventSourceCache.CacheEntry> {
+        val snapshot = buildList(entries.size) { entries.forEachValue { add(it) } }
+        entries.clear()
+        return snapshot
+    }
+}
 
 internal actual class TypeNameLookupCache actual constructor(private val resolve: (String) -> KClass<*>?) {
     private class Entry(val type: KClass<*>?)
@@ -68,7 +86,6 @@ actual class ConcurrentCacheMap<K, V> {
         delegate.clear()
     }
 
-    // Sequential search; it visits entries without allocating them.
     actual val size: Int
         get() = delegate.size
 

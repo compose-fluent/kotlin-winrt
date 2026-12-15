@@ -9,7 +9,7 @@ package io.github.composefluent.winrt.runtime
  */
 internal object EventSourceCache {
     private val lock = PlatformLock()
-    private val caches = mutableMapOf<Long, CacheEntry>()
+    private val caches = EventPublisherTable()
 
     fun create(
         obj: ComObjectReference,
@@ -117,11 +117,7 @@ internal object EventSourceCache {
     }
 
     internal fun clearForTests() {
-        val entries = lock.withLock {
-            val existing = caches.values.toList()
-            caches.clear()
-            existing
-        }
+        val entries = lock.withLock { caches.drain() }
         entries.forEach(CacheEntry::close)
     }
 

@@ -24,6 +24,12 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
+        google {
+            content {
+                includeGroup("androidx.collection")
+                includeGroup("androidx.annotation")
+            }
+        }
         mavenCentral()
     }
     versionCatalogs {

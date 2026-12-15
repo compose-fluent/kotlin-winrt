@@ -12,6 +12,24 @@ import kotlin.native.ref.WeakReferenceImpl
 import kotlin.native.ref.getWeakReferenceImpl
 import kotlin.native.identityHashCode
 
+internal actual class EventPublisherTable actual constructor() {
+    // Under sustained registration the boxed table had a lower peak working set on Native.
+    private val entries = mutableMapOf<Long, EventSourceCache.CacheEntry>()
+
+    actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
+
+    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? =
+        entries.put(key, value)
+
+    actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
+
+    actual fun drain(): List<EventSourceCache.CacheEntry> {
+        val snapshot = entries.values.toList()
+        entries.clear()
+        return snapshot
+    }
+}
+
 actual class ConcurrentCacheMap<K, V> {
     private val lock = PlatformLock()
     private val delegate: LinkedHashMap<K, V>
