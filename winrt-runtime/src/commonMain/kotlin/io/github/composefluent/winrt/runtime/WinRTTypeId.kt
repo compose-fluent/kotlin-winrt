@@ -61,9 +61,11 @@ object WinRTTypeRegistry {
      * the Kotlin package spelling. Generated handles use lowercase names while
      * WinMD metadata keeps the original casing; the IID disambiguates aliases.
      */
-    internal fun findByTypeHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? {
+    internal fun findByTypeHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? =
+        byName[typeHandle.projectedTypeName] ?: findFoldedHandle(typeHandle)
+
+    private fun findFoldedHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? {
         val name = typeHandle.projectedTypeName
-        byName[name]?.let { return it }
         return lock.withLock {
             // An exact match may have been published while acquiring the lock. It wins even
             // with a different IID. For a folded collision the oldest active spelling wins.
