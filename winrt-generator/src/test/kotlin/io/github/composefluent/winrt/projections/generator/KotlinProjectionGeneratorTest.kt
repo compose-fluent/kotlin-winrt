@@ -6,6 +6,7 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
+import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
@@ -680,6 +681,89 @@ class KotlinProjectionGeneratorTest {
         assertTrue(groupedPackageFile, groupedPackageFile.contains("public interface IWidget"))
         assertFalse(groupedPackageFile, groupedPackageFile.contains("public class Widget"))
         assertTrue(ccwFactories, ccwFactories.contains("IWidget.Metadata.IID"))
+    }
+
+    @Test
+    fun binary_type_metadata_preserves_the_jvm_owner_of_a_published_delegate_adapter() {
+        fun files(payload: Int, metadata: Boolean): List<KotlinProjectionFile> {
+            return listOf("Handler", "Payload").map { name ->
+                val type = TypeSpec.classBuilder(name)
+                if (metadata) {
+                    type.addWinRTMetadataIdentity(
+                        WinRTTypeDefinition(namespace = "Sample", name = name, kind = WinRTTypeKind.RuntimeClass),
+                    )
+                }
+                val file = FileSpec.builder("sample", name)
+                if (name == "Handler") {
+                    file.addFunction(
+                        FunSpec.builder("adaptWinRTDelegate")
+                            .addAnnotation(PublishedApi::class)
+                            .addModifiers(KModifier.INTERNAL)
+                            .build(),
+                    )
+                } else {
+                    type.addFunction(FunSpec.builder("value").addCode("/* %L */", "x".repeat(payload)).build())
+                }
+                KotlinProjectionFile("sample/$name.kt", "sample", "", kotlinPoetFile = file.addType(type.build()).build())
+            }.groupByPackage()
+        }
+        fun owner(files: List<KotlinProjectionFile>) =
+            files.single { "fun adaptWinRTDelegate(" in it.contents }.relativePath
+
+        // Leave less space than a single binary annotation. The old and new consumers
+        // both call SampleKt.adaptWinRTDelegate directly from lowered JVM bytecode.
+        val fixed = files(1_000, false).single().contents.length - 1_000
+        val nearLimit = 220_000 - fixed - 10
+        val before = files(nearLimit, false)
+        val after = files(nearLimit, true)
+        assertEquals(219_990, before.single().contents.length)
+        assertEquals("sample/sample.kt", owner(before))
+        assertEquals(owner(before), owner(after))
+        assertTrue(after.any { "@WinRTMetadataType" in it.contents })
+        val alreadySplit = files(nearLimit + 100, false)
+        assertTrue(alreadySplit.size > 1)
+        assertEquals(owner(alreadySplit), owner(files(nearLimit + 100, true)))
+    }
+
+    @Test
+    fun activation_helpers_keep_the_existing_delegate_facade_and_are_emitted_in_full() {
+        fun declaration(marshalingBehavior: Long): KotlinProjectionFile {
+            val model = keywordPackagePropertyModel("Int")
+            val namespace = model.namespaces.single()
+            val types = namespace.types.map { type ->
+                if (type.name != "AppInfo") type else type.copy(
+                    isSealedType = true,
+                    availability = WinRTAvailabilityMetadata(marshalingBehavior = marshalingBehavior),
+                    activation = WinRTActivationShape(isActivatable = true),
+                )
+            }
+            val plans = KotlinProjectionPlanner().plan(model.copy(namespaces = listOf(namespace.copy(types = types))))
+            return KotlinProjectionRenderer().renderStructured(plans.single { it.type.name == "AppInfo" })
+        }
+
+        fun grouped(type: KotlinProjectionFile, payload: Int): List<KotlinProjectionFile> {
+            val adapter = FileSpec.builder(type.packageName, "Adapter")
+                .addFunction(
+                    FunSpec.builder("adaptWinRTDelegate")
+                        .addAnnotation(PublishedApi::class)
+                        .addModifiers(KModifier.INTERNAL)
+                        .addCode("/* %L */", "x".repeat(payload))
+                        .build(),
+                )
+                .build()
+            val file = KotlinProjectionFile("windows/applicationmodel/Adapter.kt", type.packageName, "", adapter)
+            return listOf(type, file).groupByPackage()
+        }
+
+        val ordinary = declaration(3)
+        val agile = declaration(2)
+        val payload = 220_000 - (grouped(ordinary, 1_000).single().contents.length - 1_000) - 10
+        val before = grouped(ordinary, payload).single()
+        val after = grouped(agile, payload).single()
+        assertEquals(before.relativePath, after.relativePath)
+        assertFalse(before.contents.contains("__winrtActivateUnpublished"))
+        assertTrue(after.contents.contains("@WinRTActivationInt32Getter"))
+        assertTrue(after.contents.contains("internal fun __winrtActivateUnpublished()"))
     }
 
     @Test

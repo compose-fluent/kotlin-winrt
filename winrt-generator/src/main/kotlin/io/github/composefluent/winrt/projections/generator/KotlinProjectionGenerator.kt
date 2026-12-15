@@ -98,6 +98,7 @@ import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
+import com.squareup.kotlinpoet.Taggable
 import com.squareup.kotlinpoet.TypeAliasSpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
@@ -2197,7 +2198,39 @@ internal fun List<KotlinProjectionFile>.groupByPackage(): List<KotlinProjectionF
 
 private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
 
-/** Render a candidate once; only overflowing/conflicting nodes require further subdivision. */
+/** Binary metadata and Native-only helpers must not change the JVM owner of existing adapters. */
+internal object OmitFromFacadeSize
+
+private fun Taggable.omittedFromFacadeSize(): Boolean = tag(OmitFromFacadeSize::class) != null
+
+// Published top-level calls in previously compiled Kotlin clients name the file facade.
+// Only an overflowing candidate with such calls needs a second size check. Keep all
+// annotations and methods in the emitted file, and respect already split packages.
+private fun FileSpec.fitsPublishedFacade(): Boolean {
+    val publishedApi = PublishedApi::class.asClassName()
+    if (members.none { it is FunSpec && it.annotations.any { a -> a.typeName == publishedApi } }) return false
+    if (members.none { it is TypeSpec && it.annotations.any(Taggable::omittedFromFacadeSize) }) return false
+    val sizing = toBuilder()
+    sizing.members.replaceAll { member ->
+        if (member is TypeSpec) member.forFacadeSizing() else member
+    }
+    return sizing.build().toString().length <= MAX_GROUPED_PROJECTION_BODY_CHARS
+}
+
+private fun TypeSpec.forFacadeSizing(): TypeSpec = toBuilder().apply {
+    annotations.removeAll(Taggable::omittedFromFacadeSize)
+    propertySpecs.replaceAll { property ->
+        val getter = property.getter
+        if (getter == null || getter.annotations.none(Taggable::omittedFromFacadeSize)) return@replaceAll property
+        val body = getter.toBuilder().apply { annotations.removeAll(Taggable::omittedFromFacadeSize) }
+        property.toBuilder().getter(body.build()).build()
+    }
+    typeSpecs.replaceAll { nested ->
+        if (nested.funSpecs.none(Taggable::omittedFromFacadeSize)) return@replaceAll nested
+        nested.toBuilder().apply { funSpecs.removeAll(Taggable::omittedFromFacadeSize) }.build()
+    }
+}.build()
+
 private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     packageName: String,
     packageDeclaredNames: Set<String>,
@@ -2218,7 +2251,7 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
             }
             .build()
         val contents = merged.toString()
-        if (size == 1 || contents.length <= MAX_GROUPED_PROJECTION_BODY_CHARS) {
+        if (size == 1 || contents.length <= MAX_GROUPED_PROJECTION_BODY_CHARS || merged.fitsPublishedFacade()) {
             return listOf(KotlinProjectionFile(
                 relativePath = packageName.replace('.', '/') + "/$fileName.kt",
                 packageName = packageName,

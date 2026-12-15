@@ -116,6 +116,7 @@ internal fun TypeSpec.Builder.addWinRTMetadataIdentity(type: WinRTTypeDefinition
     val metadataName = if (arity == 0) type.qualifiedName else "${type.qualifiedName}`$arity"
     addAnnotation(
         AnnotationSpec.builder(winRTMetadataType)
+            .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
             .addMember("name = %S", metadataName)
             .addMember("kind = %T.Kind.%L", winRTMetadataType, type.kind.name)
             .build(),
@@ -667,7 +668,11 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val getter = FunSpec.getterBuilder()
     if (retainsFactories(plan) && plan.supportsScopedActivation(getterBinding)) {
-        getter.addAnnotation(io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter::class)
+        getter.addAnnotation(
+            AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter::class)
+                .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
+                .build(),
+        )
     }
     if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
         getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&

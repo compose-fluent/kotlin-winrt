@@ -622,6 +622,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                     val type = ClassName(plan.packageName, plan.type.name)
                     addFunction(
                         FunSpec.builder("__winrtActivateUnpublished")
+                            .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
                             .addAnnotation(PublishedApi::class)
                             .addModifiers(KModifier.INTERNAL)
                             .returns(type)
