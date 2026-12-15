@@ -14,6 +14,12 @@ class WinRTComposableObjectReference internal constructor(
     cleanup: () -> Unit,
     private val managedValue: Any? = null,
 ) : AutoCloseable {
+    // The outer IID and its local interface record are fixed for this host.
+    // Forwarding changes the QI table, not the address of a local record.
+    // This is still a borrow under the caller's existing lifetime guarantee.
+    private val outerInterfaceId = outer.interfaceId
+    private val outerInterfacePointer = outerHost.tryBorrowCachedInterfacePointer(outerInterfaceId)
+
     private val cleanupState = ComposableObjectCleanup(
         listOfNotNull(instance.comPtr.support, inner?.comPtr?.support, composed?.comPtr?.support, outer.comPtr.support).distinct(),
         cleanup,
@@ -67,8 +73,8 @@ class WinRTComposableObjectReference internal constructor(
         // VirtualizingLayout), that table entry is the managed outer CCW and is
         // not the native composable instance that WinUI expects. Let the normal
         // unwrap/QI path resolve those interfaces from `instance` instead.
-        if (interfaceId == outer.interfaceId) {
-            outerHost.tryBorrowCachedInterfacePointer(interfaceId)
+        if (interfaceId == outerInterfaceId) {
+            outerInterfacePointer
         } else {
             RawAddress.Null
         }
