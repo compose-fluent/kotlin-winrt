@@ -1,5 +1,9 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -1164,6 +1168,27 @@ class ValueBoxingTest {
     }
 
     @Test
+    fun closing_a_copy_of_a_reference_argument_preserves_retained_owners() {
+        if (!PlatformRuntime.isWindows) return
+        val argument = WinRTReferenceProjection.prepareStructArgument<Int>(IID.NullableInt).create(4321)
+        val copy = argument
+        val pointer = argument.abi
+        // A second native owner keeps the pointer valid even if close consumes one owner twice.
+        WinRTPlatformApi.addRefRaw(pointer)
+        WinRTPlatformApi.addRefRaw(pointer)
+        argument.close()
+        copy.close()
+        // The ABI count can include the internal baseline until the final release.
+        assertTrue(WinRTPlatformApi.releaseRaw(pointer) > 0u)
+        try {
+            assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertEquals(4321, WinRTReferenceProjection.fromAbi(pointer, IID.NullableInt))
+        } finally {
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
+    }
+
+    @Test
     fun prepared_reference_argument_refreshes_packed_writers_after_registration_and_reset() {
         // Fixed C++/WinRT reference<T> layout, with Kotlin's replaceable metadata contract.
         if (!PlatformRuntime.isWindows) return
@@ -1194,6 +1219,173 @@ class ValueBoxingTest {
             ComWrappersSupport.clearRegistriesForTests()
             register(-10f)
             verify(-7f)
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun retained_reference_writer_replacement_and_clear_are_visible_on_the_same_box() {
+        checkRetainedWriterReplacement { it() }
+    }
+
+    @Test
+    fun retained_reference_allows_another_thread_to_replace_the_writer_during_a_call() = runBlocking {
+        checkRetainedWriterReplacement { replace ->
+            // Only registry mutation crosses threads. Keep the ABI pointer and both
+            // output buffers on their owning thread. Bound the wait inside the callback
+            // so a lock held across user code fails the test and can unwind.
+            val registration = async(Dispatchers.Default) { replace() }
+            runBlocking { withTimeout(10_000) { registration.await() } }
+        }
+    }
+
+    private fun checkRetainedWriterReplacement(replaceDuringWrite: (() -> Unit) -> Unit) {
+        if (!PlatformRuntime.isWindows) return
+        val iid = IID.IReferenceOfPoint
+        val calls = mutableListOf<Int>()
+        var duringWrite: (() -> Unit)? = null
+        fun register(tag: Int) {
+            val adapter = object : NativeStructAdapter<ProjectedPoint> by ProjectedPoint.Metadata {
+                override fun write(value: ProjectedPoint, destination: RawAddress) {
+                    calls += tag
+                    val reenter = duringWrite
+                    duringWrite = null
+                    reenter?.invoke()
+                    ProjectedPoint.Metadata.write(value.copy(x = tag.toFloat()), destination)
+                }
+            }
+            WinRTValueBoxingRegistration.registerStruct(
+                ProjectedPoint::class, "Windows.Foundation.Point", "struct(Windows.Foundation.Point;f4;f4)",
+                adapter, emptyArray<ProjectedPoint>()::class,
+            )
+        }
+
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            register(1)
+            val pointer = retainStructArgument(iid)
+            try {
+                PlatformAbi.confinedScope().use { scope ->
+                    val storage = PlatformAbi.allocateBytes(scope, 24, 8)
+                    val outer = RawAddress(storage.value + 4)
+                    val inner = RawAddress(storage.value + 12)
+                    val end = RawAddress(storage.value + 20)
+                    PlatformAbi.writeInt32(storage, 0x12345678)
+                    PlatformAbi.writeInt32(end, 0x76543210)
+                    fun get(out: RawAddress): Int = ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), 6, out)
+
+                    assertEquals(KnownHResults.E_POINTER.value, get(RawAddress.Null))
+                    assertTrue(calls.isEmpty())
+                    var nestedHr: Int? = null
+                    duringWrite = {
+                        replaceDuringWrite { register(2) }
+                        nestedHr = get(inner)
+                    }
+                    assertEquals(KnownHResults.S_OK.value, get(outer))
+                    assertEquals(KnownHResults.S_OK.value, nestedHr)
+                    assertEquals(ProjectedPoint(1f, -7f), ProjectedPoint.Metadata.read(outer))
+                    assertEquals(ProjectedPoint(2f, -7f), ProjectedPoint.Metadata.read(inner))
+                    assertEquals(KnownHResults.S_OK.value, get(outer))
+                    assertEquals(ProjectedPoint(2f, -7f), ProjectedPoint.Metadata.read(outer))
+
+                    ValueBoxingInterop.clearDynamicAdaptersForTests()
+                    assertEquals(KnownHResults.E_POINTER.value, get(RawAddress.Null))
+                    assertEquals(TYPE_E_TYPEMISMATCH, get(outer))
+                    assertEquals(ProjectedPoint(2f, -7f), ProjectedPoint.Metadata.read(outer))
+                    register(3)
+                    assertEquals(KnownHResults.S_OK.value, get(outer))
+                    assertEquals(ProjectedPoint(3f, -7f), ProjectedPoint.Metadata.read(outer))
+                    assertEquals(listOf(1, 2, 2, 3), calls)
+                    assertEquals(0x12345678, PlatformAbi.readInt32(storage))
+                    assertEquals(0x76543210, PlatformAbi.readInt32(end))
+                }
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun retained_reference_prefers_builtin_timespan_writer_over_same_iid_registration() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = IID.NullableTimeSpan
+        val value = 2.seconds
+        var shadowCalls = 0
+        val shadow = directValueAdapter(
+            kotlin.time.Duration::class, iid, null, null, null, NativeAbiLayout.INT64,
+            exactUnbox = { it as kotlin.time.Duration },
+            readOwnedValue = { TimeSpanProjection.fromAbi(PlatformAbi.readInt64(it)) },
+            writeTransferredValue = { _, out ->
+                shadowCalls++
+                PlatformAbi.writeInt64(out, -1L)
+            },
+        )
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ValueBoxingInterop.registerAdapter(shadow)
+            WinRTReferenceProjection.createStructArgument(value, iid).use { box ->
+                PlatformAbi.confinedScope().use { scope ->
+                    val storage = PlatformAbi.allocateBytes(scope, 8, 8)
+                    fun checkValue() {
+                        PlatformAbi.writeInt64(storage, -1L)
+                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeArgs(box.abi.asRawComPtr(), 6, storage))
+                        assertEquals(20_000_000L, PlatformAbi.readInt64(storage))
+                    }
+                    checkValue()
+                    ValueBoxingInterop.clearDynamicAdaptersForTests()
+                    checkValue()
+                    ValueBoxingInterop.registerAdapter(shadow)
+                    assertEquals(KnownHResults.E_POINTER.value, ComVtableInvoker.invokeArgs(box.abi.asRawComPtr(), 6, RawAddress.Null))
+                    checkValue()
+                    assertEquals(0, shadowCalls)
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun retained_enum_reference_observes_late_metadata_and_dynamic_writer_changes() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = priorityNullableIid()
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            // Supply the real generic slot even before any projected enum metadata exists.
+            val pointer = WinRTInspectableComObject(
+                interfaceDefinitions = listOf(ValueBoxingInterop.createHostReferenceInterfaceDefinition(iid)),
+                defaultInterfaceId = iid,
+                managedValue = TestPriority.High,
+            ).detachReference(iid)
+            try {
+                PlatformAbi.confinedScope().use { scope ->
+                    val out = PlatformAbi.allocateInt32Slot(scope)
+                    fun get() = ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), 6, out)
+                    PlatformAbi.writeInt32(out, -1)
+                    assertEquals(TYPE_E_TYPEMISMATCH, get())
+                    assertEquals(-1, PlatformAbi.readInt32(out))
+                    registerEnumDescriptors()
+                    assertEquals(KnownHResults.S_OK.value, get())
+                    assertEquals(2, PlatformAbi.readInt32(out))
+                    val writer = directValueAdapter(
+                        TestPriority::class, iid, null, null, null, NativeAbiLayout.INT32,
+                        exactUnbox = { it as TestPriority },
+                        readOwnedValue = { TestPriority.High },
+                        writeTransferredValue = { v, p -> PlatformAbi.writeInt32(p, v.abiValue + 100) },
+                    )
+                    ValueBoxingInterop.registerAdapter(writer)
+                    assertEquals(KnownHResults.S_OK.value, get())
+                    assertEquals(102, PlatformAbi.readInt32(out))
+                    ValueBoxingInterop.clearDynamicAdaptersForTests()
+                    assertEquals(KnownHResults.S_OK.value, get())
+                    assertEquals(2, PlatformAbi.readInt32(out))
+                }
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
         } finally {
             ComWrappersSupport.clearRegistriesForTests()
         }

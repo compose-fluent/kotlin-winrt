@@ -2,6 +2,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.Volatile
 import kotlin.reflect.KClass
 
 // ---------------------------------------------------------------------------
@@ -422,6 +423,22 @@ internal object ValueBoxingInterop {
 
     private val dynamicAdaptersByClass = ConcurrentCacheMap<KClass<*>, WinRTValueAdapter<*>>()
     private val dynamicAdaptersByNullableIid = ConcurrentCacheMap<Guid, WinRTValueAdapter<*>>()
+
+    // Invalidate before changing the registry. A retained callback can finish with
+    // a writer it already acquired, then resolve subsequent calls through the registry.
+    private class ReferenceWriter(@Volatile var adapter: WinRTValueAdapter<*>?)
+
+    private val writerLock = PlatformLock()
+    private val referenceWriters = mutableMapOf<Guid, ReferenceWriter>()
+
+    private fun referenceWriter(interfaceId: Guid): ReferenceWriter? {
+        if (builtInAdaptersByNullableIid.containsKey(interfaceId)) return null
+        return writerLock.withLock {
+            val adapter = dynamicAdaptersByNullableIid[interfaceId] ?: return@withLock null
+            referenceWriters.getOrPut(interfaceId) { ReferenceWriter(adapter) }
+        }
+    }
+
     private val dynamicAdaptersByReferenceArrayIid = ConcurrentCacheMap<Guid, WinRTValueAdapter<*>>()
     private val dynamicAdaptersByPropertyType = ConcurrentCacheMap<PropertyType, WinRTValueAdapter<*>>()
     private val dynamicAdaptersByPropertyTypeArray = ConcurrentCacheMap<PropertyType, WinRTValueAdapter<*>>()
@@ -678,7 +695,12 @@ internal object ValueBoxingInterop {
 
     internal fun registerAdapter(adapter: WinRTValueAdapter<*>) {
         dynamicAdaptersByClass[adapter.projectedClass] = adapter
-        adapter.nullableInterfaceId?.let { dynamicAdaptersByNullableIid[it] = adapter }
+        adapter.nullableInterfaceId?.let { id ->
+            writerLock.withLock {
+                referenceWriters.remove(id)?.adapter = null
+                dynamicAdaptersByNullableIid[id] = adapter
+            }
+        }
         adapter.referenceArrayInterfaceId?.let { dynamicAdaptersByReferenceArrayIid[it] = adapter }
         adapter.propertyType?.let { dynamicAdaptersByPropertyType[it] = adapter }
         adapter.propertyTypeArray?.let { dynamicAdaptersByPropertyTypeArray[it] = adapter }
@@ -686,7 +708,11 @@ internal object ValueBoxingInterop {
 
     internal fun clearDynamicAdaptersForTests() {
         dynamicAdaptersByClass.clear()
-        dynamicAdaptersByNullableIid.clear()
+        writerLock.withLock {
+            referenceWriters.values.forEach { it.adapter = null }
+            referenceWriters.clear()
+            dynamicAdaptersByNullableIid.clear()
+        }
         dynamicAdaptersByReferenceArrayIid.clear()
         dynamicAdaptersByPropertyType.clear()
         dynamicAdaptersByPropertyTypeArray.clear()
@@ -873,13 +899,20 @@ internal object ValueBoxingInterop {
         val getValue = if (!PlatformAbi.isNull(numericEntry)) {
             WinRTInspectableMethodDefinition(signature, abiEntryPoint = numericEntry)
         } else {
+            val writer = referenceWriter(interfaceId)
             WinRTInspectableMethodDefinition(
                 signature,
                 managedRawWordHandler = ManagedComRawWordCallback { managedValue, destination, _, _, _, _, _ ->
                     if (destination == 0L) {
                         KnownHResults.E_POINTER.value
                     } else {
-                        writeReferenceValue(interfaceId, requireNotNull(managedValue), RawAddress(destination))
+                        val value = requireNotNull(managedValue)
+                        val adapter = writer?.adapter
+                        if (adapter == null) {
+                            writeReferenceValue(interfaceId, value, RawAddress(destination))
+                        } else {
+                            adapter.writeValue(value, RawAddress(destination))
+                        }
                         KnownHResults.S_OK.value
                     }
                 },
