@@ -2,7 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 private const val contextCallbackSlot = 3
 
-internal actual fun dispatchForeignContextCallback(reference: ContextCallbackReference, action: () -> Unit): Boolean =
+internal actual fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int =
     JvmContextCallbacks.dispatch(reference, action)
 
 private object JvmContextCallbacks {
@@ -18,7 +18,7 @@ private object JvmContextCallbacks {
         invokeContextCallbackAction(action)
     }
 
-    fun dispatch(reference: ContextCallbackReference, action: () -> Unit): Boolean =
+    fun dispatch(reference: ContextCallbackReference, action: () -> Unit): Int =
         PlatformAbi.confinedScope().use { scope ->
             val id = idLock.withLock { nextId++ }
             val userData = PlatformAbi.allocateInt64Slot(scope)
