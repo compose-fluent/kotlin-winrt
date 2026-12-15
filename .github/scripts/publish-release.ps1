@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^v\d+\.\d+\.\d+$')][string] $Tag,
     [Parameter(Mandatory)][ValidateSet('Verify', 'Publish')][string] $Mode,
+    [ValidateSet('Core', 'Prebuilt')][string] $Artifacts = 'Core',
     [switch] $DryRun
 )
 
@@ -25,8 +26,13 @@ function Invoke-ReleaseGradle([string[]] $Tasks) {
 
 Push-Location $repository
 try {
-    Invoke-ReleaseGradle @($modules | ForEach-Object { "${_}:$task" })
-    Invoke-ReleaseGradle @('-p', 'windows-toolkit-gradle-plugin', ":$task")
+    if ($Artifacts -eq 'Core') {
+        # Run independently so a failed ABI check cannot race a Central upload.
+        Invoke-ReleaseGradle @(':winrt-projections:verifyLocalProjectionAbi')
+        Invoke-ReleaseGradle @($modules | ForEach-Object { "${_}:$task" })
+        Invoke-ReleaseGradle @('-p', 'windows-toolkit-gradle-plugin', ":$task")
+        return
+    }
 
     # Check the dependent desktop projections before the full SDK matrix so
     # missing compile references fail as soon as the default SDK is available.

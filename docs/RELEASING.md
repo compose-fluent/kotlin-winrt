@@ -18,7 +18,7 @@ The test branch successfully submitted `0.0.9-build1`, but the plugin is still a
 ## Prepare and tag
 
 1. Review the preparation branch, base version, changelog, README examples and compatibility notes.
-2. Validate on Windows with JDK 25, MSVC and the configured SDK baselines. The workflow checks both runtime targets, both supported compiler versions, IDE tests and local publication generation. Gallery packaging builds and signs both application targets.
+2. Validate on Windows with JDK 25, MSVC and the 22621 and 26100 Windows SDKs. The workflow checks both runtime targets, the three supported compiler versions, IDE tests, locally generated bindings and core publications. Gallery packaging builds and signs both application targets.
 3. Merge the reviewed preparation into `master`, then tag the intended commit:
 
 ```powershell
@@ -30,17 +30,27 @@ git push origin v0.1.0
 
 A local tag alone does not trigger GitHub Actions. Do not move a tag after publication.
 
-To validate locally without uploading to Central:
+Use the same core checks as the tag workflow to validate locally without uploading to Central.
 
 ```powershell
-./.github/scripts/publish-release.ps1 -Tag v0.1.0 -Mode Verify
+./.github/scripts/publish-release.ps1 -Tag v0.1.0 -Mode Verify -Artifacts Core
 ```
 
-`-DryRun` inspects Gradle task graphs without producing or uploading publications. `Verify` writes to Maven Local; use a disposable environment if isolation is required.
+`Core` is the default. It runs `:winrt-projections:verifyLocalProjectionAbi` before publication. This checks generated sources, JVM bytecode, Native KLIBs and runtime accessors. It then builds the runtime, generator, compiler plugins, authoring libraries and Gradle plugin. `-DryRun` inspects task graphs without producing or uploading publications. `Verify` writes to Maven Local. Use a disposable environment for isolation.
+
+### Optional prebuilt projections
+
+Run this separate check only for a planned publication of prebuilt bindings. Install all configured SDK baselines and make the matching core artifacts available first.
+
+```powershell
+./.github/scripts/publish-release.ps1 -Tag v0.1.0 -Mode Verify -Artifacts Prebuilt
+```
+
+The tag workflow leaves this matrix out. `-Artifacts Prebuilt` selects only the SDK, Windows.UI.Xaml, WebView2 and Windows App SDK projections. Their versions follow the metadata baselines in [gradle.properties](../gradle.properties). Check for existing coordinates before using `-Mode Publish`. A newer core tag can still select an already published projection version.
 
 ## Outputs
 
-The compiler and bootstrap lowering each publish one artifact per supported Kotlin version. The default Kotlin 2.5.0 artifacts use their base names. Public `mingwX64` KLIBs and cinterops use the 2.4.0 Native ABI so applications on all three Kotlin versions can link them. The root `publish*` tasks and the IDE’s bundled toolchain select this compiler automatically. For a custom task that packages the same Native publications, pass `-PkotlinWinRT.nativePublication=true`. Core libraries and tools use the version selected by the release tag. Prebuilt projections retain metadata-baseline versions: Windows SDK and Windows.UI.Xaml for the four SDKs in `gradle.properties`, plus WebView2 and Windows App SDK 2.5.1. WebView2 is included because the App SDK projection depends on it. IDE project-release packages bundle and select `0.1.0`; standalone `ide-v*` releases retain their independent snapshot-toolchain behavior.
+The compiler and bootstrap lowering each publish one artifact per supported Kotlin version. The default Kotlin 2.5.0 artifacts use their base names. Public `mingwX64` KLIBs and cinterops use the 2.4.0 Native ABI so applications on all three Kotlin versions can link them. The root `publish*` tasks and the IDE’s bundled toolchain select this compiler automatically. For a custom task that packages the same Native publications, pass `-PkotlinWinRT.nativePublication=true`. Core libraries and tools use the version selected by the release tag. IDE project-release packages bundle and select `0.1.0`. Standalone `ide-v*` releases retain their independent snapshot-toolchain behavior.
 
 The `gradle-portal` job submits `io.github.compose-fluent.windows-toolkit:0.1.0` for tag `v0.1.0`. It checks the implementation JAR and marker versions, runs `publishPlugins --validate-only`, then runs `publishPlugins` with the same tag version. Its JARs, POMs and validation reports are retained as an Actions artifact.
 
