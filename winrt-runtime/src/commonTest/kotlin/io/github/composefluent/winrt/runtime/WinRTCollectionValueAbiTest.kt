@@ -12,6 +12,34 @@ class WinRTCollectionValueAbiTest {
 
     private enum class ChainResult(val abiValue: Int) { Untrusted(1), Expired(3), InvalidName(7) }
 
+    private enum class Flags(override val abiValue: UInt) : WinRTUInt32EnumValue {
+        High(0x80000000u), All(UInt.MAX_VALUE),
+    }
+
+    @Test
+    fun unsigned_enum_vectors_keep_the_high_bit_in_both_directions() {
+        val name = "Test.CollectionFlags"
+        val signature = WinRTTypeSignature.enum(name, WinRTTypeSignature.uint32())
+        Projections.registerUInt32EnumType(Flags::class, name, signature.render(), Flags.entries.toTypedArray())
+        assertNativeVector(
+            WinRTReferenceValueAdapters.valueType(Flags::class, name, signature),
+            Flags.High, Flags.All, ComAbiValueKind.Int32,
+            { address, flag -> PlatformAbi.writeInt32(address, flag.abiValue.toInt()) },
+            { argument -> Flags.entries.single { it.abiValue == (argument as Int).toUInt() } },
+        )
+    }
+
+    @Test
+    fun nullable_object_vector_transports_a_boxed_integer_and_null_as_pointers() {
+        for (element in listOf(42, null)) {
+            assertNativeVector(
+                WinRTReferenceValueAdapters.object_, null, element, ComAbiValueKind.Pointer,
+                { address, _ -> PlatformAbi.writePointer(address, PlatformAbi.nullPointer) },
+                { argument -> WinRTObjectMarshaller.fromAbi(argument as RawAddress) },
+            )
+        }
+    }
+
     @Test
     fun collection_callback_scalar_arguments_preserve_abi_carriers() {
         val single = WinRTReferenceValueAdapters.valueType(Float::class, "Single", WinRTTypeSignature.float32())
@@ -145,12 +173,14 @@ class WinRTCollectionValueAbiTest {
         // Vtable fixture writes actual native bytes, never invoking the Kotlin CCW marshaler.
         PlatformAbi.confinedScope().use { scope ->
             var appended: T? = null
+            var appendCalls = 0
             ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, ComAbiValueKind.Int32, ComAbiValueKind.Pointer)) { args ->
                 write(args[2] as RawAddress, first)
                 KnownHResults.S_OK.value
             }.use { getAt ->
                 ComAbiInteropBridge.createRawInt32Callback(listOf(ComAbiValueKind.Pointer, nativeKind)) { args ->
                     appended = readArgument(args[1])
+                    appendCalls++
                     KnownHResults.S_OK.value
                 }.use { append ->
                     val vtable = PlatformAbi.allocatePointerArray(scope, 14)
@@ -162,6 +192,7 @@ class WinRTCollectionValueAbiTest {
                     WinRTVectorListAdapter(vector, adapter, adapter::createInputMarshaler).use { list ->
                         assertEquals(first, list[0])
                         list.add(second)
+                        assertEquals(1, appendCalls)
                         assertEquals(second, appended)
                     }
                 }
