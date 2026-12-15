@@ -52,7 +52,6 @@ import io.github.composefluent.winrt.runtime.IUnknownReference
 import io.github.composefluent.winrt.runtime.IWinRTObject
 import io.github.composefluent.winrt.runtime.Marshaler
 import io.github.composefluent.winrt.runtime.PlatformAbi
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.RawAddress
 import io.github.composefluent.winrt.runtime.NativeNestedStructFieldSpec
 import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
@@ -61,7 +60,6 @@ import io.github.composefluent.winrt.runtime.NativeStructScalarKind
 import io.github.composefluent.winrt.runtime.WinRTBindableIterableProjection
 import io.github.composefluent.winrt.runtime.WinRTBindableVectorProjection
 import io.github.composefluent.winrt.runtime.WinRTBindableVectorViewProjection
-import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import io.github.composefluent.winrt.runtime.WinRTDictionaryProjection
 import io.github.composefluent.winrt.runtime.WinRTIterableProjection
 import io.github.composefluent.winrt.runtime.WinRTListProjection
@@ -398,13 +396,13 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
     val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
     // Expose WinMD call facts before external Native inline lowering. Fresh SAM
     // analysis belongs to the caller compiler, not to runtime cache inspection.
-    val directDelegateCall = objectShape == null && binding.slot != null &&
-        !plan.requiresOpenRuntimeClassShell() && KModifier.OPEN !in modifiers &&
-        binding.ownerCachePropertyName == "_defaultInterface" &&
+    val usesPrimaryReceiver = binding.ownerCachePropertyName == "_defaultInterface" &&
         !isRuntimeOwnedMappedTypeName(plan.defaultInterfaceName.orEmpty()) &&
         plan.objectReferenceSurfaceDescriptor?.objectReferencePlans?.lastOrNull {
             it.interfaceName.substringBefore('<') == plan.defaultInterfaceName?.substringBefore('<')
-        }?.usesInner == true &&
+        }?.usesInner == true
+    val directDelegateCall = objectShape == null && binding.slot != null &&
+        !plan.requiresOpenRuntimeClassShell() && KModifier.OPEN !in modifiers && usesPrimaryReceiver &&
         callPlan.parameterSlots.any {
             it.recipePlan.inputFactory?.kind == KotlinProjectionCallSiteFactoryKind.PROJECTED_DELEGATE
         }
@@ -417,6 +415,15 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
         .addMethodGenericParameters(method, objectShape)
         .addModifiers(modifiers)
         .apply {
+            if (callPlan.returnBinding.kind == KotlinProjectionAbiValueKind.MappedAsyncAction &&
+                callPlan.parameterSlots.isEmpty() && !callPlan.suppressHResultCheck &&
+                method.genericParameterCount == 0 && method.genericParameters.isEmpty() &&
+                plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
+                usesPrimaryReceiver && binding.ownerInterfaceQualifiedName == binding.slotInterfaceQualifiedName &&
+                binding.slot != null && binding.slot >= 6) {
+                addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod::class)
+                    .addMember("slot = %L", binding.slot).build())
+            }
             directPlan?.let {
                 addAnnotation(it.callSiteAnnotationSpec().toBuilder()
                     .addMember("sourceGenerated = true")
@@ -659,19 +666,11 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
                 .addMember("slot = %L", getterBinding.slot)
                 .build())
         }
-        val genericIid = when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedVector -> WinRTCollectionInterfaceIds.iVector
-            KotlinProjectionAbiValueKind.MappedVectorView -> WinRTCollectionInterfaceIds.iVectorView
-            else -> null
-        }
-        if (genericIid != null) {
-            val signature = binding.typeArguments.singleOrNull()?.let { closedVectorSignature(genericIid, it) }
-            if (signature != null) {
-                getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTVectorResultGetter::class)
-                    .addMember("slot = %L, iid = %S, view = %L", getterBinding.slot,
-                        ParameterizedInterfaceId.createFromSignature(signature).value, binding.kind == KotlinProjectionAbiValueKind.MappedVectorView)
-                    .build())
-            }
+        vectorSizeReaderProvider(binding)?.let { provider ->
+            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter::class)
+                .addMember("slot = %L, view = %L, readerProvider = %S", getterBinding.slot,
+                    binding.kind == KotlinProjectionAbiValueKind.MappedVectorView, provider)
+                .build())
         }
     }
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))

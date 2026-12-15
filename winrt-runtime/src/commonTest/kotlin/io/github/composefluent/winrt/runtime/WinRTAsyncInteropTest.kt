@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -1104,9 +1105,61 @@ class WinRTAsyncInteropTest {
         }
     }
 
+    @Test
+    fun await_reads_results_once_when_completion_reenters_the_registration_poll() {
+        PlatformAbi.confinedScope().use { scope ->
+            var reads = 0
+            lateinit var action: FakeAsyncActionReference
+            action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started, onResults = {
+                // The status is already visible. Deliver the one pending callback
+                // while the post-registration poll is inside GetResults.
+                if (++reads == 1) action.complete(WinRTAsyncStatus.Completed)
+            })
+            action.afterRegistration = { it.statusState = WinRTAsyncStatus.Completed }
+            runBlocking { action.await() }
+            assertEquals(1, reads)
+            assertTrue(action.completedHandlerClosed())
+        }
+    }
+
+    @Test
+    fun completion_on_another_thread_cannot_replace_the_first_result_failure() {
+        PlatformAbi.confinedScope().use { scope ->
+            val operation = FakeAsyncOperationReference(scope, WinRTAsyncStatus.Started, "duplicate")
+            operation.afterRegistration = { operation.statusState = WinRTAsyncStatus.Completed }
+            var reads = 0
+            operation.onResults = {
+                if (++reads == 1) {
+                    runBlocking(Dispatchers.Default) { operation.complete(WinRTAsyncStatus.Completed) }
+                    error("first read failed")
+                }
+            }
+            val failure = assertFailsWith<IllegalStateException> { runBlocking { operation.await() } }
+            assertEquals("first read failed", failure.message)
+            assertEquals(1, reads)
+            assertTrue(operation.completedHandlerClosed())
+        }
+    }
+
+    @Test
+    fun cancellation_during_pending_result_read_still_retires_the_handler() {
+        PlatformAbi.confinedScope().use { scope ->
+            val parent = Job()
+            val action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started, onResults = { parent.cancel() })
+            runBlocking {
+                val waiter = launch(parent, start = CoroutineStart.UNDISPATCHED) { action.await() }
+                action.complete(WinRTAsyncStatus.Completed)
+                waiter.join()
+                assertTrue(waiter.isCancelled)
+                assertTrue(action.cancelCalled)
+                assertTrue(action.completedHandlerClosed())
+            }
+        }
+    }
+
     private class FakeAsyncActionReference(
         scope: NativeScope,
-        private var statusState: WinRTAsyncStatus,
+        var statusState: WinRTAsyncStatus,
         private val errorCode: HResult = KnownHResults.S_OK,
         private val resultsFailure: Throwable? = null,
         private val registrationFailure: Throwable? = null,
@@ -1153,7 +1206,7 @@ class WinRTAsyncInteropTest {
 
     private class FakeAsyncOperationReference(
         scope: NativeScope,
-        private var statusState: WinRTAsyncStatus,
+        var statusState: WinRTAsyncStatus,
         private val result: String,
         private val errorCode: HResult = KnownHResults.S_OK,
         private val resultsFailure: Throwable? = null,
@@ -1163,6 +1216,8 @@ class WinRTAsyncInteropTest {
         resultReader = { error("Fake override should be used.") },
     ) {
         var resultsCalled = false
+        var afterRegistration: () -> Unit = {}
+        var onResults: () -> Unit = {}
         private var completedHandle: WinRTDelegateHandle? = null
 
         override fun status(): WinRTAsyncStatus = statusState
@@ -1171,12 +1226,14 @@ class WinRTAsyncInteropTest {
 
         override fun getResults(): String {
             resultsCalled = true
+            onResults()
             resultsFailure?.let { throw it }
             return result
         }
 
         override fun registerCompletedHandler(handle: WinRTDelegateHandle) {
             completedHandle = handle
+            afterRegistration()
         }
 
         fun completedHandlerClosed(): Boolean =

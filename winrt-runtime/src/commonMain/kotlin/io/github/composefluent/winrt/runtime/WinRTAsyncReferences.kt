@@ -8,8 +8,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.concurrent.Volatile
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
+import kotlin.coroutines.CoroutineContext
 
 open class WinRTAsyncReferenceBase internal constructor(
     comPtr: ComPtr,
@@ -47,7 +46,11 @@ open class WinRTAsyncReferenceBase internal constructor(
         if (!PlatformAbi.isNull(sibling)) {
             return comPtr.withCallPointer { block(sibling.asRawComPtr()) }
         }
-        return getOrCreateAsyncInfoComPtr().value.withCallPointer(block)
+        val info = getOrCreateAsyncInfoComPtr().value
+        // QueryInterface can reenter close before Lazy publishes the sibling.
+        // Pair this post-publication check with the final read after primary disposal.
+        if (isDisposed) info.close()
+        return info.withCallPointer(block)
     }
 
     internal fun readAsyncInfoInt32(slot: Int): Int =
@@ -128,10 +131,20 @@ open class WinRTAsyncInfoReference internal constructor(
         try {
             closeAsyncInfo()
         } finally {
-            try {
-                releaseAsyncInfoReference()
-            } finally {
-                super.close()
+            if (hasAsyncInfoReference()) {
+                // Preserve sibling-first release for an already published interface.
+                try {
+                    releaseAsyncInfoReference()
+                } finally {
+                    super.close()
+                }
+            } else {
+                // Never wait for an in-flight QueryInterface. It may be waiting for Close.
+                try {
+                    super.close()
+                } finally {
+                    releaseAsyncInfoReference()
+                }
             }
         }
     }
@@ -168,29 +181,6 @@ open class WinRTAsyncActionReference internal constructor(
 
     protected open fun registerCompletedHandler(handle: WinRTDelegateHandle) {
         handle.createReference().use(::setCompletedHandler)
-    }
-
-    internal open fun completeAsyncAction(
-        currentStatus: WinRTAsyncStatus,
-        onCompleted: () -> Unit,
-        onCancelled: () -> Unit,
-        onError: (Throwable) -> Unit,
-    ) {
-        when (currentStatus) {
-            WinRTAsyncStatus.Started -> Unit
-            WinRTAsyncStatus.Completed -> {
-                try {
-                    getResults()
-                    onCompleted()
-                } catch (error: Throwable) {
-                    onError(error)
-                }
-            }
-            WinRTAsyncStatus.Canceled ->
-                onCancelled()
-            WinRTAsyncStatus.Error ->
-                onError(winRTAsyncErrorException(errorCode(), "action"))
-        }
     }
 }
 
@@ -231,27 +221,6 @@ open class WinRTAsyncOperationReference<T> internal constructor(
 
     protected open fun registerCompletedHandler(handle: WinRTDelegateHandle) {
         handle.createReference().use(::setCompletedHandler)
-    }
-
-    internal open fun completeAsyncOperation(
-        currentStatus: WinRTAsyncStatus,
-        onCompleted: (T) -> Unit,
-        onCancelled: () -> Unit,
-        onError: (Throwable) -> Unit,
-    ) {
-        when (currentStatus) {
-            WinRTAsyncStatus.Started -> Unit
-            WinRTAsyncStatus.Completed ->
-                try {
-                    onCompleted(getResults())
-                } catch (error: Throwable) {
-                    onError(error)
-                }
-            WinRTAsyncStatus.Canceled ->
-                onCancelled()
-            WinRTAsyncStatus.Error ->
-                onError(winRTAsyncErrorException(errorCode(), "operation"))
-        }
     }
 
     companion object {
@@ -554,8 +523,13 @@ private class WinRTAsyncAwaitState<T>(
     private object Finished
     private val registration = atomic<Any?>(null)
 
+    // The registration poll and Completed callback may overlap, even reentrantly
+    // inside GetResults. Claim the read separately so cancellation can still
+    // cancel the operation and retire the handler while that read is in flight.
+    private val readingTerminalStatus = atomic(false)
+
     val isTerminal: Boolean
-        get() = registration.value === Finished || continuation.isCompleted
+        get() = readingTerminalStatus.value || registration.value === Finished || continuation.isCompleted
 
     fun installCancellation() {
         continuation.invokeOnCancellation {
@@ -567,25 +541,32 @@ private class WinRTAsyncAwaitState<T>(
         if (!registration.compareAndSet(null, handle)) handle.close()
     }
 
-    fun resume(value: T): Boolean =
-        complete {
-            continuation.resume(value)
-        }
+    private fun claimTerminalRead(): Boolean =
+        readingTerminalStatus.compareAndSet(false, true) && registration.value !== Finished && !continuation.isCompleted
 
-    fun resumeWithException(error: Throwable): Boolean =
-        complete {
-            continuation.resumeWithException(error)
+    inline fun observe(status: WinRTAsyncStatus, kind: String, getResults: () -> T) {
+        if (status == WinRTAsyncStatus.Started || !claimTerminalRead()) return
+        val result = runCatching {
+            when (status) {
+                WinRTAsyncStatus.Completed -> getResults()
+                WinRTAsyncStatus.Canceled -> throw winRTAsyncCancellationException(kind)
+                WinRTAsyncStatus.Error -> throw winRTAsyncErrorException(operation.errorCode(), kind)
+                WinRTAsyncStatus.Started -> error("A started operation has no result")
+            }
         }
+        deliver(result)
+    }
 
-    private inline fun complete(block: () -> Unit): Boolean {
+    private fun deliver(result: Result<T>) = complete { continuation.resumeWith(result) }
+
+    private inline fun complete(block: () -> Unit) {
         val previous = registration.getAndSet(Finished)
-        if (previous === Finished) return false
+        if (previous === Finished) return
         try {
             block()
         } finally {
             (previous as WinRTDelegateHandle?)?.close()
         }
-        return true
     }
 }
 
@@ -682,38 +663,40 @@ open class WinRTAsyncOperationWithProgressReference<T, TProgress> internal const
     }
 }
 
+@WinRTImmediateActionAwait
 suspend fun WinRTAsyncActionReference.await() {
     val awaitContext = currentCoroutineContext()
     if (!awaitContext.isActive) {
         runCatching { cancel() }
         awaitContext.ensureActive()
     }
-    val initialStatus = status()
+    return awaitActionStatus(awaitContext, status())
+}
+
+internal suspend fun WinRTAsyncActionReference.awaitActionStatus(awaitContext: CoroutineContext, initialStatus: WinRTAsyncStatus) {
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        try {
-            getResults()
-        } catch (error: Throwable) {
-            awaitContext.ensureActive()
-            throw error
-        }
-        awaitContext.ensureActive()
+        consumeCompletedAction({ awaitContext.ensureActive() }) { getResults() }
         return
     }
-    suspendCancellableCoroutine { continuation ->
+    return awaitPendingAction(initialStatus)
+}
+
+internal inline fun consumeCompletedAction(checkCancellation: () -> Unit, getResults: () -> Unit) {
+    try {
+        getResults()
+    } catch (error: Throwable) {
+        checkCancellation()
+        throw error
+    }
+    checkCancellation()
+}
+
+private suspend fun WinRTAsyncActionReference.awaitPendingAction(initialStatus: WinRTAsyncStatus) {
+    return suspendCancellableCoroutine<Unit> { continuation ->
         val awaitState = WinRTAsyncAwaitState(continuation, this)
         awaitState.installCancellation()
-        fun complete(status: WinRTAsyncStatus) {
-            completeAsyncAction(
-                currentStatus = status,
-                onCompleted = { awaitState.resume(Unit) },
-                onCancelled = {
-                    awaitState.resumeWithException(
-                        winRTAsyncCancellationException("action"),
-                    )
-                },
-                onError = awaitState::resumeWithException,
-            )
-        }
+        fun complete(status: WinRTAsyncStatus) =
+            awaitState.observe(status, "action") { getResults() }
 
         complete(initialStatus)
         if (awaitState.isTerminal) {
@@ -750,25 +733,8 @@ suspend fun <TProgress> WinRTAsyncActionWithProgressReference<TProgress>.await()
     suspendCancellableCoroutine { continuation ->
         val awaitState = WinRTAsyncAwaitState(continuation, this)
         awaitState.installCancellation()
-        fun complete(status: WinRTAsyncStatus) {
-            when (status) {
-                WinRTAsyncStatus.Started -> Unit
-                WinRTAsyncStatus.Completed -> {
-                    try {
-                        getResults()
-                        awaitState.resume(Unit)
-                    } catch (error: Throwable) {
-                        awaitState.resumeWithException(error)
-                    }
-                }
-                WinRTAsyncStatus.Canceled ->
-                    awaitState.resumeWithException(
-                        winRTAsyncCancellationException("action"),
-                    )
-                WinRTAsyncStatus.Error ->
-                    awaitState.resumeWithException(winRTAsyncErrorException(errorCode(), "action"))
-            }
-        }
+        fun complete(status: WinRTAsyncStatus) =
+            awaitState.observe(status, "action") { getResults() }
 
         complete(initialStatus)
         if (awaitState.isTerminal) {
@@ -802,18 +768,8 @@ suspend fun <T> WinRTAsyncOperationReference<T>.await(): T {
     return suspendCancellableCoroutine { continuation ->
         val awaitState = WinRTAsyncAwaitState(continuation, this)
         awaitState.installCancellation()
-        fun complete(status: WinRTAsyncStatus) {
-            completeAsyncOperation(
-                currentStatus = status,
-                onCompleted = awaitState::resume,
-                onCancelled = {
-                    awaitState.resumeWithException(
-                        winRTAsyncCancellationException("operation"),
-                    )
-                },
-                onError = awaitState::resumeWithException,
-            )
-        }
+        fun complete(status: WinRTAsyncStatus) =
+            awaitState.observe(status, "operation") { getResults() }
 
         complete(initialStatus)
         if (awaitState.isTerminal) {
@@ -850,23 +806,8 @@ suspend fun <T, TProgress> WinRTAsyncOperationWithProgressReference<T, TProgress
     return suspendCancellableCoroutine { continuation ->
         val awaitState = WinRTAsyncAwaitState(continuation, this)
         awaitState.installCancellation()
-        fun complete(status: WinRTAsyncStatus) {
-            when (status) {
-                WinRTAsyncStatus.Started -> Unit
-                WinRTAsyncStatus.Completed ->
-                    try {
-                        awaitState.resume(getResults())
-                    } catch (error: Throwable) {
-                        awaitState.resumeWithException(error)
-                    }
-                WinRTAsyncStatus.Canceled ->
-                    awaitState.resumeWithException(
-                        winRTAsyncCancellationException("operation"),
-                    )
-                WinRTAsyncStatus.Error ->
-                    awaitState.resumeWithException(winRTAsyncErrorException(errorCode(), "operation"))
-            }
-        }
+        fun complete(status: WinRTAsyncStatus) =
+            awaitState.observe(status, "operation") { getResults() }
 
         complete(initialStatus)
         if (awaitState.isTerminal) {
