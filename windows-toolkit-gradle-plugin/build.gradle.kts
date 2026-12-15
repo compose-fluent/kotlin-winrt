@@ -208,6 +208,7 @@ tasks.register<Test>("compilerCompatibilityTest") {
 
 tasks.named<Test>("test") {
     exclude("**/KotlinCompilerCompatibilityTest.class")
+    systemProperty("winrt.test.offline", gradle.startParameter.isOffline)
     val packageRuntime = mingwPackageTestRuntime
     inputs.files(packageRuntime).withPropertyName("mingwPackageTestRuntime").withNormalizer(ClasspathNormalizer::class)
     doFirst { systemProperty("winrt.test.mingwRuntime", packageRuntime.asPath) }
