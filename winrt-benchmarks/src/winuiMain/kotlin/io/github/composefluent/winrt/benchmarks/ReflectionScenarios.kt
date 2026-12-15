@@ -5,6 +5,7 @@ import benchmarkcomponent.ClassWithMarshalingRoutines
 import benchmarkcomponent.NonBlittable
 import benchmarkcomponent.ProvideInt
 import benchmarkcomponent.WrappedClass
+import io.github.composefluent.winrt.runtime.IWinRTObject
 import io.github.composefluent.winrt.runtime.WeakReference
 import windows.foundation.EventHandler
 import windows.foundation.Uri
@@ -26,6 +27,14 @@ private class DelegateInputPerf {
     fun heldNative(): Int {
         instance.callForInt(held)
         return instance.intProperty
+    }
+
+    fun close() {
+        try {
+            (held as IWinRTObject).nativeObject.close()
+        } finally {
+            instance.nativeObject.close()
+        }
     }
 }
 
@@ -298,6 +307,7 @@ internal fun reflectionScenarios(): List<BenchmarkScenario> =
             create = ::DelegateInputPerf,
             invoke = DelegateInputPerf::freshCapture,
             checksum = Int::toLong,
+            cleanup = DelegateInputPerf::close,
             expectedSingleChecksum = 1L,
         ),
         referenceValueScenario(
@@ -305,6 +315,7 @@ internal fun reflectionScenarios(): List<BenchmarkScenario> =
             create = ::DelegateInputPerf,
             invoke = DelegateInputPerf::heldNative,
             checksum = Int::toLong,
+            cleanup = DelegateInputPerf::close,
             expectedSingleChecksum = 4L,
         ),
         referenceValueScenario(
