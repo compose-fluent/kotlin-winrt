@@ -12,9 +12,17 @@ experiments, and other historical detail in the dedicated reference documents.
 `winrt-compiler-plugin` -> `winrt-projections` -> `winrt-authoring` ->
 `winrt-samples`
 
-Use `.cswinrt/` as the behavioral and architectural reference. Keep shared
-contracts in common code and isolate only irreducible JVM or `mingwX64` FFI
-mechanics in target-specific code.
+Design projections for Kotlin Multiplatform. Share the public Kotlin contract
+and portable algorithms in common code. Keep FFI in target source sets and
+specialize storage, lifetime management and call paths for the JVM or
+`mingwX64` when runtime requirements or measurements justify it.
+
+Use C#/WinRT (`.cswinrt/`) and C++/WinRT (`.cppwinrt/`) to clarify observable
+behavior and investigate bugs. The mappings below are lookup aids for specific
+source revisions.
+
+Evaluate performance against the previous Kotlin build on each affected
+target. Equivalent workloads in other projections help locate overhead.
 
 ## Reference Mapping
 
@@ -45,7 +53,9 @@ mechanics in target-specific code.
 
 - Validate affected modules on Windows for both JVM and `mingwX64` where supported.
 - Follow the runtime -> metadata -> generator -> projection -> authoring -> sample dependency order.
-- Keep ownership, identity, lifetime, ABI, and public API behavior aligned with `.cswinrt`.
+- Verify interoperability against WinMD metadata and the WinRT ABI. Preserve
+  COM identity, ownership, lifetime, threading and reentrancy guarantees.
+  Honor the public Kotlin API contract, including error and cancellation behavior.
 - Require focused tests before broader gates; performance changes also require reproducible target evidence and no material cross-target regression.
 - Preserve unrelated working-tree changes and do not commit without explicit user authorization.
 
