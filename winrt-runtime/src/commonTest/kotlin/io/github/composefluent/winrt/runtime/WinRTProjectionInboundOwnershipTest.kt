@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -166,6 +167,20 @@ class WinRTProjectionInboundOwnershipTest {
                 typed.close()
                 assertSame(expectedInterfaceId, typed.interfaceId)
                 assertEquals(before, checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer)))
+            }
+        }
+    }
+
+    @Test
+    fun registered_null_target_does_not_fall_through_to_external_alias_lookup() {
+        WinRTInspectableComObject.inspectableBox(null).use { host ->
+            host.createPrimaryReference().use { owner ->
+                val pointer = owner.pointer.asRawAddress()
+                val held = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                assertNull(platformReadRegisteredManagedValue(pointer.value) {
+                    error("An existing binding must resolve its own target")
+                })
+                assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
             }
         }
     }

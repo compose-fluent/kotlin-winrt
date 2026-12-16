@@ -109,8 +109,14 @@ private inline fun <T> readRegisteredInbound(
     fromBinding: (ManagedComInboundBinding?) -> T,
 ): T {
     val kind = nativeOwnerKind(thisWord)
-    if (kind == 3) return fromBinding(platformWinRTProjectionInboundBinding(thisWord))
-    return readNativeOwner(thisWord, kind, fromCompact, fromBinding)
+    // Emit the binding read and external alias fallback once. A compact
+    // owner's result is final, even if it no longer has a managed value.
+    val binding = if (kind == 3) {
+        platformWinRTProjectionInboundBinding(thisWord)
+    } else {
+        readNativeOwner(thisWord, kind, { return fromCompact(it) }) { it }
+    }
+    return fromBinding(binding)
 }
 
 // C++/WinRT get_self uses its statically known producer layout. For an arbitrary
