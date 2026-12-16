@@ -584,6 +584,27 @@ static inline kotlin_winrt_query_result kotlin_winrt_optional_queried_int32(
     return kotlin_winrt_owned_int32_at_slot(queried[0], slot);
 }
 
+/* The optional query leaves the upper DWORD clear on a getter result and sets
+ * it to 1 on a missing interface. Mark an executed GetResults separately so
+ * Kotlin can give cancellation precedence only for that call. */
+#define KOTLIN_WINRT_ACTION_RESULTS_CALLED 2
+static inline kotlin_winrt_query_result kotlin_winrt_try_complete_action(
+        uint64_t address, uint64_t iid_low, uint64_t iid_high,
+        int32_t status_slot, int32_t completed, int32_t results_slot) {
+    kotlin_winrt_query_result status =
+        kotlin_winrt_optional_queried_int32(address, iid_low, iid_high, status_slot);
+    if ((status[1] >> 32) || (int32_t)status[1] < 0 || (int32_t)status[0] != completed) return status;
+
+    /* The status reference was released by the query. The caller still owns
+     * the action. Leave malformed vtable diagnostics to the Kotlin invoker. */
+    void *action = (void *)(uintptr_t)address;
+    void **vtable = *(void ***)action;
+    if (!vtable || !vtable[results_slot]) return status;
+    typedef int32_t (__stdcall *results_fn)(void *);
+    int32_t hr = ((results_fn)vtable[results_slot])(action);
+    return (kotlin_winrt_query_result){status[0], ((uint64_t)KOTLIN_WINRT_ACTION_RESULTS_CALLED << 32) | (uint32_t)hr};
+}
+
 /* The generated getter fixes both IID and slot. Keep QI, call and successful
  * Release in one reentrant transition. A failing getter transfers the owned
  * reference back for Release after Kotlin has translated its thread error. */

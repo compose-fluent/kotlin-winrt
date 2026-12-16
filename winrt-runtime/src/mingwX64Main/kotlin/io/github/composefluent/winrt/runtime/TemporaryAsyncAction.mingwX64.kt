@@ -20,35 +20,35 @@ internal suspend fun awaitTemporaryAsyncAction(receiver: IWinRTObject, slot: Int
     // no tracker, cached sibling or registered RCW. This result has no alias
     // in Kotlin. Only a synchronous terminal action can stay in this scope.
     val context: CoroutineContext
-    val job: Job?
     val active: Boolean
     val seen: WinRTAsyncStatus?
     try {
         context = currentCoroutineContext()
-        job = context[Job]
+        val job = context[Job]
         active = job?.isActive ?: true
-        seen = if (active) {
-            readAgileOptionalQueriedInt32(raw, WinRTAsyncInterfaceIds.IAsyncInfo, WinRTAsyncInfoVftblSlots.Status)
-                ?.let(WinRTAsyncStatus::fromAbi)
-        } else null
+        // GetResults can race with cancellation. Reuse the Job, never its earlier state.
+        seen = if (active) consumeAgileActionIfCompleted(raw) { job?.ensureActive() } else null
     } catch (failure: Throwable) {
         releaseOwnedActionAfterTracking(pointer)
         throw failure
     }
     if (seen == WinRTAsyncStatus.Completed) {
-        try {
-            // GetResults can race with cancellation. Reuse the Job, never its earlier state.
-            consumeCompletedAction({ job?.ensureActive() }) {
-                WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(raw, WinRTAsyncActionVftblSlots.GetResults))
-            }
-        } finally {
-            // End only this acquisition. IAsyncInfo.Close is a separate public operation.
-            releaseOwnedActionAfterTracking(pointer)
-        }
+        // End only this acquisition. IAsyncInfo.Close is a separate public operation.
+        releaseOwnedActionAfterTracking(pointer)
         return
     }
 
-    // Adoption consumes the same reference, including on construction failure.
+    return awaitAdoptedAgileAction(raw, context, active, seen)
+}
+
+// Keep coroutine state for cancellation and pending operations out of the
+// synchronous completion frame. Adoption consumes the original reference.
+private suspend fun awaitAdoptedAgileAction(
+    raw: RawComPtr,
+    context: CoroutineContext,
+    active: Boolean,
+    seen: WinRTAsyncStatus?,
+) {
     val action = adoptAction(raw, WinRTObjectReferenceMarshalingType.Agile)
     if (!active) {
         runCatching { action.cancel() }

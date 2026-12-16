@@ -21,7 +21,9 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_interface_re
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_consume_queried_reference_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_value
+import io.github.composefluent.winrt.runtime.nativeapi.KOTLIN_WINRT_ACTION_RESULTS_CALLED
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_optional_queried_int32
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_complete_action
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_int32_getter
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_array_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_scalar_array
@@ -330,24 +332,50 @@ internal actual fun <T : Any> tryConsumeQueriedReferenceScalar(
 
 internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int? = withCallPointer { active ->
     if (!canUseScopedQueryInterfaceLease) return@withCallPointer readOptionalQueriedInt32WithLease(active, interfaceId, slot)
-    readAgileOptionalQueriedInt32(active, interfaceId, slot)
-}
-
-// Both callers own this exact agile interface for the entire query.
-internal fun readAgileOptionalQueriedInt32(active: RawComPtr, interfaceId: Guid, slot: Int): Int? {
     val result = kotlin_winrt_optional_queried_int32(
         active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(), slot,
     )
+    decodeOptionalQueriedInt32(result) { it }
+}
+
+// The caller owns this agile action until after the second cancellation check.
+internal inline fun consumeAgileActionIfCompleted(
+    active: RawComPtr,
+    checkCancellation: () -> Unit,
+): WinRTAsyncStatus? {
+    val iid = WinRTAsyncInterfaceIds.IAsyncInfo
+    val result = kotlin_winrt_try_complete_action(
+        active.value.toULong(), iid.abiLowBits.toULong(), iid.abiHighBits.toULong(),
+        WinRTAsyncInfoVftblSlots.Status, WinRTAsyncStatus.Completed.abiValue, WinRTAsyncActionVftblSlots.GetResults,
+    )
+    val called = result.getIntAt(3) == KOTLIN_WINRT_ACTION_RESULTS_CALLED
+    if (!called) {
+        val status = decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
+        if (status != WinRTAsyncStatus.Completed) return status
+    }
+    consumeCompletedAction(checkCancellation) {
+        val hr = if (called) result.getIntAt(2)
+        else ComVtableInvoker.invoke(active, WinRTAsyncActionVftblSlots.GetResults)
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    }
+    return WinRTAsyncStatus.Completed
+}
+
+private inline fun <T : Any> decodeOptionalQueriedInt32(result: Vector128, decode: (Int) -> T): T? {
     if (result.getIntAt(3) != 0) return null
     val hr = result.getIntAt(2)
-    if (hr < 0) {
-        try {
-            WinRTPlatformApi.checkSucceededRaw(hr)
-        } finally {
-            WinRTPlatformApi.releaseRaw(RawAddress(result.getLongAt(0)))
-        }
+    if (hr < 0) checkFailedQueriedInt32(hr, RawAddress(result.getLongAt(0)))
+    return decode(result.getIntAt(0))
+}
+
+// A failed getter still owns the queried interface. Translate the thread
+// error before Release can reenter COM and replace it.
+private fun checkFailedQueriedInt32(hr: Int, queried: RawAddress) {
+    try {
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    } finally {
+        WinRTPlatformApi.releaseRaw(queried)
     }
-    return result.getIntAt(0)
 }
 
 /** C++/WinRT Commands().Size() keeps the returned interface in this apartment for one call. */

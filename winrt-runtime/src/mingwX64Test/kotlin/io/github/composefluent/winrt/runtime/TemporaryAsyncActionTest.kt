@@ -284,6 +284,25 @@ class TemporaryAsyncActionTest {
                             assertFailsWith<CancellationException> { result.getOrThrow() }
                         }
                         assertEquals(8, results)
+                        duringResults = null
+
+                        // A successful getter or GetResults need not return S_OK.
+                        statusHr = KnownHResults.S_FALSE
+                        resultHr = KnownHResults.S_FALSE
+                        consumeWithJob(receiver, null).getOrThrow()
+                        assertEquals(9, results)
+                        assertEquals(base, host.currentReferenceCount())
+
+                        // E_NOINTERFACE here is a getter failure, not a missing IAsyncInfo.
+                        // Cancellation takes precedence only after entering GetResults.
+                        statusHr = KnownHResults.E_NOINTERFACE
+                        val job = Job()
+                        afterStatus = { job.cancel() }
+                        val failed = consumeWithJob(receiver, job)
+                        assertTrue(job.isCancelled)
+                        assertEquals(statusHr, assertFailsWith<WinRTInvalidCastException> { failed.getOrThrow() }.hResult)
+                        assertEquals(9, results)
+                        assertEquals(base, host.currentReferenceCount())
                         assertEquals(0, closes)
                     }
                 }
