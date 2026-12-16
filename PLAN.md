@@ -35,7 +35,7 @@ mechanics in target-specific code.
 
 ## Current Queue
 
-- [ ] doing: Profile the Native delegate-marshaling and weak-reference hot paths; admit another optimization only when target-specific evidence identifies removable work and the JVM control remains valid.
+- [x] Profile the Native delegate-marshaling and weak-reference hot paths; admit another optimization only when target-specific evidence identifies removable work and the JVM control remains valid.
 
 ## Deferred
 
