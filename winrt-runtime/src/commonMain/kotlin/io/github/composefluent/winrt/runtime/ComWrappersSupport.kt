@@ -371,24 +371,23 @@ object ComWrappersSupport {
         try {
             val directPointerKey = PlatformAbi.pointerKey(pointer)
             if (tryUseCache) findCachedRcw(directPointerKey)?.let { return it }
+            if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer)?.let { return it }
             transferred = true
-            return projectOwnedInspectableAfterDirectMiss(pointer, directPointerKey, tryUseCache, unwrapManaged)
+            return projectOwnedInspectableAfterDirectMiss(pointer, directPointerKey, tryUseCache)
         } finally {
             if (!transferred) WinRTPlatformApi.releaseRaw(pointer)
         }
     }
 
-    // Class discovery and wrapper construction need GC roots only after a direct miss.
+    // Keep Native's class discovery and wrapper construction roots off both hit paths.
     // A canonical alias still takes precedence over any factory for the runtime class.
     private fun projectOwnedInspectableAfterDirectMiss(
         pointer: RawAddress,
         directPointerKey: Long,
         tryUseCache: Boolean,
-        unwrapManaged: Boolean,
     ): Any? {
         var ownsRawPointer = true
         try {
-            if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer)?.let { return it }
             platformEnsureInspectableProjectionInteropRegistered()
             var pointerKey = directPointerKey
             val runtimeClassName = readInspectableClassNameAfterIdentity(pointer) { canonical ->

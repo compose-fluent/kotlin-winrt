@@ -1256,6 +1256,39 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun owned_object_marshaller_prefers_a_live_direct_rcw_even_for_a_managed_target() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val managed = Any()
+        val host = WinRTInspectableComObject.inspectableBox(
+            value = managed,
+            runtimeClassName = "test.ManagedOwnedObjectWithRcw",
+        )
+        var wrapper: IWinRTObject? = null
+        try {
+            val pointer = host.ownedInspectablePointer()
+            val rcw = ComWrappersSupport.createRcwForOwnedComObject(pointer) as IWinRTObject
+            wrapper = rcw
+            val held = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertSame(rcw, WinRTObjectMarshaller.fromOwnedAbi(host.ownedInspectablePointer()))
+            assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+
+            val uncached = ComWrappersSupport.projectOwnedInspectable(
+                host.ownedInspectablePointer(),
+                tryUseCache = false,
+                unwrapManaged = true,
+            )
+            assertSame(managed, uncached)
+            assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            assertSame(rcw, WinRTObjectMarshaller.fromOwnedAbi(host.ownedInspectablePointer()))
+            assertEquals(held, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        } finally {
+            wrapper?.nativeObject?.close()
+            host.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun owned_object_marshaller_returns_managed_ccw_identity_and_consumes_reference() {
         ComWrappersSupport.clearRegistriesForTests()
         val managed = Any()
