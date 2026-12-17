@@ -16,6 +16,57 @@ import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
 class ManagedComHostStateJvmTest {
     @Test
+    fun tracked_query_matches_unaligned_iids_and_forwards_the_entire_unknown_iid() {
+        val local = Guid("620fb93f-5b6f-460f-b924-56ee757aee07")
+        val absent = Guid("620fb93f-5b6f-460f-b924-56ee757aee08")
+        val value = Any()
+        var forwarded: Guid? = null
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(interfaceId = local, methods = emptyList())),
+            managedValue = value,
+            weakManagedValue = true,
+            queryInterfaceFallback = {
+                forwarded = it
+                null
+            },
+        ).use { host ->
+            val pointer = host.borrowCachedInterfacePointer(local)
+            assertEquals(1, host.addTrackerReference())
+            try {
+                PlatformAbi.confinedScope().use { scope ->
+                    // REFIID need not start on a 64-bit boundary.
+                    val bytes = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE + 4L, 8L)
+                    val iid = RawAddress(bytes.value + 4L)
+                    val result = PlatformAbi.allocatePointerSlot(scope)
+                    fun query() = ComVtableInvoker.invokeArgs(
+                        pointer.asRawComPtr(), IUnknownVftblSlots.QueryInterface, iid, result,
+                    )
+
+                    PlatformAbi.writeGuid(iid, local)
+                    assertEquals(KnownHResults.S_OK.value, query())
+                    val retained = PlatformAbi.readPointer(result)
+                    try {
+                        assertEquals(pointer, retained)
+                        assertSame(value, host.strongValue)
+                        assertNull(forwarded)
+                    } finally {
+                        WinRTPlatformApi.releaseRaw(retained)
+                    }
+                    assertNull(host.strongValue)
+                    PlatformAbi.writeGuid(iid, absent)
+                    assertEquals(KnownHResults.E_NOINTERFACE.value, query())
+                    assertEquals(absent, forwarded)
+                    assertEquals(RawAddress.Null, PlatformAbi.readPointer(result))
+                    assertEquals(1, host.currentReferenceCount())
+                }
+            } finally {
+                host.releaseTrackerReference()
+            }
+        }
+        winRTKeepAlive(value)
+    }
+
+    @Test
     fun multi_interface_host_registers_one_canonical_inbound_binding() {
         val initialBindingCount = managedComInboundBindings.size
         val secondaryInterfaceId = Guid("620fb93f-5b6f-460f-b924-56ee757aee07")

@@ -672,9 +672,12 @@ actual object PlatformAbi {
         return String(utf16.toArray(char16Layout))
     }
 
-    actual fun readGuid(pointer: RawAddress): Guid {
+    actual fun readGuid(pointer: RawAddress): Guid =
+        readGuidWords(pointer) { low, high -> Guid.fromAbiWords(low, high) }
+
+    internal inline fun <T> readGuidWords(pointer: RawAddress, consume: (Long, Long) -> T): T {
         val source = pointer.asMemorySegment().reinterpret(Guid.BYTE_SIZE.toLong())
-        return Guid.fromAbiWords(source.get(guidWordLayout, 0), source.get(guidWordLayout, Long.SIZE_BYTES.toLong()))
+        return consume(source.get(guidWordLayout, 0), source.get(guidWordLayout, Long.SIZE_BYTES.toLong()))
     }
 
     actual fun writePointer(slot: RawAddress, value: RawAddress) {

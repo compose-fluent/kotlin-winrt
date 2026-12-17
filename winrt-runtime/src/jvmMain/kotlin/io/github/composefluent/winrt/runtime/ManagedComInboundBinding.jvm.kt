@@ -36,11 +36,24 @@ internal actual fun platformManagedComPointerMethodEntry(index: Int, signature: 
 internal actual fun platformCreateInspectableQueryInterfaceCallback(): NativeCallbackHandle =
     ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) {
             thisWord, interfaceIdWord, resultWord, _, _, _, _ ->
-        WinRTInspectableComObject.invokeQueryInterfaceCallback(
-            thisPointer = RawAddress(thisWord),
-            interfaceIdPointer = RawAddress(interfaceIdWord),
-            resultPointer = RawAddress(resultWord),
-        )
+        when {
+            thisWord == 0L || interfaceIdWord == 0L || resultWord == 0L -> KnownHResults.E_POINTER.value
+            FeatureSwitches.traceCcw -> WinRTInspectableComObject.invokeQueryInterfaceCallback(
+                thisPointer = RawAddress(thisWord),
+                interfaceIdPointer = RawAddress(interfaceIdWord),
+                resultPointer = RawAddress(resultWord),
+            )
+            // A tracker taking its first COM owner needs a root transition even
+            // for a local hit. Match the IID without allocating a Guid for it.
+            else -> PlatformAbi.readGuidWords(RawAddress(interfaceIdWord)) { low, high ->
+                WinRTInspectableComObject.invokeQueryInterfaceCallbackByAbiWords(
+                    thisPointer = RawAddress(thisWord),
+                    interfaceIdLowBits = low,
+                    interfaceIdHighBits = high,
+                    resultPointer = RawAddress(resultWord),
+                )
+            }
+        }
     }.withManagedComFastPath(
         description = "the JVM managed COM QueryInterface stub",
         buildCode = ::buildManagedComQueryInterfaceStub,
