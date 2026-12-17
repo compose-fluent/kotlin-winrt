@@ -641,10 +641,11 @@ internal class WinRTInspectableComObject private constructor(
         trace { "QI request=$requestedInterfaceId runtimeClassName=$runtimeClassName primary=$primaryInterfaceId" }
         val local = interfacePointerValueOrZero(requestedInterfaceId)
         if (local != 0L) {
-            val hResult = if (addReferenceCount() == 0) KnownHResults.E_POINTER else KnownHResults.S_OK
+            val retained = addReferenceCount() != 0 || state.retainTrackerControl(requestedInterfaceId)
+            val hResult = if (retained) KnownHResults.S_OK else KnownHResults.E_POINTER
             PlatformAbi.writePointer(
                 resultPointer,
-                if (hResult == KnownHResults.S_OK) RawAddress(local) else RawAddress.Null,
+                if (retained) RawAddress(local) else RawAddress.Null,
             )
             return hResult.value
         }
@@ -683,7 +684,9 @@ internal class WinRTInspectableComObject private constructor(
             requestedInterfaceHighBits,
         )
         if (targetPointerValue != 0L) {
-            if (addReferenceCount() == 0) {
+            if (addReferenceCount() == 0 &&
+                !state.retainTrackerControl(Guid.fromAbiWords(requestedInterfaceLowBits, requestedInterfaceHighBits))
+            ) {
                 PlatformAbi.writePointer(resultPointer, PlatformAbi.nullPointer)
                 return KnownHResults.E_POINTER.value
             }

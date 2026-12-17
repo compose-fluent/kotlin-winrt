@@ -5,6 +5,9 @@ internal const val managedComReleaseFastPathMinimumCount = 3
 internal const val managedComRootTransitionCount = -1L
 @PublishedApi
 internal const val managedComBorrowReadyReferenceFlag = 1L shl 62
+// Copies of a tracker control interface can outlive its unpegged target.
+// Signed minimum checks in both ABI stubs send every such owner to Kotlin.
+internal const val managedComTrackerControlFlag = Long.MIN_VALUE
 internal const val managedComReferenceCountMask = Int.MAX_VALUE.toLong()
 
 // Native batches private slot writes to avoid per-record Kotlin root frames;
