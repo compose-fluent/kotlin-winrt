@@ -14,6 +14,16 @@ internal object ReferenceTrackerManager {
     private val lock = PlatformLock()
     private val trackers = linkedMapOf<Long, TrackerEntry>()
     private val targets = mutableSetOf<ManagedComHostState>()
+    // A host request is unconditional. At an asynchronous retirement boundary, also
+    // consider the amount of *new and still outstanding* cross-heap work. Counting
+    // identity registrations here avoids a probe, allocation or lock on ordinary ABI calls.
+    private var additions = 0
+    private var lastGraphSize = 0L
+
+    private fun countAddition() {
+        if (additions < GRAPH_GROWTH_BUDGET) additions++
+    }
+
     // Each registration represents one generation. Two pending owners can have the same COM address.
     private val disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, RawComObjectReferenceSupport>()
     private val finalizerReleases = mutableListOf<() -> Unit>()
@@ -26,7 +36,7 @@ internal object ReferenceTrackerManager {
         private set
 
     internal fun registerTarget(target: ManagedComHostState) {
-        lock.withLock { targets += target }
+        lock.withLock { if (targets.add(target)) countAddition() }
     }
 
     internal fun unregisterTarget(target: ManagedComHostState) {
@@ -40,6 +50,7 @@ internal object ReferenceTrackerManager {
         var connect = false
         lock.withLock {
             val entry = trackers.getOrPut(key) {
+                countAddition()
                 TrackerEntry(pointer = trackerPointer, contextTokenKey = currentContextTokenKey())
             }
             if (!entry.connected) {
@@ -144,6 +155,8 @@ internal object ReferenceTrackerManager {
                 }
             }
             trackers.clear()
+            additions = 0
+            lastGraphSize = targets.size.toLong()
             if (!PlatformAbi.isNull(managerPointer)) {
                 WinRTPlatformApi.releaseRaw(managerPointer.asRawAddress())
                 managerPointer = PlatformAbi.nullComPtr
@@ -194,31 +207,40 @@ internal object ReferenceTrackerManager {
                 )
         }
 
-    internal fun collect() {
+    internal fun collect() = collect(afterRetirement = false)
+
+    /** Called after an accepted UI dispatch has finished retiring content, never by a cleaner. */
+    internal fun afterContentRetired() = collect(afterRetirement = true)
+
+    private fun collect(afterRetirement: Boolean) {
         val manager = lock.withLock {
             if (isCollecting || PlatformAbi.isNull(managerPointer)) return
+            if (afterRetirement) {
+                if (additions < GRAPH_GROWTH_BUDGET || trackers.isEmpty() || targets.isEmpty()) return
+                val growth = trackers.size.toLong() + targets.size - lastGraphSize
+                if (growth < GRAPH_GROWTH_BUDGET / 2) return
+            }
+            additions = 0
             PlatformFinalization.tracking = true
             managerPointer
         }
-        if (PlatformAbi.isNull(manager)) {
-            return
-        }
         try {
-            checkSucceeded(
-                ComVtableInvoker.invoke(manager, ReferenceTrackerManagerVftblSlots.ReferenceTrackingStarted),
-            )
+            val started = ComVtableInvoker.invoke(manager, ReferenceTrackerManagerVftblSlots.ReferenceTrackingStarted)
+            // A manager can decline an unsolicited walk. Nothing has been unpinned yet.
+            // Host-initiated requests must still report all protocol errors to the caller.
+            if (afterRetirement && started < 0) return
+            checkSucceeded(started)
             try {
                 var walkFailed = true
                 try {
                     walkFailed = !walkTrackerSources()
                 } finally {
-                    checkSucceeded(
-                        ComVtableInvoker.invokeArgs(
-                            manager,
-                            ReferenceTrackerManagerVftblSlots.FindTrackerTargetsCompleted,
-                            if (walkFailed) 1 else 0,
-                        ),
+                    val completed = ComVtableInvoker.invokeArgs(
+                        manager,
+                        ReferenceTrackerManagerVftblSlots.FindTrackerTargetsCompleted,
+                        if (walkFailed) 1 else 0,
                     )
+                    if (afterRetirement && completed < 0) walkFailed = true else checkSucceeded(completed)
                 }
                 if (!walkFailed) {
                     // Unlike CLR dependent handles, Kotlin owns the edges on each RCW. Only
@@ -238,6 +260,9 @@ internal object ReferenceTrackerManager {
             }
         } finally {
             val releases = lock.withLock {
+                // Disconnect is synchronous but the platform cleaners may not have
+                // removed their registrations yet. Exclude those dead sources.
+                lastGraphSize = targets.size.toLong() + trackers.values.count { it.connected }
                 PlatformFinalization.tracking = false
                 finalizerReleases.toList().also { finalizerReleases.clear() }
             }
@@ -437,6 +462,10 @@ internal object ReferenceTrackerManager {
     ) {
         val registrations = linkedSetOf<ReferenceTrackerRegistration>()
     }
+
+    // Measured in new tracker identities plus newly tracked targets. Repeated
+    // interfaces of one identity, navigation count and frame rate are irrelevant.
+    internal const val GRAPH_GROWTH_BUDGET = 4096
 }
 
 /** Shared by the manager and the RCW cleaner. Only the RCW itself may retain the source's target graph. */

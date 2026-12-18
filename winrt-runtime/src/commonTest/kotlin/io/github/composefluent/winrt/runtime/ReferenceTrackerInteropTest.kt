@@ -812,6 +812,77 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun only_outstanding_graph_growth_after_dispatched_retirement_requests_an_extra_walk() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val ref = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                assertTrue(ref.tryInitializeReferenceTracker())
+                val queue = mutableListOf<() -> Unit>()
+                val content = WinUIXamlContentHost({ null }, { _: Any -> }, { queue += it; true })
+                val capacity = ReferenceTrackerManager.GRAPH_GROWTH_BUDGET
+                val targets = List(capacity) { ManagedComHostState.Standalone {} }
+                try {
+                    content.replace { Any() }
+                    for (target in targets) {
+                        target.addTrackerReference()
+                        target.releaseTrackerReference()
+                    }
+                    content.replace { Any() }
+                    queue.removeAt(0)()
+                    assertEquals(0, host.managerTrackingStartedCalls)
+                    targets.forEach { it.addTrackerReference() }
+                    for (accept in listOf(true, false)) {
+                        WinUIXamlContentHost({ null }, { _: Any -> }, { if (accept) it(); accept }).use { immediate ->
+                            immediate.replace { Any() }
+                            immediate.replace { Any() }
+                        }
+                    }
+                    content.replace { Any() }
+                    assertEquals(0, host.managerTrackingStartedCalls)
+                    queue.removeAt(0)()
+                    assertEquals(1, host.managerTrackingCompletedCalls)
+                    content.replace { Any() }
+                    queue.removeAt(0)()
+                    assertEquals(1, host.managerTrackingStartedCalls)
+                    // A real host request does not depend on the opportunistic budget.
+                    ReferenceTrackerManager.collect()
+                    assertEquals(2, host.managerTrackingCompletedCalls)
+                    for (target in targets) target.releaseTrackerReference()
+                    ReferenceTrackerManager.collect()
+                    for (target in targets) target.addTrackerReference()
+                    host.failTrackingStarted = true
+                    content.replace { Any() }
+                    queue.removeAt(0)()
+                    assertEquals(4, host.managerTrackingStartedCalls)
+                    assertEquals(3, host.managerTrackingCompletedCalls)
+                    assertTrue(ReferenceTrackerManager.isGlobalPeggingEnabled)
+                    assertFalse(ReferenceTrackerManager.isCollecting)
+                    assertFailsWith<Exception> { ReferenceTrackerManager.collect() }
+                    host.failTrackingStarted = false
+                    for (target in targets) target.releaseTrackerReference()
+                    ReferenceTrackerManager.collect()
+                    for (target in targets) target.addTrackerReference()
+                    host.failFindTrackerTargetsCompleted = true
+                    content.replace { Any() }
+                    queue.removeAt(0)()
+                    assertEquals(7, host.managerTrackingStartedCalls)
+                    assertEquals(5, host.managerTrackingCompletedCalls)
+                    assertTrue(ReferenceTrackerManager.isGlobalPeggingEnabled)
+                    assertFalse(ReferenceTrackerManager.isCollecting)
+                } finally {
+                    content.close()
+                    for (target in targets) {
+                        if (target.currentTrackerReferenceCount() != 0) target.releaseTrackerReference()
+                        target.releaseBaselineReference()
+                    }
+                    ref.close()
+                    host.releaseDisconnectedReferenceSources()
+                }
+            }
+        }
+    }
+
+    @Test
     fun thread_disconnect_may_close_the_last_owner_reentrantly() {
         RuntimeScope.initializeSingleThreaded().use {
             FakeReferenceTrackerHost.create().use { host ->
@@ -935,6 +1006,7 @@ class ReferenceTrackerInteropTest {
             private set
         var managerTrackingCompletedCalls: Int = 0
             private set
+        var failTrackingStarted: Boolean = false
         var failFindTrackerTargetsCompleted: Boolean = false
         var failConnect: Boolean = false
         var forcedQueryHResult: Int? = null
@@ -1053,7 +1125,7 @@ class ReferenceTrackerInteropTest {
             args.single()
             managerTrackingStartedCalls++
             onReferenceTrackingStarted?.invoke()
-            return KnownHResults.S_OK.value
+            return if (failTrackingStarted) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
         }
 
         private fun findTrackerTargetsCompleted(args: List<Any?>): Int {

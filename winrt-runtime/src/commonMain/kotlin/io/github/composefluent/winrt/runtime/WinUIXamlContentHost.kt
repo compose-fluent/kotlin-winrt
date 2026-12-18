@@ -79,6 +79,7 @@ class WinUIXamlContentHost<T : Any>(
     private var replacing = false
     private var closed = false
     private var scheduled: Notification? = null
+    private var dispatched = false
     private var waiting: Notification? = null
     private var frameToken: EventRegistrationToken? = null
 
@@ -172,7 +173,7 @@ class WinUIXamlContentHost<T : Any>(
 
     private fun dispatch() {
         if (scheduled != null) return
-        val signal = Notification(::drain)
+        val signal = Notification(::afterDispatch)
         scheduled = signal
         val accepted = try {
             enqueue(signal)
@@ -181,6 +182,16 @@ class WinUIXamlContentHost<T : Any>(
             throw error
         }
         if (!accepted) signal()
+        else if (scheduled === signal) dispatched = true
+    }
+
+    private fun afterDispatch() {
+        // A synchronous or rejected dispatch can still be inside Unloaded or
+        // a content setter. Neither that stack nor shutdown is a collection point.
+        val asynchronous = dispatched
+        dispatched = false
+        drain()
+        if (asynchronous && !closed && !replacing) ReferenceTrackerManager.afterContentRetired()
     }
 
     private fun drain() {
