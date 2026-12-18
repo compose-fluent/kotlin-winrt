@@ -5,6 +5,12 @@ internal enum class ComOwnershipMode {
     Borrowed,
 }
 
+/** The first close owns the return, even if a lease, tracker walk or STA delays execution. */
+internal enum class ComReleaseOrigin {
+    Explicit,
+    Finalizer,
+}
+
 /** Releases an owned ABI reference in the caller's COM context. A null pointer represents an empty field. */
 fun disposeComAbi(pointer: RawAddress) {
     if (!PlatformAbi.isNull(pointer)) {
@@ -567,7 +573,7 @@ internal fun closeComPtrSupportFromFinalizer(support: RawComObjectReferenceSuppo
     if (support.objectContext == null && WaitedFinalizerReleases.defer { closeComPtrSupportFromFinalizer(support) }) {
         return
     }
-    support.close(deferContextRelease = true)
+    support.close(ComReleaseOrigin.Finalizer)
 }
 
 private fun invokeIUnknownAddRefOnPointer(targetPointer: RawComPtr): UInt =

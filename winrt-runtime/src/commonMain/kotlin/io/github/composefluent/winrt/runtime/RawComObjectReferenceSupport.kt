@@ -25,7 +25,7 @@ internal open class RawComObjectReferenceSupport(
     }
 
     // CsWinRT 3 WindowsRuntimeObjectReference.Lifecycle: close bit + active calls.
-    // The next bit preserves finalizer context routing until the last call returns.
+    // The next bit records who closed the owner. It does not describe the executing thread.
     private val lifetime = atomic(0)
 
     // Keep the atomic container private so AtomicFU can lower it to a field.
@@ -225,7 +225,7 @@ internal open class RawComObjectReferenceSupport(
     inline fun endCall() {
         val remaining = decrementLifetime()
         if (remaining < 0 && remaining and CALL_COUNT_MASK == 0) {
-            disposeNativeResources(remaining and DEFER_CONTEXT_RELEASE != 0)
+            disposeNativeResources(remaining and FINALIZER_CLOSE != 0)
         }
     }
 
@@ -238,67 +238,63 @@ internal open class RawComObjectReferenceSupport(
         }
     }
 
-    fun close(deferContextRelease: Boolean = false) {
+    fun close(origin: ComReleaseOrigin = ComReleaseOrigin.Explicit) {
+        val closing = if (origin == ComReleaseOrigin.Finalizer) Int.MIN_VALUE or FINALIZER_CLOSE else Int.MIN_VALUE
         while (true) {
             val current = lifetime.value
             if (current < 0) return
-            val closed = current or Int.MIN_VALUE or (if (deferContextRelease) DEFER_CONTEXT_RELEASE else 0)
-            if (lifetime.compareAndSet(current, closed)) {
-                if (current == 0) disposeNativeResources(deferContextRelease)
+            if (lifetime.compareAndSet(current, current or closing)) {
+                if (current == 0) requestRelease(origin)
                 return
             }
         }
     }
 
+    // Keep the Boolean entry point used by already compiled inline call leases.
     @PublishedApi
-    internal fun disposeNativeResources(deferContextRelease: Boolean) {
+    internal fun disposeNativeResources(fromFinalizer: Boolean) {
+        requestRelease(if (fromFinalizer) ComReleaseOrigin.Finalizer else ComReleaseOrigin.Explicit)
+    }
+
+    private fun requestRelease(origin: ComReleaseOrigin) {
+        if (!ReferenceTrackerManager.deferOwnerRelease(this, origin)) releaseInContext(origin)
+    }
+
+    // Context-free owners do not allocate a callback. A cleaner must never synchronously
+    // enter an STA that might itself be waiting for Native GC.
+    internal fun releaseInContext(origin: ComReleaseOrigin) {
         val context = objectContext
-        if (!ReferenceTrackerManager.deferOwnerRelease(this, context, deferContextRelease)) {
-            releaseInContext(context, deferContextRelease)
+        when {
+            context == null -> disconnectAndRelease(origin)
+            origin == ComReleaseOrigin.Finalizer -> context.deferToOriginalContext { disconnectAndRelease(origin) }
+            else -> context.callInOriginalContext({ disconnectAndRelease(origin) })
         }
     }
 
-    // CsWinRT NativeDisposeUnsafe separates free-threaded release from context
-    // dispatch. Only capture callbacks when a context or tracker can retain them;
-    // ordinary RCW disposal must not allocate the entire deferred-release chain.
-    internal fun releaseInContext(context: ObjectReferenceContext?, deferContextRelease: Boolean) {
-        if (context == null) {
-            disconnectAndRelease(context, deferContextRelease)
-        } else {
-            val release = { disconnectAndRelease(context, deferContextRelease) }
-            if (deferContextRelease) {
-                context.deferToOriginalContext(release)
-            } else {
-                context.callInOriginalContext(release, release)
-            }
-        }
-    }
-
-    private fun disconnectAndRelease(context: ObjectReferenceContext?, deferContextRelease: Boolean) {
+    private fun disconnectAndRelease(origin: ComReleaseOrigin) {
         val registration = trackerRegistration
-        if (registration != null) {
-            val handled = ReferenceTrackerManager.detach(registration, fromFinalizer = deferContextRelease) {
-                releaseReferencesAndContext(context, deferContextRelease)
-            }
-            if (handled) return
-        }
-        releaseReferencesAndContext(context, deferContextRelease)
+        if (registration != null && ReferenceTrackerManager.detach(registration, this, origin)) return
+        // We are already executing in the owning context (or its shutdown fallback).
+        releaseReferencesAndContext(origin)
     }
 
-    private fun releaseReferencesAndContext(context: ObjectReferenceContext?, deferContextRelease: Boolean) {
+    /** A host flush may run in a different apartment from the original disconnect. */
+    internal fun completeDisconnectedRelease() {
+        val origin = if (lifetime.value and FINALIZER_CLOSE != 0) ComReleaseOrigin.Finalizer else ComReleaseOrigin.Explicit
+        val context = objectContext
+        if (context == null) releaseReferencesAndContext(origin)
+        else context.callInOriginalContext({ releaseReferencesAndContext(origin) })
+    }
+
+    private fun releaseReferencesAndContext(origin: ComReleaseOrigin) {
         try {
-            if (context == null) {
-                releaseReferences()
-            } else {
-                val release = { releaseReferences() }
-                context.callInOriginalContext(release, release)
-            }
+            releaseReferences()
         } finally {
             try {
-                nativeObjectLifetime?.release(deferContextRelease)
+                nativeObjectLifetime?.release(origin == ComReleaseOrigin.Finalizer)
             } finally {
                 try {
-                    context?.close()
+                    objectContext?.close()
                 } finally {
                     afterRelease()
                 }
@@ -409,7 +405,7 @@ internal open class RawComObjectReferenceSupport(
         }
 
         const val CALL_COUNT_MASK = 0x3fffffff
-        const val DEFER_CONTEXT_RELEASE = 0x40000000
+        const val FINALIZER_CLOSE = 0x40000000
     }
 
     fun throwIfDisposed() {

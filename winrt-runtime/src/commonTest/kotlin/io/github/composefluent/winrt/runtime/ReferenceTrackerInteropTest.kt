@@ -499,6 +499,61 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun explicit_close_deferred_by_a_call_and_a_walk_still_waits_for_the_host() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val owner = ComPtr.create(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                val support = owner.support
+                assertTrue(owner.tryInitializeReferenceTracker())
+                host.onReferenceTrackingStarted = {
+                    support.withCall {
+                        owner.close()
+                        closeComPtrSupportFromFinalizer(support)
+                        assertEquals(0, host.trackerDisconnectCalls)
+                    }
+                    assertEquals(0, host.objectReleaseCalls)
+                }
+                try {
+                    ReferenceTrackerManager.collect()
+                    drainDeferredComReleasesForCurrentContext()
+                    assertEquals(1, host.trackerDisconnectCalls)
+                    assertEquals(0, host.objectReleaseCalls)
+                    assertFalse(host.releasedInsideWalk)
+                    host.releaseDisconnectedReferenceSources()
+                    host.releaseDisconnectedReferenceSources()
+                    assertEquals(1, host.objectReleaseCalls)
+                    assertEquals(2, host.trackerReleaseFromSourceCalls)
+                } finally {
+                    host.onReferenceTrackingStarted = null
+                    owner.close()
+                }
+            }
+        }
+    }
+
+    @Test
+    fun an_apartment_cleaner_keeps_its_origin_when_a_later_close_finishes_the_last_call() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val owner = ComPtr.create(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                assertTrue(owner.tryInitializeReferenceTracker())
+                owner.support.withCall {
+                    closeComPtrSupportFromFinalizer(owner.support)
+                    owner.close()
+                    assertEquals(0, host.trackerDisconnectCalls)
+                    assertEquals(0, host.objectReleaseCalls)
+                }
+                drainDeferredComReleasesForCurrentContext()
+                assertEquals(1, host.trackerDisconnectCalls)
+                assertEquals(1, host.objectReleaseCalls)
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(1, host.objectReleaseCalls)
+                assertEquals(2, host.trackerReleaseFromSourceCalls)
+            }
+        }
+    }
+
+    @Test
     fun a_cleaner_completes_only_its_own_disconnected_generation_without_a_host_flush() {
         RuntimeScope.initializeMultithreaded().use {
             FakeReferenceTrackerHost.create().use { host ->
@@ -669,6 +724,29 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun thread_disconnect_may_close_the_last_owner_reentrantly() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                assertTrue(reference.tryInitializeReferenceTracker())
+                host.onDisconnect = { reference.close() }
+                assertEquals(
+                    KnownHResults.S_OK.value,
+                    ComVtableInvoker.invoke(
+                        host.referenceTrackerHostPointer.asRawComPtr(),
+                        ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
+                    ),
+                )
+                assertEquals(1, host.trackerDisconnectCalls)
+                assertEquals(0, host.objectReleaseCalls)
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(1, host.objectReleaseCalls)
+                assertEquals(2, host.trackerReleaseFromSourceCalls)
+            }
+        }
+    }
+
+    @Test
     fun manager_host_walks_live_tracker_and_maps_managed_ccw_target() {
         FakeReferenceTrackerHost.create().use { host ->
             val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
@@ -772,6 +850,7 @@ class ReferenceTrackerInteropTest {
         var failFindTrackerTargetsCompleted: Boolean = false
         var forcedQueryHResult: Int? = null
         var releaseDisconnectedOnDisconnect: Boolean = false
+        var onDisconnect: (() -> Unit)? = null
         var onReferenceTrackingStarted: (() -> Unit)? = null
 
         fun releaseDisconnectedReferenceSources() {
@@ -847,6 +926,7 @@ class ReferenceTrackerInteropTest {
         private fun disconnectFromTrackerSource(args: List<Any?>): Int {
             args.single()
             trackerDisconnectCalls++
+            onDisconnect?.invoke()
             if (releaseDisconnectedOnDisconnect) {
                 releaseDisconnectedReferenceSources()
             }

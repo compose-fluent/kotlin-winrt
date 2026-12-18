@@ -15,7 +15,7 @@ internal object ReferenceTrackerManager {
     private val trackers = linkedMapOf<Long, TrackerEntry>()
     private val targets = mutableSetOf<ManagedComHostState>()
     // Each registration represents one generation. Two pending owners can have the same COM address.
-    private val disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, () -> Unit>()
+    private val disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, RawComObjectReferenceSupport>()
     private val finalizerReleases = mutableListOf<() -> Unit>()
     internal val isCollecting: Boolean get() = PlatformFinalization.tracking
     private var currentSources: List<ReferenceTrackerSource>? = null
@@ -51,10 +51,11 @@ internal object ReferenceTrackerManager {
         if (connect) invokeTracker(trackerPointer, ReferenceTrackerVftblSlots.ConnectFromTrackerSource)
     }
 
+    /** True transfers responsibility to the host or a deferred return. False leaves it with the caller. */
     fun detach(
         registration: ReferenceTrackerRegistration,
-        fromFinalizer: Boolean,
-        disconnectedRelease: () -> Unit,
+        owner: RawComObjectReferenceSupport,
+        origin: ComReleaseOrigin,
     ): Boolean {
         val key = PlatformAbi.pointerKey(registration.pointer.asRawAddress())
         val entry = lock.withLock {
@@ -64,18 +65,20 @@ internal object ReferenceTrackerManager {
             }
             trackers.remove(key)
             // Disconnect can synchronously ask the host to complete all pending releases.
-            disconnectedReleases[registration] = disconnectedRelease
+            disconnectedReleases[registration] = owner
             entry
         } ?: return false
         if (entry.connected) {
             invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
         }
-        if (fromFinalizer) {
+        if (origin == ComReleaseOrigin.Finalizer) {
             // A host flush can expedite finalization. A cleaner that has already run must also
             // complete its own release if the host never requests a flush. Claim it once,
             // then respect the same tracking barrier as every other finalizer.
-            val release = lock.withLock { disconnectedReleases.remove(registration) }
-            if (release != null && !deferFinalizerRelease(release)) release()
+            val claimed = lock.withLock { disconnectedReleases.remove(registration) } ?: return true
+            // The normal cleaner path already reached its apartment. Only a new walk
+            // between disconnect and claim needs to redispatch the actual return.
+            return enqueueRelease { { claimed.completeDisconnectedRelease() } }
         }
         return true
     }
@@ -84,7 +87,9 @@ internal object ReferenceTrackerManager {
         val releases = lock.withLock {
             disconnectedReleases.values.toList().also { disconnectedReleases.clear() }
         }
-        releaseAll(releases)
+        var failure: Throwable? = null
+        for (owner in releases) failure = failure.attemptRelease { owner.completeDisconnectedRelease() }
+        failure?.let { throw it }
     }
 
     private fun releaseAll(releases: List<() -> Unit>) {
@@ -101,9 +106,8 @@ internal object ReferenceTrackerManager {
 
     internal fun deferOwnerRelease(
         owner: RawComObjectReferenceSupport,
-        context: ObjectReferenceContext?,
-        deferContextRelease: Boolean,
-    ): Boolean = enqueueRelease { { owner.releaseInContext(context, deferContextRelease) } }
+        origin: ComReleaseOrigin,
+    ): Boolean = enqueueRelease { { owner.releaseInContext(origin) } }
 
     private inline fun enqueueRelease(createAction: () -> () -> Unit): Boolean {
         // The decision linearizes at this read, just as the old locked false read
@@ -264,23 +268,33 @@ internal object ReferenceTrackerManager {
     }
 
     private fun disconnectCollectedSources() {
-        val snapshot = lock.withLock {
-            trackers.values.filter { entry -> entry.connected && entry.registrations.none { it.source.get() != null } }
-        }
-        for (entry in snapshot) {
-            invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
-            entry.connected = false
-        }
+        disconnectSources { entry -> entry.registrations.none { it.source.get() != null } }
     }
 
     private fun disconnectCurrentThread() {
         val contextTokenKey = currentContextTokenKey()
-        lock.withLock {
-            trackers.values.forEach { entry ->
-                if (entry.connected && entry.contextTokenKey == contextTokenKey) {
-                    invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
-                    entry.connected = false
+        disconnectSources { it.contextTokenKey == contextTokenKey }
+    }
+
+    // Disconnect can close this owner, remove a later entry or connect a new owner at
+    // the same address. Claim just this generation and never dispatch while iterating the map.
+    private inline fun disconnectSources(matches: (TrackerEntry) -> Boolean) {
+        val snapshot = lock.withLock { trackers.values.toList() }
+        for (entry in snapshot) {
+            val key = PlatformAbi.pointerKey(entry.pointer.asRawAddress())
+            val claimed = lock.withLock {
+                if (trackers[key] !== entry || !entry.connected || !matches(entry)) return@withLock false
+                entry.connected = false
+                true
+            }
+            if (!claimed) continue
+            try {
+                invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
+            } catch (failure: Throwable) {
+                lock.withLock {
+                    if (trackers[key] === entry) entry.connected = true
                 }
+                throw failure
             }
         }
     }
