@@ -722,6 +722,7 @@ class KotlinProjectionRenderer(
                     ),
                     eventSourceAddSlot = metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                     fallbackToAddRemove = false,
+                    xamlLifetime = interfaceType.hasXamlEventLifetime,
                 )
                 renderInterfaceProxyEventFunctions(interfaceType, instantiatedEvent).forEach(builder::addFunction)
             }
@@ -1185,7 +1186,8 @@ class KotlinProjectionRenderer(
                 .addModifiers(KModifier.OVERRIDE)
                 .addParameter("handler", typeName.copy(nullable = true))
                 .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
-                .addCode("return %L.add(handler)\n", propertyName)
+                .addCode("return %L.%L(handler)\n", propertyName,
+                    if (slotInterfaceType.hasXamlEventLifetime) "addUnscoped" else "add")
                 .build(),
             FunSpec.builder("remove${event.name}")
                 .addModifiers(KModifier.OVERRIDE)
@@ -1888,6 +1890,7 @@ class KotlinProjectionRenderer(
                 eventSourceObjectReference = eventSourceBinding?.let { CodeBlock.of(it.memberBinding.ownerCachePropertyName) },
                 eventSourceAddSlot = eventSourceBinding?.memberBinding?.slotCodeBlock(),
                 fallbackToAddRemove = addBinding == null,
+                xamlLifetime = plan.type.hasXamlEventLifetime,
             )
             (renderBoundEventFunctions(plan, event, override = true) ?: renderEventFunctions(event, abstract = false, override = true))
                 .forEach(builder::addFunction)

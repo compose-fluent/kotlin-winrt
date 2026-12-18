@@ -106,6 +106,11 @@ import kotlin.collections.AbstractMap
 import kotlin.LazyThreadSafetyMode
 import kotlin.io.path.extension
 
+// Only instance event properties join synchronous XAML construction. Static events and
+// the explicit addXxx/removeXxx API always retain caller-owned tokens.
+internal val WinRTTypeDefinition.hasXamlEventLifetime: Boolean
+    get() = qualifiedName.startsWith("Microsoft.UI.Xaml.") || qualifiedName.startsWith("Windows.UI.Xaml.")
+
 internal fun KotlinProjectionRenderer.renderBoundEventFunctions(
     plan: KotlinTypeProjectionPlan,
     event: WinRTEventDefinition,
@@ -122,6 +127,7 @@ internal fun KotlinProjectionRenderer.renderBoundEventFunctions(
         eventInvokeDescriptor = plan.eventInvokeDescriptors.firstOrNull { it.eventName == event.name && !it.isStatic },
         modifiers = if (override) runtimeClassMemberModifiers(plan, addBinding) else emptyList(),
         projectedAttributes = addBinding.projectedAttributes,
+        xamlLifetime = plan.type.hasXamlEventLifetime,
     )
 }
 
@@ -161,6 +167,7 @@ private fun KotlinProjectionRenderer.renderEventSourceBackedFunctions(
     eventInvokeDescriptor: WinRTEventInvokeDescriptor?,
     modifiers: List<KModifier>,
     projectedAttributes: List<WinRTProjectedAttributeDescriptor> = emptyList(),
+    xamlLifetime: Boolean = false,
 ): List<FunSpec> {
     val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val propertyName = event.name.replaceFirstChar(Char::lowercase)
@@ -170,7 +177,7 @@ private fun KotlinProjectionRenderer.renderEventSourceBackedFunctions(
             .addModifiers(modifiers)
             .addParameter("handler", typeName.copy(nullable = true))
             .returns(EVENT_REGISTRATION_TOKEN_CLASS_NAME)
-            .addCode("return %L.add(handler)\n", propertyName)
+            .addCode("return %L.%L(handler)\n", propertyName, if (xamlLifetime) "addUnscoped" else "add")
             .build(),
         FunSpec.builder("remove${event.name}")
             .addProjectedAttributeAnnotations(projectedAttributes)
@@ -220,6 +227,7 @@ internal fun KotlinProjectionRenderer.addEventProperty(
     eventSourceObjectReference: CodeBlock? = null,
     eventSourceAddSlot: CodeBlock? = null,
     fallbackToAddRemove: Boolean = true,
+    xamlLifetime: Boolean = false,
 ) {
     val typeName = resolveTypeName(eventInvokeDescriptor?.delegateTypeName ?: event.delegateTypeName)
     val eventType = WINRT_EVENT_CLASS_NAME.parameterizedBy(typeName)
@@ -229,6 +237,7 @@ internal fun KotlinProjectionRenderer.addEventProperty(
         return
     }
     val createValue = if (eventSourceOwnerTypeName != null && eventSourceObjectReference != null && eventSourceAddSlot != null) {
+        val factory = if (xamlLifetime) "fromXamlEventSource" else "fromEventSource"
         CodeBlock.builder()
             .addStatement(
                 "val __eventSource = %T.%L(%L, %L) as? %T",
@@ -253,16 +262,18 @@ internal fun KotlinProjectionRenderer.addEventProperty(
             .apply {
                 if (fallbackToAddRemove) {
                     addStatement(
-                        "__eventSource?.let { %T.fromEventSource(it) } ?: %T(::add%L, ::remove%L)",
+                        "__eventSource?.let { %T.%L(it) } ?: %T(::add%L, ::remove%L)",
                         WINRT_EVENT_CLASS_NAME,
+                        factory,
                         WINRT_EVENT_CLASS_NAME,
                         event.name,
                         event.name,
                     )
                 } else {
                     addStatement(
-                        "__eventSource?.let { %T.fromEventSource(it) } ?: error(%S)",
+                        "__eventSource?.let { %T.%L(it) } ?: error(%S)",
                         WINRT_EVENT_CLASS_NAME,
+                        factory,
                         "Event source ${event.name} is not registered.",
                     )
                 }

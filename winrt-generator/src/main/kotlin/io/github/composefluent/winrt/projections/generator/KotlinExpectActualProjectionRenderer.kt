@@ -737,6 +737,7 @@ internal class KotlinExpectActualProjectionRenderer(
                         eventSourceObjectReference = baseRenderer.interfaceNativeProjectionObjectReference(plan, interfaceType),
                         eventSourceAddSlot = baseRenderer.metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                         fallbackToAddRemove = false,
+                        xamlLifetime = interfaceType.hasXamlEventLifetime,
                     )
                     baseRenderer.renderInterfaceProxyEventFunctions(interfaceType, event).forEach(builder::addFunction)
                 }

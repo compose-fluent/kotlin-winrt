@@ -2157,13 +2157,19 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun expect_actual_interface_slice_emits_jvm_event_surface() {
+        assertInterfaceEventLifetime("Sample.Foundation", xaml = false)
+        assertInterfaceEventLifetime("Microsoft.UI.Xaml.Controls", xaml = true)
+        assertInterfaceEventLifetime("Windows.UI.Xaml.Controls", xaml = true)
+    }
+
+    private fun assertInterfaceEventLifetime(namespace: String, xaml: Boolean) {
         val model = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
-                    name = "Sample.Foundation",
+                    name = namespace,
                     types = listOf(
                         WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
+                            namespace = namespace,
                             name = "WidgetChangedHandler",
                             kind = WinRTTypeKind.Delegate,
                             iid = Guid("99999999-2222-3333-4444-555555555555"),
@@ -2175,18 +2181,18 @@ class KotlinProjectionGeneratorTest {
                             ),
                         ),
                         WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
+                            namespace = namespace,
                             name = "IWidget",
                             kind = WinRTTypeKind.Interface,
                             iid = Guid("11111111-2222-3333-4444-555555555555"),
                             methods = listOf(
-                                WinRTMethodDefinition("add_Changed", "Windows.Foundation.EventRegistrationToken", parameters = listOf(WinRTParameterDefinition("handler", "Sample.Foundation.WidgetChangedHandler")), isSpecialName = true, methodRowId = 6),
+                                WinRTMethodDefinition("add_Changed", "Windows.Foundation.EventRegistrationToken", parameters = listOf(WinRTParameterDefinition("handler", "$namespace.WidgetChangedHandler")), isSpecialName = true, methodRowId = 6),
                                 WinRTMethodDefinition("remove_Changed", "Unit", parameters = listOf(WinRTParameterDefinition("token", "Windows.Foundation.EventRegistrationToken")), isSpecialName = true, methodRowId = 7),
                             ),
                             events = listOf(
                                 WinRTEventDefinition(
                                     name = "Changed",
-                                    delegateTypeName = "Sample.Foundation.WidgetChangedHandler",
+                                    delegateTypeName = "$namespace.WidgetChangedHandler",
                                     addMethodName = "add_Changed",
                                     removeMethodName = "remove_Changed",
                                     addMethodRowId = 6,
@@ -2203,8 +2209,9 @@ class KotlinProjectionGeneratorTest {
             generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm,
         ).generate(model).associateBy(KotlinProjectionFile::relativePath)
 
-        val common = filesByPath.getValue("commonMain/kotlin/sample/foundation/IWidget.kt").contents
-        val jvm = filesByPath.getValue("jvmMain/kotlin/sample/foundation/IWidget.kt").contents
+        val path = namespace.lowercase().replace('.', '/')
+        val common = filesByPath.getValue("commonMain/kotlin/$path/IWidget.kt").contents
+        val jvm = filesByPath.getValue("jvmMain/kotlin/$path/IWidget.kt").contents
         assertTrue(common, common.contains("public val changed: WinRTEvent<WidgetChangedHandler>"))
         assertTrue(common, common.contains("public fun addChanged(handler: WidgetChangedHandler?): EventRegistrationToken"))
         assertTrue(common, common.contains("public fun removeChanged(token: EventRegistrationToken)"))
@@ -2216,9 +2223,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(jvm, jvm.contains("WinRTEventProjectionHelper_"))
         assertTrue(jvm, jvm.contains(".createEventSource_"))
         assertTrue(jvm, jvm.contains("IWidget.Metadata.CHANGED_ADD_SLOT"))
-        assertTrue(jvm, jvm.contains("WinRTEvent.fromEventSource(it)"))
+        assertTrue(jvm, jvm.contains(if (xaml) "WinRTEvent.fromXamlEventSource(it)" else "WinRTEvent.fromEventSource(it)"))
         assertTrue(jvm, jvm.contains("override fun addChanged(handler: WidgetChangedHandler?): EventRegistrationToken"))
-        assertTrue(jvm, jvm.contains("changed.add(handler)"))
+        assertTrue(jvm, jvm.contains(if (xaml) "changed.addUnscoped(handler)" else "changed.add(handler)"))
         assertTrue(jvm, jvm.contains("override fun removeChanged(token: EventRegistrationToken)"))
         assertTrue(jvm, jvm.contains("changed.remove(token)"))
     }
