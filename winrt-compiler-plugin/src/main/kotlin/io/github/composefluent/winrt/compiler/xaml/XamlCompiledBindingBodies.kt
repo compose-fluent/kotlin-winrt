@@ -503,9 +503,21 @@ internal class XamlCompiledBindingBodies(
         val owner = projection(if (window) framework.xamlTypeName("Window") else framework.xamlTypeName("FrameworkElement"))
         val event = if (window) { if (loading) "Activated" else "Closed" } else { if (loading) "Loading" else "Unloaded" }
         val add = owner.functions.single { it.name.asString() == "add$event" }
-        irCall(add.symbol).apply {
-            dispatchReceiver = receiver
-            arguments[1] = weakCallback(builder, klass, callback, receiver, add.parameters.single { it.kind == IrParameterKind.Regular }.type)
+        val remove = owner.functions.single { it.name.asString() == "remove$event" }
+        irBlock {
+            val source = irTemporary(receiver)
+            val delegate = irTemporary(weakCallback(this, klass, callback, irGet(source),
+                add.parameters.single { it.kind == IrParameterKind.Regular }.type))
+            val addCall = irCall(add.symbol).apply { dispatchReceiver = irGet(source); arguments[1] = irGet(delegate) }
+            val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
+            val registration = irTemporary(xamlEventRegistration(this, addCall, irGet(delegate), registrationType))
+            +irCall(runtime("trackWinUIXamlLifecycleEvent")).apply {
+                typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
+                typeArguments[1] = registrationType
+                arguments[0] = irGet(source)
+                arguments[1] = irGet(registration)
+                arguments[2] = xamlFunctionReference(pluginContext, remove)
+            }
         }
     }
 

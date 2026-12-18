@@ -177,6 +177,14 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                 }
             }
             load.body = DeclarationIrBuilder(pluginContext, load.symbol).irBlockBody {
+                // Enrol before defaults and LoadComponent, which can connect and then fail.
+                +irCall(runtime("registerWinUIXamlComponent")).apply {
+                    arguments[0] = irGetField(irGet(requireNotNull(load.dispatchReceiverParameter)), connectionState)
+                    arguments[1] = if (page.hasCompiledBindings()) {
+                        irGetField(irGet(requireNotNull(load.dispatchReceiverParameter)),
+                            requireNotNull(properties.getValue(xamlBindingStateName.asString()).backingField))
+                    } else irNull()
+                }
                 applicationDefinitions.forEach { registrar ->
                     +irCall(registrar.functions.single { it.name.asString() == "registerAll" }.symbol).apply {
                         dispatchReceiver = irGetObject(registrar.symbol)
@@ -249,6 +257,7 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                     arguments[0] = irGet(requireNotNull(binding.dispatchReceiverParameter))
                                     arguments[1] = irInt(root.scopeId); arguments[2] = irGet(target)
                                     arguments[3] = irBoolean(root.isControlTemplateScope())
+                                    arguments[4] = irGetField(irGet(requireNotNull(binding.dispatchReceiverParameter)), connectionState)
                                 })
                         }
                     }
@@ -274,10 +283,12 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                 val target = irTemporary(irCall(cast).apply {
                                     type = targetType; typeArguments[0] = targetType; arguments[0] = irGet(parameters[1])
                                 })
-                                if (!bindingOnly && !connection.isTemplateChild && connection.events.isNotEmpty()) {
-                                    +irCall(connectionStateClass.functions.single { it.name.asString() == "disconnect" }).apply {
+                                if (!bindingOnly && connection.events.isNotEmpty()) {
+                                    val disconnect = if (connection.isTemplateChild) "disconnectTemplate" else "disconnect"
+                                    +irCall(connectionStateClass.functions.single { it.name.asString() == disconnect }).apply {
                                         dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
                                         arguments[1] = irInt(connection.id)
+                                        if (connection.isTemplateChild) arguments[2] = irGet(target)
                                     }
                                 }
                                 connection.storageName()?.let { fieldName ->
@@ -316,25 +327,22 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                         else irSamConversion(boundReference(pluginContext, handler,
                                             irGet(requireNotNull(connect.dispatchReceiverParameter))), delegateType)
                                     }
-                                    if (connection.isTemplateChild) {
-                                        +addCall
-                                    } else {
-                                        val remove = (classes[event.declaringTypeName] ?: projection(event.declaringTypeName)).functions.single {
-                                            it.name.asString() == "remove${event.name}" && it.parameters.count { p -> p.kind == IrParameterKind.Regular } == 1
-                                        }
-                                        val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
-                                        val callback = irTemporary(requireNotNull(addCall.arguments[1]))
-                                        addCall.arguments[1] = irGet(callback)
-                                        val registration = irGet(irTemporary(xamlEventRegistration(this, addCall, irGet(callback), registrationType)))
-                                        +irCall(connectionStateClass.functions.single { it.name.asString() == "trackEvent" }).apply {
-                                            dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
-                                            typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
-                                            typeArguments[1] = registrationType
-                                            arguments[1] = irInt(connection.id)
-                                            arguments[2] = irGet(target)
-                                            arguments[3] = registration
-                                            arguments[4] = xamlFunctionReference(pluginContext, remove)
-                                        }
+                                    val remove = (classes[event.declaringTypeName] ?: projection(event.declaringTypeName)).functions.single {
+                                        it.name.asString() == "remove${event.name}" && it.parameters.count { p -> p.kind == IrParameterKind.Regular } == 1
+                                    }
+                                    val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
+                                    val callback = irTemporary(requireNotNull(addCall.arguments[1]))
+                                    addCall.arguments[1] = irGet(callback)
+                                    val registration = irGet(irTemporary(xamlEventRegistration(this, addCall, irGet(callback), registrationType)))
+                                    val track = if (connection.isTemplateChild) "trackTemplateEvent" else "trackEvent"
+                                    +irCall(connectionStateClass.functions.single { it.name.asString() == track }).apply {
+                                        dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
+                                        typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
+                                        typeArguments[1] = registrationType
+                                        arguments[1] = irInt(connection.id)
+                                        arguments[2] = irGet(target)
+                                        arguments[3] = registration
+                                        arguments[4] = xamlFunctionReference(pluginContext, remove)
                                     }
                                 }
                                 if (bindingOnly && connection.bindings.any { it.isEvent }) {

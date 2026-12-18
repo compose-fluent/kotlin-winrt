@@ -46,8 +46,12 @@ class XamlTemplateConnectorTest {
             open class FrameworkElement : UIElement() {
                 var dataContext: Any? = null
                 val dataContextChanged = ContextEvent()
-                fun addLoading(handler: RoutedEventHandler) { }
-                fun addUnloaded(handler: RoutedEventHandler) { }
+                private val lifecycle = mutableListOf<RoutedEventHandler>()
+                val listenerCount get() = lifecycle.size
+                fun addLoading(handler: RoutedEventHandler) { lifecycle += handler }
+                fun removeLoading(handler: RoutedEventHandler) { check(lifecycle.remove(handler)) }
+                fun addUnloaded(handler: RoutedEventHandler): Long { lifecycle += handler; return 93L }
+                fun removeUnloaded(token: Long) { check(token == 93L); lifecycle.removeAt(lifecycle.lastIndex) }
                 fun findName(name: String): Any? {
                     check(this === TemplateProbeData.grid && name == "DeferredTemplateText")
                     TemplateProbeData.lookups++
@@ -210,7 +214,9 @@ class XamlTemplateConnectorTest {
                 fun BoundClick(sender: Any?, args: Int) { check(args == 7); boundClicks++ }
             }
             fun exerciseGenerated(): String {
-                val page = MainPage()
+                val lifetime = WinRTLifetime()
+                val page = lifetime.capture { MainPage() }
+                check(page.listenerCount == 2)
                 val data = microsoft.ui.xaml.TemplateProbeData
                 // The SDK connects named/event elements to both the page and
                 // its binding object. CSharpPagePass2 assigns each event once.
@@ -229,6 +235,13 @@ class XamlTemplateConnectorTest {
                 data.parent.isEnabled = false
                 check(data.unloads == 1)
                 check(page.getBindingConnector(0, null) == null)
+                check(page.listenerCount == 2)
+                lifetime.close()
+                check(page.listenerCount == 0)
+                data.fileButton.raiseClick()
+                data.templateButton.raiseClick()
+                check(page.ordinaryClicks == 1 && page.boundClicks == 1 && page.templateClicks == 1)
+                check(data.parent.boundClicks == 1)
                 return "lookups:${'$'}{data.lookups};unloads:${'$'}{data.unloads}"
             }
             fun main() {

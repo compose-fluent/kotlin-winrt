@@ -58,6 +58,58 @@ Ownership follows `.cswinrt/src/WinRT.Runtime/ComWrappersSupport.cs` (`GetInterf
 
 `XamlConnectorIdentityTest` verifies same outer IUnknown, same managed receiver, per-instance dispatch, borrowed target ownership and null connector output using a synthetic connector-shaped interface (its GUID is not the WinUI IID). `EventRuntimeInfrastructureCommonTest` verifies existing token/handler ownership. Native execution and real WinUI loading remain separate integration gates.
 
+## Exclusive content ownership
+
+`WinUIXamlContentHost` manages a slot whose previous contents are permanently discarded.
+Create it on the UI thread and close it on that thread when the window closes. For a WinUI
+Frame the host can be set up with the projected types from the application.
+
+```kotlin
+val pages = WinUIXamlContentHost<UIElement>(
+    readContent = { frame.content },
+    install = { frame.content = it },
+    enqueue = { action -> queue.tryEnqueue { action() } },
+    rendering = CompositionTarget.rendering,
+    observeUnload = { element, signal ->
+        val root = element.asWinRT<FrameworkElement>()
+        if (!root.isLoaded) null else {
+            val event = root.unloaded
+            val token = event.addUnscoped { _, _ -> signal() }
+            AutoCloseable { event.remove(token) }
+        }
+    },
+)
+window.closed.add { _, _ -> pages.close() }
+pages.replace { DetailPage() }
+```
+
+The factory runs synchronously inside a fresh `WinRTLifetime`. It covers nested constructors
+and XAML load, including children created before their parent loads. Failed construction
+releases what was already registered. If the setter throws, the host uses the mounted
+instance to determine which lifetime to keep. Check `pages.content` when updating history.
+Before replacing a loaded root, the host observes its Unloaded event. Only a committed
+replacement can retire that root. XAML can deliver descendant Unloaded events in later
+dispatcher callbacks. A one-shot rendering listener batches detached generations before
+posting releases on the UI queue. Each root must have detached before that frame.
+A failed attempt disarms its observer. A root that never loaded can skip observation.
+If the application omits these hooks, its dispatcher must provide the same ordering.
+Closing cancels any pending listener and drains even roots whose event hasn't arrived.
+
+Generated components register typed event and binding state. Reconnecting a template slot
+uses both the connection ID and the publisher instance. Template references held by the
+parent are weak. Temporary Unloaded, StopTracking and template recycling preserve the
+ability to reattach. A cache that reuses instances should keep a separate `WinRTLifetime`
+per entry, call `capture` for construction and close the lifetime on eviction.
+
+In a capture, `element.click.add(handler)` and `+=` on projected XAML instance events
+automatically register a removal. Explicit `addClick` tokens, static events and non-XAML
+events remain caller-owned. For shared resources use `WinRTLifetime.withoutCapture`.
+For other resources use `own` or `onClose` for an explicit transfer. Jobs and dispatched
+callbacks do not inherit the thread-local owner. Enter the lifetime again explicitly for
+late work. Cleanup runs once in reverse order and reports subsequent failures as suppressed
+exceptions. Ordinary COM references, borrowed inputs and other subscribers retain their
+usual ownership. No visual-tree traversal or forced collection is required by the host.
+
 ## Authored XAML types
 
 `WinUIXamlTypeDefinition` and `WinUIXamlMemberDefinition` correspond to the

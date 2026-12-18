@@ -69,27 +69,32 @@ internal fun writeXamlBindingSupportSource(root: Path, assemblyName: String? = n
         import ${framework.xamlKotlinNamespace}.controls.ContainerContentChangingEventArgs
         import ${framework.xamlKotlinNamespace}.markup.*
 
+        @OptIn(InternalWinRTApi::class)
         internal class $className(
             owner: WinUIXamlBindingScopeOwner,
             scopeId: Int,
             target: Any?,
             controlTemplate: Boolean,
+            parent: WinUIXamlConnectionState? = null,
         ) : $connectorInterfaces, IDataTemplateComponent, IDataTemplateExtension {
             private val scope = WinUIXamlBindingScope(owner, scopeId)
-            private val root = requireNotNull(target).asWinRT<FrameworkElement>()
             private val isControlTemplate = controlTemplate
-            private var dataContextHandlerRemoved = false
 
             init {
-                // GetBindingConnector sets the source without initializing it:
-                // the SDK has not connected the template children yet.
-                scope.setDataRoot(if (controlTemplate) root else root.dataContext)
-                if (!controlTemplate) {
-                    connect(scopeId, target)
-                    root.dataContextChanged.add(::dataContextChanged)
-                    DataTemplate.setExtensionInstance(root, this)
+                val root = requireNotNull(target).asWinRT<FrameworkElement>()
+                if (scope.attachTemplate(parent, root)) {
+                    // Set the source before the SDK connects the children.
+                    scope.setDataRoot(if (controlTemplate) root else root.dataContext)
+                    if (!controlTemplate) {
+                        connect(scopeId, target)
+                        scope.trackDataContext(
+                            { root.dataContextChanged.add(::dataContextChanged) },
+                            { root.dataContextChanged.remove(::dataContextChanged) },
+                        )
+                        DataTemplate.setExtensionInstance(root, this)
+                    }
+                    XamlBindingHelper.setDataTemplateComponent(root, this)
                 }
-                XamlBindingHelper.setDataTemplateComponent(root, this)
                 // CSharpPagePass2 subscribes Loading only for the file root.
                 // Template instances are initialized and recycled by the SDK.
             }
@@ -102,19 +107,17 @@ internal fun writeXamlBindingSupportSource(root: Path, assemblyName: String? = n
                 // CSharpPagePass2.Connect uses the ControlTemplate connection
                 // as the signal that its children have finished connecting.
                 val complete = isControlTemplate && connectionId == scope.scopeId
-                scope.connect(connectionId, if (complete) root else target)
-                if (complete) scope.initialize(root)
+                val element = if (complete) scope.templateRoot ?: return else target
+                scope.connect(connectionId, element)
+                if (complete) scope.initialize(element)
                 if (scope.phaseOf(connectionId) != 0) XamlBindingHelper.suspendRendering(requireNotNull(target).asWinRT<UIElement>())
             }
             override fun getBindingConnector(connectionId: Int, target: Any?): IComponentConnector? =
-                if (connectionId == scope.scopeId) this else
+                if (scope.templateRoot == null) null else if (connectionId == scope.scopeId) this else
                     scope.createConnector(connectionId, target)?.asWinRT<IComponentConnector>()
 
             override fun processBindings(item: Any?, itemIndex: Int, phase: Int, nextPhase: WinRTOut<Int>) {
-                if (phase == 0 && !dataContextHandlerRemoved && !isControlTemplate) {
-                    root.dataContextChanged.remove(::dataContextChanged)
-                    dataContextHandlerRemoved = true
-                }
+                if (phase == 0) scope.disconnectDataContext()
                 if (phase != 0) scope.phaseTargets(phase).forEach { XamlBindingHelper.resumeRendering(it.asWinRT<UIElement>()) }
                 nextPhase.value = scope.processBindings(item, phase)
             }
