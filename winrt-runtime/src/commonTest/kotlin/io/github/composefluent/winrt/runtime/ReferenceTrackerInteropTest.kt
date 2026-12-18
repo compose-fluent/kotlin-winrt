@@ -10,6 +10,75 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ReferenceTrackerInteropTest {
+    private object TemplateOwner : WinUIXamlBindingScopeOwner {
+        override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+        override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {}
+        override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {}
+        override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun shared_template_root_joins_the_tracker_once_before_secondary_interfaces_are_created() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val reference = IInspectableReference(host.objectPointer.asRawComPtr())
+            val root = object : WinRTObjectBase<IInspectableReference>(reference, null) {}
+            val parent = WinUIXamlConnectionState()
+            WinUIXamlBindingScope(TemplateOwner, 1).use { scope ->
+                assertTrue(scope.attachTemplate(parent, root))
+                assertTrue(reference.hasReferenceTracker)
+                scope.recycle()
+                acquireInterfaceReference(reference, IID.IInspectable).use { child ->
+                    assertTrue(child.hasReferenceTracker)
+                }
+            }
+            WinUIXamlBindingScope(TemplateOwner, 2).use { scope ->
+                assertTrue(scope.attachTemplate(parent, root))
+            }
+            assertEquals(1, host.trackerQueries)
+            assertEquals(1, host.trackerConnectCalls)
+            assertEquals(0, host.trackerDisconnectCalls)
+            assertFalse(reference.isDisposed)
+            reference.close()
+            host.releaseDisconnectedReferenceSources()
+            assertEquals(1, host.trackerDisconnectCalls)
+            assertEquals(4, host.trackerAddRefFromSourceCalls)
+            assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+            assertEquals(2, host.objectReleaseCalls)
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun template_tracking_respects_borrowing_aggregation_and_missing_tracker_support() {
+        FakeReferenceTrackerHost.create().use { host ->
+            fun connect(reference: IInspectableReference?) {
+                val root = object : WinRTObjectBase<IInspectableReference>(reference, null) {}
+                WinUIXamlBindingScope(TemplateOwner, 1).use { scope ->
+                    assertTrue(scope.attachTemplate(null, root))
+                    assertSame(root, scope.templateRoot)
+                }
+            }
+            connect(null)
+            val raw = host.objectPointer.asRawComPtr()
+            IInspectableReference(raw, preventReleaseOnDispose = true).use(::connect)
+            IInspectableReference(raw, isAggregated = true).use(::connect)
+            assertEquals(0, host.trackerQueries)
+            host.forcedQueryHResult = KnownHResults.E_NOINTERFACE.value
+            val reference = IInspectableReference(raw)
+            reference.use {
+                connect(it)
+                assertFalse(it.hasReferenceTracker)
+            }
+            host.forcedQueryHResult = null
+            connect(reference)
+            assertEquals(0, host.trackerQueries)
+            assertEquals(0, host.trackerConnectCalls)
+            assertEquals(0, host.trackerReleaseFromSourceCalls)
+            assertEquals(2, host.objectReleaseCalls)
+        }
+    }
+
     @Test
     fun agile_activation_discovers_the_tracker_once_and_balances_both_activation_references() {
         if (!PlatformRuntime.isWindows) return

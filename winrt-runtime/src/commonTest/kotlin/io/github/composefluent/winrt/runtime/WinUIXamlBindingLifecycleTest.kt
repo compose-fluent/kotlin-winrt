@@ -12,6 +12,64 @@ import kotlin.test.assertTrue
  * delegate/token ownership remains in CsWinRT's EventSource and the runtime event bridge.
  */
 class WinUIXamlBindingLifecycleTest {
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun template_realized_after_load_keeps_the_root_until_permanent_exit_only() {
+        val parent = WinUIXamlConnectionState()
+        val lifetime = WinRTLifetime()
+        lifetime.capture { registerWinUIXamlComponent(parent, null) }
+        val owner = object : WinUIXamlBindingScopeOwner {
+            override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {}
+            override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+            override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {}
+            override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+        }
+        val root = Any()
+        val child = WinUIXamlBindingScope(owner, 1)
+        assertTrue(child.attachTemplate(parent, root))
+        var listeners = 0
+        child.trackDataContext({ listeners++ }, { listeners-- })
+        child.connect(2, Any())
+        child.initialize(Any())
+        child.recycle()
+        assertSame(root, child.templateRoot)
+        assertNull(child.dataRoot)
+        child.initialize(Any())
+        lifetime.close()
+        assertEquals(0, listeners)
+        assertNull(child.templateRoot)
+        assertNull(child.dataRoot)
+        assertNull(child.targetOrNull(2))
+        assertEquals(-1, child.processBindings(Any(), 0))
+        child.connect(2, Any())
+        assertNull(child.targetOrNull(2))
+        val late = WinUIXamlBindingScope(owner, 1)
+        assertFalse(late.attachTemplate(parent, root))
+        assertNull(late.templateRoot)
+    }
+
+    @Test
+    fun reconnect_cannot_publish_a_target_after_its_previous_listener_closes_the_template() {
+        var connections = 0
+        val owner = object : WinUIXamlBindingScopeOwner {
+            override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {
+                connections++
+                scope.state.eventConnections.trackEvent(connectionId, requireNotNull(target), 1) { _, _ -> scope.close() }
+            }
+            override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+            override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {}
+            override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+        }
+        val scope = WinUIXamlBindingScope(owner, 1)
+        scope.connect(2, Any())
+        scope.connect(2, Any())
+        scope.registerPhase(2, 3)
+        assertEquals(1, connections)
+        assertNull(scope.targetOrNull(2))
+        assertEquals(0, scope.phaseOf(2))
+        assertEquals(-1, scope.processBindings(Any(), 0))
+    }
+
     @Test
     fun compiled_event_slots_are_isolated_per_template_and_survive_recycling() {
         // CSharpPagePass2 separates StopTracking from DisconnectUnloadedObject.

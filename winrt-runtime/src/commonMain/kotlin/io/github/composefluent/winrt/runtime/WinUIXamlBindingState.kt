@@ -8,14 +8,14 @@ package io.github.composefluent.winrt.runtime
  * CsWinRT EventSource owns the actual projected delegate and token mechanics.
  * The generated code supplies typed accessors and subscriptions, never paths.
  */
-class WinUIXamlBindingState {
+class WinUIXamlBindingState : AutoCloseable {
     // Event x:Bind connections outlive a tracking refresh and template recycling.
     // DisconnectUnloadedObject, rather than StopTracking, owns their removal.
     val eventConnections = WinUIXamlConnectionState()
     private var designSuppressed = emptySet<String>()
     private val designTargets = mutableMapOf<Int, Any>()
     @InternalWinRTApi
-    fun registerDesignTarget(connectionId: Int, target: Any?) { if (target != null) designTargets[connectionId] = target }
+    fun registerDesignTarget(connectionId: Int, target: Any?) { if (!closed && target != null) designTargets[connectionId] = target }
     @InternalWinRTApi
     fun designTarget(connectionId: Int): Any? = designTargets[connectionId]
     @InternalWinRTApi
@@ -30,15 +30,16 @@ class WinUIXamlBindingState {
     @InternalWinRTApi
     fun isDesignBindingEnabled(connectionId: Int, member: String): Boolean =
         designSuppressed.isEmpty() || "$connectionId:$member" !in designSuppressed
+    private var closed = false
     private var active = false
     private var updating = false
     private data class Subscription(val phase: Int, val remove: () -> Unit)
-    private val subscriptions = mutableListOf<Subscription>()
+    private var subscriptions: MutableList<Subscription>? = null
     private var trackingPhase = 0
     private val deferredAssignments = mutableMapOf<Pair<Int, String>, () -> Unit>()
 
     fun initialize(update: (Boolean) -> Unit) {
-        if (active) return
+        if (closed || active) return
         active = true
         refresh(true, update)
     }
@@ -49,12 +50,14 @@ class WinUIXamlBindingState {
 
     /** Explicit Bindings.Update refreshes OneTime bindings too, as in CSharpPagePass2. */
     fun updateAll(update: (Boolean) -> Unit) {
+        if (closed) return
         active = true
         refresh(true, update)
     }
 
     /** A later template phase keeps listeners installed by earlier phases. */
     fun updatePhase(phase: Int, update: (Boolean) -> Unit) {
+        if (closed) return
         active = true
         refresh(true, update, phase)
     }
@@ -75,7 +78,7 @@ class WinUIXamlBindingState {
         val wasUpdating = updating
         updating = true
         try {
-            pending.values.forEach { it() }
+            pending.values.forEach { if (active) it() }
         } catch (error: Throwable) {
             failUpdate(error)
         } finally {
@@ -93,11 +96,11 @@ class WinUIXamlBindingState {
     }
 
     private fun refresh(initial: Boolean, update: (Boolean) -> Unit, phase: Int? = null) {
-        if (updating) return
+        if (closed || updating) return
         updating = true
         try {
             disconnect(phase)
-            update(initial)
+            if (active) update(initial)
         } catch (error: Throwable) {
             failUpdate(error)
         } finally {
@@ -111,6 +114,16 @@ class WinUIXamlBindingState {
         disconnect()
     }
 
+    /** Unlike StopTracking, permanent exit also seals late connections and binding events. */
+    override fun close() {
+        if (closed) return
+        closed = true
+        designTargets.clear()
+        designSuppressed = emptySet()
+        val failure = null.attemptRelease { stopTracking() }
+        failure.attemptRelease { eventConnections.close() }?.let { throw it }
+    }
+
     private fun failUpdate(error: Throwable): Nothing {
         try { stopTracking() } catch (cleanupError: Throwable) {
             if (cleanupError !== error) error.addSuppressed(cleanupError)
@@ -119,19 +132,24 @@ class WinUIXamlBindingState {
     }
 
     private fun disconnect(phase: Int? = null) {
-        val pending = subscriptions.filter { phase == null || it.phase == phase }
-        subscriptions.removeAll(pending.toSet())
+        val current = subscriptions ?: return
+        val pending = if (phase == null) {
+            subscriptions = null
+            current
+        } else {
+            current.filter { it.phase == phase }.also { current.removeAll { it.phase == phase } }
+        }
         var failure: Throwable? = null
-        pending.asReversed().forEach { subscription ->
-            try { subscription.remove() } catch (error: Throwable) {
-                if (failure == null) failure = error else failure!!.addSuppressed(error)
-            }
+        for (index in pending.lastIndex downTo 0) {
+            failure = failure.attemptRelease { pending[index].remove() }
         }
         failure?.let { throw it }
     }
 
     private fun track(remove: () -> Unit) {
-        if (active) subscriptions += Subscription(trackingPhase, remove) else remove()
+        if (!active) return remove()
+        val pending = subscriptions ?: mutableListOf<Subscription>().also { subscriptions = it }
+        pending += Subscription(trackingPhase, remove)
     }
 
     fun <Source : Any, Property : Any> trackProperty(

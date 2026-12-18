@@ -2,6 +2,25 @@
 
 package io.github.composefluent.winrt.runtime
 
+/** Called once by generated load code before any user defaults or XAML connections run. */
+@InternalWinRTApi
+fun registerWinUIXamlComponent(connections: WinUIXamlConnectionState, bindings: WinUIXamlBindingState?) {
+    val lifetime = currentWinRTLifetime ?: return
+    connections.managed = true
+    lifetime.own(connections)
+    if (bindings != null) lifetime.own(bindings)
+}
+
+/** The root's lifecycle listeners survive StopTracking and are removed only on permanent exit. */
+@InternalWinRTApi
+fun <Source : Any, Registration> trackWinUIXamlLifecycleEvent(
+    source: Source,
+    registration: Registration,
+    remove: (Source, Registration) -> Unit,
+) {
+    currentWinRTLifetime?.onClose { remove(source, registration) }
+}
+
 /** CSharpPagePass2 keeps the file binding connector separate from ordinary event connections. */
 interface WinUIXamlPageBindingOwner {
     fun _kotlinXamlConnectBindings(connectionId: Int, target: Any?)

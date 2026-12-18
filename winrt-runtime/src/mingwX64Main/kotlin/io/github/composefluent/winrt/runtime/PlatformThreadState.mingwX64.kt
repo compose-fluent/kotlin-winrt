@@ -9,3 +9,6 @@ internal actual fun platformCurrentThreadIsVirtual(): Boolean = false
 
 @kotlin.native.concurrent.ThreadLocal
 internal actual var currentRuntimeApartment: RuntimeApartment? = null
+
+@kotlin.native.concurrent.ThreadLocal
+internal actual var currentWinRTLifetime: WinRTLifetime? = null

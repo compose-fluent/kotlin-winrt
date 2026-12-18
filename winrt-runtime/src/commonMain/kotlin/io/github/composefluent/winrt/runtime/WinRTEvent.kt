@@ -25,7 +25,8 @@ open class WinRTEvent<T : Any> private constructor(
         unsubscribeHandler: ((T) -> Unit)? = null,
     ) : this(subscribe, unsubscribe, unsubscribeHandler, Unit)
 
-    internal open fun subscribeHandler(handler: T): EventRegistrationToken = checkNotNull(subscribe)(handler)
+    internal open fun subscribeHandler(handler: T): EventRegistrationToken =
+        publish(handler, checkNotNull(subscribe)(handler))
 
     internal open fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
         if (subscribe is EventSourceSubscription<*>) {
@@ -61,7 +62,14 @@ open class WinRTEvent<T : Any> private constructor(
     fun add(handler: T?): EventRegistrationToken {
         // CsWinRT EventRegistrationTokenTable<T>.AddEventHandler(null) is a no-op.
         if (handler == null) return EventRegistrationToken()
-        val token = subscribeHandler(handler)
+        return subscribeHandler(handler)
+    }
+
+    /** Use when the caller already pairs this token with a typed remove, e.g. a XAML connector. */
+    fun addUnscoped(handler: T?): EventRegistrationToken =
+        if (this is XamlSourceEvent && handler != null) subscribeExplicit(handler) else add(handler)
+
+    internal fun publish(handler: T, token: EventRegistrationToken): EventRegistrationToken {
         // Subscribe can reenter add/remove, so read the current state afterwards.
         if (registrations.value == null && registrations.compareAndSet(null, SmallRegistrations(handler, token))) return token
         val lock = lockForRegistrations()
@@ -325,19 +333,34 @@ open class WinRTEvent<T : Any> private constructor(
     companion object {
         /** Uses the source directly, without bound subscribe/unsubscribe function objects. */
         fun <T : Any> fromEventSource(eventSource: EventSource<T>): WinRTEvent<T> = SourceEvent(eventSource)
+
+        /** Instance event property participating in an explicit [WinRTLifetime.capture]. */
+        fun <T : Any> fromXamlEventSource(eventSource: EventSource<T>): WinRTEvent<T> = XamlSourceEvent(eventSource)
     }
 
     // CsWinRT EventSourceState<T> owns the target delegate and token directly.
     // Each facade has its own token sequence. The shared native callback can serve several facades.
-    private class SourceEvent<T : Any>(private val source: EventSource<T>) :
+    private open class SourceEvent<T : Any>(private val source: EventSource<T>) :
         WinRTEvent<T>(null, null, null, Unit) {
         private val sequence = EventSourceTokenSequence()
 
         override fun subscribeHandler(handler: T): EventRegistrationToken =
-            subscribeSource(source, sequence, handler)
+            publish(handler, subscribeSource(source, sequence, handler))
 
         override fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
             if (handler != null) source.unsubscribe(sequence, token)
+        }
+    }
+
+    private class XamlSourceEvent<T : Any>(source: EventSource<T>) : SourceEvent<T>(source) {
+        fun subscribeExplicit(handler: T): EventRegistrationToken = super.subscribeHandler(handler)
+
+        override fun subscribeHandler(handler: T): EventRegistrationToken {
+            val owner = currentWinRTLifetime
+            val token = super.subscribeHandler(handler)
+            // Publish before attaching the release. add can synchronously close the lifetime.
+            owner?.onClose { remove(token) }
+            return token
         }
     }
 

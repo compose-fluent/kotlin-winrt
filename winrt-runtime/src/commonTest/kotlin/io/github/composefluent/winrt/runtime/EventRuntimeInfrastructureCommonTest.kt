@@ -26,6 +26,57 @@ private fun invokeStaticEventSourceHandler(
 
 class EventRuntimeInfrastructureCommonTest {
     @Test
+    fun xaml_lifetime_removes_only_its_own_tokens_from_a_shared_native_callback() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true).use { host ->
+                host.createReference().use { owner ->
+                    val source = EventHandlerEventSource<Int>(
+                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
+                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
+                    )
+                    val event = WinRTEvent.fromXamlEventSource(source)
+                    val shared = WinRTEvent.fromEventSource(source)
+                    val calls = mutableListOf<Int>()
+                    val first = WinRTLifetime()
+                    val second = WinRTLifetime()
+                    val handler = windows.foundation.EventHandler<Int> { _, _ -> calls += 1 }
+                    val explicit = first.capture {
+                        event.add(handler)
+                        val early = event.add(handler)
+                        event.remove(early)
+                        event.addUnscoped { _, _ -> calls += 2 }
+                    }
+                    val independent = first.capture { shared.add { _, _ -> calls += 3 } }
+                    second.capture { event.add(handler) }
+                    host.invokeStatic(7)
+                    assertEquals(listOf(1, 2, 3, 1), calls)
+                    first.close()
+                    calls.clear()
+                    host.invokeStatic(7)
+                    assertEquals(listOf(2, 3, 1), calls)
+                    event.remove(explicit)
+                    second.close()
+                    calls.clear()
+                    host.invokeStatic(7)
+                    assertEquals(listOf(3), calls)
+                    shared.remove(independent)
+                    assertEquals(1, host.registrations)
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+
+                    val closing = WinRTLifetime()
+                    host.afterTokenWrite = closing::close
+                    closing.capture { event.add(handler) }
+                    assertEquals(2, host.registrations)
+                    assertFalse(event.remove(handler))
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                }
+            }
+        }
+    }
+
+    @Test
     fun source_constructor_token_removes_the_original_callback_occurrence() =
         assertSourceTokenRemovesOriginalOccurrence(direct = false)
 
