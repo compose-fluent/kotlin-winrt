@@ -28,6 +28,6 @@ internal expect fun createProjectedResultOwner(
 
 // A tracker walk can retain the targets without keeping the owner's registration alive.
 internal open class ComPtrTrackerTargets {
-    val targets: ReferenceTrackerSource = mutableListOf()
-    val weakTargets = PlatformManagedWeakReference(targets)
+    private val source = ReferenceTrackerSource()
+    val weakTargets = PlatformManagedWeakReference(source)
 }

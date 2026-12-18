@@ -28,7 +28,7 @@ internal object ReferenceTrackerManager {
     private val disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, RawComObjectReferenceSupport>()
     private val finalizerReleases = mutableListOf<() -> Unit>()
     internal val isCollecting: Boolean get() = PlatformFinalization.tracking
-    private var currentSources: List<ReferenceTrackerSource>? = null
+    private var currentSource: ReferenceTrackerSource? = null
     private var managerPointer: RawComPtr = PlatformAbi.nullComPtr
 
     @kotlin.concurrent.Volatile
@@ -85,9 +85,11 @@ internal object ReferenceTrackerManager {
         val key = PlatformAbi.pointerKey(registration.pointer.asRawAddress())
         val entry = lock.withLock {
             val entry = trackers[key] ?: return@withLock null
-            if (!entry.registrations.remove(registration) || entry.registrations.isNotEmpty()) {
-                return@withLock null
-            }
+            if (!entry.registrations.remove(registration)) return@withLock null
+            // A closed wrapper can itself remain reachable. Drop only its edge to
+            // the shared target list; the other interfaces still need the contents.
+            registration.source.get()?.targets = null
+            if (entry.registrations.isNotEmpty()) return@withLock null
             trackers.remove(key)
             // Disconnect can synchronously ask the host to complete all pending releases.
             disconnectedReleases[registration] = owner
@@ -285,11 +287,15 @@ internal object ReferenceTrackerManager {
 
     private fun walkTrackerSources(): Boolean {
         val snapshot = lock.withLock { trackers.values.filter(TrackerEntry::connected) }
+        val sources = ArrayList<ReferenceTrackerSource>()
         findReferenceTargetsCallback.createReference(IID.IFindReferenceTargetsCallback).use { callback ->
             for (entry in snapshot) {
-                val sources = lock.withLock { entry.registrations.mapNotNull { it.source.get() } }
-                sources.forEach { it.clear() }
-                currentSources = sources
+                lock.withLock { entry.registrations.mapNotNullTo(sources) { it.source.get() } }
+                // FindTrackerTargets describes one identity. Build its graph once,
+                // then publish it to every independently live interface wrapper.
+                val primary = sources.firstOrNull()
+                primary?.targets?.clear()
+                currentSource = primary
                 try {
                     if (ComVtableInvoker.invokeArgs(
                             entry.pointer,
@@ -297,8 +303,10 @@ internal object ReferenceTrackerManager {
                             callback.pointer,
                         ) < 0
                     ) return false
+                    for (i in 1 until sources.size) sources[i].targets = primary?.targets
                 } finally {
-                    currentSources = null
+                    currentSource = null
+                    sources.clear()
                 }
             }
         }
@@ -436,7 +444,7 @@ internal object ReferenceTrackerManager {
                                 if (target == null) {
                                     KnownHResults.S_FALSE.value
                                 } else {
-                                    currentSources?.forEach { it.add(target) }
+                                    currentSource?.add(target)
                                     KnownHResults.S_OK.value
                                 }
                             }
@@ -477,5 +485,12 @@ internal class ReferenceTrackerRegistration(
     var releaseSourceOnDispose = false
 }
 
-/** The managed targets a live RCW retains during reference tracking. */
-internal typealias ReferenceTrackerSource = MutableList<Any>
+/** Only the RCW owns this link. Neither its cleaner nor the tracker registry owns the graph. */
+internal class ReferenceTrackerSource {
+    var targets: MutableList<Any>? = null
+
+    fun add(target: Any) {
+        val list = targets ?: ArrayList<Any>(2).also { targets = it }
+        list.add(target)
+    }
+}

@@ -325,6 +325,46 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun tracker_aliases_share_edges_until_each_source_is_disconnected_independently() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val first = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+            assertTrue(first.tryInitializeReferenceTracker())
+            val second = IUnknownReference(first.comPtr.queryInterface(IID.IUnknown).getOrThrow())
+            val a = checkNotNull(first.comPtr.getOrCreateTrackerSourceReference().get())
+            val b = checkNotNull(second.comPtr.getOrCreateTrackerSourceReference().get())
+            assertTrue(a !== b)
+            val value = Any()
+            try {
+                ComWrappersSupport.createCCWForObject(value, IID.IUnknown).use { ccw ->
+                    host.foundTarget = ccw.pointer.asRawAddress()
+                    ReferenceTrackerManager.collect()
+                    assertEquals(1, host.trackerFindTargetsCalls)
+                    assertSame(value, a.targets?.single())
+                    assertSame(a.targets, b.targets)
+                    first.close()
+                    assertNull(a.targets)
+                    assertSame(value, b.targets?.single())
+                    assertEquals(0, host.trackerDisconnectCalls)
+                    assertFalse(PlatformAbi.isNull(second.pointer))
+                    host.foundTarget = null
+                    ReferenceTrackerManager.collect()
+                    assertTrue(b.targets.isNullOrEmpty())
+                    host.foundTarget = ccw.pointer.asRawAddress()
+                    ReferenceTrackerManager.collect()
+                    assertSame(value, b.targets?.single())
+                    second.close()
+                    assertNull(b.targets)
+                    assertEquals(1, host.trackerDisconnectCalls)
+                }
+            } finally {
+                first.close()
+                second.close()
+                host.releaseDisconnectedReferenceSources()
+            }
+        }
+    }
+
+    @Test
     fun retaining_the_tracker_source_does_not_retain_the_owner_or_its_cleaner() {
         // The GC's dependent-handle source can outlive the RCW during tracker walks.
         FakeReferenceTrackerHost.create().use { host ->
@@ -1009,6 +1049,7 @@ class ReferenceTrackerInteropTest {
         var failTrackingStarted: Boolean = false
         var failFindTrackerTargetsCompleted: Boolean = false
         var failConnect: Boolean = false
+        var foundTarget: RawAddress? = null
         var forcedQueryHResult: Int? = null
         var releaseDisconnectedOnDisconnect: Boolean = false
         var onDisconnect: (() -> Unit)? = null
@@ -1100,7 +1141,7 @@ class ReferenceTrackerInteropTest {
             return ComVtableInvoker.invokeArgs(
                 (args[1] as RawAddress).asRawComPtr(),
                 FindReferenceTargetsCallbackVftblSlots.FoundTrackerTarget,
-                objectPointer,
+                foundTarget ?: objectPointer,
             )
         }
 
