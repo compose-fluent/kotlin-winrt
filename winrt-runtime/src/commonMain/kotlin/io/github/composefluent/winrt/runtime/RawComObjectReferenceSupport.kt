@@ -277,8 +277,10 @@ internal open class RawComObjectReferenceSupport(
     private fun disconnectAndRelease(context: ObjectReferenceContext?, deferContextRelease: Boolean) {
         val registration = trackerRegistration
         if (registration != null) {
-            val deferred = ReferenceTrackerManager.detach(registration) { releaseReferencesAndContext(context, deferContextRelease) }
-            if (deferred) return
+            val handled = ReferenceTrackerManager.detach(registration, fromFinalizer = deferContextRelease) {
+                releaseReferencesAndContext(context, deferContextRelease)
+            }
+            if (handled) return
         }
         releaseReferencesAndContext(context, deferContextRelease)
     }

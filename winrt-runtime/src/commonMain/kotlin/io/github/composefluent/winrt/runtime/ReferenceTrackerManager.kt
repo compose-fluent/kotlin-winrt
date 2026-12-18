@@ -14,7 +14,8 @@ internal object ReferenceTrackerManager {
     private val lock = PlatformLock()
     private val trackers = linkedMapOf<Long, TrackerEntry>()
     private val targets = mutableSetOf<ManagedComHostState>()
-    private val disconnectedReleases = mutableListOf<() -> Unit>()
+    // Each registration represents one generation. Two pending owners can have the same COM address.
+    private val disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, () -> Unit>()
     private val finalizerReleases = mutableListOf<() -> Unit>()
     internal val isCollecting: Boolean get() = PlatformFinalization.tracking
     private var currentSources: List<ReferenceTrackerSource>? = null
@@ -52,6 +53,7 @@ internal object ReferenceTrackerManager {
 
     fun detach(
         registration: ReferenceTrackerRegistration,
+        fromFinalizer: Boolean,
         disconnectedRelease: () -> Unit,
     ): Boolean {
         val key = PlatformAbi.pointerKey(registration.pointer.asRawAddress())
@@ -61,18 +63,26 @@ internal object ReferenceTrackerManager {
                 return@withLock null
             }
             trackers.remove(key)
-            disconnectedReleases += disconnectedRelease
+            // Disconnect can synchronously ask the host to complete all pending releases.
+            disconnectedReleases[registration] = disconnectedRelease
             entry
         } ?: return false
         if (entry.connected) {
             invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
+        }
+        if (fromFinalizer) {
+            // A host flush can expedite finalization. A cleaner that has already run must also
+            // complete its own release if the host never requests a flush. Claim it once,
+            // then respect the same tracking barrier as every other finalizer.
+            val release = lock.withLock { disconnectedReleases.remove(registration) }
+            if (release != null && !deferFinalizerRelease(release)) release()
         }
         return true
     }
 
     fun releaseDisconnectedReferenceSources() {
         val releases = lock.withLock {
-            disconnectedReleases.toList().also { disconnectedReleases.clear() }
+            disconnectedReleases.values.toList().also { disconnectedReleases.clear() }
         }
         releaseAll(releases)
     }

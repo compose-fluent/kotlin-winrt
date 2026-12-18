@@ -217,7 +217,6 @@ class ReferenceTrackerInteropTest {
             val abandoned = abandonInitiallyAgileTrackerOwner(host)
             repeat(20) {
                 PlatformFinalization.drain()
-                host.releaseDisconnectedReferenceSources()
                 if (abandoned.get() == null && host.objectReleaseCalls == 1) return@use
             }
             assertNull(abandoned.get())
@@ -245,7 +244,6 @@ class ReferenceTrackerInteropTest {
             try {
                 repeat(20) {
                     PlatformFinalization.drain()
-                    host.releaseDisconnectedReferenceSources()
                     if (owner.get() == null && host.objectReleaseCalls == 1) return@use
                 }
                 assertNull(owner.get())
@@ -501,6 +499,88 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun a_cleaner_completes_only_its_own_disconnected_generation_without_a_host_flush() {
+        RuntimeScope.initializeMultithreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                fun attach(): ComPtr = ComPtr.create(
+                    host.objectPointer.asRawComPtr(), IID.IInspectable, knownFreeThreaded = true,
+                ).also { assertTrue(it.tryInitializeReferenceTracker()) }
+
+                // A pending explicit close and a later cleaner can use the same tracker address.
+                attach().close()
+                assertEquals(0, host.objectReleaseCalls)
+                val second = attach()
+                second.support.withCall {
+                    closeComPtrSupportFromFinalizer(second.support)
+                    assertEquals(1, host.trackerDisconnectCalls)
+                    assertEquals(0, host.objectReleaseCalls)
+                }
+                drainDeferredComReleasesForCurrentContext()
+                assertEquals(2, host.trackerDisconnectCalls)
+                assertEquals(1, host.objectReleaseCalls)
+                assertEquals(2, host.trackerReleaseFromSourceCalls)
+                second.close()
+                host.releaseDisconnectedReferenceSources()
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(2, host.objectReleaseCalls)
+                assertEquals(4, host.trackerReleaseFromSourceCalls)
+                assertEquals(4, host.trackerReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun host_flush_reentering_cleaner_disconnect_consumes_the_release_once() {
+        RuntimeScope.initializeMultithreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val owner = ComPtr.create(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                assertTrue(owner.tryInitializeReferenceTracker())
+                host.releaseDisconnectedOnDisconnect = true
+                closeComPtrSupportFromFinalizer(owner.support)
+                drainDeferredComReleasesForCurrentContext()
+                owner.close()
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(1, host.trackerDisconnectCalls)
+                assertEquals(1, host.objectReleaseCalls)
+                assertEquals(2, host.trackerReleaseFromSourceCalls)
+                assertEquals(2, host.trackerReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun cleaner_requested_inside_tracking_waits_for_completion_even_if_the_walk_fails() {
+        RuntimeScope.initializeMultithreaded().use {
+            for (failCompletion in listOf(false, true)) {
+                FakeReferenceTrackerHost.create().use { host ->
+                    val owner = ComPtr.create(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                    assertTrue(owner.tryInitializeReferenceTracker())
+                    host.failFindTrackerTargetsCompleted = failCompletion
+                    host.onReferenceTrackingStarted = {
+                        closeComPtrSupportFromFinalizer(owner.support)
+                        assertEquals(0, host.objectReleaseCalls)
+                        assertEquals(0, host.trackerDisconnectCalls)
+                    }
+                    val status = ComVtableInvoker.invokeArgs(
+                        host.referenceTrackerHostPointer.asRawComPtr(),
+                        ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
+                        0,
+                    )
+                    if (failCompletion) assertTrue(status < 0) else assertEquals(KnownHResults.S_OK.value, status)
+                    assertEquals(1, host.managerTrackingCompletedCalls)
+                    drainDeferredComReleasesForCurrentContext()
+                    assertFalse(host.releasedInsideWalk)
+                    assertEquals(1, host.trackerDisconnectCalls)
+                    assertEquals(1, host.objectReleaseCalls)
+                    owner.close()
+                    host.releaseDisconnectedReferenceSources()
+                    assertEquals(1, host.objectReleaseCalls)
+                }
+            }
+        }
+    }
+
+    @Test
     fun disconnect_queues_release_before_synchronous_host_callback() {
         FakeReferenceTrackerHost.create().use { host ->
             val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
@@ -665,6 +745,8 @@ class ReferenceTrackerInteropTest {
             private set
         var objectReleaseCalls: Int = 0
             private set
+        var releasedInsideWalk: Boolean = false
+            private set
         var trackerReleaseCalls: Int = 0
             private set
         var trackerQueries: Int = 0
@@ -748,6 +830,7 @@ class ReferenceTrackerInteropTest {
         private fun release(args: List<Any?>): Int {
             val thisPointer = args.single() as RawAddress
             if (PlatformAbi.samePointer(thisPointer, objectPointer)) {
+                if (ReferenceTrackerManager.isCollecting) releasedInsideWalk = true
                 objectReleaseCalls++
             } else if (PlatformAbi.samePointer(thisPointer, trackerPointer)) {
                 trackerReleaseCalls++

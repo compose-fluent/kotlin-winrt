@@ -411,7 +411,9 @@ private class JvmComPtrRegistration(
         Reference.reachabilityFence(target)
     }
 
-    override fun reclaim() {
+    override fun reclaim() = release(fromFinalizer = true)
+
+    fun release(fromFinalizer: Boolean) {
         val released = synchronized(bucket) {
             val owned = support ?: return
             if (previous == null) bucket.head = next else previous!!.next = next
@@ -422,9 +424,9 @@ private class JvmComPtrRegistration(
             owned
         }
         clear()
-        // Dispose/finalization share the same once-only transition, like CsWinRT
-        // Dispose + SuppressFinalize. Never run COM or user callbacks under a bucket lock.
-        closeComPtrSupport(released)
+        // The bucket selects the winner once. Preserve its origin for apartment dispatch
+        // and tracker completion. Never run COM or user callbacks under the bucket lock.
+        if (fromFinalizer) closeComPtrSupportFromFinalizer(released) else closeComPtrSupport(released)
     }
 }
 
@@ -445,7 +447,7 @@ internal actual fun closeComPtrFinalizationRegistration(
     registration: Any,
     @Suppress("UNUSED_PARAMETER") support: RawComObjectReferenceSupport,
 ) {
-    (registration as JvmComPtrRegistration).reclaim()
+    (registration as JvmComPtrRegistration).release(fromFinalizer = false)
 }
 
 // Pure COM-reference workloads use the existing queue consumer and do not need
