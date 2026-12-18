@@ -96,7 +96,17 @@ internal object ReferenceTrackerManager {
             entry
         } ?: return false
         if (entry.connected) {
-            invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
+            try {
+                invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
+            } catch (failure: Throwable) {
+                // A failed disconnect promises no later host flush. A reentrant flush
+                // may already have taken this generation, including on the error path.
+                val unclaimed = lock.withLock { disconnectedReleases.remove(registration) }
+                if (unclaimed != null) failure.attemptRelease {
+                    if (!deferDisconnectedRelease(unclaimed)) unclaimed.completeDisconnectedRelease()
+                }
+                throw failure
+            }
         }
         if (origin == ComReleaseOrigin.Finalizer) {
             // A host flush can expedite finalization. A cleaner that has already run must also
@@ -105,10 +115,13 @@ internal object ReferenceTrackerManager {
             val claimed = lock.withLock { disconnectedReleases.remove(registration) } ?: return true
             // The normal cleaner path already reached its apartment. Only a new walk
             // between disconnect and claim needs to redispatch the actual return.
-            return enqueueRelease { { claimed.completeDisconnectedRelease() } }
+            return deferDisconnectedRelease(claimed)
         }
         return true
     }
+
+    private fun deferDisconnectedRelease(owner: RawComObjectReferenceSupport): Boolean =
+        enqueueRelease { { owner.completeDisconnectedRelease() } }
 
     fun releaseDisconnectedReferenceSources() {
         val releases = lock.withLock {

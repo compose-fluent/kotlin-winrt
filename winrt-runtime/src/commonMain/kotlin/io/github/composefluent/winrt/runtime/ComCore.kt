@@ -26,14 +26,18 @@ internal sealed class ComPtr private constructor(
 ) : ComPtrRegistrationOwner(initialSupport, registration), WinRTObjectReferenceOwner, AutoCloseable {
     init {
         if (!PlatformAbi.isNull(referenceTrackerPointer)) {
-            checkNotNull(initialSupport).attachReferenceTracker(
-                trackerPointer = referenceTrackerPointer,
-                trackerSource = getOrCreateTrackerSourceReference(),
-                objectReference = TrackerObjectReference.Inherit,
-                retainTrackerPointer = ::invokeIUnknownAddRefOnPointer,
-                addRefFromTrackerSourceCallback = ::invokeReferenceTrackerAddRefOnPointer,
-            )
+            attachTracker(referenceTrackerPointer, TrackerObjectReference.Inherit)
         }
+    }
+
+    private fun attachTracker(tracker: RawComPtr, objectReference: TrackerObjectReference) {
+        checkNotNull(eagerSupport).attachReferenceTracker(
+            trackerPointer = tracker,
+            trackerSource = getOrCreateTrackerSourceReference(),
+            objectReference = objectReference,
+            retainTrackerPointer = ::invokeIUnknownAddRefOnPointer,
+            addRefFromTrackerSourceCallback = ::invokeReferenceTrackerAddRefOnPointer,
+        )
     }
 
     // A typed reference shares its generated Guid. Closed callback inputs keep
@@ -195,51 +199,23 @@ internal sealed class ComPtr private constructor(
             "Known COM object reference cannot wrap a null pointer."
         }
 
-        val tracker = referenceTrackerHandle
         // Aggregated aliases borrow the inner through its shared native lifetime.
         // Retaining the delegating pointer here would root the outer indefinitely.
         val borrowed = isAggregated
-        if (!borrowed) {
-            WinRTPlatformApi.addRefRaw(activePointer.asRawAddress())
-            if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerAddRefOnPointer(tracker)
-        }
-        try {
-            return create(
-                raw = pointer,
-                interfaceId = interfaceId,
-                ownershipMode = if (borrowed) ComOwnershipMode.Borrowed else ComOwnershipMode.Owned,
-                referenceTrackerPointer = tracker,
-                isAggregated = borrowed,
-                nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
-                knownFreeThreaded = callsAreFreeThreaded,
-            )
-        } catch (error: Throwable) {
-            if (!borrowed) {
-                if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerReleaseOnPointer(tracker)
-                WinRTPlatformApi.releaseRaw(activePointer.asRawAddress())
-            }
-            throw error
-        }
+        if (!borrowed) WinRTPlatformApi.addRefRaw(activePointer.asRawAddress())
+        return consumeDerivedInterface(pointer, interfaceId, referenceTrackerHandle, borrowed)
     }
 
     fun tryQueryInterface(requestedInterfaceId: Guid): ComPtr? =
         try {
-            support.tryQueryInterface(
-                requestedInterfaceId,
-                ::invokeReferenceTrackerAddRefOnPointer,
-                ::wrapQueriedReference,
-            )
+            support.tryQueryInterface(requestedInterfaceId, ::consumeDerivedInterface)
         } finally {
             winRTKeepAlive(this)
         }
 
     fun queryInterface(requestedInterfaceId: Guid): Result<ComPtr> =
         try {
-            support.queryInterface(
-                requestedInterfaceId,
-                ::invokeReferenceTrackerAddRefOnPointer,
-                ::wrapQueriedReference,
-            )
+            support.queryInterface(requestedInterfaceId, ::consumeDerivedInterface)
         } finally {
             winRTKeepAlive(this)
         }
@@ -378,27 +354,31 @@ internal sealed class ComPtr private constructor(
         closeRegistration(support)
     }
 
-    private fun wrapQueriedReference(
-        queriedPointer: RawComPtr,
-        queriedInterfaceId: Guid,
-        trackerHandle: RawComPtr,
-        queriedPreventReleaseOnDispose: Boolean,
-        queriedIsAggregated: Boolean,
-    ): ComPtr =
-        create(
-            raw = queriedPointer,
-            interfaceId = queriedInterfaceId,
-            ownershipMode =
-                if (queriedPreventReleaseOnDispose) {
-                    ComOwnershipMode.Borrowed
-                } else {
-                    ComOwnershipMode.Owned
-                },
-            referenceTrackerPointer = trackerHandle,
-            isAggregated = queriedIsAggregated,
-            nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
-            knownFreeThreaded = callsAreFreeThreaded,
-        )
+    // QI and fast ABI transfer the same obligation. Install the cleanup owner before
+    // reporting either reference to XAML. A failed reconnect can then close the owner
+    // once, even when the platform already registered a cleaner for the new wrapper.
+    private fun consumeDerivedInterface(
+        pointer: RawComPtr,
+        interfaceId: Guid,
+        tracker: RawComPtr,
+        aggregated: Boolean,
+    ): ComPtr = withNewSupport(
+        raw = pointer,
+        interfaceIdLowBits = interfaceId.abiLowBits,
+        interfaceIdHighBits = interfaceId.abiHighBits,
+        knownInterfaceId = interfaceId,
+        ownershipMode = if (aggregated) ComOwnershipMode.Borrowed else ComOwnershipMode.Owned,
+        isAggregated = aggregated,
+        trackContext = true,
+        managedCcwReleaseIdentity = RawAddress.Null,
+        nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
+        consumeOnFailure = true,
+        knownFreeThreaded = callsAreFreeThreaded,
+    ) { support ->
+        val result: ComPtr = Typed(interfaceId, PlatformAbi.nullComPtr, support)
+        if (!PlatformAbi.isNull(tracker)) result.attachTracker(tracker, TrackerObjectReference.Register)
+        result
+    }
 
     companion object {
         // FinalizationHook owns a JVM Cleaner; share it across all scoped ABI leases.
@@ -522,7 +502,9 @@ internal sealed class ComPtr private constructor(
                         val support = createdSupport
                         if (support == null) {
                             // Construction has not published a support/cleaner owner yet.
-                            if (consumeOnFailure) WinRTPlatformApi.releaseRaw(raw.asRawAddress())
+                            if (consumeOnFailure && ownershipMode == ComOwnershipMode.Owned) {
+                                WinRTPlatformApi.releaseRaw(raw.asRawAddress())
+                            }
                         } else {
                             // The constructor may already have registered its cleaner. Both
                             // paths share support's dispose-once guard, so do not raw-Release.

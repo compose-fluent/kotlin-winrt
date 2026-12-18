@@ -759,6 +759,67 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun failed_disconnect_returns_only_the_current_generation_before_reporting_failure() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                fun owner() = ComPtr.create(host.objectPointer.asRawComPtr(), IID.IInspectable).also {
+                    assertTrue(it.tryInitializeReferenceTracker())
+                }
+                owner().close()
+                val current = owner()
+                host.failDisconnect = true
+                assertFailsWith<Exception> { current.close() }
+                assertEquals(1, host.objectReleaseCalls)
+                assertEquals(2, host.trackerReleaseFromSourceCalls)
+                current.close()
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(2, host.objectReleaseCalls)
+                host.releaseDisconnectedOnDisconnect = true
+                assertFailsWith<Exception> { owner().close() }
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(3, host.objectReleaseCalls)
+                assertEquals(6, host.trackerReleaseFromSourceCalls)
+                assertEquals(6, host.trackerReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun failed_reconnect_returns_queried_and_fast_abi_aliases_once_even_after_cleaning() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val raw = host.objectPointer.asRawComPtr()
+                val parent = ComPtr.create(raw, IID.IInspectable)
+                assertTrue(parent.tryInitializeReferenceTracker())
+                assertEquals(
+                    KnownHResults.S_OK.value,
+                    ComVtableInvoker.invoke(
+                        host.referenceTrackerHostPointer.asRawComPtr(),
+                        ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
+                    ),
+                )
+                // The source is disconnected, but its last lease can still create an alias.
+                host.failConnect = true
+                val returned = try {
+                    assertFailsWith<Exception> { parent.tryQueryInterface(IID.IInspectable) }
+                    assertFailsWith<Exception> { parent.attachKnownPointer(raw, IID.IInspectable) }
+                    host.objectReleaseCalls
+                } finally {
+                    host.failConnect = false
+                    PlatformFinalization.drain()
+                    drainDeferredComReleasesForCurrentContext()
+                    parent.close()
+                    host.releaseDisconnectedReferenceSources()
+                }
+                assertEquals(2, returned)
+                assertEquals(3, host.objectReleaseCalls)
+                assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+                assertEquals(2, host.trackerReleaseCalls)
+            }
+        }
+    }
+
+    @Test
     fun host_flush_reentering_cleaner_disconnect_consumes_the_release_once() {
         RuntimeScope.initializeMultithreaded().use {
             FakeReferenceTrackerHost.create().use { host ->
@@ -1142,6 +1203,7 @@ class ReferenceTrackerInteropTest {
         var failTrackingStarted: Boolean = false
         var failFindTrackerTargetsCompleted: Boolean = false
         var failConnect: Boolean = false
+        var failDisconnect: Boolean = false
         var foundTarget: RawAddress? = null
         var forcedQueryHResult: Int? = null
         var releaseDisconnectedOnDisconnect: Boolean = false
@@ -1226,6 +1288,7 @@ class ReferenceTrackerInteropTest {
             if (releaseDisconnectedOnDisconnect) {
                 releaseDisconnectedReferenceSources()
             }
+            if (failDisconnect) return KnownHResults.E_FAIL.value
             return KnownHResults.S_OK.value
         }
 

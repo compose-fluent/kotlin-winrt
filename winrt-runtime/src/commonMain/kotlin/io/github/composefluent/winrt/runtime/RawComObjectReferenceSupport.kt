@@ -131,7 +131,7 @@ internal open class RawComObjectReferenceSupport(
             retainTrackerPointer(trackerPointer)
             addRefFromTrackerSourceCallback(trackerPointer)
         }
-        // QueryInterface already reported an inherited reference. An aggregated
+        // An explicitly inherited reference was reported by its caller. An aggregated
         // inner borrows the tracker itself and reports only its owned instance.
         if (registration.tracksObjectReference && objectReference == TrackerObjectReference.Register) {
             addRefFromTrackerSourceCallback(trackerPointer)
@@ -140,8 +140,7 @@ internal open class RawComObjectReferenceSupport(
 
     fun <T> tryQueryInterface(
         requestedInterfaceId: Guid,
-        addRefFromTrackerSourceCallback: (RawComPtr) -> Unit,
-        wrapReference: (RawComPtr, Guid, RawComPtr, Boolean, Boolean) -> T,
+        consumeReference: (RawComPtr, Guid, RawComPtr, Boolean) -> T,
     ): T? {
         return withCall { activePointer ->
             withQueryInterfaceResult(activePointer.asRawAddress(), requestedInterfaceId) { hResult, pointer ->
@@ -150,29 +149,18 @@ internal open class RawComObjectReferenceSupport(
                     return null
                 }
                 WinRTPlatformApi.checkSucceededRaw(hResult)
-                if (isAggregated) {
-                    WinRTPlatformApi.releaseRaw(pointer)
-                } else {
-                    addRefFromTrackerSource(addRefFromTrackerSourceCallback)
-                }
-                return wrapReference(
-                    queriedPointer,
-                    requestedInterfaceId,
-                    referenceTrackerHandle,
-                    isAggregated,
-                    isAggregated,
-                )
+                if (isAggregated) WinRTPlatformApi.releaseRaw(pointer)
+                return consumeReference(queriedPointer, requestedInterfaceId, referenceTrackerHandle, isAggregated)
             }
         }
     }
 
     fun <T> queryInterface(
         requestedInterfaceId: Guid,
-        addRefFromTrackerSourceCallback: (RawComPtr) -> Unit,
-        wrapReference: (RawComPtr, Guid, RawComPtr, Boolean, Boolean) -> T,
+        consumeReference: (RawComPtr, Guid, RawComPtr, Boolean) -> T,
     ): Result<T> =
         runCatching {
-            tryQueryInterface(requestedInterfaceId, addRefFromTrackerSourceCallback, wrapReference)
+            tryQueryInterface(requestedInterfaceId, consumeReference)
                 ?: throw WinRTUnsupportedOperationException(
                     "QueryInterface failed for $requestedInterfaceId with ${KnownHResults.E_NOINTERFACE}",
                     KnownHResults.E_NOINTERFACE,
@@ -420,10 +408,6 @@ internal open class RawComObjectReferenceSupport(
         if (isDisposed) {
             throwDisposedObjectReference()
         }
-    }
-
-    private fun addRefFromTrackerSource(addRefFromTrackerSourceCallback: (RawComPtr) -> Unit) {
-        trackerRegistration?.let { addRefFromTrackerSourceCallback(it.pointer) }
     }
 
 }
