@@ -33,6 +33,12 @@ class WinUIXamlBindingState : AutoCloseable {
     private var closed = false
     private var active = false
     private var updating = false
+    // Only listeners that escape into native code need a generation. The callback
+    // retains this flag, never the binding state, page, lifetime or data item.
+    internal class Generation(var live: Boolean)
+    private var generation: Generation? = null
+    internal fun listenerGeneration(): Generation =
+        generation ?: Generation(active && !closed).also { if (it.live) generation = it }
     private data class Subscription(val phase: Int, val remove: () -> Unit)
     private var subscriptions: MutableList<Subscription>? = null
     private var trackingPhase = 0
@@ -78,7 +84,9 @@ class WinUIXamlBindingState : AutoCloseable {
         val wasUpdating = updating
         updating = true
         try {
-            pending.values.forEach { if (active) it() }
+            eventConnections.runConnected {
+                for (assignment in pending.values) if (active) assignment()
+            }
         } catch (error: Throwable) {
             failUpdate(error)
         } finally {
@@ -100,7 +108,7 @@ class WinUIXamlBindingState : AutoCloseable {
         updating = true
         try {
             disconnect(phase)
-            if (active) update(initial)
+            if (active) eventConnections.runConnected { update(initial) }
         } catch (error: Throwable) {
             failUpdate(error)
         } finally {
@@ -110,6 +118,8 @@ class WinUIXamlBindingState : AutoCloseable {
 
     fun stopTracking() {
         active = false
+        generation?.live = false
+        generation = null
         deferredAssignments.clear()
         disconnect()
     }
@@ -173,4 +183,18 @@ fun <Target : Any, A, B> weakXamlBindingCallback(
 ): (A, B) -> Unit {
     val reference = WeakReference(target)
     return { first, second -> reference.tryGetTarget()?.let { invoke(it, first, second) } }
+}
+
+/** A delayed write-back from a previous activation must not edit a recycled data item. */
+@InternalWinRTApi
+fun <Target : Any, A, B> weakTrackedXamlBindingCallback(
+    state: WinUIXamlBindingState,
+    target: Target,
+    invoke: (Target, A, B) -> Unit,
+): (A, B) -> Unit {
+    val generation = state.listenerGeneration()
+    val reference = WeakReference(target)
+    return { first, second ->
+        if (generation.live) reference.tryGetTarget()?.let { invoke(it, first, second) }
+    }
 }

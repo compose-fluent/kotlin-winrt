@@ -521,15 +521,20 @@ internal class XamlCompiledBindingBodies(
         }
     }
 
+    // Loading/Unloaded span multiple activations. Property and change listeners belong
+    // to one activation, including callbacks already copied by a native publisher.
     private fun weakCallback(builder: IrBuilderWithScope, klass: IrClass, callback: IrSimpleFunction,
-        receiver: IrExpression, delegateType: IrType): IrExpression = with(builder) {
-        irSamConversion(irCall(runtime("weakXamlBindingCallback")).apply {
+        receiver: IrExpression, delegateType: IrType, activation: IrExpression? = null): IrExpression = with(builder) {
+        val helper = if (activation == null) "weakXamlBindingCallback" else "weakTrackedXamlBindingCallback"
+        irSamConversion(irCall(runtime(helper)).apply {
             typeArguments[0] = klass.defaultType
             typeArguments[1] = pluginContext.irBuiltIns.anyNType
             typeArguments[2] = pluginContext.irBuiltIns.anyNType
             type = pluginContext.irBuiltIns.functionN(2).symbol.typeWith(pluginContext.irBuiltIns.anyNType, pluginContext.irBuiltIns.anyNType, pluginContext.irBuiltIns.unitType)
-            arguments[0] = receiver
-            arguments[1] = xamlFunctionReference(pluginContext, callback)
+            val offset = if (activation == null) 0 else 1
+            if (activation != null) arguments[0] = activation
+            arguments[offset] = receiver
+            arguments[offset + 1] = xamlFunctionReference(pluginContext, callback)
         }, delegateType)
     }
 
@@ -553,13 +558,15 @@ internal class XamlCompiledBindingBodies(
         irBlock {
             val dp = irTemporary(irCall(property.symbol).apply { dispatchReceiver = irGetObject(requireNotNull(property.parentClassOrNull).symbol) })
             val delegateType = register.parameters.filter { it.kind == IrParameterKind.Regular }[1].type
-            val handler = callback?.invoke(this, delegateType) ?: weakCallback(this, klass, changed, page, delegateType)
+            val activation = irTemporary(state)
+            val handler = callback?.invoke(this, delegateType)
+                ?: weakCallback(this, klass, changed, page, delegateType, irGet(activation))
             val token = irTemporary(irCall(register.symbol).apply {
                 dispatchReceiver = irImplicitCast(source, dependencyObject.defaultType)
                 arguments[1] = irGet(dp); arguments[2] = handler
             })
             +irCall(stateClass.functions.single { it.name.asString() == "trackProperty" }).apply {
-                dispatchReceiver = state
+                dispatchReceiver = irGet(activation)
                 typeArguments[0] = dependencyObject.defaultType; typeArguments[1] = dependencyProperty.defaultType
                 arguments[1] = irImplicitCast(source, dependencyObject.defaultType)
                 arguments[2] = irGet(dp); arguments[3] = irGet(token)
@@ -579,12 +586,14 @@ internal class XamlCompiledBindingBodies(
         val addType = xamlIrMemberType(source.type, owner, add.returnType)
         irBlock {
             val eventSource = irTemporary(irImplicitCast(source, ownerType))
-            val handler = irTemporary(callback?.invoke(this, delegateType) ?: weakCallback(this, klass, changed, page, delegateType))
+            val activation = irTemporary(state)
+            val handler = irTemporary(callback?.invoke(this, delegateType)
+                ?: weakCallback(this, klass, changed, page, delegateType, irGet(activation)))
             val addCall = irCall(add.symbol).apply { type = addType; dispatchReceiver = irGet(eventSource); arguments[1] = irGet(handler) }
             val registration = irGet(irTemporary(xamlEventRegistration(this, addCall, irGet(handler), removeType)))
             +irCall(requireNotNull(pluginContext.referenceClass(xamlBindingStateId)).owner.functions.single {
                 it.name.asString() == "trackEvent" }).apply {
-                dispatchReceiver = state
+                dispatchReceiver = irGet(activation)
                 typeArguments[0] = ownerType; typeArguments[1] = removeType
                 arguments[1] = irGet(eventSource); arguments[2] = registration
                 arguments[3] = lambda(this@irBlock, listOf(ownerType, removeType)) { nested, parameters ->

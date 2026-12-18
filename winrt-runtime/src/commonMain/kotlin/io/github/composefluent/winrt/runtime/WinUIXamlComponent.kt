@@ -6,7 +6,9 @@ package io.github.composefluent.winrt.runtime
 @InternalWinRTApi
 fun registerWinUIXamlComponent(connections: WinUIXamlConnectionState, bindings: WinUIXamlBindingState?) {
     val lifetime = currentWinRTLifetime ?: return
-    connections.managed = true
+    val handle = lifetime.handle()
+    connections.owner = handle
+    bindings?.eventConnections?.owner = handle
     lifetime.own(connections)
     if (bindings != null) lifetime.own(bindings)
 }

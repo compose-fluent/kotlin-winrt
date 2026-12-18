@@ -8,10 +8,9 @@ interface WinUIXamlBindingScopeOwner {
     fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any?
 }
 
-fun weakXamlBindingScopeWriteBack(scope: WinUIXamlBindingScope, bindingId: Int): (Any?, Any?) -> Unit {
-    val reference = WeakReference(scope)
-    return { _, _ -> reference.tryGetTarget()?.writeBack(bindingId) }
-}
+@OptIn(InternalWinRTApi::class)
+fun weakXamlBindingScopeWriteBack(scope: WinUIXamlBindingScope, bindingId: Int): (Any?, Any?) -> Unit =
+    weakTrackedXamlBindingCallback(scope.state, scope) { current, _, _ -> current.writeBack(bindingId) }
 
 /** CSharpPagePass2 creates one binding object per DataTemplate/ControlTemplate instance. */
 class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int) : AutoCloseable {
@@ -21,6 +20,7 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
     private var completedPhases = 0
     private var updatingPhases = -1
     private var closed = false
+    private var realization: WinRTLifetime? = null
     private var detachDataContext: (() -> Unit)? = null
     @InternalWinRTApi
     var templateRoot: Any? = null
@@ -28,6 +28,14 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
     val state: WinUIXamlBindingState = WinUIXamlBindingState()
     var dataRoot: Any? = null
         private set
+
+    // A page tracks its realizations weakly. A realized template owns any components
+    // created inside its callbacks, independently of the current data item.
+    internal fun bindToOwner() {
+        val lifetime = WinRTLifetime()
+        realization = lifetime
+        state.eventConnections.owner = lifetime.handle()
+    }
 
     /** Connectors can outlive a page via the native template component. Only this scope
      * holds the root, including while the item is temporarily recycled. */
@@ -77,7 +85,9 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
             println("winrt-xaml-binding: owner=${owner.tryGetTarget()?.let { it::class }} scope=$scopeId connection=$connectionId target=${target::class}")
         }
         targets[connectionId] = target
-        owner.tryGetTarget()?._kotlinXamlConnectScope(this, connectionId, target)
+        state.eventConnections.runConnected {
+            owner.tryGetTarget()?._kotlinXamlConnectScope(this, connectionId, target)
+        }
         if (state.connected(connectionId)) state.update(::update)
     }
 
@@ -162,7 +172,10 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
         dataRoot = null
         targets.clear()
         phases.clear()
+        val lifetime = realization
+        realization = null
         val failure = null.attemptRelease { disconnectDataContext() }
-        failure.attemptRelease { state.close() }?.let { throw it }
+            .attemptRelease { state.close() }
+        failure.attemptRelease { lifetime?.close() }?.let { throw it }
     }
 }

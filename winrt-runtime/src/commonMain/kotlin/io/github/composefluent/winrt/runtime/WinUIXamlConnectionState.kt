@@ -19,12 +19,25 @@ class WinUIXamlConnectionState : AutoCloseable {
     private var failure: Throwable? = null
     private var closed = false
     private var templates: MutableList<ManagedWeakTarget<WinUIXamlBindingScope>>? = null
-    internal var managed = false
+    internal var owner = ManagedWeakTarget.of<WinRTLifetime>(null)
+    private val managed: Boolean get() = owner.handle != null
+
+    /** Re-enter only this component's owner when XAML calls back after construction. */
+    internal inline fun runConnected(block: () -> Unit) {
+        if (closed) return
+        if (!managed) return block()
+        // Losing a weak owner is not a permanent exit. Only close seals a component.
+        val lifetime = owner.get() ?: return block()
+        lifetime.checkThread()
+        if (!lifetime.isClosed) lifetime.withOwner(block)
+    }
 
     /** Template realization can happen after construction. Never pin a virtualized child. */
     internal fun trackTemplate(scope: WinUIXamlBindingScope) {
         if (closed) return scope.close()
         if (!managed) return
+        if (owner.get()?.isClosed == true) return scope.close()
+        scope.bindToOwner()
         val children = templates ?: mutableListOf<ManagedWeakTarget<WinUIXamlBindingScope>>().also { templates = it }
         // Prune dead slots on geometric growth, without a scan for each realized item.
         val count = children.size

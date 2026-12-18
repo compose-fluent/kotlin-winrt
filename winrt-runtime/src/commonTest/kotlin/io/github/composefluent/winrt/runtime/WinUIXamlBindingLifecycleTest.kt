@@ -14,6 +14,100 @@ import kotlin.test.assertTrue
 class WinUIXamlBindingLifecycleTest {
     @OptIn(InternalWinRTApi::class)
     @Test
+    fun delayed_updates_and_deferred_assignments_belong_to_the_original_mount() {
+        val mounted = WinRTLifetime()
+        val other = WinRTLifetime()
+        val bindings = WinUIXamlBindingState()
+        val releases = mutableListOf<String>()
+        mounted.capture { registerWinUIXamlComponent(WinUIXamlConnectionState(), bindings) }
+        other.capture {
+            bindings.initialize {
+                assertSame(mounted, WinRTLifetime.current)
+                checkNotNull(WinRTLifetime.current).onClose { releases += "update" }
+                bindings.defer(1, "Text") {
+                    assertSame(mounted, WinRTLifetime.current)
+                    checkNotNull(WinRTLifetime.current).onClose { releases += "assignment" }
+                }
+            }
+            assertSame(other, WinRTLifetime.current)
+            assertTrue(bindings.connected(1))
+            assertSame(other, WinRTLifetime.current)
+        }
+        other.close()
+        bindings.stopTracking()
+        assertTrue(releases.isEmpty())
+        mounted.close()
+        bindings.updateAll { error("A retired binding must not be activated") }
+        assertEquals(listOf("assignment", "update"), releases)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun copied_listeners_cannot_write_to_a_new_binding_activation() {
+        val state = WinUIXamlBindingState()
+        val data = mutableListOf<Int>()
+        fun listener(): (Int, Any?) -> Unit = weakTrackedXamlBindingCallback(state, data) { target, value, _ ->
+            target.add(value)
+        }
+        state.initialize {}
+        val first = listener()
+        first(1, null)
+        state.trackEvent(Unit, first) { _, copied -> copied(2, null) }
+        state.stopTracking()
+        state.initialize {}
+        val second = listener()
+        first(3, null)
+        second(4, null)
+        state.close()
+        second(5, null)
+        assertEquals(listOf(1, 4), data)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun template_instances_isolate_late_work_and_reject_write_back_after_recycling() {
+        val writes = mutableListOf<Any?>()
+        val releases = mutableListOf<Int>()
+        val page = WinRTLifetime()
+        val parent = WinUIXamlConnectionState()
+        page.capture { registerWinUIXamlComponent(parent, null) }
+        val receiver = object : WinUIXamlBindingScopeOwner {
+            override fun _kotlinXamlConnectScope(scope: WinUIXamlBindingScope, connectionId: Int, target: Any?) {
+                val current = checkNotNull(WinRTLifetime.current)
+                assertTrue(page !== current)
+                current.onClose { releases += connectionId }
+            }
+            override fun _kotlinXamlUpdateScope(scope: WinUIXamlBindingScope, initial: Boolean) {}
+            override fun _kotlinXamlWriteBackScope(scope: WinUIXamlBindingScope, bindingId: Int) {
+                writes += scope.dataRoot
+            }
+            override fun _kotlinXamlCreateScopeConnector(connectionId: Int, target: Any?): Any? = null
+        }
+        fun realize(id: Int) = WinUIXamlBindingScope(receiver, 1).also {
+            assertTrue(it.attachTemplate(parent, Any()))
+            it.connect(id, Any())
+            it.initialize("first")
+        }
+        val a = realize(1)
+        val b = realize(2)
+        val stale = weakXamlBindingScopeWriteBack(a, 1)
+        stale(null, null)
+        a.recycle()
+        a.initialize("second")
+        stale(null, null)
+        weakXamlBindingScopeWriteBack(a, 1)(null, null)
+        assertEquals(listOf<Any?>("first", "second"), writes)
+        assertTrue(releases.isEmpty())
+        a.close()
+        assertEquals(listOf(1), releases)
+        assertEquals("first", b.dataRoot)
+        page.close()
+        assertEquals(listOf(1, 2), releases)
+        winRTKeepAlive(receiver)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
     fun template_realized_after_load_keeps_the_root_until_permanent_exit_only() {
         val parent = WinUIXamlConnectionState()
         val lifetime = WinRTLifetime()
