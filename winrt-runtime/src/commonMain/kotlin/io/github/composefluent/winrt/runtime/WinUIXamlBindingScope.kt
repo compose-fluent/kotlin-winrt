@@ -49,12 +49,7 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
         // A shared dictionary can outlive every realization. Join the XAML graph before
         // the connector reads DataContext or obtains secondary event interfaces, so they
         // inherit the tracker. The primary reference retains its own cleanup obligations.
-        val reference = (root as? WinRTObjectBase<*>)?.tryGetInitializedNativeObject()
-        if (reference != null && !reference.isDisposed && !reference.isAggregated &&
-            !reference.comPtr.preventReleaseOnDispose && !reference.hasReferenceTracker
-        ) {
-            reference.tryInitializeReferenceTracker()
-        }
+        (root as? WinRTObjectBase<*>)?.tryGetInitializedNativeObject()?.joinXamlTracker()
         return !closed
     }
 
@@ -75,12 +70,13 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
     fun phasedTargets(): List<Any> = phases.filterValues { it != 0 }.keys.mapNotNull(targets::get)
     fun isPhaseActive(phase: Int): Boolean = (updatingPhases and (1 shl phase)) != 0
 
+    @OptIn(InternalWinRTApi::class)
     fun connect(connectionId: Int, target: Any?) {
         if (closed) return
         requireNotNull(target) { "XAML template connection $connectionId has a null target" }
         state.eventConnections.disconnect(connectionId)
         // A typed remover can synchronously close the page that owns this template.
-        if (closed) return
+        if (closed || !state.eventConnections.acceptConnection(target)) return
         if (FeatureSwitches.traceCcw) {
             println("winrt-xaml-binding: owner=${owner.tryGetTarget()?.let { it::class }} scope=$scopeId connection=$connectionId target=${target::class}")
         }

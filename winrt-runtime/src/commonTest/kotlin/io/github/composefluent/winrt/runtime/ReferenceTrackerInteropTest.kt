@@ -19,6 +19,94 @@ class ReferenceTrackerInteropTest {
 
     @OptIn(InternalWinRTApi::class)
     @Test
+    fun xaml_constructor_enrolls_only_independent_owned_inputs_and_never_closes_a_returned_wrapper() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val raw = host.objectPointer.asRawComPtr()
+            val owned = IInspectableReference(raw)
+            assertSame(owned, trackOwnedXamlReference(owned))
+            assertFalse(owned.hasReferenceTracker)
+            WinRTLifetime().use { lifetime ->
+                lifetime.capture {
+                    IInspectableReference(raw, preventReleaseOnDispose = true).use {
+                        assertSame(it, trackOwnedXamlReference(it))
+                        assertFalse(it.hasReferenceTracker)
+                    }
+                    IInspectableReference(raw, isAggregated = true).use {
+                        assertSame(it, trackOwnedXamlReference(it))
+                        assertFalse(it.hasReferenceTracker)
+                    }
+                    assertEquals(0, host.trackerQueries)
+                    assertSame(owned, trackOwnedXamlReference(owned))
+                    assertSame(owned, trackOwnedXamlReference(owned))
+                    assertTrue(owned.hasReferenceTracker)
+                }
+            }
+            assertFalse(owned.isDisposed)
+            acquireInterfaceReference(owned, IID.IInspectable).use { assertTrue(it.hasReferenceTracker) }
+            assertEquals(1, host.trackerQueries)
+            assertEquals(1, host.trackerConnectCalls)
+            owned.close()
+            host.releaseDisconnectedReferenceSources()
+            assertEquals(1, host.trackerDisconnectCalls)
+            assertEquals(3, host.objectReleaseCalls)
+            assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun failed_tracker_connection_returns_the_constructor_input_and_allows_same_address_retry() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val raw = host.objectPointer.asRawComPtr()
+            WinRTLifetime().use { lifetime ->
+                lifetime.capture {
+                    val failed = IInspectableReference(raw)
+                    host.failConnect = true
+                    val error = assertFailsWith<Exception> { trackOwnedXamlReference(failed) }
+                    assertEquals(KnownHResults.E_FAIL, WinRTExceptionTranslator.hResultFromException(error))
+                    assertTrue(failed.isDisposed)
+                    assertEquals(1, host.objectReleaseCalls)
+                    assertEquals(0, host.trackerAddRefFromSourceCalls)
+                    ReferenceTrackerManager.collect()
+                    assertEquals(0, host.trackerFindTargetsCalls)
+                    host.failConnect = false
+                    trackOwnedXamlReference(IInspectableReference(raw)).use { assertTrue(it.hasReferenceTracker) }
+                    assertEquals(2, host.trackerConnectCalls)
+                }
+            }
+            host.releaseDisconnectedReferenceSources()
+            assertEquals(1, host.trackerDisconnectCalls)
+            assertEquals(2, host.objectReleaseCalls)
+            assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun delayed_connector_enrolls_an_existing_wrapper_but_ignores_an_expired_mount() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val state = WinUIXamlConnectionState()
+            val reference = IInspectableReference(host.objectPointer.asRawComPtr())
+            val existing = object : WinRTObjectBase<IInspectableReference>(reference, null) {}
+            assertTrue(state.acceptConnection(existing))
+            assertFalse(reference.hasReferenceTracker)
+            WinRTLifetime().use { lifetime ->
+                lifetime.capture { registerWinUIXamlComponent(state, null) }
+                assertTrue(state.acceptConnection(existing))
+                assertTrue(reference.hasReferenceTracker)
+                lifetime.onClose { assertFalse(state.acceptConnection(existing)) }
+            }
+            assertFalse(state.acceptConnection(existing))
+            assertFalse(reference.isDisposed)
+            assertEquals(1, host.trackerQueries)
+            reference.close()
+            host.releaseDisconnectedReferenceSources()
+            assertEquals(1, host.objectReleaseCalls)
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
     fun shared_template_root_joins_the_tracker_once_before_secondary_interfaces_are_created() {
         FakeReferenceTrackerHost.create().use { host ->
             val reference = IInspectableReference(host.objectPointer.asRawComPtr())
@@ -848,6 +936,7 @@ class ReferenceTrackerInteropTest {
         var managerTrackingCompletedCalls: Int = 0
             private set
         var failFindTrackerTargetsCompleted: Boolean = false
+        var failConnect: Boolean = false
         var forcedQueryHResult: Int? = null
         var releaseDisconnectedOnDisconnect: Boolean = false
         var onDisconnect: (() -> Unit)? = null
@@ -920,6 +1009,7 @@ class ReferenceTrackerInteropTest {
         private fun connectFromTrackerSource(args: List<Any?>): Int {
             args.single()
             trackerConnectCalls++
+            if (failConnect) return KnownHResults.E_FAIL.value
             return KnownHResults.S_OK.value
         }
 

@@ -291,6 +291,16 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                         if (connection.isTemplateChild) arguments[2] = irGet(target)
                                     }
                                 }
+                                // A typed disconnect may have synchronously retired the owner.
+                                // Admit the publisher before publishing fields or adding callbacks.
+                                val accepted = irCall(connectionStateClass.functions.single {
+                                    it.name.asString() == "acceptConnection"
+                                }).apply {
+                                    dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
+                                    arguments[1] = irGet(target)
+                                }
+                                +irIfThen(pluginContext.irBuiltIns.unitType,
+                                    irEquals(accepted, irBoolean(false)), irReturn(irUnit()))
                                 connection.storageName()?.let { fieldName ->
                                     +irSetField(irGet(requireNotNull(connect.dispatchReceiverParameter)),
                                         requireNotNull(properties.getValue(fieldName).backingField), irGet(target))

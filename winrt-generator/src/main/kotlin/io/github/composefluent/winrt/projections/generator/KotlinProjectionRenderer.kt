@@ -1495,7 +1495,10 @@ class KotlinProjectionRenderer(
         }
         val runtimeClassBaseTypeName = plan.runtimeClassBaseTypeName
         val usesUnpublishedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
-        val wrapperInner = if (usesUnpublishedFactory) CodeBlock.of("_inner") else plan.wrapperInput("_inner")
+        val wrapperInner = plan.scopedWrapperInput(
+            builder,
+            if (usesUnpublishedFactory) CodeBlock.of("_inner") else plan.wrapperInput("_inner"),
+        )
         applyCommonTypeShape(builder, plan, emitKotlinSealed = false)
         if (plan.requiresOpenRuntimeClassShell()) {
             builder.addModifiers(KModifier.OPEN)
@@ -4788,3 +4791,18 @@ internal fun KotlinTypeProjectionPlan.wrapperInput(name: String): CodeBlock =
             "io.github.composefluent.winrt.runtime", "castOwnedInspectableReference",
         ), name)
     } else CodeBlock.of("%L", name)
+
+// This is the common constructor of every projected XAML dependency object. The
+// derived-composition constructor has no owned input and keeps its native lifetime.
+internal fun KotlinTypeProjectionPlan.scopedWrapperInput(builder: TypeSpec.Builder, input: CodeBlock): CodeBlock {
+    if (type.qualifiedName != "Microsoft.UI.Xaml.DependencyObject" &&
+        type.qualifiedName != "Windows.UI.Xaml.DependencyObject"
+    ) return input
+    val runtime = "io.github.composefluent.winrt.runtime"
+    builder.addAnnotation(
+        AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+            .addMember("%T::class", ClassName(runtime, "InternalWinRTApi"))
+            .build(),
+    )
+    return CodeBlock.of("%M(%L)", MemberName(runtime, "trackOwnedXamlReference"), input)
+}

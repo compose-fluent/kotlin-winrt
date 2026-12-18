@@ -513,16 +513,17 @@ internal class KotlinExpectActualProjectionRenderer(
                 builder.addSuperinterface(typeName)
             }
         }
+        val wrapperInner = plan.scopedWrapperInput(builder, CodeBlock.of("_inner"))
         if (runtimeClassBaseTypeName != null) {
             builder.superclass(baseRenderer.resolveTypeName(runtimeClassBaseTypeName))
-            builder.addSuperclassConstructorParameter("_inner")
+            builder.addSuperclassConstructorParameter(wrapperInner)
             builder.addSuperclassConstructorParameter("kotlin.Unit")
             if (hasPrimaryTypeHandle) {
                 builder.addInitializerBlock(CodeBlock.of("primaryTypeHandle = Metadata.TYPE_HANDLE\n"))
             }
         } else {
             builder.superclass(WINRT_OBJECT_BASE_CLASS_NAME.parameterizedBy(IINSPECTABLE_REFERENCE_CLASS_NAME))
-            builder.addSuperclassConstructorParameter("_inner")
+            builder.addSuperclassConstructorParameter(wrapperInner)
             builder.addSuperclassConstructorParameter(
                 if (hasPrimaryTypeHandle) CodeBlock.of("Metadata.TYPE_HANDLE") else CodeBlock.of("null"),
             )

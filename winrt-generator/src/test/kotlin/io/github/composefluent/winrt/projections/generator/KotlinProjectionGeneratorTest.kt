@@ -3076,6 +3076,41 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun only_xaml_dependency_object_roots_enroll_an_owned_wrapper_in_both_layouts() {
+        for (namespace in listOf("Microsoft.UI.Xaml", "Windows.UI.Xaml", "Sample.Other")) {
+            val iid = Guid("11111111-2222-3333-4444-555555555555")
+            val contract = WinRTTypeDefinition(
+                namespace = namespace,
+                name = "IDependencyObject",
+                kind = WinRTTypeKind.Interface,
+                iid = iid,
+            )
+            val root = WinRTTypeDefinition(
+                namespace = namespace,
+                name = "DependencyObject",
+                kind = WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = contract.qualifiedName,
+                implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(contract.qualifiedName, isDefault = true)),
+            )
+            val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace(namespace, listOf(contract, root))))
+            val file = namespace.lowercase().replace('.', '/') + "/DependencyObject.kt"
+            val flat = KotlinProjectionGenerator().generate(model)
+            val split = KotlinProjectionGenerator(generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm)
+                .generate(model)
+            val hook = "trackOwnedXamlReference("
+            assertFalse(split.single { it.relativePath == "commonMain/kotlin/$file" }.contents.contains(hook))
+            for (source in listOf(
+                flat.single { it.relativePath.endsWith(file) }.contents,
+                split.single { it.relativePath == "jvmMain/kotlin/$file" }.contents,
+            )) {
+                val xaml = namespace != "Sample.Other"
+                assertEquals(source, if (xaml) 1 else 0, source.split(hook).size - 1)
+                assertEquals(source, xaml, source.contains("@OptIn(InternalWinRTApi::class)"))
+            }
+        }
+    }
+
+    @Test
     fun generator_can_emit_expect_common_and_jvm_actual_runtime_class_slice() {
         val model = WinRTMetadataModel(
             namespaces = listOf(

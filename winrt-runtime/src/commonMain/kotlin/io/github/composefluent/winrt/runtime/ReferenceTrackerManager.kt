@@ -48,7 +48,21 @@ internal object ReferenceTrackerManager {
             }
             entry.registrations.add(registration)
         }
-        if (connect) invokeTracker(trackerPointer, ReferenceTrackerVftblSlots.ConnectFromTrackerSource)
+        if (!connect) return
+        try {
+            invokeTracker(trackerPointer, ReferenceTrackerVftblSlots.ConnectFromTrackerSource)
+        } catch (failure: Throwable) {
+            // An unpublished wrapper must not strand its registration (or a raw
+            // pointer to it) in the next walk. Preserve any reentrant registrations.
+            lock.withLock {
+                val entry = trackers[key]
+                if (entry != null && entry.registrations.remove(registration)) {
+                    if (entry.registrations.isEmpty()) trackers.remove(key)
+                    else entry.connected = false
+                }
+            }
+            throw failure
+        }
     }
 
     /** True transfers responsibility to the host or a deferred return. False leaves it with the caller. */

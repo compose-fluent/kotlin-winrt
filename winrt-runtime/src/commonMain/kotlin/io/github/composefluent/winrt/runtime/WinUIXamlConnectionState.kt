@@ -32,6 +32,19 @@ class WinUIXamlConnectionState : AutoCloseable {
         if (!lifetime.isClosed) lifetime.withOwner(block)
     }
 
+    /** Late typed connections arrive without the constructor's thread-local capture.
+     * The publisher is borrowed here. Joining its graph never transfers ownership. */
+    @InternalWinRTApi
+    fun acceptConnection(target: Any?): Boolean {
+        if (closed) return false
+        if (!managed) return true
+        val lifetime = owner.get()
+        if (lifetime?.isClosed == true) return false
+        lifetime?.checkThread()
+        (target as? WinRTObjectBase<*>)?.tryGetInitializedNativeObject()?.joinXamlTracker()
+        return !closed && lifetime?.isClosed != true
+    }
+
     /** Template realization can happen after construction. Never pin a virtualized child. */
     internal fun trackTemplate(scope: WinUIXamlBindingScope) {
         if (closed) return scope.close()

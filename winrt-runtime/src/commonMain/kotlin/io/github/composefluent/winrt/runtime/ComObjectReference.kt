@@ -381,6 +381,30 @@ fun castOwnedInspectableReference(instance: IInspectableReference, iid: Guid): I
     }
 }
 
+/**
+ * The generated XAML base constructor transfers an owned ABI result here before it
+ * publishes its identity or creates secondary interfaces. The mount selects the
+ * graph to trace. It never acquires the right to close this wrapper.
+ */
+@InternalWinRTApi
+fun trackOwnedXamlReference(instance: IInspectableReference): IInspectableReference {
+    if (currentWinRTLifetime != null) {
+        try {
+            instance.joinXamlTracker()
+        } catch (failure: Throwable) {
+            failure.attemptRelease { instance.close() }
+            throw failure
+        }
+    }
+    return instance
+}
+
+internal fun ComObjectReference.joinXamlTracker() {
+    if (!isDisposed && !isAggregated && !comPtr.preventReleaseOnDispose && !hasReferenceTracker) {
+        tryInitializeReferenceTracker()
+    }
+}
+
 class ActivationFactoryReference internal constructor(
     comPtr: ComPtr,
 ) : IUnknownReference(comPtr) {
