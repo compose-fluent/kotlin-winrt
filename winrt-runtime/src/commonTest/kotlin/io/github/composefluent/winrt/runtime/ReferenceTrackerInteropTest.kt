@@ -583,19 +583,21 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
-    fun composable_reference_initialization_tracks_without_addref_from_tracker_source() {
+    fun owned_composable_reference_accounts_for_both_instance_and_retained_tracker() {
         FakeReferenceTrackerHost.create().use { host ->
             val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
 
             val initialized = ComWrappersSupport.initializeComposableReference(reference)
 
             assertTrue(initialized.hasReferenceTracker)
-            assertEquals(1, host.trackerAddRefFromSourceCalls)
+            assertSame(initialized, ComWrappersSupport.initializeComposableReference(reference))
+            assertEquals(0, host.objectAddRefCalls)
 
             initialized.close()
 
             host.releaseDisconnectedReferenceSources()
-            assertEquals(1, host.trackerReleaseFromSourceCalls)
+            assertEquals(2, host.trackerAddRefFromSourceCalls)
+            assertEquals(2, host.trackerReleaseFromSourceCalls)
             assertEquals(1, host.objectReleaseCalls)
             assertEquals(2, host.trackerReleaseCalls)
         }
@@ -617,11 +619,55 @@ class ReferenceTrackerInteropTest {
                 assertEquals(IID.IInspectable, reference.interfaceId)
                 assertEquals(0, innerHost.objectAddRefCalls)
                 assertEquals(1, innerHost.objectReleaseCalls)
-                assertEquals(1, instanceHost.trackerAddRefFromSourceCalls)
+                assertEquals(0, instanceHost.objectAddRefCalls)
 
                 reference.close()
                 instanceHost.releaseDisconnectedReferenceSources()
+                assertEquals(2, instanceHost.trackerAddRefFromSourceCalls)
                 assertEquals(1, instanceHost.objectReleaseCalls)
+                assertEquals(2, instanceHost.trackerReleaseFromSourceCalls)
+                assertEquals(2, instanceHost.trackerReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun borrowed_instance_accounts_only_for_the_separately_retained_tracker() {
+        for (requestInstanceCredit in listOf(false, true)) {
+            FakeReferenceTrackerHost.create().use { host ->
+                val reference = IInspectableReference(
+                    host.objectPointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true,
+                )
+                try {
+                    assertTrue(reference.tryInitializeReferenceTracker(requestInstanceCredit))
+                } finally {
+                    reference.close()
+                    host.releaseDisconnectedReferenceSources()
+                }
+                assertEquals(0, host.objectReleaseCalls)
+                assertEquals(1, host.trackerAddRefFromSourceCalls)
+                assertEquals(1, host.trackerReleaseFromSourceCalls)
+                assertEquals(2, host.trackerReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun copied_composable_reference_independently_tracks_and_returns_the_acquired_pointer() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val original = IUnknownReference(host.objectPointer.asRawComPtr(), IID.IUnknown)
+            try {
+                ComWrappersSupport.initializeComposableReference(original, IID.IInspectable).use {
+                    assertTrue(it.hasReferenceTracker)
+                }
+                host.releaseDisconnectedReferenceSources()
+                assertFalse(original.isDisposed)
+                assertEquals(1, host.objectAddRefCalls)
+                assertEquals(1, host.objectReleaseCalls)
+                assertEquals(2, host.trackerAddRefFromSourceCalls)
+                assertEquals(2, host.trackerReleaseFromSourceCalls)
+            } finally {
+                original.close()
             }
         }
     }
@@ -822,6 +868,53 @@ class ReferenceTrackerInteropTest {
             assertEquals(1, host.trackerDisconnectCalls)
             host.releaseDisconnectedReferenceSources()
             assertEquals(4, host.trackerReleaseFromSourceCalls)
+        }
+    }
+
+    @Test
+    fun aggregated_fast_abi_alias_borrows_the_inner_until_its_own_close() {
+        FakeReferenceTrackerHost.create().use { host ->
+            var cleanups = 0
+            val lifetime = WinRTNativeObjectLifetime.create(host.objectPointer.asRawComPtr()) { cleanups++ }
+            val outer = ComPtr.create(
+                host.objectPointer.asRawComPtr(), IID.IInspectable,
+                ownershipMode = ComOwnershipMode.Borrowed, isAggregated = true,
+                nativeObjectLifetime = lifetime, trackContext = false,
+            )
+            assertTrue(lifetime.initializeReferenceTracker(outer))
+            lifetime.close()
+            val secondary = outer.attachKnownPointer(host.objectPointer.asRawComPtr())
+            outer.close()
+            assertEquals(0, cleanups)
+            assertEquals(0, host.objectReleaseCalls)
+            secondary.close()
+            host.releaseDisconnectedReferenceSources()
+            assertEquals(1, cleanups)
+            assertEquals(0, host.objectAddRefCalls)
+            assertEquals(1, host.objectReleaseCalls)
+            assertEquals(1, host.trackerAddRefFromSourceCalls)
+            assertEquals(1, host.trackerReleaseFromSourceCalls)
+        }
+    }
+
+    @Test
+    fun aggregated_query_does_not_report_an_already_returned_object_pointer() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val parent = IInspectableReference(
+                host.objectPointer.asRawComPtr(), IID.IInspectable,
+                preventReleaseOnDispose = true, isAggregated = true,
+            )
+            try {
+                assertTrue(parent.tryInitializeReferenceTracker())
+                acquireInterfaceReference(parent, IID.IInspectable).use { assertTrue(it.hasReferenceTracker) }
+            } finally {
+                parent.close()
+                host.releaseDisconnectedReferenceSources()
+            }
+            // QI is returned immediately. Only the two retained tracker pointers remain.
+            assertEquals(1, host.objectReleaseCalls)
+            assertEquals(2, host.trackerAddRefFromSourceCalls)
+            assertEquals(2, host.trackerReleaseFromSourceCalls)
         }
     }
 

@@ -1325,15 +1325,24 @@ object ComWrappersSupport {
         }
     }
 
+    // Kotlin owns both the factory result and the separately retained tracker.
+    // No surrounding runtime reports the instance on our behalf. These are
+    // source notifications, not extra IUnknown::AddRef calls on the instance.
     fun initializeComposableReference(instance: IInspectableReference): IInspectableReference =
-        instance.also { it.tryInitializeReferenceTracker(addRefFromTrackerSource = false) }
+        instance.also { it.tryInitializeReferenceTracker() }
 
     fun initializeComposableReference(
         instance: IUnknownReference,
         defaultInterfaceId: Guid,
-    ): IInspectableReference =
-        IInspectableReference(instance.acquireOwnedPointer(), defaultInterfaceId)
-            .also { it.tryInitializeReferenceTracker(addRefFromTrackerSource = false) }
+    ): IInspectableReference {
+        val copy = IInspectableReference(instance.acquireOwnedPointer(), defaultInterfaceId)
+        return try {
+            initializeComposableReference(copy)
+        } catch (failure: Throwable) {
+            failure.attemptRelease { copy.close() }
+            throw failure
+        }
+    }
 
     fun attachComposableFactoryResult(
         result: WinRTComposableFactoryResult,
@@ -1358,7 +1367,7 @@ object ComWrappersSupport {
         }
         return try {
             if (!PlatformAbi.isNull(inner)) WinRTPlatformApi.releaseRaw(inner)
-            instance.also { it.tryInitializeReferenceTracker(addRefFromTrackerSource = false) }
+            initializeComposableReference(instance)
         } catch (error: Throwable) {
             instance.close()
             throw error
@@ -2005,7 +2014,7 @@ object ComWrappersSupport {
                 )
                 try {
                     if (!isAggregation && isReferenceTrackerObject) {
-                        reference.tryInitializeReferenceTracker(addRefFromTrackerSource = false)
+                        initializeComposableReference(reference)
                     }
                     reference
                 } catch (failure: Throwable) {

@@ -109,11 +109,9 @@ internal open class RawComObjectReferenceSupport(
     fun attachReferenceTracker(
         trackerPointer: RawComPtr,
         trackerSource: PlatformManagedWeakReference<ReferenceTrackerSource>,
-        addRefForObjectReference: Boolean,
-        releaseTrackerSourceOnDispose: Boolean,
-        retainTrackerPointer: (RawComPtr) -> Unit,
+        objectReference: TrackerObjectReference,
+        retainTrackerPointer: ((RawComPtr) -> Unit)?,
         addRefFromTrackerSourceCallback: (RawComPtr) -> Unit,
-        ownsTrackerPointer: Boolean = true,
     ) {
         if (hasReferenceTracker) {
             return
@@ -122,15 +120,22 @@ internal open class RawComObjectReferenceSupport(
         if (objectContext == null) {
             objectContext = ObjectReferenceContext.captureForReferenceTrackerRelease(pointer)
         }
-        val registration = ReferenceTrackerRegistration(trackerPointer, trackerSource, ownsTrackerPointer)
+        val registration = ReferenceTrackerRegistration(
+            trackerPointer, trackerSource,
+            ownsPointer = retainTrackerPointer != null,
+            tracksObjectReference = !preventReleaseOnDispose && objectReference != TrackerObjectReference.None,
+        )
         ReferenceTrackerManager.attach(registration)
         trackerRegistration = registration
-        retainTrackerPointer(trackerPointer)
-        addRefFromTrackerSourceCallback(trackerPointer)
-        if (addRefForObjectReference) {
+        if (retainTrackerPointer != null) {
+            retainTrackerPointer(trackerPointer)
             addRefFromTrackerSourceCallback(trackerPointer)
         }
-        registration.releaseSourceOnDispose = releaseTrackerSourceOnDispose
+        // QueryInterface already reported an inherited reference. An aggregated
+        // inner borrows the tracker itself and reports only its owned instance.
+        if (registration.tracksObjectReference && objectReference == TrackerObjectReference.Register) {
+            addRefFromTrackerSourceCallback(trackerPointer)
+        }
     }
 
     fun <T> tryQueryInterface(
@@ -147,8 +152,9 @@ internal open class RawComObjectReferenceSupport(
                 WinRTPlatformApi.checkSucceededRaw(hResult)
                 if (isAggregated) {
                     WinRTPlatformApi.releaseRaw(pointer)
+                } else {
+                    addRefFromTrackerSource(addRefFromTrackerSourceCallback)
                 }
-                addRefFromTrackerSource(addRefFromTrackerSourceCallback)
                 return wrapReference(
                     queriedPointer,
                     requestedInterfaceId,
@@ -176,9 +182,8 @@ internal open class RawComObjectReferenceSupport(
     fun tryInitializeReferenceTracker(
         trackerSourceOwner: ComPtr,
         addRefFromTrackerSource: Boolean,
-        retainTrackerPointer: (RawComPtr) -> Unit,
+        retainTrackerPointer: ((RawComPtr) -> Unit)?,
         addRefFromTrackerSourceCallback: (RawComPtr) -> Unit,
-        ownsTrackerPointer: Boolean = true,
     ): Boolean {
         return withCall { activePointer ->
             if (hasReferenceTracker) {
@@ -196,11 +201,9 @@ internal open class RawComObjectReferenceSupport(
                 attachReferenceTracker(
                     trackerPointer = trackerPointer,
                     trackerSource = trackerSourceOwner.getOrCreateTrackerSourceReference(),
-                    addRefForObjectReference = addRefFromTrackerSource,
-                    releaseTrackerSourceOnDispose = addRefFromTrackerSource,
+                    objectReference = if (addRefFromTrackerSource) TrackerObjectReference.Register else TrackerObjectReference.None,
                     retainTrackerPointer = retainTrackerPointer,
                     addRefFromTrackerSourceCallback = addRefFromTrackerSourceCallback,
-                    ownsTrackerPointer = ownsTrackerPointer,
                 )
             } finally {
                 WinRTPlatformApi.releaseRaw(trackerPointer.asRawAddress())
@@ -303,11 +306,16 @@ internal open class RawComObjectReferenceSupport(
     }
 
     private fun releaseReferences() {
+        val registration = trackerRegistration
         if (!preventReleaseOnDispose) {
-            releaseFromTrackerSource(::invokeReferenceTrackerReleaseOnPointer)
+            if (registration?.tracksObjectReference == true) invokeReferenceTrackerReleaseOnPointer(registration.pointer)
             releaseOwnedPointer()
         }
-        releaseReferenceTracker(::invokeReferenceTrackerReleaseOnPointer, ::invokeIUnknownReleaseOnPointer)
+        if (registration?.ownsPointer == true) {
+            invokeReferenceTrackerReleaseOnPointer(registration.pointer)
+            invokeIUnknownReleaseOnPointer(registration.pointer)
+        }
+        trackerRegistration = null
     }
 
     protected open fun releaseOwnedPointer() = releaseFinalizerOwnedPointer(pointer.asRawAddress())
@@ -416,20 +424,6 @@ internal open class RawComObjectReferenceSupport(
 
     private fun addRefFromTrackerSource(addRefFromTrackerSourceCallback: (RawComPtr) -> Unit) {
         trackerRegistration?.let { addRefFromTrackerSourceCallback(it.pointer) }
-    }
-
-    private fun releaseFromTrackerSource(releaseFromTrackerSourceCallback: (RawComPtr) -> Unit) {
-        trackerRegistration?.let { releaseFromTrackerSourceCallback(it.pointer) }
-    }
-
-    private fun releaseReferenceTracker(
-        releaseFromTrackerSourceCallback: (RawComPtr) -> Unit,
-        releaseTrackerPointer: (RawComPtr) -> Unit,
-    ) {
-        val registration = trackerRegistration ?: return
-        if (registration.releaseSourceOnDispose) releaseFromTrackerSourceCallback(registration.pointer)
-        if (registration.ownsPointer) releaseTrackerPointer(registration.pointer)
-        trackerRegistration = null
     }
 
 }

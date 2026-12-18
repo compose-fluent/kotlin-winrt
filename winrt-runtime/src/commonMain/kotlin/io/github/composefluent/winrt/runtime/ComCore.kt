@@ -29,8 +29,7 @@ internal sealed class ComPtr private constructor(
             checkNotNull(initialSupport).attachReferenceTracker(
                 trackerPointer = referenceTrackerPointer,
                 trackerSource = getOrCreateTrackerSourceReference(),
-                addRefForObjectReference = false,
-                releaseTrackerSourceOnDispose = true,
+                objectReference = TrackerObjectReference.Inherit,
                 retainTrackerPointer = ::invokeIUnknownAddRefOnPointer,
                 addRefFromTrackerSourceCallback = ::invokeReferenceTrackerAddRefOnPointer,
             )
@@ -197,26 +196,28 @@ internal sealed class ComPtr private constructor(
         }
 
         val tracker = referenceTrackerHandle
-        WinRTPlatformApi.addRefRaw(activePointer.asRawAddress())
-        if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerAddRefOnPointer(tracker)
+        // Aggregated aliases borrow the inner through its shared native lifetime.
+        // Retaining the delegating pointer here would root the outer indefinitely.
+        val borrowed = isAggregated
+        if (!borrowed) {
+            WinRTPlatformApi.addRefRaw(activePointer.asRawAddress())
+            if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerAddRefOnPointer(tracker)
+        }
         try {
             return create(
                 raw = pointer,
                 interfaceId = interfaceId,
-                ownershipMode =
-                    if (isAggregated) {
-                        ComOwnershipMode.Borrowed
-                    } else {
-                        ComOwnershipMode.Owned
-                    },
+                ownershipMode = if (borrowed) ComOwnershipMode.Borrowed else ComOwnershipMode.Owned,
                 referenceTrackerPointer = tracker,
-                isAggregated = isAggregated,
+                isAggregated = borrowed,
                 nativeObjectLifetime = installedSupport?.nativeObjectLifetime,
                 knownFreeThreaded = callsAreFreeThreaded,
             )
         } catch (error: Throwable) {
-            if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerReleaseOnPointer(tracker)
-            WinRTPlatformApi.releaseRaw(activePointer.asRawAddress())
+            if (!borrowed) {
+                if (!PlatformAbi.isNull(tracker)) invokeReferenceTrackerReleaseOnPointer(tracker)
+                WinRTPlatformApi.releaseRaw(activePointer.asRawAddress())
+            }
             throw error
         }
     }

@@ -476,14 +476,16 @@ internal object ReferenceTrackerManager {
     internal const val GRAPH_GROWTH_BUDGET = 4096
 }
 
+/** How this owner obtained its tracker-source notification for the instance pointer. */
+internal enum class TrackerObjectReference { Register, Inherit, None }
+
 /** Shared by the manager and the RCW cleaner. Only the RCW itself may retain the source's target graph. */
 internal class ReferenceTrackerRegistration(
     val pointer: RawComPtr,
     val source: PlatformManagedWeakReference<ReferenceTrackerSource>,
     val ownsPointer: Boolean,
-) {
-    var releaseSourceOnDispose = false
-}
+    val tracksObjectReference: Boolean,
+)
 
 /** Only the RCW owns this link. Neither its cleaner nor the tracker registry owns the graph. */
 internal class ReferenceTrackerSource {
