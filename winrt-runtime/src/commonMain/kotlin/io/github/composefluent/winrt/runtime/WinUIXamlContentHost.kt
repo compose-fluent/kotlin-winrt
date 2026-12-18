@@ -27,21 +27,49 @@ class WinUIXamlContentHost<T : Any>(
     private class Mount<T : Any>(val value: T, val lifetime: WinRTLifetime)
     private enum class Phase { Attached, Detached, Ready }
 
+    // Native event lists and dispatchers may keep a callback after remove or copy it
+    // before a synchronous notification. Do not let that copy retain or drive the host.
+    private class Notification(private var action: (() -> Unit)?) : () -> Unit {
+        fun cancel() { action = null }
+
+        override fun invoke() {
+            val run = action ?: return
+            action = null
+            run()
+        }
+    }
+
     // One listener per replacement attempt. A late signal from a rolled-back attempt cannot
     // release the next generation, even if the same root is subsequently replaced for real.
     private inner class Retirement(val mount: Mount<T>) {
         var committed = false
         var phase = Phase.Attached
-        val listener = observeUnload?.invoke(mount.value) {
+        private val signal = if (observeUnload == null) null else Notification {
             checkThread()
             if (phase == Phase.Attached) {
                 phase = if (rendering == null) Phase.Ready else Phase.Detached
                 if (committed && !replacing) schedule()
             }
         }
+        private val listener = signal?.let { notify ->
+            try {
+                observeUnload?.invoke(mount.value, notify)
+            } catch (error: Throwable) {
+                notify.cancel()
+                throw error
+            }
+        }
 
         init {
-            if (listener == null) phase = Phase.Ready
+            if (listener == null) {
+                signal?.cancel()
+                phase = Phase.Ready
+            }
+        }
+
+        fun stopListening() {
+            signal?.cancel()
+            listener?.close()
         }
     }
 
@@ -50,7 +78,8 @@ class WinUIXamlContentHost<T : Any>(
     private val retired = mutableListOf<Retirement>()
     private var replacing = false
     private var closed = false
-    private var scheduled = false
+    private var scheduled: Notification? = null
+    private var waiting: Notification? = null
     private var frameToken: EventRegistrationToken? = null
 
     val content: T? get() = active?.value
@@ -93,7 +122,7 @@ class WinUIXamlContentHost<T : Any>(
         }
         if (pending != null) {
             if (active === pending.mount) {
-                failure = failure.attemptRelease { pending.listener?.close() }
+                failure = failure.attemptRelease { pending.stopListening() }
             } else {
                 pending.committed = true
                 retired.add(pending)
@@ -108,11 +137,16 @@ class WinUIXamlContentHost<T : Any>(
 
     private fun schedule() {
         val frames = rendering
-        if (frames != null && frameToken == null && retired.any { it.phase == Phase.Detached }) {
+        if (frames != null && waiting == null && retired.any { it.phase == Phase.Detached }) {
+            val signal = Notification(::afterFrame)
+            waiting = signal
             try {
-                val token = frames.addUnscoped { _, _ -> afterFrame() }
-                if (closed) frames.remove(token) else frameToken = token
+                val token = frames.addUnscoped { _, _ -> signal() }
+                if (waiting !== signal) frames.remove(token) else frameToken = token
             } catch (error: Throwable) {
+                if (waiting !== signal) throw error
+                waiting = null
+                signal.cancel()
                 finishFrame()
                 error.attemptRelease { dispatch() }
                 throw error
@@ -127,24 +161,26 @@ class WinUIXamlContentHost<T : Any>(
 
     private fun afterFrame() {
         checkThread()
-        val token = frameToken ?: return
+        waiting = null
+        val token = frameToken
         frameToken = null
         // Freeze the set before calling out. A newer detach must see its own rendering boundary.
         finishFrame()
-        val failure = null.attemptRelease { rendering?.remove(token) }
+        val failure = null.attemptRelease { if (token != null) rendering?.remove(token) }
         failure.attemptRelease { dispatch() }?.let { throw it }
     }
 
     private fun dispatch() {
-        if (scheduled) return
-        scheduled = true
+        if (scheduled != null) return
+        val signal = Notification(::drain)
+        scheduled = signal
         val accepted = try {
-            enqueue(::drain)
+            enqueue(signal)
         } catch (error: Throwable) {
-            error.attemptRelease { drain() }
+            error.attemptRelease { signal() }
             throw error
         }
-        if (!accepted) drain()
+        if (!accepted) signal()
     }
 
     private fun drain() {
@@ -155,16 +191,19 @@ class WinUIXamlContentHost<T : Any>(
             if (index < 0) break
             val previous = retired.removeAt(index)
             previous.committed = false
-            failure = failure.attemptRelease { previous.listener?.close() }
+            failure = failure.attemptRelease { previous.stopListening() }
             failure = failure.attemptRelease { previous.mount.lifetime.close() }
         }
-        scheduled = false
+        scheduled = null
         failure?.let { throw it }
     }
 
     private fun finishClose() {
         val current = active
         active = null
+        scheduled?.cancel()
+        waiting?.cancel()
+        waiting = null
         val token = frameToken
         frameToken = null
         val unhook = null.attemptRelease { if (token != null) rendering?.remove(token) }

@@ -6,6 +6,62 @@ import windows.foundation.EventRegistrationToken
 
 class WinUIXamlContentHostTest {
     @Test
+    fun late_frame_and_dispatch_callbacks_cannot_consume_a_later_generation() {
+        val callbacks = mutableListOf<EventHandler<Any?>>()
+        val removed = mutableListOf<Long>()
+        val rendering = WinRTEvent<EventHandler<Any?>>(
+            { callbacks += it; EventRegistrationToken(callbacks.size.toLong()) },
+            { removed += it.value },
+        )
+        val queued = mutableListOf<() -> Unit>()
+        val released = mutableListOf<Int>()
+        val host = WinUIXamlContentHost<Any>({ null }, {}, { queued += it; true }, rendering) { _, signal ->
+            signal()
+            AutoCloseable {}
+        }
+        fun visit(id: Int) = host.replace { onClose { released += id }; Any() }
+        visit(1)
+        visit(2)
+        callbacks.single().invoke(null, null)
+        queued.single()()
+        visit(3)
+        callbacks.first().invoke(null, null)
+        assertEquals(listOf(1L), removed)
+        assertEquals(1, queued.size)
+        callbacks.last().invoke(null, null)
+        queued.first()()
+        assertEquals(listOf(1), released)
+        queued.last()()
+        assertEquals(listOf(1, 2), released)
+        host.close()
+        assertEquals(listOf(1L, 2L), removed)
+        assertEquals(listOf(1, 2, 3), released)
+    }
+
+    @Test
+    fun synchronous_frame_during_subscription_is_unhooked_after_publication() {
+        val queue = mutableListOf<() -> Unit>()
+        var removals = 0
+        var releases = 0
+        val rendering = WinRTEvent<EventHandler<Any?>>(
+            { it.invoke(null, null); EventRegistrationToken(1L) },
+            { removals++ },
+        )
+        val host = WinUIXamlContentHost<Any>({ null }, {}, { queue += it; true }, rendering) { _, signal ->
+            signal()
+            AutoCloseable {}
+        }
+        host.replace { onClose { releases++ }; Any() }
+        host.replace { Any() }
+        assertEquals(1, removals)
+        assertEquals(0, releases)
+        queue.single()()
+        assertEquals(1, releases)
+        host.close()
+        assertEquals(1, removals)
+    }
+
+    @Test
     fun descendant_unloads_precede_release_and_detaches_after_render_wait_for_the_next_frame() {
         var nextToken = 0L
         val frames = mutableMapOf<Long, EventHandler<Any?>>()
