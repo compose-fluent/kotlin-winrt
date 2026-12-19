@@ -1523,6 +1523,26 @@ class WinRTMetadataModelTest {
         assertEquals("System.Object", bindableVectorChanged.elementType?.displayName)
     }
     @Test
+    fun type_ref_normalization_preserves_nested_signature_fidelity_and_by_ref() {
+        val raw = WinRTTypeRef(WinRTTypeRefKind.Named, " App.IBox ", listOf(
+            WinRTTypeRef(WinRTTypeRefKind.GenericTypeParameter, genericParameterIndex = -1),
+            WinRTTypeRef(WinRTTypeRefKind.Array, arrayRank = 0, elementType = WinRTTypeRef(
+                WinRTTypeRefKind.MethodTypeParameter, genericParameterIndex = 2, optionalModifiers = listOf(" M "),
+            )),
+        ), isByRef = true, rawSignature = " signature ",
+            requiredModifiers = listOf(" B ", "", "A", "B"), optionalModifiers = listOf(" X ", "X"))
+        val type = raw.normalized()
+        assertEquals(WinRTTypeRef.named("App.IBox", listOf(
+            WinRTTypeRef.genericTypeParameter(0),
+            WinRTTypeRef.array(WinRTTypeRef.methodTypeParameter(2, optionalModifiers = listOf("M"))),
+        ), isByRef = true, rawSignature = "signature", requiredModifiers = listOf("A", "B"),
+            optionalModifiers = listOf("X")), type)
+        org.junit.Assert.assertSame(type, type.withByRef())
+        assertEquals(type, type.withByRef(false).withByRef())
+        assertEquals(WinRTTypeRef.unknown(), WinRTTypeRef.unknown(rawSignature = " ").normalized())
+    }
+
+    @Test
     fun resolves_type_semantics_like_reference_helper_kernel() {
         val iBox = WinRTTypeDefinition(
             namespace = "Sample.Foundation",
