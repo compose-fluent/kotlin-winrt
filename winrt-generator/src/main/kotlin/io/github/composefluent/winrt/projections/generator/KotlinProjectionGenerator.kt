@@ -155,10 +155,13 @@ class KotlinProjectionGenerator(
 
     /** Native SDK overlay compilation must not materialize every projection body. */
     fun generateBusinessOverlaysTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary =
-        writeFiles(supportRenderer.renderBusinessOverlayFiles(model, projectionContext, suppressedSourceAdditionTypeNames), outputRoot)
+        writeFiles(
+            projectionContents(supportRenderer.renderBusinessOverlayFiles(model, projectionContext, suppressedSourceAdditionTypeNames)),
+            outputRoot,
+        )
 
     fun generate(model: WinRTMetadataModel): List<KotlinProjectionFile> =
-        referenceFiles(renderModule(planModule(model, null), writing = false))
+        renderModule(planModule(model, null), writing = false)
 
     /** Authoring exports belong to this component even when dependencies own every SDK projection. */
     fun generateAuthoringSupportTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
@@ -175,7 +178,7 @@ class KotlinProjectionGenerator(
         validateAuthoredCcwBindingContracts(normalizedModel, componentPlans, semanticHelpers)
         validateAuthoringActivationFactorySupportContracts(normalizedModel, componentPlans, semanticHelpers)
         return writeFiles(
-            supportFiles(normalizedModel, plans, semanticHelpers, null, authoringSupportOnly = true),
+            projectionContents(supportFiles(normalizedModel, plans, semanticHelpers, null, authoringSupportOnly = true)),
             outputRoot,
         )
     }
@@ -250,21 +253,16 @@ class KotlinProjectionGenerator(
         )
         val groupedProjectionOutput = writing && groupProjectionFilesByPackageOnWrite &&
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
-        val projectionFiles = projectionPlans
-            .flatMap { plan ->
-                if (groupedProjectionOutput || referenceProjection) {
-                    projectionRenderer.renderStructured(plan)
-                } else {
-                    projectionRenderer.render(plan)
-                }
+        // Strip bodies while each declaration tree is still available. Package shards
+        // contain formatted text and cannot recover a reference surface afterwards.
+        val declarations = projectionPlans.flatMap { plan ->
+            when {
+                referenceProjection -> projectionContents(projectionRenderer.renderStructured(plan), writing)
+                groupedProjectionOutput -> projectionRenderer.renderStructured(plan)
+                else -> projectionRenderer.render(plan)
             }
-            .let { files ->
-                if (groupedProjectionOutput) {
-                    files.groupByPackage()
-                } else {
-                    files
-                }
-            }
+        }
+        val projectionFiles = if (groupedProjectionOutput) declarations.groupByPackage() else declarations
         val projectedInterfaceCcwFiles = listOfNotNull(
             supportRenderer
                 .withModulePlatformAbiCalls(modulePlatformAbiCalls, supportOwnerIdentity)
@@ -274,7 +272,7 @@ class KotlinProjectionGenerator(
                     supportOwnerIdentity,
                 ),
         )
-        val files = projectionFiles + projectedInterfaceCcwFiles + if (emitSupportFiles) {
+        val support = projectedInterfaceCcwFiles + if (emitSupportFiles) {
             supportFiles(
                 model = normalizedModel,
                 plans = plans,
@@ -290,7 +288,7 @@ class KotlinProjectionGenerator(
             )
             closedGenericFiles + modulePlatformAbiCalls.orEmptyFiles()
         }
-        return files
+        return projectionFiles + projectionContents(support, writing)
     }
 
     private fun closedGenericProjectionFiles(
@@ -316,7 +314,7 @@ class KotlinProjectionGenerator(
         var written = 0
         val expectedPaths = mutableSetOf<String>()
         val relativePathsByCollisionKey = mutableMapOf<String, String>()
-        referenceFiles(files).forEach { file ->
+        files.forEach { file ->
             rendered += 1
             val outputPath = outputRoot.resolve(file.relativePath).toAbsolutePath().normalize().toString()
             val collisionKey = outputPath.lowercase()
@@ -338,11 +336,11 @@ class KotlinProjectionGenerator(
         )
     }
 
-    private fun referenceFiles(files: List<KotlinProjectionFile>): List<KotlinProjectionFile> =
+    private fun projectionContents(files: List<KotlinProjectionFile>, writing: Boolean = true): List<KotlinProjectionFile> =
         if (!referenceProjection) files else files.map { file ->
             file.kotlinPoetFile?.let { declaration ->
                 val reference = declaration.referenceDeclarations()
-                file.copy(contents = reference.toString(), kotlinPoetFile = reference)
+                file.copy(contents = if (writing) "" else reference.toString(), kotlinPoetFile = reference)
             } ?: file
         }
 

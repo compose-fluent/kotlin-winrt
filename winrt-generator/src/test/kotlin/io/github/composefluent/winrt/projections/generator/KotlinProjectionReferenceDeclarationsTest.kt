@@ -4,6 +4,7 @@ import com.squareup.kotlinpoet.*
 import io.github.composefluent.winrt.metadata.*
 import org.junit.Assert.*
 import org.junit.Test
+import java.nio.file.Files
 
 class KotlinProjectionReferenceDeclarationsTest {
     @Test fun constructor_promotion_preserves_keyword_parameter_initializers() {
@@ -32,11 +33,27 @@ class KotlinProjectionReferenceDeclarationsTest {
         assertFalse(reference, reference.contains("implementation initializer"))
     }
 
+    private val model = WinRTMetadataModel(listOf(WinRTNamespace("ReferenceFixture", listOf(
+        WinRTTypeDefinition(namespace = "ReferenceFixture", name = "Point", kind = WinRTTypeKind.Struct,
+            fields = listOf(WinRTFieldDefinition("X", "Int32"), WinRTFieldDefinition("Y", "Int32"))),
+    ))))
+
+    @Test fun grouped_reference_strips_struct_bodies_before_writing_the_package() {
+        val root = Files.createTempDirectory("winrt-reference")
+        try {
+            val generator = KotlinProjectionGenerator(groupProjectionFilesByPackageOnWrite = true, referenceProjection = true)
+            generator.generateTo(model, root)
+            val file = root.toFile().walkTopDown().single { it.name == "referencefixture.kt" }
+            val source = file.readText()
+            assertTrue(source, source.contains("public class Point("))
+            assertTrue(source, source.contains("WinRT reference projection"))
+            assertEquals(0, generator.generateTo(model, root).writtenFiles)
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
     @Test fun real_struct_declarations_keep_their_shape_without_runtime_method_bodies() {
-        val model = WinRTMetadataModel(listOf(WinRTNamespace("ReferenceFixture", listOf(
-            WinRTTypeDefinition(namespace = "ReferenceFixture", name = "Point", kind = WinRTTypeKind.Struct,
-                fields = listOf(WinRTFieldDefinition("X", "Int32"), WinRTFieldDefinition("Y", "Int32"))),
-        ))))
         val implementation = KotlinProjectionGenerator().generate(model).first { it.relativePath.endsWith("/Point.kt") }
         val reference = KotlinProjectionGenerator(referenceProjection = true).generate(model)
             .first { it.relativePath.endsWith("/Point.kt") }
