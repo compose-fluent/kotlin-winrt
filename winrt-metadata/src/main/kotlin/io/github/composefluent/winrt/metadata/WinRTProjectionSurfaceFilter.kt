@@ -79,6 +79,14 @@ fun WinRTMetadataModel.projectionClosureForUsage(
     return WinRTProjectionClosure(contracts, uses.abiOnly(contracts, roots))
 }
 
+/** Traverse implementation dependencies without constructing a model from pruned members. */
+fun WinRTMetadataModel.projectionTypeNamesForUsage(
+    roots: Set<String>,
+    additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
+): Set<String> = if (roots.isEmpty()) emptySet() else projectionTypeNames(
+    WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
+)
+
 private fun WinRTMetadataModel.selectProjectionSurface(
     filter: WinRTProjectionSurfaceFilter,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
@@ -94,6 +102,14 @@ private fun WinRTMetadataModel.selectProjectionSurface(
         return this
     }
 
+    return selectProjectionTypes(projectionTypeNames(normalizedFilter, additionalTypeReferences, uses))
+}
+
+private fun WinRTMetadataModel.projectionTypeNames(
+    normalizedFilter: WinRTProjectionSurfaceFilter,
+    additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
+    uses: StaticFactoryUses?,
+): Set<String> {
     val byName = typesByQualifiedName
     val includedNames = linkedSetOf<String>()
     namespaces.forEach { namespace ->
@@ -113,7 +129,7 @@ private fun WinRTMetadataModel.selectProjectionSurface(
         }
     }
 
-    return selectProjectionTypes(includedNames)
+    return includedNames
 }
 
 /** Static factories are called through raw ABI references, not projected interface objects.

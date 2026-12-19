@@ -19,7 +19,7 @@ class ProjectionImplementationPlan(
     )
     private val contracts = closure.contracts
     private val abiOnly = closure.abiOnlyStaticInterfaces
-    private val contractNames = contracts.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
+    private val contractNames = contracts.typesByQualifiedName.keys
     // Keep the producer's complete dependency shapes (including hidden vtable slots) for
     // rendering. Resolve a shared member family against its owning declaration only.
     private val declarations = recipes.map { recipe ->
@@ -35,8 +35,7 @@ class ProjectionImplementationPlan(
         }
     }.values.toList(), usage.instanceMembers,
         usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly)
-    private val implementation = NativeProjectionRecipe.implementationClosure(contracts, usage.types, demand, abiOnly)
-    private val names = implementation.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
+    private val names = NativeProjectionRecipe.implementationTypeNames(contracts, usage.types, demand, abiOnly)
 
     fun selectedTypes(recipe: NativeProjectionRecipe.Recipe): Set<String> = recipe.ownedTypes.intersect(names)
 

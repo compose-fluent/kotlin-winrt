@@ -76,8 +76,9 @@ object NativeProjectionRecipe {
         val defaults = WinRTMetadataProjectionContext(sources = emptyList())
         val model = WinRTMetadataModelCodec.read(directory.resolve("model.json"))
         val declarations = settings["declarationTypes"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet()
-        require(declarations == null || model.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
-            .containsAll(declarations)) { "Native declaration inventory contains types absent from its metadata model" }
+        require(declarations == null || model.typesByQualifiedName.keys.containsAll(declarations)) {
+            "Native declaration inventory contains types absent from its metadata model"
+        }
         return Recipe(
             model,
             WinRTMetadataProjectionContext(
@@ -142,7 +143,7 @@ object NativeProjectionRecipe {
             abiOnlyInterfaces: Set<String>,
             instanceDemand: NativeInstanceMemberDemand?,
         ): KotlinProjectionWriteSummary {
-            val selected = contracts.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
+            val selected = contracts.typesByQualifiedName.keys
             // Each owner keeps its original shape/context. A higher SDK's metadata must
             // not introduce source additions or change declarations in a lower SDK owner.
             return implementationGenerator(selected, staticMembers, abiOnlyInterfaces, instanceDemand)
@@ -169,8 +170,13 @@ object NativeProjectionRecipe {
     }
 
     internal fun combinedModel(recipes: List<Recipe>, roots: Set<String>): WinRTMetadataModel =
-        if (roots.isEmpty()) WinRTMetadataModel(emptyList())
-        else WinRTMetadataModel(recipes.flatMap { it.model.namespaces }).normalized()
+        when {
+            roots.isEmpty() -> WinRTMetadataModel(emptyList())
+            // A single producer already owns a normalized model. The cross-producer graph
+            // has no SDK policy. Each renderer keeps its original SDK selection.
+            recipes.size == 1 -> recipes.single().model.withWindowsSdkSelections(emptyList())
+            else -> WinRTMetadataModel(recipes.flatMap { it.model.namespaces }).normalized()
+        }
 
     /** Empty demand means empty implementation, unlike an empty user selection filter. */
     fun closure(recipes: List<Recipe>, roots: Set<String>): WinRTMetadataModel {
@@ -192,11 +198,14 @@ object NativeProjectionRecipe {
         abiOnlyInterfaces: Set<String>,
     ): WinRTMetadataModel {
         if (roots.isEmpty()) return WinRTMetadataModel(emptyList())
-        val shapes = demand.dependencies(contracts, abiOnlyInterfaces)
-        val reachable = shapes.filterProjectionSurface(
-            types = roots,
-            additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
-        ).namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
-        return contracts.selectProjectionDefinitions(reachable)
+        return contracts.selectProjectionDefinitions(implementationTypeNames(contracts, roots, demand, abiOnlyInterfaces))
     }
+
+    internal fun implementationTypeNames(
+        contracts: WinRTMetadataModel,
+        roots: Set<String>,
+        demand: NativeInstanceMemberDemand,
+        abiOnlyInterfaces: Set<String>,
+    ): Set<String> = if (roots.isEmpty()) emptySet() else demand.dependencies(contracts, abiOnlyInterfaces)
+        .projectionTypeNamesForUsage(roots, ::redirectedWinUIXamlProjectionSurfaceTypeReferences)
 }

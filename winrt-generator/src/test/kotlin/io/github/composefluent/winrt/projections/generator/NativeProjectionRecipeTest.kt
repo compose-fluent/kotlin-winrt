@@ -20,6 +20,12 @@ class NativeProjectionRecipeTest {
             assertEquals(context, recipe.context)
             assertEquals(model.normalized(), recipe.model)
             assertEquals(setOf("App.State"), recipe.ownedTypes)
+            val sdk = listOf(WinRTWindowsSdkSelection("10.0.26100.0", emptyList()))
+            val producer = recipe.copy(model = recipe.model.withWindowsSdkSelections(sdk))
+            val graph = NativeProjectionRecipe.combinedModel(listOf(producer), producer.ownedTypes)
+            assertSame(producer.model.namespaces, graph.namespaces)
+            assertTrue(graph.windowsSdkSelections.isEmpty())
+            assertEquals(sdk, producer.model.windowsSdkSelections)
             val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(setOf("App.State"),
                 emptySet(), emptySet(), emptySet(), emptySet())
             val plan = ProjectionImplementationPlan(listOf(recipe), listOf(usage))
