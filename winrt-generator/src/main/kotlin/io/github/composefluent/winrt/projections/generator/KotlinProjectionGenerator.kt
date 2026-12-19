@@ -2048,6 +2048,42 @@ private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
 // formatting a series of oversized parent shards that would immediately be discarded.
 private const val MAX_NATIVE_SHARD_SOURCES = 24
 
+// Count the same UTF-16 code units that FileSpec.toString() emits. Reference
+// declarations only need the decision, never the discarded implementation.
+private class ShardOverflow : RuntimeException(null, null, false, false)
+
+private class ShardOutput(retain: Boolean) : Appendable {
+    private var remaining = MAX_GROUPED_PROJECTION_BODY_CHARS
+    private val text = if (retain) StringBuilder() else null
+
+    private fun reserve(size: Int) {
+        if (remaining < size) throw ShardOverflow()
+        remaining -= size
+    }
+
+    override fun append(value: Char) = apply {
+        reserve(1)
+        text?.append(value)
+    }
+
+    override fun append(value: CharSequence?) = append(value, 0, value?.length ?: 4)
+
+    override fun append(value: CharSequence?, start: Int, end: Int) = apply {
+        reserve(end - start)
+        text?.append(value, start, end)
+    }
+
+    fun contents(): String = text?.toString().orEmpty()
+}
+
+private fun FileSpec.renderBoundedShard(retain: Boolean): String? = try {
+    val output = ShardOutput(retain)
+    writeTo(output)
+    output.contents()
+} catch (_: ShardOverflow) {
+    null
+}
+
 /** Binary metadata and Native-only helpers must not change the JVM owner of existing adapters. */
 internal object OmitFromFacadeSize
 
@@ -2064,7 +2100,7 @@ private fun FileSpec.fitsPublishedFacade(): Boolean {
     sizing.members.replaceAll { member ->
         if (member is TypeSpec) member.forFacadeSizing() else member
     }
-    return sizing.build().toString().length <= MAX_GROUPED_PROJECTION_BODY_CHARS
+    return sizing.build().renderBoundedShard(retain = false) != null
 }
 
 private fun TypeSpec.forFacadeSizing(): TypeSpec = toBuilder().apply {
@@ -2106,12 +2142,12 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
             .build()
         // Inline clients link top-level adapters by JVM file facade. Choose the partition
         // from the implementation first, then strip bodies from the retained declaration tree.
-        val contents = if (referenceProjection && size == 1) "" else merged.toString()
-        if (size == 1 || contents.length <= MAX_GROUPED_PROJECTION_BODY_CHARS || merged.fitsPublishedFacade()) {
+        val contents = if (size == 1) null else merged.renderBoundedShard(retain = !referenceProjection)
+        if (size == 1 || contents != null || merged.fitsPublishedFacade()) {
             return listOf(KotlinProjectionFile(
                 relativePath = packageName.replace('.', '/') + "/$fileName.kt",
                 packageName = packageName,
-                contents = if (referenceProjection) merged.referenceDeclarations().toString() else contents,
+                contents = if (referenceProjection) merged.referenceDeclarations().toString() else contents ?: merged.toString(),
             ))
         }
     }

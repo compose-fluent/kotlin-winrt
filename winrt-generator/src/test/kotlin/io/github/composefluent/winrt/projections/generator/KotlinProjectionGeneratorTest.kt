@@ -685,7 +685,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun binary_type_metadata_preserves_the_jvm_owner_of_a_published_delegate_adapter() {
-        fun files(payload: Int, metadata: Boolean): List<KotlinProjectionFile> {
+        fun files(payload: Int, metadata: Boolean, layout: PackageLayout = PackageLayout.Implementation): List<KotlinProjectionFile> {
             return listOf("Handler", "Payload").map { name ->
                 val type = TypeSpec.classBuilder(name)
                 if (metadata) {
@@ -705,7 +705,7 @@ class KotlinProjectionGeneratorTest {
                     type.addFunction(FunSpec.builder("value").addCode("/* %L */", "x".repeat(payload)).build())
                 }
                 KotlinProjectionFile("sample/$name.kt", "sample", "", kotlinPoetFile = file.addType(type.build()).build())
-            }.groupByPackage()
+            }.groupByPackage(layout)
         }
         fun owner(files: List<KotlinProjectionFile>) =
             files.single { "fun adaptWinRTDelegate(" in it.contents }.relativePath
@@ -723,6 +723,13 @@ class KotlinProjectionGeneratorTest {
         val alreadySplit = files(nearLimit + 100, false)
         assertTrue(alreadySplit.size > 1)
         assertEquals(owner(alreadySplit), owner(files(nearLimit + 100, true)))
+        assertEquals(owner(after), owner(files(nearLimit, true, PackageLayout.Reference)))
+        for (length in listOf(220_000, 220_001)) {
+            val full = files(length - fixed, false)
+            val reference = files(length - fixed, false, PackageLayout.Reference)
+            assertEquals(length == 220_000, full.size == 1)
+            assertEquals(full.map { it.relativePath }, reference.map { it.relativePath })
+        }
     }
 
     @Test
