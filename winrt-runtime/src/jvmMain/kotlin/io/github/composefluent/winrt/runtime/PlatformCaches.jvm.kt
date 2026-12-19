@@ -31,16 +31,19 @@ internal actual class EventPublisherTable actual constructor() {
 internal actual class TypeNameLookupCache actual constructor(private val resolve: (String) -> KClass<*>?) {
     private class Entry(val type: KClass<*>?)
     private val missing = Entry(null)
-    private val entries = ConcurrentCacheMap<String, Entry>()
+    // A first lookup can initialize a projected type, invalidating this very cache.
+    // Resolve outside ConcurrentHashMap.computeIfAbsent and never publish into a newer generation.
+    private val entries = MetadataResolutionCache<String, Entry>()
 
-    actual fun get(name: String): KClass<*>? = entries.computeIfAbsent(name) { resolve(it)?.let(::Entry) ?: missing }.type
+    actual fun get(name: String): KClass<*>? =
+        entries.getOrResolveCurrent(name) { resolve(name)?.let(::Entry) ?: missing }.type
 
     actual fun getAbiName(handle: RawAddress): KClass<*>? {
         val name = NativeStringMarshaller.fromAbi(handle)
         return if (name.isBlank()) null else get(name)
     }
 
-    actual fun clear() = entries.clear()
+    actual fun clear() = entries.invalidate()
 }
 
 actual class ConcurrentCacheMap<K, V> {

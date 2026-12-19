@@ -8,7 +8,7 @@ import kotlin.reflect.KClass
  * forwarding: a shared runtime must reject two distinct KClass identities for that name.
  * Custom/runtime-owned aliases remain the responsibility of WinRTTypeRegistry.
  */
-private object GeneratedProjectionTypeOwners {
+internal object GeneratedProjectionTypeOwners {
     data class Owner(val type: KClass<*>, val kind: String, val base: String, val iid: Guid?)
     val lock get() = Projections.mappingRegistrationLock
     val owners = mutableMapOf<String, Owner>()
@@ -43,6 +43,7 @@ public fun registerGeneratedProjectionTypeIndex(
     val isRuntimeClass = kind == "RuntimeClass"
     val iid = interfaceIid.takeIf(String::isNotBlank)?.let(::Guid)
     GeneratedProjectionTypeOwners.lock.withLock {
+        projectionTypeDirectory?.checkOwner(projectedTypeName, kClass, kind, baseTypeName, iid)
         val previous = GeneratedProjectionTypeOwners.owners[projectedTypeName]
         require(previous == null || (previous.type == kClass && previous.kind == kind &&
             previous.base == baseTypeName && (previous.iid == null || iid == null || previous.iid == iid))) {
@@ -53,7 +54,7 @@ public fun registerGeneratedProjectionTypeIndex(
         GeneratedProjectionTypeOwners.owners[projectedTypeName] = GeneratedProjectionTypeOwners.Owner(
             kClass, kind, baseTypeName, iid ?: previous?.iid,
         )
-        WinRTTypeRegistry.update(typedClass) { existing ->
+        WinRTTypeRegistry.updateRegistered(typedClass) { existing ->
             WinRTTypeId(
                 kClass = typedClass,
                 projectedTypeName = projectedTypeName,

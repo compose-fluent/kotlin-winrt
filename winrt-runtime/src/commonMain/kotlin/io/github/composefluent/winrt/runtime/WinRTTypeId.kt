@@ -50,9 +50,15 @@ object WinRTTypeRegistry {
     }
 
     @Suppress("UNCHECKED_CAST")
-    fun <T : Any> findByClass(type: KClass<T>): WinRTTypeId<T>? = byClass[type] as? WinRTTypeId<T>
+    fun <T : Any> findByClass(type: KClass<T>): WinRTTypeId<T>? {
+        projectionTypeDirectory?.ensureClass(type)
+        return byClass[type] as? WinRTTypeId<T>
+    }
 
-    fun findByName(name: String): WinRTTypeId<*>? = byName[name]
+    fun findByName(name: String): WinRTTypeId<*>? {
+        projectionTypeDirectory?.ensureName(name)
+        return byName[name]
+    }
 
     fun findByProjectedName(projectedTypeName: String): WinRTTypeId<*>? = findByName(projectedTypeName)
 
@@ -61,8 +67,10 @@ object WinRTTypeRegistry {
      * the Kotlin package spelling. Generated handles use lowercase names while
      * WinMD metadata keeps the original casing; the IID disambiguates aliases.
      */
-    internal fun findByTypeHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? =
-        byName[typeHandle.projectedTypeName] ?: findFoldedHandle(typeHandle)
+    internal fun findByTypeHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? {
+        projectionTypeDirectory?.ensureHandle(typeHandle)
+        return byName[typeHandle.projectedTypeName] ?: findFoldedHandle(typeHandle)
+    }
 
     private fun findFoldedHandle(typeHandle: WinRTTypeHandle): WinRTTypeId<*>? {
         val name = typeHandle.projectedTypeName
@@ -73,7 +81,10 @@ object WinRTTypeRegistry {
         }
     }
 
-    fun findByHelperClass(helperType: KClass<*>): WinRTTypeId<*>? = byHelperClass[helperType]
+    fun findByHelperClass(helperType: KClass<*>): WinRTTypeId<*>? {
+        projectionTypeDirectory?.ensureClass(helperType)
+        return byHelperClass[helperType]
+    }
 
     fun registerRuntimeClassInfo(
         runtimeClassName: String,
@@ -87,14 +98,18 @@ object WinRTTypeRegistry {
         }
     }
 
-    fun findRuntimeClassInfo(runtimeClassName: String): WinRTRuntimeClassInfo? =
-        runtimeClassInfoByName[runtimeClassName]
+    fun findRuntimeClassInfo(runtimeClassName: String): WinRTRuntimeClassInfo? {
+        projectionTypeDirectory?.ensureName(runtimeClassName)
+        return runtimeClassInfoByName[runtimeClassName]
+    }
 
-    fun isProjectedRuntimeClassName(runtimeClassName: String): Boolean =
-        lock.withLock {
+    fun isProjectedRuntimeClassName(runtimeClassName: String): Boolean {
+        projectionTypeDirectory?.ensureName(runtimeClassName)
+        return lock.withLock {
             runtimeClassInfoByName[runtimeClassName]?.isProjectedRuntimeClass == true ||
                 byName[runtimeClassName]?.isRuntimeClass == true
         }
+    }
 
     fun registerAlias(
         type: KClass<*>,
@@ -115,7 +130,17 @@ object WinRTTypeRegistry {
         type: KClass<T>,
         transform: (WinRTTypeId<T>?) -> WinRTTypeId<T>,
     ): WinRTTypeId<T> {
-        return lock.withLock { transform(findByClass(type)).also(::index) }
+        projectionTypeDirectory?.ensureClass(type)
+        return updateRegistered(type, transform)
+    }
+
+    // Called from the directory itself. Never trigger another initializer under the mapping lock.
+    @Suppress("UNCHECKED_CAST")
+    internal fun <T : Any> updateRegistered(
+        type: KClass<T>,
+        transform: (WinRTTypeId<T>?) -> WinRTTypeId<T>,
+    ): WinRTTypeId<T> {
+        return lock.withLock { transform(byClass[type] as? WinRTTypeId<T>).also(::index) }
     }
 
     inline fun <reified T : Any> register(
@@ -161,6 +186,7 @@ object WinRTTypeRegistry {
     internal fun clearForTests() {
         lock.withLock {
             clearGeneratedProjectionTypeOwnersForTests()
+            projectionTypeDirectory?.clearForTests()
             byClass.clear()
             byName.clear()
             handleNames.clear()
@@ -171,7 +197,7 @@ object WinRTTypeRegistry {
         }
     }
 
-    private fun typesChanged() {
+    internal fun typesChanged() {
         invalidateTypeProjectionNameCache()
         referenceArgumentGeneration = Any()
     }

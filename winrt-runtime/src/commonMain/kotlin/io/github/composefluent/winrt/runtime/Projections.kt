@@ -17,7 +17,7 @@ object Projections {
     internal val mappingRegistrationLock = PlatformLock()
     private val customTypeToHelperTypeMappings = ConcurrentCacheMap<KClass<*>, KClass<*>>()
     private val runtimeClassToDefaultInterfaceMappings = ConcurrentCacheMap<KClass<*>, KClass<*>>()
-    private val isTypeWindowsRuntimeTypeCache = ConcurrentCacheMap<KClass<*>, Boolean>()
+    private val isTypeWindowsRuntimeTypeCache = MetadataResolutionCache<KClass<*>, Boolean>()
 
     // Bootstrap from the public operations below. Class initialization must never wait for a
     // registering thread that may itself need Projections while evaluating an update.
@@ -234,9 +234,7 @@ object Projections {
         type: KClass<*>,
     ): Boolean {
         ensureProjectionMappingsRegistered()
-        return isTypeWindowsRuntimeTypeCache.computeIfAbsent(type) { candidate ->
-            isTypeWindowsRuntimeTypeNoArray(candidate)
-        }
+        return isTypeWindowsRuntimeTypeCache.getOrResolveCurrent(type) { isTypeWindowsRuntimeTypeNoArray(type) }
     }
 
     fun tryGetDefaultInterfaceTypeForRuntimeClassType(
@@ -273,7 +271,7 @@ object Projections {
         WinUIAuthoredTypeMetadata.clearForTests()
         customTypeToHelperTypeMappings.clear()
         runtimeClassToDefaultInterfaceMappings.clear()
-        isTypeWindowsRuntimeTypeCache.clear()
+        clearDerivedCaches()
         WinRTTypeRegistry.clearForTests()
         ValueBoxingMetadata.clearDynamicDescriptorsForTests()
         ValueBoxingInterop.clearDynamicAdaptersForTests()
@@ -295,8 +293,8 @@ object Projections {
             candidate.registeredWinRTType()?.isRuntimeClass == true
     }
 
-    private fun clearDerivedCaches() {
-        isTypeWindowsRuntimeTypeCache.clear()
+    internal fun clearDerivedCaches() {
+        isTypeWindowsRuntimeTypeCache.invalidate()
     }
 
     private fun explicitProjectedTypeName(type: KClass<*>): String? =

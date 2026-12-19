@@ -286,10 +286,15 @@ internal object ValueBoxingMetadata {
 
     fun inspectableArrayMetadata(): WinRTValueTypeMetadata = objectMetadata
 
-    fun descriptorForClass(type: KClass<*>): WinRTValueTypeMetadata? =
-        dynamicDescriptorsByClass[type]
-            ?: builtInDescriptorsByClass[type]
-            ?: if (isAssignableFrom(Exception::class, type)) exceptionMetadata else null
+    fun descriptorForClass(type: KClass<*>): WinRTValueTypeMetadata? {
+        dynamicDescriptorsByClass[type]?.let { return it }
+        builtInDescriptorsByClass[type]?.let { return it }
+        projectionTypeDirectory?.let { directory ->
+            directory.ensureClass(type)
+            dynamicDescriptorsByClass[type]?.let { return it }
+        }
+        return if (isAssignableFrom(Exception::class, type)) exceptionMetadata else null
+    }
 
     /**
      * Resolves a descriptor from the closed WinRT element name.  Generated descriptors are

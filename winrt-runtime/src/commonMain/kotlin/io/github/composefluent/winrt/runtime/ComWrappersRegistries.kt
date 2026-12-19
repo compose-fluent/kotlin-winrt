@@ -53,6 +53,7 @@ internal object RcwProjectionFactoryRegistry {
         if (runtimeClassName.isNullOrEmpty()) return null
         return dynamicProjectionPlans.getOrResolve(runtimeClassName) {
             if (runtimeClassName.isBlank()) return@getOrResolve null
+            projectionTypeDirectory?.ensureName(runtimeClassName)
             val factory = runtimeClassFactories[runtimeClassName]
             val valuePlan = if (factory == null) WinRTValueBoxing.resolveRuntimeClassProjectionPlan(runtimeClassName) else null
             if (factory == null && valuePlan == null) return@getOrResolve null
@@ -113,6 +114,7 @@ internal object RcwProjectionFactoryRegistry {
             return null
         }
         if (!runtimeClassName.isNullOrBlank()) {
+            projectionTypeDirectory?.ensureName(runtimeClassName)
             runtimeClassFactories[runtimeClassName]?.let { return it }
         }
         return null
@@ -123,6 +125,7 @@ internal object RcwProjectionFactoryRegistry {
         runtimeClassName: String?,
     ): ((IInspectableReference) -> Any)? {
         if (runtimeClassName.isNullOrBlank()) return null
+        projectionTypeDirectory?.ensureName(runtimeClassName)
         val factory = runtimeClassFactories[runtimeClassName] ?: return null
         val implementationType = TypeNameSupport.findRcwKClassByNameCached(runtimeClassName) ?: return null
         // CsWinRT ComWrappersSupport.GetRuntimeClassForTypeCreation prefers the
@@ -135,10 +138,13 @@ internal object RcwProjectionFactoryRegistry {
         projectedTypeName: String?,
     ): ((IUnknownReference) -> Any)? {
         if (staticallyDeterminedType != null) {
+            projectionTypeDirectory?.ensureHandle(staticallyDeterminedType)
             interfaceProjectionFactoriesByHandle[staticallyDeterminedType]?.let { return it }
+            projectionTypeDirectory?.ensureInterface(staticallyDeterminedType.interfaceId)
             interfaceProjectionFactoriesByIid[staticallyDeterminedType.interfaceId]?.let { return it }
         }
         if (!projectedTypeName.isNullOrBlank()) {
+            projectionTypeDirectory?.ensureName(projectedTypeName)
             interfaceProjectionFactoriesByTypeName[projectedTypeName]?.let { return it }
         }
         return null

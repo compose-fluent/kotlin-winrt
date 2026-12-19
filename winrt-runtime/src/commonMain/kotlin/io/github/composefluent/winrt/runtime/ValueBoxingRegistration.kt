@@ -123,12 +123,16 @@ object WinRTValueBoxingRegistration {
     }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun findDelegateProjection(type: KClass<*>): WinRTDelegateBoxingProjection<Any>? =
-        delegateProjections[type] as? WinRTDelegateBoxingProjection<Any>
+    internal fun findDelegateProjection(type: KClass<*>): WinRTDelegateBoxingProjection<Any>? {
+        projectionTypeDirectory?.ensureClass(type)
+        return delegateProjections[type] as? WinRTDelegateBoxingProjection<Any>
+    }
 
     @Suppress("UNCHECKED_CAST")
-    internal fun findDelegateProjectionByRuntimeClassName(runtimeClassName: String): WinRTDelegateBoxingProjection<Any>? =
-        delegateProjectionsByRuntimeClassName[runtimeClassName] as? WinRTDelegateBoxingProjection<Any>
+    internal fun findDelegateProjectionByRuntimeClassName(runtimeClassName: String): WinRTDelegateBoxingProjection<Any>? {
+        projectionTypeDirectory?.ensureName(runtimeClassName)
+        return delegateProjectionsByRuntimeClassName[runtimeClassName] as? WinRTDelegateBoxingProjection<Any>
+    }
 
     internal fun clearDelegateProjectionsForTests() {
         delegateProjections.clear()
