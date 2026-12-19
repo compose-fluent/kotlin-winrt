@@ -58,12 +58,12 @@ internal object XamlSemanticOptions {
         val finalPath = value("xamlImplementation")
         if (finalPath != null) {
             require(value("xamlSemanticOutput") == null) { "XAML final and semantic modes are mutually exclusive" }
-            val actual = WinUIXamlDeclarations.readCompilerOutput(Path.of(finalPath))
-            val plan = Json.parseToJsonElement(Files.readString(Path.of(finalPath))).jsonObject
-                .getValue("KotlinImplementation").jsonObject
+            val (document, actual) = WinUIXamlDeclarations.readCompilerResult(Path.of(finalPath))
+            val plan = document.getValue("KotlinImplementation").jsonObject
+            val expected = WinUIXamlDeclarations.canonicalText(declarations)
             require(plan.getValue("SchemaVersion").jsonPrimitive.int in 1..WinUIXamlDeclarations.SCHEMA_VERSION &&
-                plan.getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(declarations) &&
-                WinUIXamlDeclarations.canonicalText(actual) == WinUIXamlDeclarations.canonicalText(declarations)) {
+                plan.getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.canonicalFingerprint(expected) &&
+                WinUIXamlDeclarations.canonicalText(actual) == expected) {
                 "XAML final plan does not match declaration input"
             }
             return null
@@ -252,10 +252,11 @@ internal class XamlSemanticExport(
             "XAML semantic sources do not match declarations: missing ${expectedTypes - applicationMembers.keys}, " +
                 "unexpected ${applicationMembers.keys - expectedTypes}"
         }
+        val canonical = WinUIXamlDeclarations.canonicalText(declarations)
         val symbols = buildJsonObject {
             put("SchemaVersion", declarations.schemaVersion)
-            put("DeclarationFingerprint", WinUIXamlDeclarations.fingerprint(declarations))
-            put("Declarations", Json.parseToJsonElement(WinUIXamlDeclarations.canonicalText(declarations)))
+            put("DeclarationFingerprint", WinUIXamlDeclarations.canonicalFingerprint(canonical))
+            put("Declarations", Json.parseToJsonElement(canonical))
             put("Pages", JsonArray(pages))
         }
         Files.createDirectories(output.toAbsolutePath().parent)

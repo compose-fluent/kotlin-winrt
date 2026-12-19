@@ -2,6 +2,8 @@ package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarationIndex
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations
+import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations.CompilerOutput
+import io.github.composefluent.winrt.metadata.WinUIXamlPageDeclaration
 import kotlinx.serialization.json.*
 import java.io.File
 import java.nio.file.Files
@@ -15,7 +17,7 @@ import java.security.MessageDigest
  * No Kotlin interpretation of XAML syntax or binding expressions is involved.
  */
 internal class WinUIXamlPageCache(private val root: Path) {
-    data class Page(val output: JsonObject, val directory: Path, val files: Map<String, String>)
+    data class Page(val result: CompilerOutput, val directory: Path, val files: Map<String, String>)
 
     fun key(context: String, resource: String, source: File, hash: String): String =
         textHash(listOf(context, resource, source.absolutePath, hash, fileHash(source.toPath())).joinToString("\u0000"))
@@ -25,8 +27,8 @@ internal class WinUIXamlPageCache(private val root: Path) {
         val manifest = Json.parseToJsonElement(Files.readString(directory.resolve("manifest.json"))).jsonObject
         val outputFile = directory.resolve("output.json")
         require(fileHash(outputFile) == manifest.getValue("outputHash").jsonPrimitive.content)
-        val output = Json.parseToJsonElement(Files.readString(outputFile)).jsonObject
-        val plan = WinUIXamlDeclarations.readCompilerOutput(outputFile)
+        val result = WinUIXamlDeclarations.readCompilerResult(outputFile)
+        val (output, plan) = result
         require(plan.resources.isEmpty() && plan.pages.single().resourcePath == resource)
         require(canIsolate(plan))
         output["KotlinImplementation"]?.takeIf { it != JsonNull }?.jsonObject?.let {
@@ -45,20 +47,21 @@ internal class WinUIXamlPageCache(private val root: Path) {
         if (Files.isDirectory(payload)) Files.walk(payload).use { paths ->
             require(paths.filter(Files::isRegularFile).allMatch { payload.relativize(it).portable() in files })
         }
-        Page(output, directory, files)
+        Page(result, directory, files)
     }.getOrNull()
 
-    fun write(key: String, resource: String, output: JsonObject, compiled: Path): Page? {
-        val plan = WinUIXamlDeclarations.parse(output.getValue("KotlinDeclarations").toString())
-        val selected = select(plan, setOf(resource))
+    fun write(key: String, page: WinUIXamlPageDeclaration, result: CompilerOutput, compiled: Path) {
+        val resource = page.resourcePath
+        val output = result.document
+        val selected = result.index.copy(pages = listOf(page))
         val names = setOf(resource, resource.substringBeforeLast('.') + ".xbf")
         // Unexpected shared code/payload needs a full native invocation, not an incomplete cache hit.
-        if (output.paths("GeneratedCodeFiles").isNotEmpty()) return null
+        if (output.paths("GeneratedCodeFiles").isNotEmpty()) return
         val files = (output.paths("GeneratedXamlFiles") + output.paths("GeneratedXbfFiles"))
             .map(Path::of).map { compiled.relativize(it.toAbsolutePath().normalize()).portable() }
             .filter { it in names && Files.isRegularFile(compiled.resolve(it)) }.distinct()
         // Pass 1 advertises planned XAML/XBF paths but only emits declarations.
-        if (!canIsolate(selected) || (output["KotlinImplementation"] != JsonNull && !files.containsAll(names))) return null
+        if (!canIsolate(selected) || (output["KotlinImplementation"] != JsonNull && !files.containsAll(names))) return
         val directory = root.resolve(key)
         if (Files.exists(directory)) GradleFileOperations.deleteDirectory(directory)
         Files.createDirectories(directory)
@@ -69,12 +72,14 @@ internal class WinUIXamlPageCache(private val root: Path) {
             Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
             fileHash(target)
         }
+        val canonical = WinUIXamlDeclarations.canonicalText(selected)
+        val declarations = Json.parseToJsonElement(canonical)
         val partial = JsonObject(output + buildMap {
-            put("KotlinDeclarations", Json.parseToJsonElement(WinUIXamlDeclarations.canonicalText(selected)))
+            put("KotlinDeclarations", declarations)
             output["KotlinImplementation"]?.takeIf { it != JsonNull }?.jsonObject?.let { implementation ->
                 put("KotlinImplementation", JsonObject(implementation + mapOf(
-                    "DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.fingerprint(selected)),
-                    "Declarations" to Json.parseToJsonElement(WinUIXamlDeclarations.canonicalText(selected)),
+                    "DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.canonicalFingerprint(canonical)),
+                    "Declarations" to declarations,
                 )))
             }
             for (field in listOf("GeneratedXamlFiles", "GeneratedXbfFiles")) {
@@ -91,10 +96,9 @@ internal class WinUIXamlPageCache(private val root: Path) {
             put("outputHash", fileHash(directory.resolve("output.json")))
             put("files", JsonObject(hashes.mapValues { JsonPrimitive(it.value) }))
         }.toString())
-        return read(key, resource)
     }
 
-    fun materialize(page: Page, compiled: Path): JsonObject {
+    fun materialize(page: Page, compiled: Path): CompilerOutput {
         page.files.forEach { (relative, hash) ->
             val target = payloadFile(compiled.parent, relative, compiled.fileName.toString())
             Files.createDirectories(target.parent)
@@ -102,11 +106,12 @@ internal class WinUIXamlPageCache(private val root: Path) {
                 Files.copy(payloadFile(page.directory, relative), target, StandardCopyOption.REPLACE_EXISTING)
             }
         }
-        return JsonObject(page.output + listOf("GeneratedXamlFiles", "GeneratedXbfFiles").associateWith { field ->
-            JsonArray(page.output.paths(field).map { path -> JsonPrimitive(compiled.resolve(
+        val output = page.result.document
+        return page.result.copy(document = JsonObject(output + listOf("GeneratedXamlFiles", "GeneratedXbfFiles").associateWith { field ->
+            JsonArray(output.paths(field).map { path -> JsonPrimitive(compiled.resolve(
                 page.directory.resolve("compiled").toAbsolutePath().normalize()
                     .relativize(Path.of(path).toAbsolutePath().normalize())).toString()) })
-        })
+        }))
     }
 
     fun retain(keys: Set<String>) {
@@ -148,27 +153,28 @@ internal class WinUIXamlPageCache(private val root: Path) {
             return java.util.HexFormat.of().formatHex(digest.digest())
         }
 
-        fun symbolsForResources(symbols: JsonObject, resources: Set<String>): JsonObject {
-            val selected = select(WinUIXamlDeclarations.parse(symbols.getValue("Declarations").toString()), resources)
+        fun symbolsForResources(symbols: JsonObject, index: WinUIXamlDeclarationIndex, resources: Set<String>): JsonObject {
+            val selected = select(index, resources)
+            val canonical = WinUIXamlDeclarations.canonicalText(selected)
             val classes = selected.pages.map { it.className }.toSet()
             return JsonObject(symbols + mapOf(
-                "Declarations" to Json.parseToJsonElement(WinUIXamlDeclarations.canonicalText(selected)),
-                "DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.fingerprint(selected)),
+                "Declarations" to Json.parseToJsonElement(canonical),
+                "DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.canonicalFingerprint(canonical)),
                 "Pages" to JsonArray(symbols.getValue("Pages").jsonArray.filter {
                     it.jsonObject.getValue("ClassName").jsonPrimitive.content in classes
                 }),
             ))
         }
 
-        fun merge(outputs: List<JsonObject>, symbols: JsonObject?): JsonObject {
+        fun merge(outputs: List<CompilerOutput>, symbols: JsonObject?): CompilerOutput {
             require(outputs.isNotEmpty())
-            val indexes = outputs.map { WinUIXamlDeclarations.parse(it.getValue("KotlinDeclarations").toString()) }
+            val indexes = outputs.map { it.index }
             require(indexes.map { it.schemaVersion }.distinct().size == 1)
             require(indexes.map { it.framework }.distinct().size == 1) { "Cannot merge XAML resources from different UI frameworks." }
             val plan = indexes.first().copy(resources = indexes.flatMap { it.resources }.distinct().sorted(),
                 pages = indexes.flatMap { it.pages }.sortedBy { it.className })
             val declarations = Json.parseToJsonElement(WinUIXamlDeclarations.canonicalText(plan))
-            return JsonObject(outputs.first() + buildMap {
+            val document = JsonObject(outputs.first().document + buildMap {
                 put("KotlinDeclarations", declarations)
                 if (symbols != null) put("KotlinImplementation", buildJsonObject {
                     put("SchemaVersion", plan.schemaVersion)
@@ -177,8 +183,9 @@ internal class WinUIXamlPageCache(private val root: Path) {
                     put("Declarations", declarations)
                 })
                 for (field in listOf("GeneratedXamlFiles", "GeneratedXbfFiles", "GeneratedCodeFiles", "GeneratedXamlPagesFiles", "MSBuildLogEntries"))
-                    put(field, JsonArray(outputs.flatMap { (it[field] as? JsonArray).orEmpty() }.distinct()))
+                    put(field, JsonArray(outputs.flatMap { (it.document[field] as? JsonArray).orEmpty() }.distinct()))
             })
+            return CompilerOutput(document, plan)
         }
 
         private fun select(index: WinUIXamlDeclarationIndex, resources: Set<String>) = index.copy(

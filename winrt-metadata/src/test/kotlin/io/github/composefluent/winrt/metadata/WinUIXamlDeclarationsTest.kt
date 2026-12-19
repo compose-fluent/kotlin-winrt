@@ -48,6 +48,8 @@ class WinUIXamlDeclarationsTest {
         assertEquals(WinUIXamlSourceLocation(4, 45), button.events.single().location)
         val canonical = WinUIXamlDeclarations.canonicalText(index)
         assertEquals(canonical, WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarations.parse(canonical)))
+        assertEquals(java.security.MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray())
+            .joinToString("") { "%02x".format(it) }, WinUIXamlDeclarations.fingerprint(index))
     }
 
     @Test
@@ -110,6 +112,8 @@ class WinUIXamlDeclarationsTest {
             assertThrows(IllegalArgumentException::class.java) { WinUIXamlDeclarations.readCompilerOutput(file) }
             Files.writeString(file, """{"KotlinDeclarations":${fixture()},"MSBuildLogEntries":[]}""")
             assertEquals("probe.MainPage", WinUIXamlDeclarations.readCompilerOutput(file).pages.single().className)
+            val result = WinUIXamlDeclarations.readCompilerResult(file)
+            assertEquals(result.index, WinUIXamlDeclarations.parse(result.document.getValue("KotlinDeclarations")))
             Files.writeString(file, """{"KotlinDeclarations":{"SchemaVersion":1,"Pages":[],"Resources":[]},"MSBuildLogEntries":[]}""")
             assertTrue(WinUIXamlDeclarations.readCompilerOutput(file).pages.isEmpty())
         } finally {

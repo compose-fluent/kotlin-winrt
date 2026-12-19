@@ -128,8 +128,12 @@ object WinUIXamlDeclarations {
     private val json = Json { encodeDefaults = true }
     private val supportedFeatures = setOf("named-elements", "events", "compiled-bindings", "templates", "phased-bindings", "deferred-elements", "properties")
 
-    /** Never accept a partial/stale index from a compiler invocation that reported an error. */
-    fun readCompilerOutput(path: Path): WinUIXamlDeclarationIndex {
+    data class CompilerOutput(val document: JsonObject, val index: WinUIXamlDeclarationIndex)
+
+    fun readCompilerOutput(path: Path): WinUIXamlDeclarationIndex = readCompilerResult(path).index
+
+    /** Read the document and its validated declarations together, including compiler errors. */
+    fun readCompilerResult(path: Path): CompilerOutput {
         val output = json.parseToJsonElement(Files.readString(path)).jsonObject
         val errors = output["MSBuildLogEntries"]?.jsonArray.orEmpty().filter {
             it.jsonObject["Type"]?.jsonPrimitive?.intOrNull == 2
@@ -139,11 +143,12 @@ object WinUIXamlDeclarations {
         } }
         val index = output["KotlinDeclarations"]
         require(index != null && index != JsonNull) { "XamlCompiler did not produce Kotlin declarations: $path" }
-        return parse(index.toString())
+        return CompilerOutput(output, parse(index))
     }
 
-    fun parse(text: String): WinUIXamlDeclarationIndex {
-        val element = json.parseToJsonElement(text)
+    fun parse(text: String): WinUIXamlDeclarationIndex = parse(json.parseToJsonElement(text))
+
+    fun parse(element: JsonElement): WinUIXamlDeclarationIndex {
         require(element.jsonObject["SchemaVersion"]?.jsonPrimitive?.intOrNull in 1..SCHEMA_VERSION) {
             "Unsupported Kotlin XAML declaration schema; expected $SCHEMA_VERSION."
         }
@@ -166,14 +171,14 @@ object WinUIXamlDeclarations {
         ))
     }
 
-    fun fingerprint(index: WinUIXamlDeclarationIndex): String = MessageDigest.getInstance("SHA-256")
-        .digest(canonicalText(index).toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    fun fingerprint(index: WinUIXamlDeclarationIndex): String = canonicalFingerprint(canonicalText(index))
+
+    fun canonicalFingerprint(text: String): String =
+        java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)))
 
     /** Native IDE documents normalize line endings and omit a UTF-8 BOM. */
-    fun sourceFingerprint(text: String): String = MessageDigest.getInstance("SHA-256")
-        .digest(text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n').toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    fun sourceFingerprint(text: String): String =
+        canonicalFingerprint(text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n'))
 
     private fun validate(index: WinUIXamlDeclarationIndex) {
         require(index.schemaVersion in 1..SCHEMA_VERSION) { "Unsupported Kotlin XAML schema ${index.schemaVersion}." }

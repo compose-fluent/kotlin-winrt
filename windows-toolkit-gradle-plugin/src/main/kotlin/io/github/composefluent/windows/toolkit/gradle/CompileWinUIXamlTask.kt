@@ -1,6 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations
+import io.github.composefluent.winrt.metadata.WinUIXamlDeclarations.CompilerOutput
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarationIndex
 import io.github.composefluent.winrt.runtime.XamlFramework
 import kotlinx.serialization.json.*
@@ -185,14 +186,15 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val cached = if (sourceItems.getValue("XamlApplications").jsonArray.isNotEmpty()) emptyMap()
             else keys.mapNotNull { (path, key) -> cache.read(key, path)?.let { path to it } }.toMap()
         val symbols = input["KotlinSymbols"]?.jsonObject
-        fun invoke(resources: Set<String>): JsonObject {
+        val symbolIndex = symbols?.let { WinUIXamlDeclarations.parse(it.getValue("Declarations")) }
+        fun invoke(resources: Set<String>): CompilerOutput {
             val selected = JsonObject(input + buildMap {
                 sourceItems.forEach { (name, items) ->
                     put(name, JsonArray(items.jsonArray.filter {
                         it.jsonObject.getValue("MSBuild_Link").jsonPrimitive.content in resources
                     }))
                 }
-                if (symbols != null) put("KotlinSymbols", WinUIXamlPageCache.symbolsForResources(symbols, resources))
+                if (symbols != null) put("KotlinSymbols", WinUIXamlPageCache.symbolsForResources(symbols, requireNotNull(symbolIndex), resources))
             })
             val invocationFile = File(output, "incremental-input.json").apply { writeText(selected.toString()) }
             implementationFile.get().asFile.delete()
@@ -202,32 +204,29 @@ abstract class CompileWinUIXamlTask @Inject constructor(
                     invocationFile.absolutePath, implementationFile.get().asFile.absolutePath)
                 spec.isIgnoreExitValue = true
             }
-            val nativePlan = runCatching { WinUIXamlDeclarations.readCompilerOutput(implementationFile.get().asFile.toPath()) }
+            val native = runCatching { WinUIXamlDeclarations.readCompilerResult(implementationFile.get().asFile.toPath()) }
                 .getOrElse { error("XamlCompiler failed (exit ${result.exitValue}): ${it.message}") }
             check(result.exitValue == 0) { "XamlCompiler failed with exit ${result.exitValue}." }
-            val nativeOutput = Json.parseToJsonElement(implementationFile.get().asFile.readText()).jsonObject
-            if (finalPass) require(nativeOutput.getValue("KotlinImplementation").jsonObject
-                .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(nativePlan)) {
+            if (finalPass) require(native.document.getValue("KotlinImplementation").jsonObject
+                .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(native.index)) {
                 "XAML source or declarations changed between semantic and final compilation. Rebuild the XAML semantic symbols."
             }
-            return nativeOutput
+            return native
         }
         val changed = sources.keys - cached.keys
         var fresh = if (changed.isNotEmpty() || sources.isEmpty()) invoke(changed) else null
         var reused = cached
         // A newly introduced shared resource must also invalidate otherwise reusable pages.
-        if (fresh != null && cached.isNotEmpty() && (!WinUIXamlPageCache.canIsolate(
-                WinUIXamlDeclarations.parse(fresh.getValue("KotlinDeclarations").toString())) ||
-                (fresh["GeneratedCodeFiles"] as? JsonArray).orEmpty().isNotEmpty())) {
+        if (fresh != null && cached.isNotEmpty() && (!WinUIXamlPageCache.canIsolate(fresh.index) ||
+                (fresh.document["GeneratedCodeFiles"] as? JsonArray).orEmpty().isNotEmpty())) {
             reused = emptyMap()
             fresh = invoke(sources.keys)
         }
-        val compilerOutput = WinUIXamlPageCache.merge(reused.values.map { cache.materialize(it, compiled) } + listOfNotNull(fresh), symbols)
-        val plan = WinUIXamlDeclarations.parse(compilerOutput.getValue("KotlinDeclarations").toString())
+        val (compilerOutput, plan) = WinUIXamlPageCache.merge(reused.values.map { cache.materialize(it, compiled) } + listOfNotNull(fresh), symbols)
         require(plan.framework == xamlFramework.get()) { "XamlCompiler returned ${plan.framework} declarations for a ${xamlFramework.get()} compilation." }
-        if (symbols != null) {
-            require(WinUIXamlDeclarations.canonicalText(plan) == WinUIXamlDeclarations.canonicalText(
-                WinUIXamlDeclarations.parse(symbols.getValue("Declarations").toString()))) {
+        val semanticText = WinUIXamlDeclarations.canonicalText(plan)
+        if (symbolIndex != null) {
+            require(semanticText == WinUIXamlDeclarations.canonicalText(symbolIndex)) {
                 "XamlCompiler changed the declarations used to compile Kotlin; refusing to publish inconsistent XAML resources."
             }
         }
@@ -254,7 +253,7 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val fingerprinted = plan.copy(pages = plan.pages.map { it.copy(sourceHash = sourceHashes.getValue(it.resourcePath)) })
         val declarations = WinUIXamlDeclarations.canonicalText(fingerprinted)
         if (finalPass) require(compilerOutput.getValue("KotlinImplementation").jsonObject
-            .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.fingerprint(plan)) {
+            .getValue("DeclarationFingerprint").jsonPrimitive.content == WinUIXamlDeclarations.canonicalFingerprint(semanticText)) {
             "XAML source or declarations changed between semantic and final compilation. Rebuild the XAML semantic symbols."
         }
         // XAMLC preserves the Kotlin semantic fingerprint but does not own source hashing.
@@ -262,11 +261,11 @@ abstract class CompileWinUIXamlTask @Inject constructor(
         val enriched = JsonObject(compilerOutput + buildMap {
             put("KotlinDeclarations", Json.parseToJsonElement(declarations))
             if (finalPass) put("KotlinImplementation", JsonObject(compilerOutput.getValue("KotlinImplementation").jsonObject +
-                ("DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.fingerprint(fingerprinted)))))
+                ("DeclarationFingerprint" to JsonPrimitive(WinUIXamlDeclarations.canonicalFingerprint(declarations)))))
         })
         GradleFileOperations.writeStringIfChanged(implementationFile.get().asFile.toPath(), enriched.toString())
         GradleFileOperations.writeStringIfChanged(declarationsFile.get().asFile.toPath(), declarations)
-        GradleFileOperations.writeStringIfChanged(semanticDeclarationsFile.get().asFile.toPath(), WinUIXamlDeclarations.canonicalText(plan))
+        GradleFileOperations.writeStringIfChanged(semanticDeclarationsFile.get().asFile.toPath(), semanticText)
         // Prune stale artifacts only after the complete native contract has passed validation.
         val generated = listOf("GeneratedXamlFiles", "GeneratedXbfFiles", "GeneratedCodeFiles").flatMap {
             (compilerOutput[it] as? JsonArray).orEmpty().map { path -> File(path.jsonPrimitive.content).toPath().toAbsolutePath().normalize() }
@@ -276,8 +275,7 @@ abstract class CompileWinUIXamlTask @Inject constructor(
             fileSystem.delete { it.delete(obsolete) }
         }
         if (WinUIXamlPageCache.canIsolate(plan)) fresh?.let { nativeOutput ->
-            val freshPlan = WinUIXamlDeclarations.parse(nativeOutput.getValue("KotlinDeclarations").toString())
-            freshPlan.pages.forEach { page -> cache.write(keys.getValue(page.resourcePath), page.resourcePath, nativeOutput, compiled) }
+            nativeOutput.index.pages.forEach { page -> cache.write(keys.getValue(page.resourcePath), page, nativeOutput, compiled) }
         }
         cache.retain(if (WinUIXamlPageCache.canIsolate(plan)) keys.values.toSet() else emptySet())
         if (finalPass && plan.framework == XamlFramework.UWP) {
