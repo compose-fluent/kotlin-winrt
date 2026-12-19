@@ -4,14 +4,51 @@ import io.github.composefluent.winrt.compiler.xaml.XamlSourceType
 import io.github.composefluent.winrt.compiler.authoring.AuthoringSourceFacts
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
 import io.github.composefluent.winrt.metadata.*
+import io.github.composefluent.winrt.runtime.ComObjectReference
+import io.github.composefluent.winrt.runtime.Guid
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.jetbrains.kotlin.cli.common.ExitCode
+import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.PrintStream
 import java.nio.file.Files
 
 class CompilationSourceContributionsTest {
+    @Test fun kmpInventoryIncludesExpectOnlyEmptyAndGeneratedSources() {
+        val root = Files.createTempDirectory("winrt-kmp-inventory")
+        try {
+            val common = Files.writeString(root.resolve("Common.kt"), "package sample\nexpect fun target(): String")
+            val actual = Files.writeString(root.resolve("Jvm.kt"), "package sample\nactual fun target() = \"jvm\"")
+            val empty = Files.writeString(root.resolve("Empty.kt"), "// No declarations")
+            val generated = Files.writeString(root.resolve("Generated.kt"),
+                "package io.github.composefluent.winrt.generated\nobject Generated")
+            val files = listOf(common, actual, empty, generated)
+            val state = root.resolve("state")
+            val inventory = Files.write(root.resolve("sources.txt"),
+                listOf(root.toString(), state.toString()) + files.map { it.fileName.toString() })
+            val classpath = listOf(Unit::class.java, Guid::class.java, ComObjectReference::class.java)
+                .joinToString(File.pathSeparator) { File(it.protectionDomain.codeSource.location.toURI()).absolutePath }
+            val diagnostics = ByteArrayOutputStream()
+            val result = PrintStream(diagnostics).use { stream ->
+                K2JVMCompiler().exec(stream, "-no-stdlib", "-no-reflect", "-jvm-target", "17",
+                    "-Xmulti-platform", "-Xcommon-sources=$common", "-classpath", classpath,
+                    "-Xplugin=${System.getProperty("winrt.test.fullPluginJar")}",
+                    "-P", "plugin:io.github.composefluent.winrt.compiler:compilationSources=$inventory",
+                    "-P", "plugin:io.github.composefluent.winrt.compiler:typeIndexOutput=${root.resolve("types.tsv")}",
+                    "-d", root.resolve("classes").toString(), *files.map { it.toString() }.toTypedArray())
+            }
+            assertEquals(diagnostics.toString(), ExitCode.OK, result)
+            val retained = requireNotNull(CompilationSourceContributions.read(inventory.toString()))
+            assertEquals(files.size, retained.merge("declarations", emptyMap()).size)
+            assertEquals(files.size, retained.merge("uses", emptyMap()).size)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun partialIrCannotOverwriteMissingOrTruncatedState() {
         val root = Files.createTempDirectory("winrt-source-recovery")
         try {
