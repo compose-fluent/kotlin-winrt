@@ -37,6 +37,7 @@ import org.gradle.testfixtures.ProjectBuilder
 import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.tasks.KotlinNativeCompile
 import org.junit.Assert.assertEquals
@@ -899,6 +900,47 @@ class WindowsToolkitPluginTest {
         val compileTask = project.tasks.named("compileKotlin", KotlinJvmCompile::class.java).get()
         assertEquals("21", compileTask.compilerOptions.jvmTarget.get().target)
         assertTrue(compileTask.compilerOptions.freeCompilerArgs.get().contains("-Xjdk-release=21"))
+    }
+
+    @Test
+    fun projection_compilations_follow_relocated_producers_without_importing_jvm_tasks_into_native() {
+        val project = ProjectBuilder.builder().build()
+        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
+        val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+        val jvm = kotlin.jvm("desktop")
+        val native = kotlin.mingwX64()
+        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        project.extensions.getByType(WindowsExtension::class.java).packageReferences.type("Windows.Foundation.Uri")
+        fun probe(path: String) = project.file("build/$path/Probe.kt").apply {
+            parentFile.mkdirs()
+            writeText("@file:Suppress(\"KOTLIN_WINRT_GENERATED\")\nclass Probe")
+        }
+        val stale = probe("generated/kotlin-winrt/src/winuiMain/kotlin")
+        val inputs = listOf("", "Reference").associateWith { kind ->
+            val source = probe("custom/$kind/src")
+            val support = probe("custom/$kind/support")
+            project.afterEvaluate {
+                project.tasks.named("generateWinRT${kind}Projections", GenerateWinRTProjectionsTask::class.java)
+                    .get().outputDirectory.set(source.parentFile)
+                project.tasks.named("mergeWinRT${kind}CompilerSupport", MergeWinRTCompilerSupportTask::class.java)
+                    .get().outputDirectory.set(support.parentFile)
+            }
+            setOf(source, support)
+        }
+        (project as org.gradle.api.internal.project.ProjectInternal).evaluate()
+        inputs.forEach { (kind, files) ->
+            val projection = project.tasks.named("compileKotlinWinRTProjectionDesktop$kind", KotlinCompile::class.java).get()
+            assertEquals(files, projection.sources.files)
+            val klib = native.compilations.getByName("winRTProjection$kind").compileTaskProvider.get()
+            assertEquals(files, klib.sources.files)
+        }
+        val scanner = project.tasks.named("generateWinRTAuthoringCandidates", GenerateWinRTAuthoringCandidatesTask::class.java).get()
+        assertFalse(scanner.sourceRoots.files.any { it.toPath().startsWith(project.file("build/custom").toPath()) })
+        val business = jvm.compilations.getByName("main").compileTaskProvider.get() as KotlinCompile
+        assertFalse(business.sources.files.any { it == stale || it in inputs.getValue("") })
+        val nativeDependencies = taskDependencyNames(native.compilations.getByName("main").compileTaskProvider.get())
+        assertFalse("generateWinRTProjections" in nativeDependencies)
+        assertFalse("mergeWinRTCompilerSupport" in nativeDependencies)
     }
 
     @Test
