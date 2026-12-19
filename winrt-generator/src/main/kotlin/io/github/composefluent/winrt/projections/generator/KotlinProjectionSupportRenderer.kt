@@ -482,28 +482,18 @@ class KotlinProjectionSupportRenderer private constructor(
             package $packageName
 
             import io.github.composefluent.winrt.runtime.ExceptionHelpers
-            import io.github.composefluent.winrt.runtime.WinRTProjectionLock
+            import io.github.composefluent.winrt.runtime.WinRTDispatcherQueueSupport
             import kotlin.coroutines.CoroutineContext
             import kotlinx.coroutines.CoroutineDispatcher
             import kotlinx.coroutines.Runnable
 
-            /**
-             * Projection-owned coroutine dispatcher corresponding to CsWinRT's
-             * DispatcherQueueSynchronizationContext source addition.
-             *
-             * Kotlin/JVM uses CoroutineDispatcher instead of System.Threading.SynchronizationContext.
-             * The dispatcher owns one WinRT handler delegate and drains posted coroutine blocks
-             * through it, so repeated dispatches do not allocate a new WinRT delegate callback.
-             */
+            /** Coalesces posts through one reusable WinRT handler. */
             public class DispatcherQueueCoroutineDispatcher(
               private val dispatcherQueue: ${dispatcherQueueType.simpleName},
             ) : CoroutineDispatcher() {
-              private val lock: WinRTProjectionLock = WinRTProjectionLock()
-              private val pendingPosts: MutableList<() -> Unit> = mutableListOf()
-              private var drainScheduled: Boolean = false
-              private val drainHandler: ${dispatcherQueueHandlerType.simpleName} = ${dispatcherQueueHandlerType.simpleName} {
-                drain()
-              }
+              private val posts = WinRTDispatcherQueueSupport()
+              private val drainHandler: ${dispatcherQueueHandlerType.simpleName} = ${dispatcherQueueHandlerType.simpleName}(posts::drain)
+              private val enqueue = { dispatcherQueue.tryEnqueue(drainHandler) }
 
               override fun dispatch(context: CoroutineContext, block: Runnable) {
                 if (!post { block.run() }) {
@@ -513,51 +503,10 @@ class KotlinProjectionSupportRenderer private constructor(
                 }
               }
 
-              public fun post(action: () -> Unit): Boolean {
-                val shouldSchedule = lock.withLock {
-                  pendingPosts += action
-                  if (drainScheduled) {
-                    false
-                  } else {
-                    drainScheduled = true
-                    true
-                  }
-                }
-                if (!shouldSchedule) {
-                  return true
-                }
-                if (dispatcherQueue.tryEnqueue(drainHandler)) {
-                  return true
-                }
-                lock.withLock {
-                  pendingPosts.remove(action)
-                  if (pendingPosts.isEmpty()) {
-                    drainScheduled = false
-                  }
-                }
-                return false
-              }
+              public fun post(action: () -> Unit): Boolean = posts.post(action, enqueue)
 
               public fun createCopy(): DispatcherQueueCoroutineDispatcher =
                 DispatcherQueueCoroutineDispatcher(dispatcherQueue)
-
-              private fun drain() {
-                while (true) {
-                  val action = lock.withLock {
-                    if (pendingPosts.isEmpty()) {
-                      drainScheduled = false
-                      null
-                    } else {
-                      pendingPosts.removeAt(0)
-                    }
-                  } ?: return
-                  try {
-                    action()
-                  } catch (error: Throwable) {
-                    ExceptionHelpers.reportUnhandledError(error)
-                  }
-                }
-              }
             }
 
             public fun ${dispatcherQueueType.simpleName}.asCoroutineDispatcher(): DispatcherQueueCoroutineDispatcher =

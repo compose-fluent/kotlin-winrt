@@ -20957,7 +20957,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(addition.contains("override fun dispatch(context: CoroutineContext, block: Runnable)"))
         assertTrue(addition.contains("public fun post(action: () -> Unit): Boolean"))
         assertTrue(addition.contains("dispatcherQueue.tryEnqueue(drainHandler)"))
-        assertTrue(addition.contains("ExceptionHelpers.reportUnhandledError(error)"))
+        assertTrue(addition.contains("DispatcherQueueHandler(posts::drain)"))
+        assertTrue(addition.contains("posts.post(action, enqueue)"))
+        assertFalse(addition.contains("removeAt(0)"))
         assertTrue(addition.contains("public fun DispatcherQueue.asCoroutineDispatcher(): DispatcherQueueCoroutineDispatcher"))
         assertFalse(addition.contains("enqueueReusable"))
     }
