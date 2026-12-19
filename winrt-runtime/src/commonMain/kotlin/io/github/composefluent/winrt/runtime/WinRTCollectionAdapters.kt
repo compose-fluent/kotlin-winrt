@@ -126,7 +126,9 @@ class WinRTMapViewAdapter<K, V> internal constructor(
         get() = mapView.size().toIntChecked("IMapView.Size")
 
     override val entries: Set<Map.Entry<K, V>>
-        get() = WinRTReadOnlyMapEntries(this) { it.entryIterator() }
+        get() = WinRTReadOnlyMapEntries(this, { owner, entry ->
+            owner.mapView.matchesEntry(entry, owner.keyAdapter, owner.valueAdapter, keyMarshaller = owner.keyMarshaller)
+        }) { it.entryIterator() }
 
     internal fun entryIterator(): Iterator<Map.Entry<K, V>> =
         mapView.asIterable(iterableInterfaceId).elementIterator(iteratorInterfaceId, winRTKeyValuePairAdapter(keyAdapter, valueAdapter))
@@ -136,13 +138,7 @@ class WinRTMapViewAdapter<K, V> internal constructor(
             mapView.hasKey(marshaledKey.abi)
         }
 
-    override fun get(key: K): V? =
-        if (keyAdapter.valueAbi != null || valueAdapter.valueAbi != null) mapView.lookupElement(key, keyAdapter, valueAdapter)
-        else keyMarshaller(key).use { marshaledKey ->
-            if (mapView.hasKey(marshaledKey.abi)) {
-                mapView.lookupProjectedOrNull(marshaledKey.abi, valueAdapter)
-            } else null
-        }
+    override fun get(key: K): V? = mapView.lookupElement(key, keyAdapter, valueAdapter, keyMarshaller)
 
     override fun close() {
         mapView.close()
@@ -176,7 +172,9 @@ class WinRTMapAdapter<K, V> internal constructor(
         get() = map.size().toIntChecked("IMap.Size")
 
     override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
-        get() = WinRTMutableMapEntries(this) { it.entryIterator() }
+        get() = WinRTMutableMapEntries(this, { owner, entry, remove ->
+            owner.map.matchesEntry(entry, owner.keyAdapter, owner.valueAdapter, remove, owner.keyMarshaller)
+        }) { it.entryIterator() }
 
     internal fun entryIterator(): Iterator<Map.Entry<K, V>> =
         map.asIterable(iterableInterfaceId).elementIterator(iteratorInterfaceId, winRTKeyValuePairAdapter(keyAdapter, valueAdapter))
@@ -192,20 +190,9 @@ class WinRTMapAdapter<K, V> internal constructor(
         return previous
     }
 
-    override fun get(key: K): V? =
-        if (keyAdapter.valueAbi != null || valueAdapter.valueAbi != null) map.lookupElement(key, keyAdapter, valueAdapter)
-        else keyMarshaller(key).use { marshaledKey ->
-            if (map.hasKey(marshaledKey.abi)) {
-                map.lookupProjectedOrNull(marshaledKey.abi, valueAdapter)
-            } else null
-        }
+    override fun get(key: K): V? = map.lookupElement(key, keyAdapter, valueAdapter, keyMarshaller)
 
-    override fun remove(key: K): V? {
-        val previous = get(key)
-        if (!containsKey(key)) return null
-        map.removeElement(key, keyAdapter)
-        return previous
-    }
+    override fun remove(key: K): V? = map.lookupElement(key, keyAdapter, valueAdapter, keyMarshaller, remove = true)
 
     override fun clear() {
         map.clear()
@@ -260,30 +247,26 @@ private fun <T> WinRTIterableReference.elementIterator(
 // IIterable<IKeyValuePair<K, V>>, as in the generated C++/WinRT collection projection.
 internal class WinRTReadOnlyMapEntries<K, V, M : Map<K, V>>(
     private val map: M,
+    private val matches: (M, Map.Entry<K, V>) -> Boolean,
     private val iteratorFactory: (M) -> Iterator<Map.Entry<K, V>>,
 ) : AbstractSet<Map.Entry<K, V>>() {
     override val size: Int get() = map.size
     override fun iterator(): Iterator<Map.Entry<K, V>> = iteratorFactory(map)
-    override fun contains(element: Map.Entry<K, V>): Boolean =
-        map.containsKey(element.key) && map[element.key] == element.value
+    override fun contains(element: Map.Entry<K, V>): Boolean = matches(map, element)
 }
 
 /** Kotlin mutable views over the same native map, alongside CsWinRT IDictionary's views. */
 internal class WinRTMutableMapEntries<K, V, M : MutableMap<K, V>>(
     private val map: M,
+    private val matches: (M, Map.Entry<K, V>, Boolean) -> Boolean,
     private val iteratorFactory: (M) -> Iterator<Map.Entry<K, V>>,
 ) : AbstractMutableSet<MutableMap.MutableEntry<K, V>>() {
     override val size: Int get() = map.size
-    override fun contains(element: MutableMap.MutableEntry<K, V>): Boolean =
-        map.containsKey(element.key) && map[element.key] == element.value
+    override fun contains(element: MutableMap.MutableEntry<K, V>): Boolean = matches(map, element, false)
     override fun add(element: MutableMap.MutableEntry<K, V>): Boolean =
         throw UnsupportedOperationException("Add entries through the map")
     override fun clear() = map.clear()
-    override fun remove(element: MutableMap.MutableEntry<K, V>): Boolean {
-        if (!contains(element)) return false
-        map.remove(element.key)
-        return true
-    }
+    override fun remove(element: MutableMap.MutableEntry<K, V>): Boolean = matches(map, element, true)
     override fun iterator(): MutableIterator<MutableMap.MutableEntry<K, V>> = object : MutableIterator<MutableMap.MutableEntry<K, V>> {
         private var source = iteratorFactory(map)
         private var last: Map.Entry<K, V>? = null

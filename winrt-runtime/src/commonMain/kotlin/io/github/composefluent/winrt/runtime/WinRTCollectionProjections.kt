@@ -1456,7 +1456,9 @@ object WinRTReadOnlyDictionaryProjection {
         override val size: Int get() = mapView.size().toIntChecked("IMapView.Size")
 
         override val entries: Set<Map.Entry<K, V>>
-            get() = WinRTReadOnlyMapEntries(this) { it.entryIterator() }
+            get() = WinRTReadOnlyMapEntries(this, { owner, entry ->
+                owner.mapView.matchesEntry(entry, owner.keyAdapter, owner.valueAdapter)
+            }) { it.entryIterator() }
 
         override fun containsKey(key: K): Boolean =
             if (keyAdapter.valueAbi != null) mapView.hasElementKey(key, keyAdapter) else keyAdapter.withInputAbi(key) { keyAbi ->
@@ -1684,7 +1686,9 @@ object WinRTDictionaryProjection {
         override val size: Int get() = map.size().toIntChecked("IMap.Size")
 
         override val entries: MutableSet<MutableMap.MutableEntry<K, V>>
-            get() = WinRTMutableMapEntries(this) { it.entryIterator() }
+            get() = WinRTMutableMapEntries(this, { owner, entry, remove ->
+                owner.map.matchesEntry(entry, owner.keyAdapter, owner.valueAdapter, remove)
+            }) { it.entryIterator() }
 
         override fun containsKey(key: K): Boolean =
             if (keyAdapter.valueAbi != null) map.hasElementKey(key, keyAdapter) else keyAdapter.withInputAbi(key) { keyAbi -> map.hasKey(keyAbi) }
@@ -1697,12 +1701,7 @@ object WinRTDictionaryProjection {
 
         override fun get(key: K): V? = lookup(key)
 
-        override fun remove(key: K): V? {
-            val previous = get(key)
-            if (!containsKey(key)) return null
-            map.removeElement(key, keyAdapter)
-            return previous
-        }
+        override fun remove(key: K): V? = map.lookupElement(key, keyAdapter, valueAdapter, remove = true)
 
         override fun clear() {
             map.clear()

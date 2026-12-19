@@ -484,6 +484,121 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun dictionary_entry_operations_probe_each_key_once() {
+        val text = WinRTReferenceValueAdapters.string
+        val mapId = mapInterfaceIdFor(text, text)
+        val viewId = mapViewInterfaceIdFor(text, text)
+        DictionaryLookupFixture(mapId, viewId).use { fixture ->
+            requireNotNull(WinRTDictionaryProjection.fromAbi(fixture.owned(mapId), text, text)).use { map ->
+                requireNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(fixture.owned(viewId), text, text)).use { view ->
+                    val entry = mutableMapOf("key" to "previous").entries.single()
+                    val other = mutableMapOf("key" to "different").entries.single()
+                    val calls = mutableListOf<String>()
+                    fun record(operation: () -> Unit) {
+                        fixture.trace.clear()
+                        operation()
+                        calls += fixture.trace.toString()
+                    }
+                    fixture.present = true
+                    record { assertTrue(view.entries.contains(entry)) }
+                    record { assertTrue(map.entries.contains(entry)) }
+                    record { assertTrue(!map.entries.remove(other)) }
+                    record { assertTrue(map.entries.remove(entry)) }
+                    record { assertTrue(!map.entries.remove(entry)) }
+                    record { assertNull(map.remove("key")) }
+                    fixture.present = true
+                    record { assertEquals("previous", map.remove("key")) }
+                    // H = HasKey, L = Lookup, R = Remove, recorded by the COM host.
+                    assertEquals(listOf("HL", "HL", "HL", "HLR", "H", "H", "HLR"), calls)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun int_dictionary_uses_the_value_abi_for_entries_and_updates() {
+        val integer = WinRTReferenceValueAdapters.valueType(Int::class, "Int32", WinRTTypeSignature.int32(), IID.NullableInt)
+        val iid = mapInterfaceIdFor(integer, integer)
+        val backing = linkedMapOf<Int, Int>()
+        WinRTInspectableComObject(
+            WinRTDictionaryProjection.ccwInterfaceDefinitions(integer, integer),
+            defaultInterfaceId = iid,
+            managedValue = backing,
+        ).use { host ->
+            requireNotNull(WinRTDictionaryProjection.fromAbi(host.acquireReference(iid), integer, integer)).use { map ->
+                val entry = mutableMapOf(-7 to Int.MIN_VALUE).entries.single()
+                assertNull(map.put(entry.key, entry.value))
+                assertEquals(entry.value, backing[entry.key])
+                assertTrue(map.entries.contains(entry))
+                assertTrue(map.entries.remove(entry))
+                assertTrue(!map.entries.remove(entry))
+                map[entry.key] = 0
+                assertEquals(0, map.remove(entry.key))
+                assertTrue(backing.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun map_adapter_keeps_one_custom_marshaler_through_entry_removal() {
+        val text = WinRTReferenceValueAdapters.string
+        val iid = mapInterfaceIdFor(text, text)
+        DictionaryLookupFixture(iid, mapViewInterfaceIdFor(text, text)).use { fixture ->
+            var marshaled = 0
+            var seen: String? = null
+            fixture.present = true
+            fixture.onHasKey = { seen = NativeStringMarshaller.fromAbi(fixture.keySeen) }
+            WinRTMapAdapter(WinRTMapReference(fixture.owned(iid), iid), IID.IUnknown, IID.IUnknown, text, text) { key ->
+                marshaled++
+                text.createInputMarshaler("mapped-$key")
+            }.use { map ->
+                assertTrue(map.entries.remove(mutableMapOf("key" to "previous").entries.single()))
+                assertEquals(1, marshaled)
+                assertEquals("mapped-key", seen)
+                assertTrue(fixture.removedWithSameKey)
+                assertEquals("HLR", fixture.trace.toString())
+            }
+        }
+    }
+
+    @Test
+    fun dictionary_entries_distinguish_null_from_missing_and_concurrent_deletion() {
+        val text = WinRTReferenceValueAdapters.string
+        val values = WinRTReferenceValueAdapters.nullableReference(WinRTReferenceValueAdapters.inspectable)
+        val mapId = mapInterfaceIdFor(text, values)
+        val viewId = mapViewInterfaceIdFor(text, values)
+        DictionaryLookupFixture(mapId, viewId).use { fixture ->
+            fixture.value = null
+            requireNotNull(WinRTDictionaryProjection.fromAbi(fixture.owned(mapId), text, values)).use { map ->
+                val entry = mutableMapOf<String, IInspectableReference?>("key" to null).entries.single()
+                assertTrue(!map.entries.contains(entry))
+                assertTrue(!map.entries.remove(entry))
+                fixture.present = true
+                assertTrue(map.entries.contains(entry))
+                fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                assertTrue(!map.entries.contains(entry))
+                assertTrue(!map.entries.remove(entry))
+                assertNull(map.remove("key"))
+                assertTrue('R' !in fixture.trace)
+                fixture.lookupHr = KnownHResults.S_OK.value
+                fixture.removeHr = KnownHResults.E_BOUNDS.value
+                assertTrue(!map.entries.remove(entry))
+                assertNull(map.remove("key"))
+                fixture.removeHr = KnownHResults.E_FAIL.value
+                assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { map.entries.remove(entry) }.hResult)
+                fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { map.remove("key") }.hResult)
+                fixture.hasKeyHr = KnownHResults.S_OK.value
+                fixture.removeHr = KnownHResults.S_OK.value
+                fixture.trace.clear()
+                assertTrue(map.entries.remove(entry))
+                assertEquals("HLR", fixture.trace.toString())
+                assertTrue(!fixture.present)
+            }
+        }
+    }
+
+    @Test
     fun string_dictionary_lookup_preserves_utf16_across_reentrant_calls() {
         // CsWinRT HStringMarshaller.ConvertToUnmanagedUnsafe: the terminator is
         // outside the logical length, and a borrowed header lives through the call.
@@ -1481,6 +1596,7 @@ class WinRTCollectionProjectionTest {
 
 private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable {
     var present = false
+    val trace = StringBuilder()
     var lookups = 0
         private set
     var sizeBits = 0
@@ -1488,8 +1604,11 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
     var onSize: (() -> Unit)? = null
     var hasKeyHr = KnownHResults.S_OK.value
     var lookupHr = KnownHResults.S_OK.value
+    var removeHr = KnownHResults.S_OK.value
+    var removedWithSameKey = false
+        private set
     var onHasKey: (() -> Unit)? = null
-    var value = "previous"
+    var value: String? = "previous"
     var keySeen = RawAddress.Null
         private set
     private val pointer = ComAbiValueKind.Pointer
@@ -1498,9 +1617,10 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
     private val unused = WinRTInspectableMethodDefinition(one) { _ -> error("Unexpected map operation") }
     private val reads = listOf(
         WinRTInspectableMethodDefinition(two) { args ->
+            trace.append('L')
             lookups++
             if (!present || args[0] != keySeen) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
-            if (lookupHr >= 0) PlatformAbi.writePointer(args[1] as RawAddress, createOwnedHString(value))
+            if (lookupHr >= 0) PlatformAbi.writePointer(args[1] as RawAddress, value?.let(::createOwnedHString) ?: RawAddress.Null)
             lookupHr
         },
         WinRTInspectableMethodDefinition(one) { args ->
@@ -1509,6 +1629,7 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
             sizeHr
         },
         WinRTInspectableMethodDefinition(two) { args ->
+            trace.append('H')
             keySeen = args[0] as RawAddress
             PlatformAbi.writeInt8(args[1] as RawAddress, if (present) 1 else 0)
             onHasKey?.invoke()
@@ -1523,7 +1644,12 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
                 present = true
                 KnownHResults.S_OK.value
             },
-            WinRTInspectableMethodDefinition(one) { _ -> present = false; KnownHResults.S_OK.value },
+            WinRTInspectableMethodDefinition(one) { args ->
+                trace.append('R')
+                removedWithSameKey = args[0] == keySeen
+                if (removeHr >= 0) present = false
+                removeHr
+            },
             unused,
         )),
         WinRTInspectableInterfaceDefinition(viewId, reads + unused),

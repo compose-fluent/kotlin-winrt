@@ -48,7 +48,7 @@ internal class ReferenceMapLookup<K, V>(
 
     override fun invoke(key: K): V? = keyAdapter.withInputAbiAndPointerOutRaw(key, this)
     override fun invoke(first: RawAddress, second: RawAddress): V? =
-        owner.tryGetProjectedMapValue(first, second, valueAdapter)
+        owner.tryGetProjectedMapValue(first, second, valueAdapter, null)
 }
 
 internal expect fun <V> stringMapLookup(
@@ -59,35 +59,37 @@ internal expect fun <V> stringMapLookup(
 // CsWinRT IDictionaryMethods/IReadOnlyDictionaryMethods.TryGetValue. A missing key
 // must not reach Lookup (notably XAML ResourceDictionary). Only Lookup's E_BOUNDS
 // means the key disappeared; a failure in HasKey must still propagate.
-private fun <T> ComPtr.tryGetProjectedMapValue(
+internal fun <T> ComPtr.tryGetProjectedMapValue(
     key: RawAddress,
     resultOut: RawAddress,
-    adapter: WinRTReferenceValueAdapter<T>,
+    adapter: WinRTReferenceValueAdapter<out T>,
+    absent: T?,
 ): T? {
     val status = withCallPointer { instance ->
         invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, key, resultOut)
     }
-    return projectMapLookupResult(status, adapter) { PlatformAbi.readPointer(resultOut) }
+    return projectMapLookupResult(status, { PlatformAbi.readPointer(resultOut) }, absent, adapter::projectOwnedAbi)
 }
 
 internal inline fun <T> projectMapLookupResult(
     status: Long,
     adapter: WinRTReferenceValueAdapter<T>,
     readResult: () -> RawAddress,
-): T? = projectMapLookupResult(status, readResult, adapter::projectOwnedAbi)
+): T? = projectMapLookupResult(status, readResult, project = adapter::projectOwnedAbi)
 
 @PublishedApi
 internal inline fun <T> projectMapLookupResult(
     status: Long,
     readResult: () -> RawAddress,
+    absent: T? = null,
     project: (RawAddress) -> T,
 ): T? {
     val hr = status.toInt()
     if (status ushr 32 == 0L) {
         WinRTPlatformApi.checkSucceededRaw(hr)
-        return null
+        return absent
     }
-    return projectWinRTLookupResult(hr, readResult(), project)
+    return projectWinRTLookupResult(hr, readResult(), project, absent)
 }
 
 /** Low word: HRESULT of the last call. High word: one if Lookup was called. */
@@ -126,6 +128,13 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         RawObjectAbiSupport.lookupAbiResult { resultOut ->
             invokeSlot(slot, value, resultOut)
         }
+
+    internal open fun <T> lookupProjectedOrNull(
+        key: RawAddress, adapter: WinRTReferenceValueAdapter<out T>, absent: T? = null,
+    ): T? = acquireNativeScalarScratchFrame(clear = true).use { frame ->
+        val hr = invokeSlot(WinRTCollectionSlots.MapLookup, key, frame.pointer)
+        projectWinRTLookupResult(hr, frame.readPointer(), adapter::projectOwnedAbi, absent)
+    }
 
     protected fun <T> invokeLookupProjectedMethodWithObjectArg(
         slot: Int,
@@ -590,16 +599,6 @@ open class WinRTMapViewReference : WinRTCollectionReferenceBase {
         invokeLookupAbiMethodWithObjectArg(WinRTCollectionSlots.MapViewLookup, key)
 
     internal open fun <T> lookupProjectedOrNull(
-        key: RawAddress,
-        adapter: WinRTReferenceValueAdapter<T>,
-    ): T? =
-        invokeLookupProjectedMethodWithObjectArg(
-            WinRTCollectionSlots.MapViewLookup,
-            key,
-            adapter,
-        )
-
-    internal open fun <T> lookupProjectedOrNull(
         key: String,
         adapter: WinRTReferenceValueAdapter<T>,
     ): T? =
@@ -705,16 +704,6 @@ open class WinRTMapReference : WinRTCollectionReferenceBase {
 
     open fun lookupAbiOrNull(key: RawAddress): RawAddress? =
         invokeLookupAbiMethodWithObjectArg(WinRTCollectionSlots.MapLookup, key)
-
-    internal open fun <T> lookupProjectedOrNull(
-        key: RawAddress,
-        adapter: WinRTReferenceValueAdapter<T>,
-    ): T? =
-        invokeLookupProjectedMethodWithObjectArg(
-            WinRTCollectionSlots.MapLookup,
-            key,
-            adapter,
-        )
 
     internal open fun <T> lookupProjectedOrNull(
         key: String,

@@ -239,32 +239,107 @@ private fun WinRTCollectionReferenceBase.hasElementWord(word: Long, calls: Colle
         invokeKeyResult(WinRTCollectionSlots.MapHasKey, word, result, calls)
     }
 
-internal fun <K, V> WinRTCollectionReferenceBase.lookupElement(key: K, keyAdapter: WinRTReferenceValueAdapter<K>, valueAdapter: WinRTReferenceValueAdapter<V>): V? {
-    return keyAdapter.withElementWord(key) { word ->
-        val calls = keyAdapter.valueAbi?.collectionCalls
-        if (!hasElementWord(word, calls)) null else valueAdapter.readElementResult { result ->
-            invokeKeyResult(WinRTCollectionSlots.MapLookup, word, result, calls)
-        }
-    }
-}
-
-internal fun <K, V> WinRTMapReference.insertElement(key: K, value: V, keyAdapter: WinRTReferenceValueAdapter<K>, valueAdapter: WinRTReferenceValueAdapter<V>) {
+internal fun <K, V> WinRTMapReference.insertElement(
+    key: K, value: V, keyAdapter: WinRTReferenceValueAdapter<K>, valueAdapter: WinRTReferenceValueAdapter<V>,
+) {
+    // Keep both inputs alive through Insert, without nesting the key and value
+    // encoder bodies for each combination of reference, scalar and struct.
     keyAdapter.withElementWord(key) { keyWord ->
-        valueAdapter.withElementWord(value) { valueWord ->
-            if (keyAdapter.valueAbi == null && valueAdapter.valueAbi == null) insert(RawAddress(keyWord), RawAddress(valueWord))
-            else RawAbiResultSupport.booleanResult { result ->
-                invokeElements(WinRTCollectionSlots.MapInsert, keyAdapter.argumentCalls.insert(valueAdapter.elementAbiKind),
-                    keyWord, valueWord, result.value)
-            }
-        }
+        insertWithKey(keyWord, keyAdapter, value, valueAdapter)
     }
 }
 
-internal fun <K> WinRTMapReference.removeElement(key: K, adapter: WinRTReferenceValueAdapter<K>) {
-    adapter.withElementWord(key) { word ->
-        if (adapter.valueAbi == null) remove(RawAddress(word))
-        else WinRTPlatformApi.checkSucceededRaw(invokeElements(WinRTCollectionSlots.MapRemove, adapter.argumentCalls.unary, word))
+private fun <V> WinRTMapReference.insertWithKey(
+    keyWord: Long, keyAdapter: WinRTReferenceValueAdapter<*>, value: V, valueAdapter: WinRTReferenceValueAdapter<V>,
+) {
+    valueAdapter.withElementWord(value) { valueWord ->
+        if (keyAdapter.valueAbi == null && valueAdapter.valueAbi == null) insert(RawAddress(keyWord), RawAddress(valueWord))
+        else insertWords(keyWord, valueWord, keyAdapter.argumentCalls.insert(valueAdapter.elementAbiKind))
     }
+}
+
+private fun WinRTMapReference.insertWords(key: Long, value: Long, call: PreparedComMethodCall) {
+    RawAbiResultSupport.booleanResult { result ->
+        invokeElements(WinRTCollectionSlots.MapInsert, call, key, value, result.value)
+    }
+}
+
+// A successful Lookup may return null. Keep absence distinct until the operation
+// finishes without a result wrapper, a second HasKey, or a second key marshaler.
+private object MissingMapEntry
+
+private fun <K, V> WinRTCollectionReferenceBase.findEntry(
+    key: K, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
+    keyMarshaller: ((K) -> WinRTObjectMarshaler)?, expected: Map.Entry<K, V>?, remove: Boolean,
+): Any? {
+    if (keyMarshaller != null && keys.valueAbi == null && values.valueAbi == null) {
+        return keyMarshaller(key).use { marshaled ->
+            val keyAbi = marshaled.abi
+            val present = if (this is WinRTMapViewReference) hasKey(keyAbi) else (this as WinRTMapReference).hasKey(keyAbi)
+            if (!present) return MissingMapEntry
+            val previous = lookupProjectedOrNull(keyAbi, values, MissingMapEntry)
+            matchEntryWord(keyAbi.value, null, previous, expected, remove)
+        }
+    }
+    return keys.withElementWord(key) { word ->
+        val calls = keys.valueAbi?.collectionCalls
+        val previous = lookupEntryWord(word, calls, values)
+        matchEntryWord(word, calls, previous, expected, remove)
+    }
+}
+
+private fun WinRTCollectionReferenceBase.lookupEntryWord(
+    word: Long, calls: CollectionArgumentCalls?, values: WinRTReferenceValueAdapter<*>,
+): Any? {
+    if (calls == null && !values.usesValueAbi) {
+        return acquireNativeScalarScratchFrame(clear = true).use { frame ->
+            comPtr.tryGetProjectedMapValue(RawAddress(word), frame.pointer, values, MissingMapEntry)
+        }
+    }
+    if (!hasElementWord(word, calls)) return MissingMapEntry
+    return values.readElementResult { result ->
+        val hr = invokeKeyResult(WinRTCollectionSlots.MapLookup, word, result, calls)
+        if (hr == KnownHResults.E_BOUNDS.value) return MissingMapEntry
+        hr
+    }
+}
+
+private fun WinRTCollectionReferenceBase.matchEntryWord(
+    word: Long, calls: CollectionArgumentCalls?, previous: Any?,
+    expected: Map.Entry<*, *>?, remove: Boolean,
+): Any? {
+    if (previous === MissingMapEntry || expected != null && previous != expected.value) return MissingMapEntry
+    if (remove) {
+        // IMap has no compare-and-remove operation. A concurrent deletion can
+        // still win after a successful Lookup. Only Remove's E_BOUNDS is a miss.
+        if (calls == null) {
+            try {
+                (this as WinRTMapReference).remove(RawAddress(word))
+            } catch (error: WinRTRuntimeException) {
+                if (error.hResult != KnownHResults.E_BOUNDS) throw error
+                return MissingMapEntry
+            }
+        } else {
+            val hr = invokeElements(WinRTCollectionSlots.MapRemove, calls.unary, word)
+            if (hr == KnownHResults.E_BOUNDS.value) return MissingMapEntry
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        }
+    }
+    return previous
+}
+
+internal fun <K, V> WinRTCollectionReferenceBase.matchesEntry(
+    entry: Map.Entry<K, V>, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
+    remove: Boolean = false, keyMarshaller: ((K) -> WinRTObjectMarshaler)? = null,
+): Boolean = findEntry(entry.key, keys, values, keyMarshaller, entry, remove) !== MissingMapEntry
+
+@Suppress("UNCHECKED_CAST")
+internal fun <K, V> WinRTCollectionReferenceBase.lookupElement(
+    key: K, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
+    keyMarshaller: ((K) -> WinRTObjectMarshaler)? = null, remove: Boolean = false,
+): V? {
+    val previous = findEntry(key, keys, values, keyMarshaller, expected = null, remove)
+    return if (previous === MissingMapEntry) null else previous as V?
 }
 
 /** CsWinRT Marshaler<T> uses contiguous TAbi arrays for enums and structs too. */

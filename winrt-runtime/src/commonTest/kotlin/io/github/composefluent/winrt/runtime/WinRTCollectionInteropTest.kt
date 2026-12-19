@@ -595,7 +595,8 @@ class WinRTCollectionInteropTest {
 
         override fun <T> lookupProjectedOrNull(
             key: RawAddress,
-            adapter: WinRTReferenceValueAdapter<T>,
+            adapter: WinRTReferenceValueAdapter<out T>,
+            absent: T?,
         ): T? {
             lookupSlots += 6 to key
             return lookupResult?.let { reference ->

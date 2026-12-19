@@ -126,9 +126,10 @@ internal inline fun <T> projectWinRTLookupResult(
     hResult: Int,
     result: RawAddress,
     project: (RawAddress) -> T,
+    absent: T? = null,
 ): T? =
     if (hResult == KnownHResults.E_BOUNDS.value) {
-        null
+        absent
     } else {
         WinRTPlatformApi.checkSucceededRaw(hResult)
         project(result)
