@@ -3,8 +3,6 @@ package io.github.composefluent.windows.toolkit.gradle
 import io.github.composefluent.winrt.compiler.xaml.xamlCompilerSupportTypeNames
 import io.github.composefluent.winrt.runtime.XamlFramework
 import org.gradle.api.Project
-import org.gradle.api.Task
-import org.gradle.api.provider.ListProperty
 import org.gradle.api.file.FileCollection
 import org.gradle.api.file.RegularFile
 import org.gradle.api.provider.Provider
@@ -13,6 +11,8 @@ import org.gradle.api.tasks.SourceSetContainer
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompileTool
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
 import java.io.File
@@ -215,10 +215,10 @@ internal fun configureWinUIXamlPipeline(
     // This callback is registered after standalone projection compilation. Its libraries are
     // already attached to each business compilation, so no final application output is needed.
     project.afterEvaluate {
-        if (exportsLibrarySchema.get()) configureWinUIXamlLibraryPipeline(project, metadataManifest, applicationHeader)
-        if (!hasXaml.get()) return@afterEvaluate
+        val library = exportsLibrarySchema.get()
+        if (!library && !hasXaml.get()) return@afterEvaluate
         val kmp = project.extensions.findByType(KotlinMultiplatformExtension::class.java)
-        if (kmp != null) {
+        if (!library && kmp != null) {
             winRTMainSourceSets(project).forEach { sourceSet ->
                 sourceSet.kotlin.srcDir(applicationHeader.flatMap { it.sourceOutputDirectory.dir("sourceSets/${sourceSet.name}") })
             }
@@ -227,18 +227,25 @@ internal fun configureWinUIXamlPipeline(
         // A source root can belong to several KMP compilations. Scan it once while deciding
         // which compilers need XAML inputs, before realizing any tasks.
         val hasMarkup = mutableMapOf<File, Boolean>()
-        fun <T : Task> compile(
+        var publishSchema = true
+        fun <T> compile(
             business: TaskProvider<T>,
             compilation: KotlinCompilation<*>?,
             kind: WinAppVariantKind,
-            arguments: (T) -> ListProperty<String>,
-        ) {
+        ) where T : KotlinCompilationTask<*>, T : KotlinCompileTool {
+            val suffix = business.name.removePrefix("compileKotlin").ifBlank { "Main" }
+            if (library) {
+                configureWinUIXamlLibraryPipeline(project, metadataManifest, applicationHeader, dependencySchemas,
+                    business, suffix, publishSchema)
+                // The published identity uses one schema, preferring the first JVM compilation.
+                publishSchema = false
+                return
+            }
             val roots = if (compilation != null) project.provider { winUIXamlCompilationSourceRoots(project, compilation) }
                 else xamlSourceRoots
             if (extension.xaml.enabled.orNull != true && roots.get().none { root ->
                     hasMarkup.getOrPut(root) { root.hasXamlFiles() }
                 }) return
-            val suffix = business.name.removePrefix("compileKotlin").ifBlank { "Main" }
             val (header, declarations) = compilationInputs(suffix, roots)
             val semanticRoot = project.layout.buildDirectory.dir("intermediates/kotlin-winrt/xaml/$suffix/semantic")
             val symbols = semanticRoot.map { it.file("symbols.json") }
@@ -266,7 +273,8 @@ internal fun configureWinUIXamlPipeline(
                 task.onlyIf("Kotlin XAML semantic export exists") { exportedSymbols.isFile }
             }
             business.configure { task ->
-                arguments(task).addAll(options)
+                if (kmp == null) task.source(applicationHeader.flatMap { it.sourceOutputDirectory })
+                task.compilerOptions.freeCompilerArgs.addAll(options)
                 // A contract change must refresh inferred signatures in unchanged files too.
                 task.inputs.files(headerFile, declarationFile, references, dependencySchemas, metadataManifest)
                     .withPropertyName("winrtXamlSemanticInputs")
@@ -283,17 +291,11 @@ internal fun configureWinUIXamlPipeline(
             ?.associateBy { it.compileTaskProvider.name }.orEmpty()
         val tasks = project.tasks.withType(KotlinJvmCompile::class.java)
         tasks.names.filterNot { it.contains("Test", true) || it.startsWith("compileKotlinWinRT") || it in nonJvmTasks }
-            .forEach { name ->
-                val business = tasks.named(name)
-                if (kmp == null) business.configure { it.source(applicationHeader.flatMap { task -> task.sourceOutputDirectory }) }
-                compile(business, jvm[name], WinAppVariantKind.Jvm) { it.compilerOptions.freeCompilerArgs }
-            }
+            .forEach { name -> compile(tasks.named(name), jvm[name], WinAppVariantKind.Jvm) }
         kmp?.targets?.withType(KotlinNativeTarget::class.java)?.filter { it.konanTarget.name == "mingw_x64" }
             ?.forEach { target ->
                 val compilation = target.compilations.getByName("main")
-                compile(compilation.compileTaskProvider, compilation, WinAppVariantKind.MingwX64) {
-                    it.compilerOptions.freeCompilerArgs
-                }
+                compile(compilation.compileTaskProvider, compilation, WinAppVariantKind.MingwX64)
             }
     }
 }
