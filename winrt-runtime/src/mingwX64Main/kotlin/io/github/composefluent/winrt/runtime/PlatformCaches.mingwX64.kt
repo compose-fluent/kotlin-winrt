@@ -166,7 +166,10 @@ private class WeakCacheCleanup<T : Any>(
 actual class WeakValueCache<K, V : Any> actual constructor() {
     private val lock = PlatformLock()
     private var delegate = linkedMapOf<K, WeakValueCacheEntry<K, V>>()
-    private var sweepQueue = ArrayDeque<WeakValueCacheEntry<K, V>>()
+    // Exactly one slot per current key. A published weak reference stores only
+    // its own index, so it cannot keep other keys or the cache itself alive.
+    private var entries = arrayListOf<WeakValueCacheEntry<K, V>>()
+    private var sweepCursor = 0
     private var gcReclamationEnabled = false
     private var gcCleanupArmed = false
 
@@ -192,7 +195,7 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
             val entry = delegate[key] ?: return@withLock null
             val value = entry.get()
             if (value == null) {
-                if (delegate[key] === entry) delegate.remove(key)
+                removeCurrent(entry)
                 null
             } else {
                 live(entry, value)
@@ -213,56 +216,71 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
         lock.withLock {
             if (!gcReclamationEnabled) sweepOneEntry()
             WeakValueCacheEntry(key, value).also { entry ->
-                delegate[key] = entry
-                sweepQueue.addLast(entry)
+                // LinkedHashMap.put retains the first equal key. Release that
+                // key when a different projection publishes a replacement.
+                val existing = delegate[key]
+                if (existing != null && existing.key !== key) removeCurrent(existing)
+                val previous = delegate.put(key, entry)
+                entry.index = previous?.index ?: entries.size
+                if (previous == null) entries.add(entry) else entries[entry.index] = entry
                 if (gcReclamationEnabled) armGcCleanup()
             }
         }
 
     internal actual fun removeIfSame(key: K, expected: V): Boolean = lock.withLock {
         val entry = delegate[key] ?: return@withLock false
-        if (entry.get() !== expected) return@withLock false
-        delegate.remove(key)
-        true
+        entry.get() === expected && removeCurrent(entry)
     }
 
     actual fun remove(key: K): V? =
         lock.withLock {
             if (!gcReclamationEnabled) sweepOneEntry()
-            delegate.remove(key)?.get()
+            delegate.remove(key)?.also { unlink(it) }?.get()
         }
 
-    actual fun clear() {
-        lock.withLock {
-            delegate.clear()
-            sweepQueue.clear()
+    private fun removeCurrent(entry: WeakValueCacheEntry<K, V>): Boolean {
+        if (delegate[entry.key] !== entry) return false
+        val removed = delegate.remove(entry.key) ?: return false
+        if (removed !== entry) {
+            // A caller-owned key can reenter during remove's hash lookup.
+            delegate[removed.key] = removed
+            return false
         }
+        unlink(entry)
+        return true
+    }
+
+    private fun unlink(entry: WeakValueCacheEntry<K, V>) {
+        val last = entries.removeAt(entries.lastIndex)
+        if (last !== entry) {
+            last.index = entry.index
+            entries[last.index] = last
+        }
+    }
+
+    actual fun clear() = lock.withLock { reset() }
+
+    private fun reset() {
+        delegate = linkedMapOf()
+        entries = arrayListOf()
+        sweepCursor = 0
     }
 
     internal actual val size: Int
         get() =
             lock.withLock {
-                sweepAllEntries()
+                sweepCursor = entries.size
+                repeat(sweepCursor) { sweepOneEntry() }
                 delegate.size
             }
 
     private fun sweepOneEntry() {
-        if (sweepQueue.isEmpty()) {
-            return
-        }
-        val entry = sweepQueue.removeFirst()
-        if (delegate[entry.key] !== entry) {
-            return
-        }
-        if (entry.value.get() == null) {
-            delegate.remove(entry.key)
-        } else {
-            sweepQueue.addLast(entry)
-        }
-    }
-
-    private fun sweepAllEntries() {
-        repeat(sweepQueue.size) { sweepOneEntry() }
+        if (entries.isEmpty()) return
+        // Walk backwards. A tail moved into a hole has already been visited
+        // or belongs to a later insertion, outside this sweep's snapshot.
+        if (sweepCursor == 0 || sweepCursor > entries.size) sweepCursor = entries.size
+        val entry = entries[--sweepCursor]
+        if (entry.get() == null) removeCurrent(entry)
     }
 
     // CsWinRT 3 delegates RCW identity to CLR ComWrappers; JVM receives cleared
@@ -278,41 +296,24 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
     private fun collectDeadEntriesAfterGc(action: NativePostGcAction) {
         // A mutator may be waiting for this cleaner while owning the cache lock.
         // Never wait, and never hold the lock across a full identity-cache scan.
-        if (!lock.tryEnter()) {
-            action.schedule()
-            return
-        }
-        var remaining = try { sweepQueue.size } finally { lock.exit() }
-        while (remaining > 0) {
-            if (!lock.tryEnter()) {
-                action.schedule()
-                return
-            }
+        var remaining = -1
+        while (lock.tryEnter()) {
             try {
-                val count = minOf(remaining, 128, sweepQueue.size)
+                if (remaining < 0) remaining = entries.size
+                val count = minOf(remaining, 128, entries.size)
                 repeat(count) { sweepOneEntry() }
                 remaining -= count
-                if (sweepQueue.isEmpty()) remaining = 0
+                if (entries.isEmpty()) {
+                    reset()
+                    gcCleanupArmed = false
+                    return
+                }
+                if (remaining == 0) break
             } finally {
                 lock.exit()
             }
         }
-        if (!lock.tryEnter()) {
-            action.schedule()
-            return
-        }
-        try {
-            if (delegate.isEmpty()) {
-                // Large bursts must not permanently retain empty map/queue backing arrays.
-                delegate = linkedMapOf()
-                sweepQueue = ArrayDeque()
-                gcCleanupArmed = false
-            } else {
-                action.schedule()
-            }
-        } finally {
-            lock.exit()
-        }
+        action.schedule()
     }
 
 }
@@ -321,6 +322,8 @@ internal class WeakValueCacheEntry<K, V : Any>(
     override val key: K,
     value: V,
 ) : WeakValueCacheReference<K, V> {
+    // Mutated only by the cache under its lock. Readers never consult this.
+    var index = 0
     // Kotlin 2.4 WeakReference wraps a GC-owned WeakReferenceImpl solely to
     // support clear(). Cache entries never retarget or clear individual handles;
     // retain that same GC record directly, saving one wrapper per entry. Keep

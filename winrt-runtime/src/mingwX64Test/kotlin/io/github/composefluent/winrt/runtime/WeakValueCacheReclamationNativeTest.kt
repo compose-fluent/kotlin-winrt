@@ -12,6 +12,72 @@ import kotlin.test.assertTrue
 
 class WeakValueCacheReclamationNativeTest {
     @Test
+    fun a_sweep_does_not_hash_live_keys_or_historical_replacements() {
+        val cache = WeakValueCache<ProbeKey, Any>().also { it.enableGcReclamation() }
+        val key = ProbeKey(1)
+        repeat(4096) { cache[key] = Unit }
+        key.hashCalls = 0
+        assertEquals(1, cache.size)
+        assertEquals(0, key.hashCalls)
+        assertSame(Unit, cache[key])
+    }
+
+    @Test
+    fun removed_and_replaced_keys_are_released_without_cache_traffic() {
+        // No GC-driven maintenance and no cache access after the final change.
+        val removed = WeakValueCache<ProbeKey, Any>()
+        val conditional = WeakValueCache<ProbeKey, Any>()
+        val replaced = WeakValueCache<ProbeKey, Any>()
+        val current = ProbeKey(1)
+        fun discard(): List<WeakReference<ProbeKey>> {
+            val keys = List(3) { ProbeKey(1) }
+            removed[keys[0]] = Unit
+            assertSame(Unit, removed.remove(current))
+            conditional[keys[1]] = Unit
+            assertTrue(conditional.removeIfSame(current, Unit))
+            replaced[keys[2]] = Unit
+            replaced[current] = Unit
+            return keys.map { WeakReference(it) }
+        }
+        val old = discard()
+        repeat(4) { GC.collect() }
+        old.forEach { assertNull(it.get()) }
+        assertSame(current, replaced.reference(current)?.key)
+        assertSame(Unit, replaced[current])
+        winRTKeepAlive(removed)
+        winRTKeepAlive(conditional)
+    }
+
+    @Test
+    fun removals_during_incremental_sweeps_keep_reentrant_replacements() {
+        val cache = WeakValueCache<ProbeKey, Any>()
+        val keys = List(257) { ProbeKey(it) }
+        val survivor = Any()
+        keys.forEach { cache[it] = Unit }
+        for (index in keys.indices step 2) assertSame(Unit, cache.remove(keys[index]))
+        keys[1].onHash = { cache[keys[1]] = survivor }
+        assertTrue(!cache.removeIfSame(keys[1], Unit))
+        assertSame(survivor, cache[keys[1]])
+        for (index in 3 until keys.size step 2) assertTrue(cache.removeIfSame(keys[index], Unit))
+        assertEquals(1, cache.size)
+        assertSame(survivor, cache.remove(keys[1]))
+        assertEquals(0, cache.size)
+    }
+
+    private class ProbeKey(val id: Int) {
+        var hashCalls = 0
+        var onHash: (() -> Unit)? = null
+        override fun equals(other: Any?): Boolean = other is ProbeKey && id == other.id
+        override fun hashCode(): Int {
+            hashCalls++
+            val callback = onHash
+            onHash = null
+            callback?.invoke()
+            return id and 7
+        }
+    }
+
+    @Test
     fun delayed_sweep_preserves_replacements_after_removal_and_reinsertion() {
         val cache = WeakValueCache<Int, Any>().also { it.enableGcReclamation() }
         val survivor = Any()
