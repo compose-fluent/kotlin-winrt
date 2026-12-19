@@ -46,7 +46,8 @@ internal fun configureWinUIXamlLibraryPipeline(
         val (registrar, options) = configure(business)
         business.source(registrar.flatMap { it.outputDirectory })
         business.compilerOptions.freeCompilerArgs.addAll(options)
-        // The schema and its registrar describe all model classes, not just dirty files.
+        // Exported libraries synthesize typed getters and constructors on one registrar.
+        // It requires all local IrClass symbols until accessors are independently compiled.
         (business as KotlinCompile).incremental = false
     }
     project.extensions.findByType(KotlinMultiplatformExtension::class.java)?.targets?.withType(KotlinNativeTarget::class.java)

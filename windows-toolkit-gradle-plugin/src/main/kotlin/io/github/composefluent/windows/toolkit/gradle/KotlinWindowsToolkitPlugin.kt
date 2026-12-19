@@ -5701,6 +5701,15 @@ private fun configureKotlinWinRTCompilerPluginOptions(
         )
         task.outputs.file(outputs.typeIndex)
         task.outputs.file(outputs.outputDirectory.map { it.file("kotlin-winrt/projection-uses.tsv") })
+        val businessSupport = if (compileUsesSdkOverlaySources(project, task.name)) project.layout.buildDirectory.file(
+            "generated/kotlin-winrt/reference/compiler-support/compiler-support.tsv",
+        ) else compilerSupportManifest
+        // File-local installation calls name a class derived from the complete registrar.
+        // A changed registrar must invalidate wrappers in otherwise unchanged Kotlin files.
+        task.inputs.files(businessSupport.map { it.asFile.parentFile })
+            .withPropertyName("winrtBusinessProjectionSupport")
+            .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+        configureWinRTCompilationSources(project, task as org.jetbrains.kotlin.gradle.tasks.KotlinCompile)
         task.outputs.file(outputs.authoredCandidates)
         task.outputs.file(outputs.authoredMetadata)
         task.outputs.file(outputs.authoredWinmd)
@@ -5720,9 +5729,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
                 kotlinWinRTAuthoringTargetArtifactName(project, task.name)
             },
             projectionSupportOwnerArtifactName = staticProjectionSupportOwnerArtifactName,
-            compilerSupportManifest = if (compileUsesSdkOverlaySources(project, task.name)) project.layout.buildDirectory.file(
-                "generated/kotlin-winrt/reference/compiler-support/compiler-support.tsv",
-            ) else compilerSupportManifest,
+            compilerSupportManifest = businessSupport,
         )
     })
 }

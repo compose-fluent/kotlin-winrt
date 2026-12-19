@@ -82,22 +82,29 @@ object KotlinWinRTAuthoringCandidateFile {
         if (!Files.exists(path)) {
             return emptyList()
         }
-        return Files.readAllLines(path)
-            .mapIndexedNotNull { index, line ->
-                if (line.isBlank()) {
-                    null
-                } else {
-                    parseLine(line)
-                        ?: throw IllegalArgumentException(
-                            "kotlin-winrt authored candidate row ${index + 1} in $path is malformed.",
-                        )
-                }
-            }
+        return decode(Files.readAllLines(path), path.toString())
     }
+
+    internal fun decode(lines: List<String>, path: String = "compiler state"): List<KotlinWinRTAuthoredTypeCandidate> =
+        lines.mapIndexedNotNull { index, line ->
+            if (line.isBlank()) {
+                null
+            } else {
+                parseLine(line)
+                    ?: throw IllegalArgumentException(
+                        "kotlin-winrt authored candidate row ${index + 1} in $path is malformed.",
+                    )
+            }
+        }
 
     fun write(path: Path, candidates: List<KotlinWinRTAuthoredTypeCandidate>) {
         path.parent?.let(Files::createDirectories)
-        val content = candidates.joinToString(separator = "\n", postfix = if (candidates.isEmpty()) "" else "\n") { candidate ->
+        val content = encode(candidates)
+        if (!Files.isRegularFile(path) || Files.readString(path) != content) path.writeText(content)
+    }
+
+    internal fun encode(candidates: List<KotlinWinRTAuthoredTypeCandidate>): String =
+        candidates.joinToString(separator = "\n", postfix = if (candidates.isEmpty()) "" else "\n") { candidate ->
             listOf(
                 candidate.packageName,
                 candidate.className,
@@ -114,12 +121,6 @@ object KotlinWinRTAuthoringCandidateFile {
                 if (candidate.sourceSetName == null) columns else columns + candidate.sourceSetName
             }.joinToString("\t")
         }
-        if (!Files.isRegularFile(path) || Files.readString(path) != content) {
-            path.writeText(
-                content,
-            )
-        }
-    }
 
     private fun parseLine(line: String): KotlinWinRTAuthoredTypeCandidate? {
         val parts = line.split('\t')

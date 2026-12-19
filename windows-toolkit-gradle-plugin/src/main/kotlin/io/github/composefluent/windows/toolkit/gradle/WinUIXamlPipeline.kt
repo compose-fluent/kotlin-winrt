@@ -247,8 +247,10 @@ internal fun configureWinUIXamlPipeline(
                     "xamlReferencesFile=${declarations.get().outputDirectory.file("references.txt").get().asFile.absolutePath}")
                     .flatMap { listOf("-P", "plugin:io.github.composefluent.winrt.compiler:$it") }
             })
-            // Schema export requires the complete module, including unchanged classes.
-            (business as org.jetbrains.kotlin.gradle.tasks.KotlinCompile).incremental = false
+            // Body edits merge inferred declarations by source. A different XAML contract or
+            // application header invalidates all inferred records, even for unchanged pages.
+            business.inputs.file(header.flatMap { it.outputFile })
+            business.inputs.files(dependencySchemas)
             business.inputs.file(declarations.flatMap { it.declarationsFile })
             business.inputs.file(metadataManifest)
             business.outputs.file(symbols)

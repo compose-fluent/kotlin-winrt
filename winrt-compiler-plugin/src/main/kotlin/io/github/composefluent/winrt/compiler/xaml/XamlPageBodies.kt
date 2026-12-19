@@ -23,12 +23,16 @@ import org.jetbrains.kotlin.name.*
 /** Bodies execute on the original page; no generated superclass or second COM identity. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, private val semanticOnly: Boolean,
-    private val dependencyRegistrars: List<String> = emptyList()) : IrGenerationExtension {
+    private val dependencyRegistrars: List<String> = emptyList(),
+    private val incremental: Boolean = false) : IrGenerationExtension {
     override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
         val classes = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrClass>()
             .associateBy { it.fqNameWhenAvailable?.asString() }
         val pages = index.pages.associateBy { it.className }
         for (page in index.pages) {
+            // The exporter validates the complete page inventory. Only current source classes
+            // have mutable IR; untouched executable bodies already belong to the previous round.
+            if (incremental && page.className !in classes) continue
             val klass = requireNotNull(classes[page.className]) { "Missing Kotlin XAML class ${page.className}" }
             fun function(name: Name) = klass.declarations.filterIsInstance<IrSimpleFunction>().single { it.name == name }.also {
                 check((it.origin as? IrDeclarationOrigin.GeneratedByPlugin)?.pluginKey == XamlDeclarationKey)
@@ -73,7 +77,10 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
             }
             fun runtime(name: String) = pluginContext.referenceFunctions(
                 CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier(name))).single()
-            fun projection(name: String) = requireNotNull(pluginContext.referenceClass(xamlProjectionClassId(name))) {
+            fun projection(name: String) = requireNotNull(
+                pluginContext.referenceClass(xamlProjectionClassId(name))
+                    ?: if (incremental) pluginContext.referenceClass(ClassId.topLevel(FqName(name))) else null
+            ) {
                 "XAML requires generated projection $name"
             }.owner
             val requireElement = runtime("requireXamlNamedElement")

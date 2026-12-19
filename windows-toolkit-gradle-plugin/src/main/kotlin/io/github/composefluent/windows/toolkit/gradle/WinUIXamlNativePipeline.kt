@@ -39,6 +39,7 @@ internal fun configureWinUIXamlNativePipeline(
                         .flatMap { listOf("-P", "plugin:io.github.composefluent.winrt.compiler:$it") }
                 })
                 business.inputs.file(declarations.flatMap { it.declarationsFile })
+                business.inputs.file(applicationHeader.flatMap { it.outputFile })
                 business.inputs.file(metadataManifest)
                 business.outputs.file(symbols)
                 business.outputs.file(semanticRoot.map { it.file("KotlinXaml.winmd") })

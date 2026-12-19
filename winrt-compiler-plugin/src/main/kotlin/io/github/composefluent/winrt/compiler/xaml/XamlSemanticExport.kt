@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.compiler.xaml
 
 import io.github.composefluent.winrt.compiler.KotlinWinRTCommandLineProcessor
+import io.github.composefluent.winrt.compiler.CompilationSourceContributions
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
 import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
 import io.github.composefluent.winrt.compiler.authoring.resolveIndexedWinRTTypeByProjectedName
@@ -72,13 +73,47 @@ internal object XamlSemanticOptions {
             ?: requireNotNull(value("xamlReferences")).split(File.pathSeparator)
         val metadataIndex = Path.of(requireNotNull(configuration.get(KotlinWinRTCommandLineProcessor.METADATA_INDEX_KEY)))
         val semanticOnly = value("xamlCompile")?.toBooleanStrict()?.not() ?: true
+        val state = if (semanticOnly) null else CompilationSourceContributions.read(
+            configuration.get(KotlinWinRTCommandLineProcessor.COMPILATION_SOURCES_KEY))
         return XamlCompilation(declarations, XamlSemanticExport(declarationPath, output, references.map(Path::of), metadataIndex,
-            value("xamlApplicationHeader")?.let(Path::of), semanticOnly), semanticOnly)
+            value("xamlApplicationHeader")?.let(Path::of), semanticOnly, state), semanticOnly, state != null)
     }
 }
 
 internal data class XamlCompilation(val declarations: WinUIXamlDeclarationIndex, val semanticExport: IrGenerationExtension?,
-    val semanticOnly: Boolean = false)
+    val semanticOnly: Boolean = false, val incremental: Boolean = false)
+
+/** A file may declare multiple application models and at most one page. Keep inferred signatures
+ * and handler symbols together, so replacing a source cannot leave any of its old members. */
+internal data class XamlSourceType(
+    val descriptor: WinUIXamlApplicationTypeDescriptor,
+    val members: WinUIXamlApplicationTypeMembers,
+    val page: JsonObject? = null,
+) {
+    fun encode(): JsonObject = buildJsonObject {
+        put("descriptor", Json.encodeToJsonElement(WinUIXamlApplicationTypeDescriptor.serializer(), descriptor))
+        put("members", Json.encodeToJsonElement(WinUIXamlApplicationTypeMembers.serializer(), members))
+        if (page != null) put("page", page)
+    }
+
+    companion object {
+        fun merge(state: CompilationSourceContributions?, current: Map<String, List<XamlSourceType>>): List<XamlSourceType> {
+            val values = if (state == null) current.values.flatten() else state.merge("xaml",
+                current.mapValues { (_, types) -> JsonArray(types.map { it.encode() }).toString() }
+            ).flatMap { text ->
+                Json.parseToJsonElement(text).jsonArray.map { element ->
+                    val row = element.jsonObject
+                    XamlSourceType(
+                        Json.decodeFromJsonElement(WinUIXamlApplicationTypeDescriptor.serializer(), row.getValue("descriptor")),
+                        Json.decodeFromJsonElement(WinUIXamlApplicationTypeMembers.serializer(), row.getValue("members")),
+                        row["page"]?.jsonObject,
+                    )
+                }
+            }
+            return values.sortedWith(compareBy({ it.page == null }, { it.descriptor.runtimeClassName }))
+        }
+    }
+}
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 private class XamlSemanticExport(
@@ -88,6 +123,7 @@ private class XamlSemanticExport(
     private val metadataIndex: Path,
     private val applicationHeader: Path?,
     private val semanticOnly: Boolean,
+    private val state: CompilationSourceContributions?,
 ) : IrGenerationExtension {
     override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
         Files.deleteIfExists(output)
@@ -115,6 +151,9 @@ private class XamlSemanticExport(
                         it.first.fqNameWhenAvailable == declaringId.asSingleFqName()
                 }?.first
                     ?: pluginContext.referenceClass(declaringId)?.owner
+                    ?: if (state != null) pluginContext.referenceClass(
+                        org.jetbrains.kotlin.name.ClassId.topLevel(org.jetbrains.kotlin.name.FqName(event.declaringTypeName))
+                    )?.owner else null
                 val delegateType = declaringClass?.let { xamlIrFunctions(it, "add${event.name}") }?.singleOrNull()
                     ?.parameters?.singleOrNull { it.kind == IrParameterKind.Regular }?.type
                 if (handler == null || delegateType == null || !xamlEventHandlerMatches(handler, delegateType)) {
@@ -131,15 +170,16 @@ private class XamlSemanticExport(
             }
         }
         if (invalidHandler) return
-        val authored = mutableListOf<WinUIXamlApplicationTypeDescriptor>()
-        val applicationMembers = mutableMapOf<String, WinUIXamlApplicationTypeMembers>()
+        val current = moduleFragment.files.associate { it.fileEntry.name to mutableListOf<XamlSourceType>() }
         val headerTypes = applicationHeader?.let { WinRTMetadataLoader.load(it).namespaces.flatMap { it.types } }.orEmpty()
         val dependencyTypes = references.filter { it.fileName.toString().endsWith(".KotlinXaml.winmd") }
             .flatMap { WinRTMetadataLoader.load(it).namespaces.flatMap { namespace -> namespace.types } }
         val applicationTypes = (declarations.pages.map { it.className } + headerTypes.map { it.qualifiedName } +
             dependencyTypes.map { it.qualifiedName }).toSet()
-        val pages = declarations.pages.sortedBy { it.className }.map { page ->
-            val (klass, file) = requireNotNull(classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == page.className }) {
+        for (page in declarations.pages.sortedBy { it.className }) {
+            val local = classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == page.className }
+            if (local == null && state != null) continue
+            val (klass, file) = requireNotNull(local) {
                 "XAML ${page.resourcePath}: missing top-level Kotlin class ${page.className}"
             }
             val source = Path.of(file.fileEntry.name)
@@ -156,9 +196,9 @@ private class XamlSemanticExport(
             }
             // LoadComponent fills this already constructed root. A no-argument
             // constructor is needed only if IXamlType activates it from markup.
-            authored += WinUIXamlApplicationTypeDescriptor(page.className, page.baseTypeName,
+            val descriptor = WinUIXamlApplicationTypeDescriptor(page.className, page.baseTypeName,
                 declarations.framework.xamlComponentInterfaceNames, isActivatable = isActivatable)
-            applicationMembers[page.className] = xamlApplicationProperties(klass, types, applicationTypes,
+            val members = xamlApplicationProperties(klass, types, applicationTypes,
                 xamlProperties = page.properties, framework = declarations.framework)
             val handlers = page.connections.flatMap { it.events }.map { it.handlerName }.distinct().sorted().map { name ->
                 val handler = requireNotNull(xamlIrFunctions(klass, name).singleOrNull()) {
@@ -183,20 +223,35 @@ private class XamlSemanticExport(
                     put("ParameterTypeNames", JsonArray(parameters.map(::JsonPrimitive)))
                 }
             }
-            buildJsonObject { put("ClassName", page.className); put("Handlers", JsonArray(handlers)) }
+            current.getValue(file.fileEntry.name) += XamlSourceType(descriptor, members,
+                buildJsonObject { put("ClassName", page.className); put("Handlers", JsonArray(handlers)) })
         }
         headerTypes.filterNot { type -> declarations.pages.any { it.className == type.qualifiedName } }
             .sortedBy { it.qualifiedName }.forEach { type ->
-                val klass = requireNotNull(classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == type.qualifiedName }) {
+                val local = classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == type.qualifiedName }
+                if (local == null && state != null) return@forEach
+                val (klass, file) = requireNotNull(local) {
                     "XAML application type ${type.qualifiedName} is missing from Kotlin semantic compilation"
-                }.first
-                authored += WinUIXamlApplicationTypeDescriptor(type.qualifiedName, type.baseTypeName,
+                }
+                val descriptor = WinUIXamlApplicationTypeDescriptor(type.qualifiedName, type.baseTypeName,
                     type.implementedInterfaces.map { it.interfaceName }, type.activation.isActivatable,
                     isSealed = klass.modality == org.jetbrains.kotlin.descriptors.Modality.FINAL,
                     enumEntries = if (klass.kind == org.jetbrains.kotlin.descriptors.ClassKind.ENUM_CLASS)
                         klass.declarations.filterIsInstance<IrEnumEntry>().map { it.name.asString() } else null)
-                applicationMembers[type.qualifiedName] = xamlApplicationProperties(klass, types, applicationTypes, framework = declarations.framework)
+                current.getValue(file.fileEntry.name) += XamlSourceType(descriptor,
+                    xamlApplicationProperties(klass, types, applicationTypes, framework = declarations.framework))
             }
+        val merged = XamlSourceType.merge(state, current)
+        val authored = merged.map { it.descriptor }
+        val applicationMembers = merged.associate { it.descriptor.runtimeClassName to it.members }
+        val pages = merged.mapNotNull { it.page }
+        val expectedPages = declarations.pages.map { it.className }.sorted()
+        val expectedTypes = (expectedPages + headerTypes.map { it.qualifiedName }).toSet()
+        require(pages.map { it.getValue("ClassName").jsonPrimitive.content } == expectedPages &&
+            authored.size == expectedTypes.size && applicationMembers.keys == expectedTypes) {
+            "XAML semantic sources do not match declarations: missing ${expectedTypes - applicationMembers.keys}, " +
+                "unexpected ${applicationMembers.keys - expectedTypes}"
+        }
         val symbols = buildJsonObject {
             put("SchemaVersion", declarations.schemaVersion)
             put("DeclarationFingerprint", WinUIXamlDeclarations.fingerprint(declarations))
