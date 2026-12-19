@@ -370,32 +370,29 @@ internal object ReferenceTrackerManager {
         unknown: RawAddress,
         resultOut: RawAddress,
     ): Int {
+        if (PlatformAbi.isNull(resultOut)) return KnownHResults.E_POINTER.value
         PlatformAbi.writePointer(resultOut, PlatformAbi.nullPointer)
-        if (PlatformAbi.isNull(unknown)) {
-            return KnownHResults.E_INVALIDARG.value
-        }
+        if (PlatformAbi.isNull(unknown)) return KnownHResults.E_INVALIDARG.value
 
         platformTryWinRTProjectionInboundBinding(unknown.value)?.host?.let { host ->
-            host.createReference(IID.IReferenceTrackerTarget).use { target ->
-                PlatformAbi.writePointer(resultOut, target.acquireOwnedPointer().asRawAddress())
-            }
-            return KnownHResults.S_OK.value
+            return writeTrackerTarget(resultOut, host.acquireReference(IID.IReferenceTrackerTarget))
         }
 
-        val identityResult = WinRTPlatformApi.queryInterfaceRaw(unknown, IID.IUnknown)
-        if (identityResult.hResultValue < 0 || PlatformAbi.isNull(identityResult.pointer)) {
-            return identityResult.hResultValue.takeIf { it < 0 } ?: KnownHResults.E_NOINTERFACE.value
-        }
+        val identity = WinRTPlatformApi.queryInterfaceRaw(unknown, IID.IUnknown)
+        if (identity.hResultValue < 0) return identity.hResultValue
+        if (PlatformAbi.isNull(identity.pointer)) return KnownHResults.E_NOINTERFACE.value
         return try {
-            val proxy = ComWrappersSupport.createRcwForComObject(identityResult.pointer)
+            val proxy = ComWrappersSupport.createRcwForComObject(identity.pointer)
                 ?: return KnownHResults.E_NOINTERFACE.value
-            ComWrappersSupport.createReferenceTrackerTargetForObject(proxy).use { target ->
-                PlatformAbi.writePointer(resultOut, target.acquireOwnedPointer().asRawAddress())
-            }
-            KnownHResults.S_OK.value
+            writeTrackerTarget(resultOut, ComWrappersSupport.acquireReferenceTrackerTargetForObject(proxy))
         } finally {
-            WinRTPlatformApi.releaseRaw(identityResult.pointer)
+            WinRTPlatformApi.releaseRaw(identity.pointer)
         }
+    }
+
+    private fun writeTrackerTarget(resultOut: RawAddress, owned: RawAddress): Int {
+        ComWrappersSupport.withProjectionFailureCleanup(owned) { PlatformAbi.writePointer(resultOut, owned) }
+        return KnownHResults.S_OK.value
     }
 
     private fun invokeTracker(

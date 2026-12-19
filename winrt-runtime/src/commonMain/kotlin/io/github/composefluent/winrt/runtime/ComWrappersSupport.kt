@@ -1507,9 +1507,11 @@ object ComWrappersSupport {
         return cached(cachedCcwHosts(value, key, allowCompact = true), key)
     }
 
-    internal fun createReferenceTrackerTargetForObject(value: Any): ComObjectReference =
-        cachedCcwHost(value, declaredReferenceArrayElementType = null)
-            .createCachedReference(IID.IReferenceTrackerTarget, value)
+    // A tracker target belongs to a full managed host, even when the proxy
+    // already exposes a projected or compact ABI for ordinary calls.
+    internal fun acquireReferenceTrackerTargetForObject(value: Any): RawAddress =
+        cachedCcwHosts(value, defaultCcwMetadataKey).getOrCreate(defaultCcwMetadataKey, value)
+            .acquireCachedAbi(IID.IReferenceTrackerTarget, value)
 
     @PublishedApi
     internal fun createCCWForObjectForMarshaling(
@@ -1554,9 +1556,7 @@ object ComWrappersSupport {
                     host.retainReferenceForKnownManagedValue(value)
                     abi
                 } else {
-                    val abi = host.acquireReference(Guid.fromAbiWords(iidLow, iidHigh), value)
-                    host.releaseInitialReference()
-                    abi
+                    host.acquireCachedAbi(Guid.fromAbiWords(iidLow, iidHigh), value)
                 }
             },
         )
@@ -1655,16 +1655,10 @@ object ComWrappersSupport {
         cachedCcwHostOrNull(value, declaredReferenceArrayElementType = null)
             ?.tryAcquireCachedCallLease(interfaceId, value)
 
-    private fun cachedCcwHost(
-        value: Any,
-        declaredReferenceArrayElementType: KClass<*>?,
-    ): WinRTInspectableComObject {
-        val metadataKey = ccwMetadataKey(declaredReferenceArrayElementType)
-        val cachedHosts = cachedCcwHosts(
-            value = value,
-            initialMetadataKey = metadataKey,
-        )
-        return cachedHosts.getOrCreate(metadataKey, value)
+    private fun WinRTInspectableComObject.acquireCachedAbi(interfaceId: Guid, value: Any): RawAddress {
+        val owned = acquireReference(interfaceId, value)
+        if (!state.borrowReady) withProjectionFailureCleanup(owned) { releaseInitialReference() }
+        return owned
     }
 
     private fun cachedCcwHostOrNull(
@@ -2397,9 +2391,7 @@ object ComWrappersSupport {
                 if (pointer != RawAddress.Null) return pointer
             }
             val host = getOrCreate(key, value)
-            val pointer = host.acquireReference(interfaceId ?: host.primaryInterfaceId, value)
-            if (!host.state.borrowReady) withProjectionFailureCleanup(pointer) { host.releaseInitialReference() }
-            return pointer
+            return host.acquireCachedAbi(interfaceId ?: host.primaryInterfaceId, value)
         }
 
         fun createMarshaler(

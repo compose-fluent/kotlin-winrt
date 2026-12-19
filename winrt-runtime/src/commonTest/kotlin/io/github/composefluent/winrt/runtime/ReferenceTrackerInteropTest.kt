@@ -1276,6 +1276,47 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun manager_host_transfers_an_external_tracker_target_without_an_extra_reference_pair() {
+        FakeReferenceTrackerHost.create().use { host ->
+            IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable).use { reference ->
+                assertTrue(reference.tryInitializeReferenceTracker())
+                var fail = false
+                WinRTInspectableComObject(
+                    interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+                    queryInterfaceFallback = { iid ->
+                        if (iid != IID.IReferenceTrackerTarget) null else {
+                            if (fail) throw WinRTUnsupportedOperationException("target", KnownHResults.E_FAIL)
+                            WinRTPlatformApi.addRefRaw(host.objectPointer)
+                            host.objectPointer
+                        }
+                    },
+                ).use { source ->
+                    PlatformAbi.confinedScope().use { scope ->
+                        val out = PlatformAbi.allocatePointerSlot(scope)
+                        fun resolve() = ComVtableInvoker.invokeArgs(
+                            host.referenceTrackerHostPointer.asRawComPtr(),
+                            ReferenceTrackerHostVftblSlots.GetTrackerTarget,
+                            source.borrowCachedInterfacePointer(IID.IInspectable),
+                            out,
+                        )
+                        val adds = host.objectAddRefCalls
+                        val releases = host.objectReleaseCalls
+                        assertEquals(KnownHResults.S_OK.value, resolve())
+                        assertEquals(host.objectPointer, PlatformAbi.readPointer(out))
+                        WinRTPlatformApi.releaseRaw(host.objectPointer)
+                        assertEquals(adds + 1, host.objectAddRefCalls)
+                        assertEquals(releases + 1, host.objectReleaseCalls)
+                        fail = true
+                        assertEquals(KnownHResults.E_FAIL.value, resolve())
+                        assertEquals(RawAddress.Null, PlatformAbi.readPointer(out))
+                        assertEquals(releases + 1, host.objectReleaseCalls)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun manager_host_walks_live_tracker_and_maps_managed_ccw_target() {
         FakeReferenceTrackerHost.create().use { host ->
             val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
