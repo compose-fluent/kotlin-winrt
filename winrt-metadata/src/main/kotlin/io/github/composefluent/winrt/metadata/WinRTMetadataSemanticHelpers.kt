@@ -1129,8 +1129,8 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
 
     fun genericTypeInstantiationInventory(context: WinRTMetadataProjectionContext): WinRTGenericTypeInstantiationInventory {
         val collector = GenericTypeInstantiationCollector()
-        normalizedModel.namespaces.flatMap(WinRTNamespace::types).forEach { type ->
-            collector.addGenericTypeReferencesInType(type)
+        normalizedModel.namespaces.forEach { namespace ->
+            namespace.types.forEach(collector::addGenericTypeReferencesInType)
         }
         return collector.toInventory(context)
     }
@@ -1169,24 +1169,17 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
     fun genericInstantiationWorklist(
         context: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
     ): WinRTGenericInstantiationWorklistDescriptor {
-        val discovered = linkedMapOf<String, WinRTGenericTypeInstantiationDescriptor>()
-        fun enqueue(instantiations: List<WinRTGenericTypeInstantiationDescriptor>) {
-            instantiations.forEach { instantiation ->
-                discovered.putIfAbsent(
-                    instantiation.instantiationClassName,
-                    instantiation.copy(
-                        implementsCcwInterface = instantiation.definitionType
-                            ?.let { definition -> doesAbiInterfaceImplementCcwInterface(definition, context) }
-                            ?: false,
-                    ),
-                )
-            }
+        // Inventory entries already carry this context's CCW decision. Keep first discovery
+        // order for traversal, with constant-time access as new dependencies are appended.
+        val names = hashSetOf<String>()
+        val pending = arrayListOf<WinRTGenericTypeInstantiationDescriptor>()
+        fun enqueue(inventory: WinRTGenericTypeInstantiationInventory) {
+            inventory.genericTypeInstantiations.filterTo(pending) { names.add(it.instantiationClassName) }
         }
-
-        enqueue(genericTypeInstantiationInventory(context).genericTypeInstantiations)
+        enqueue(genericTypeInstantiationInventory(context))
         var index = 0
-        while (index < discovered.size) {
-            val instantiation = discovered.values.elementAt(index++)
+        while (index < pending.size) {
+            val instantiation = pending[index++]
             val definition = instantiation.definitionType
             val currentNamespace = definition?.namespace
                 ?: instantiation.type.qualifiedName?.substringBeforeLast('.', "").orEmpty()
@@ -1234,12 +1227,11 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
                     definition?.namespace.orEmpty(),
                 )
             }
-            enqueue(dependencyCollector.toInventory(context).genericTypeInstantiations)
+            enqueue(dependencyCollector.toInventory(context))
         }
 
-        return WinRTGenericInstantiationWorklistDescriptor(
-            pending = discovered.values.sortedBy(WinRTGenericTypeInstantiationDescriptor::instantiationClassName),
-        )
+        pending.sortBy(WinRTGenericTypeInstantiationDescriptor::instantiationClassName)
+        return WinRTGenericInstantiationWorklistDescriptor(pending)
     }
 
     private fun WinRTPropertyDefinition.getterMethod(methods: List<WinRTMethodDefinition>): WinRTMethodDefinition? =
@@ -2391,11 +2383,12 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
 
     private inner class GenericTypeInstantiationCollector {
         private val typeInstantiations = linkedMapOf<String, WinRTGenericTypeInstantiationDescriptor>()
+        private val visitedStructs = hashSetOf<String>()
 
         fun addGenericTypeReferencesInType(type: WinRTTypeDefinition) {
             when (type.kind) {
                 WinRTTypeKind.Delegate -> getDelegateInvoke(type)?.let { method -> addGenericTypeReferencesInMethod(method, type.namespace) }
-                WinRTTypeKind.Interface -> addGenericTypeReferencesInInterfaceType(type)
+                WinRTTypeKind.Interface -> addMemberReferences(type)
                 WinRTTypeKind.RuntimeClass -> addGenericTypeReferencesInRuntimeClass(type)
                 else -> Unit
             }
@@ -2414,8 +2407,8 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
                     .sortedBy(WinRTGenericTypeInstantiationDescriptor::instantiationClassName),
             )
 
-        private fun addGenericTypeReferencesInInterfaceType(type: WinRTTypeDefinition) {
-            type.methods.filterNot(::isSpecial).forEach { method -> addGenericTypeReferencesInMethod(method, type.namespace) }
+        private fun addMemberReferences(type: WinRTTypeDefinition) {
+            type.methods.forEach { method -> if (!isSpecial(method)) addGenericTypeReferencesInMethod(method, type.namespace) }
             type.properties.forEach { property -> addGenericTypeReference(property.type, type.namespace) }
             type.events.forEach { event -> addGenericTypeReference(event.delegateType, type.namespace) }
             type.implementedInterfaces.forEach { implemented ->
@@ -2424,17 +2417,12 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         }
 
         private fun addGenericTypeReferencesInRuntimeClass(type: WinRTTypeDefinition) {
-            type.methods.filterNot(::isSpecial).forEach { method -> addGenericTypeReferencesInMethod(method, type.namespace) }
-            type.properties.forEach { property -> addGenericTypeReference(property.type, type.namespace) }
-            type.events.forEach { event -> addGenericTypeReference(event.delegateType, type.namespace) }
-            type.implementedInterfaces.forEach { implemented ->
-                addGenericTypeReference(implemented.interfaceType, type.namespace)
-            }
+            addMemberReferences(type)
             type.activation.factories.forEach { factory ->
-                typesByQualifiedName[factory.interfaceName]?.let(::addGenericTypeReferencesInInterfaceType)
+                typesByQualifiedName[factory.interfaceName]?.let(::addMemberReferences)
             }
             type.activation.staticInterfaceNames.forEach { interfaceName ->
-                typesByQualifiedName[interfaceName]?.let(::addGenericTypeReferencesInInterfaceType)
+                typesByQualifiedName[interfaceName]?.let(::addMemberReferences)
             }
         }
 
@@ -2457,18 +2445,17 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
                     if (normalized.typeArguments.isNotEmpty() && !normalized.containsGenericTypeParameter()) {
                         val sourceType = resolved.type
                         val className = escapeTypeNameForIdentifier(sourceType.typeName)
-                        typeInstantiations.putIfAbsent(
-                            className,
-                            WinRTGenericTypeInstantiationDescriptor(
+                        if (className !in typeInstantiations) {
+                            typeInstantiations[className] = WinRTGenericTypeInstantiationDescriptor(
                                 type = sourceType,
                                 definitionType = definitionType,
                                 instantiationClassName = className,
                                 genericArguments = sourceType.typeArguments,
                                 implementsCcwInterface = false,
-                            ),
-                        )
+                            )
+                        }
                     }
-                    if (definitionType?.kind == WinRTTypeKind.Struct) {
+                    if (definitionType?.kind == WinRTTypeKind.Struct && visitedStructs.add(definitionType.qualifiedName)) {
                         definitionType.fields.forEach { field ->
                             addGenericTypeReference(field.type, definitionType.namespace)
                         }
