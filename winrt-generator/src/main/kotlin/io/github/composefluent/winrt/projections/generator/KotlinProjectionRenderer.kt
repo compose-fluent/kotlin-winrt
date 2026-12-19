@@ -1368,7 +1368,7 @@ class KotlinProjectionRenderer(
             add(
                 InterfaceNativeProjectionProxyBinding(
                     interfaceType = interfaceType,
-                    instantiatedType = interfaceType.substituteInterfaceProxyMembers(genericArguments),
+                    instantiatedType = interfaceType.substituteInterfaceMembers(genericArguments),
                     interfaceInstanceName = interfaceInstanceName,
                     genericTypeArguments = genericTypeArguments,
                 ),
@@ -1415,62 +1415,8 @@ class KotlinProjectionRenderer(
                     addAll(collectInterfaceProxyTypes(baseType, plan, visited, genericArgumentTypeRefs(substitutedInterfaceName)))
                 }
             }
-            add(interfaceType.substituteInterfaceProxyMembers(genericArguments))
+            add(interfaceType.substituteInterfaceMembers(genericArguments))
         }
-    }
-
-    private fun resolveImplementedInterfaceRawName(
-        rawName: String,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): String {
-        if (rawName in typesByQualifiedName || '.' in rawName) {
-            return rawName
-        }
-        val qualifiedName = "$currentNamespace.$rawName"
-        return if (qualifiedName in typesByQualifiedName) qualifiedName else rawName
-    }
-
-    private fun WinRTTypeDefinition.substituteInterfaceProxyMembers(
-        genericArguments: List<WinRTTypeRef>,
-    ): WinRTTypeDefinition =
-        if (genericArguments.isEmpty()) {
-            this
-        } else {
-            copy(
-                methods = methods.map { method ->
-                    val substitutedReturnType = method.returnType.substituteTypeParameters(genericArguments).normalized()
-                    method.copy(
-                        returnTypeName = substitutedReturnType.typeName,
-                        returnTypeSignature = substitutedReturnType,
-                        parameters = method.parameters.map { parameter ->
-                            val substitutedType = parameter.type.substituteTypeParameters(genericArguments).normalized()
-                            parameter.copy(
-                                typeName = substitutedType.typeName,
-                                typeSignature = substitutedType,
-                                typeIsByRef = substitutedType.isByRef,
-                            )
-                        },
-                    )
-                },
-                properties = properties.map { property ->
-                    val substitutedType = property.type.substituteTypeParameters(genericArguments).normalized()
-                    property.copy(typeName = substitutedType.typeName, typeSignature = substitutedType)
-                },
-                events = events.map { event ->
-                    val substitutedType = event.delegateType.substituteTypeParameters(genericArguments).normalized()
-                    event.copy(delegateTypeName = substitutedType.typeName, delegateTypeSignature = substitutedType)
-                },
-            )
-        }
-
-    private fun genericArgumentTypeRefs(typeName: String): List<WinRTTypeRef> {
-        val trimmed = typeName.trim()
-        if ('<' !in trimmed || !trimmed.endsWith('>')) {
-            return emptyList()
-        }
-        return splitGenericArguments(trimmed.substringAfter('<').substringBeforeLast('>'))
-            .map(WinRTTypeRef::fromDisplayName)
     }
 
     internal fun renderAbiTypeBinding(

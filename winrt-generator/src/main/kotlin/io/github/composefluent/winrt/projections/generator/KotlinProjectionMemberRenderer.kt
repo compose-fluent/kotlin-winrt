@@ -954,35 +954,8 @@ internal data class RequiredForwardInterfaceType(
     val type: WinRTTypeDefinition,
     val genericArguments: List<WinRTTypeRef>,
 ) {
-    fun substitute(method: WinRTMethodDefinition): WinRTMethodDefinition =
-        if (genericArguments.isEmpty()) {
-            method
-        } else {
-            val substitutedReturnType = method.returnType.substituteTypeParameters(genericArguments).normalized()
-            method.copy(
-                returnTypeName = substitutedReturnType.typeName,
-                returnTypeSignature = substitutedReturnType,
-                parameters = method.parameters.map { parameter ->
-                    val substitutedType = parameter.type.substituteTypeParameters(genericArguments).normalized()
-                    parameter.copy(
-                        typeName = substitutedType.typeName,
-                        typeSignature = substitutedType,
-                        typeIsByRef = substitutedType.isByRef,
-                    )
-                },
-            )
-        }
-
-    fun substitute(property: WinRTPropertyDefinition): WinRTPropertyDefinition =
-        if (genericArguments.isEmpty()) {
-            property
-        } else {
-            val substitutedType = property.type.substituteTypeParameters(genericArguments).normalized()
-            property.copy(
-                typeName = substitutedType.typeName,
-                typeSignature = substitutedType,
-            )
-        }
+    fun substitute(method: WinRTMethodDefinition) = method.substituteInterfaceArguments(genericArguments)
+    fun substitute(property: WinRTPropertyDefinition) = property.substituteInterfaceArguments(genericArguments)
 }
 
 private data class RequiredForwardProperty(
@@ -1019,7 +992,7 @@ internal fun KotlinProjectionRenderer.collectRequiredForwardInterfaceTypes(
     currentNamespace: String = plan.type.namespace,
 ): List<RequiredForwardInterfaceType> {
     val rawName = interfaceName.substringBefore('<').removeSuffix("?")
-    val resolvedRawName = resolveRequiredForwardInterfaceRawName(rawName, currentNamespace, plan.typesByQualifiedName)
+    val resolvedRawName = resolveImplementedInterfaceRawName(rawName, currentNamespace, plan.typesByQualifiedName)
     val resolvedInterfaceName = interfaceName.replacePrefix(rawName, resolvedRawName)
     val interfaceType = plan.typesByQualifiedName[resolvedRawName] ?: return emptyList()
     val genericArguments = genericArgumentTypeRefs(resolvedInterfaceName)
@@ -1044,27 +1017,6 @@ internal fun KotlinProjectionRenderer.collectRequiredForwardInterfaceTypes(
 
 private fun String.replacePrefix(oldPrefix: String, newPrefix: String): String =
     if (startsWith(oldPrefix)) newPrefix + removePrefix(oldPrefix) else this
-
-private fun resolveRequiredForwardInterfaceRawName(
-    rawName: String,
-    currentNamespace: String,
-    typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-): String {
-    if (rawName in typesByQualifiedName || '.' in rawName) {
-        return rawName
-    }
-    val qualifiedName = "$currentNamespace.$rawName"
-    return if (qualifiedName in typesByQualifiedName) qualifiedName else rawName
-}
-
-private fun genericArgumentTypeRefs(typeName: String): List<WinRTTypeRef> {
-    val trimmed = typeName.trim()
-    if ('<' !in trimmed || !trimmed.endsWith('>')) {
-        return emptyList()
-    }
-    return splitGenericArguments(trimmed.substringAfter('<').substringBeforeLast('>'))
-        .map(WinRTTypeRef::fromDisplayName)
-}
 
 private fun KotlinProjectionRenderer.prepareRequiredForwardMethodCall(
     plan: KotlinTypeProjectionPlan,

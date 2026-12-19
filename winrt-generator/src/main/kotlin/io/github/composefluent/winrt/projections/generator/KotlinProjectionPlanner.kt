@@ -1250,24 +1250,7 @@ class KotlinProjectionPlanner(
     private fun substitutedImplementedInterfaceName(
         currentInterfaceName: String,
         implemented: WinRTInterfaceImplementationDefinition,
-    ): String {
-        val currentGenericArguments = genericArgumentTypeRefs(currentInterfaceName)
-        if (currentGenericArguments.isEmpty()) {
-            return implemented.interfaceName
-        }
-        return implemented.interfaceType
-            .substituteTypeParameters(currentGenericArguments)
-            .typeName
-    }
-
-    private fun genericArgumentTypeRefs(typeName: String): List<WinRTTypeRef> {
-        val trimmed = typeName.trim()
-        if ('<' !in trimmed || !trimmed.endsWith('>')) {
-            return emptyList()
-        }
-        return splitGenericArguments(trimmed.substringAfter('<').substringBeforeLast('>'))
-            .map(WinRTTypeRef::fromDisplayName)
-    }
+    ): String = implemented.substitutedName(genericArgumentTypeRefs(currentInterfaceName))
 
     private fun resolveInstanceMemberBinding(
         candidateInterfaces: List<String>,
@@ -1855,7 +1838,8 @@ class KotlinProjectionPlanner(
             return null
         }
         return try {
-            val instantiatedType = type.withInstantiatedInterfaceSignature(interfaceName)
+            val arguments = genericArgumentTypeRefs(interfaceName)
+            val instantiatedType = type.substituteInterfaceMembers(arguments)
             if (signatureMatcher(instantiatedType)) {
                 ResolvedDeclaringInterface(
                     declarationType = type,
@@ -1864,56 +1848,12 @@ class KotlinProjectionPlanner(
                 )
             } else {
                 instantiatedType.implementedInterfaces.firstNotNullOfOrNull { implemented ->
-                    findDeclaringInterface(implemented.interfaceName, typesByQualifiedName, visiting, signatureMatcher)
+                    findDeclaringInterface(implemented.substitutedName(arguments), typesByQualifiedName, visiting, signatureMatcher)
                 }
             }
         } finally {
             visiting.remove(interfaceName)
         }
-    }
-
-    private fun WinRTTypeDefinition.withInstantiatedInterfaceSignature(interfaceName: String): WinRTTypeDefinition {
-        val genericArguments = genericArgumentTypeRefs(interfaceName)
-        if (genericArguments.isEmpty()) {
-            return this
-        }
-        return copy(
-            implementedInterfaces = implementedInterfaces.map { implemented ->
-                implemented.copy(
-                    interfaceName = implemented.interfaceType
-                        .substituteTypeParameters(genericArguments)
-                        .typeName,
-                )
-            },
-            methods = methods.map { method ->
-                val substitutedReturnType = method.returnType.substituteTypeParameters(genericArguments)
-                method.copy(
-                    returnTypeName = substitutedReturnType.typeName,
-                    returnTypeSignature = substitutedReturnType,
-                    parameters = method.parameters.map { parameter ->
-                        val substitutedParameterType = parameter.type.substituteTypeParameters(genericArguments)
-                        parameter.copy(
-                            typeName = substitutedParameterType.typeName,
-                            typeSignature = substitutedParameterType,
-                        )
-                    },
-                )
-            },
-            properties = properties.map { property ->
-                val substitutedPropertyType = property.type.substituteTypeParameters(genericArguments)
-                property.copy(
-                    typeName = substitutedPropertyType.typeName,
-                    typeSignature = substitutedPropertyType,
-                )
-            },
-            events = events.map { event ->
-                val substitutedDelegateType = event.delegateType.substituteTypeParameters(genericArguments)
-                event.copy(
-                    delegateTypeName = substitutedDelegateType.typeName,
-                    delegateTypeSignature = substitutedDelegateType,
-                )
-            },
-        )
     }
 
     private fun ownerCachePropertyName(interfaceName: String, defaultInterfaceName: String?): String =
