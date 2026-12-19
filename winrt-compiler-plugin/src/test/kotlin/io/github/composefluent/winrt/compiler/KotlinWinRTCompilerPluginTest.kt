@@ -238,9 +238,9 @@ class KotlinWinRTCompilerPluginTest {
         }
 
         assertTrue(registrar.supportsK2)
-        assertTrue(storage.registeredExtensions[IrGenerationExtension].orEmpty().any { extension ->
-            extension is KotlinWinRTIrGenerationExtension
-        })
+        val projection = storage[IrGenerationExtension].single { it is KotlinWinRTIrGenerationExtension }
+        // The standalone call-site plugin detects this owner even across plugin class loaders.
+        assertEquals("io.github.composefluent.winrt.compiler.KotlinWinRTIrGenerationExtension", projection.javaClass.name)
     }
 
     @Test

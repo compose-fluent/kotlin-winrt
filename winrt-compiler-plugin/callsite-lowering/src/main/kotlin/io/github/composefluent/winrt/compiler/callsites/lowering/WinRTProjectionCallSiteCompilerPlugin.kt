@@ -99,16 +99,29 @@ class WinRTProjectionCallSiteCompilerPluginRegistrar : CompilerPluginRegistrar()
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
-        IrGenerationExtension.registerExtension(WinRTProjectionCallSiteIrGenerationExtension())
+        IrGenerationExtension.registerExtension(WinRTProjectionCallSiteIrGenerationExtension {
+            // Registrars may run in either order. The full projection extension performs
+            // lowering after XAML generation, and is absent in semantic-only compilations.
+            // Its published class name also works with an older plugin or a separate loader.
+            this[IrGenerationExtension].any {
+                it.javaClass.name == "io.github.composefluent.winrt.compiler.KotlinWinRTIrGenerationExtension"
+            }
+        })
     }
 }
 
-class WinRTProjectionCallSiteIrGenerationExtension : IrGenerationExtension {
+class WinRTProjectionCallSiteIrGenerationExtension internal constructor(
+    private val fullProjectionRegistered: () -> Boolean,
+) : IrGenerationExtension {
+    constructor() : this({ false })
+
     @OptIn(UnsafeDuringIrConstructionAPI::class)
     override fun generate(
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
-    ) = lowerWinRTProjectionCallSites(moduleFragment, pluginContext)
+    ) {
+        if (!fullProjectionRegistered()) lowerWinRTProjectionCallSites(moduleFragment, pluginContext)
+    }
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
