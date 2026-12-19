@@ -26,35 +26,34 @@ internal fun String.abiSymbolSuffix(bytes: Int): String =
  * state. Sharing must not initialize an unrelated user's state or eagerly initialize other JVM
  * signatures. This registry lives for one lowering invocation.
  */
-internal class WinRTAbiSupportFiles(private val useExistingFile: Boolean = false) {
+internal class WinRTAbiSupportFiles {
     private val files = mutableMapOf<Pair<IrModuleFragment, String>, IrFile>()
 
     fun identity(source: IrFile, signature: String): String =
         (source.module.name.asString() + "|" + signature).abiSymbolSuffix(16)
 
-    fun file(source: IrFile, signature: String): IrFile {
-        if (useExistingFile) {
-            // KLIB linking needs a frontend-owned file, not just an existing package. Choose
-            // one without user top-level state so sharing cannot trigger unrelated initializers.
-            // The zero-initialized generated thunk fields remain eligible on a second pass.
-            return files.getOrPut(source.module to "native-owner") {
-                source.module.files.asSequence()
-                    .filterNot { it.fileEntry.name.startsWith("KotlinWinRTAbi_") }
-                    .filter { it.metadata != null && it.declarations.isNotEmpty() }
-                    .filter { file -> file.declarations.none {
-                        it is IrProperty || it is IrField && !it.name.asString().startsWith("kotlinWinRTNative")
-                    } }
-                    .minByOrNull { it.packageFqName.asString() + "/" + it.fileEntry.name }
-                    // No safe owner: retain file-local storage instead of changing initialization.
-                    ?: return source
-            }
+    fun nativeFile(source: IrFile): IrFile {
+        // KLIB linking needs a frontend-owned file without unrelated user initializers.
+        // Generated zero-initialized thunk fields remain eligible on a second pass.
+        return files.getOrPut(source.module to "native-owner") {
+            source.module.files.asSequence()
+                .filterNot { it.fileEntry.name.startsWith("KotlinWinRTAbi_") }
+                .filter { it.metadata != null && it.declarations.isNotEmpty() }
+                .filter { file -> file.declarations.none {
+                    it is IrProperty || it is IrField && !it.name.asString().startsWith("kotlinWinRTNative")
+                } }
+                .minByOrNull { it.packageFqName.asString() + "/" + it.fileEntry.name }
+                // No safe owner: retain file-local storage instead of changing initialization.
+                ?: return source
         }
+    }
+
+    fun file(source: IrFile, signature: String): IrFile {
         return files.getOrPut(source.module to signature) {
             val suffix = identity(source, signature)
             val packageName = FqName("io.github.composefluent.winrt.generated.abi")
             val fileName = "KotlinWinRTAbi_$suffix.kt"
-            // The bootstrap and full plugins may both lower this module. Reuse IR already
-            // attached to it instead of relying on a cache local to one plugin invocation.
+            // Reuse IR already attached to the module by a previous invocation.
             source.module.files.singleOrNull {
                 it.fileEntry.name == fileName && it.packageFqName == packageName
             }?.let { return@getOrPut it }

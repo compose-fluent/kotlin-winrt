@@ -654,7 +654,7 @@ private class NativeCInteropSymbols private constructor(
     private val floatToRawBits: IrSimpleFunctionSymbol,
     private val doubleToRawBits: IrSimpleFunctionSymbol,
 ) {
-    private val supportFiles = WinRTAbiSupportFiles(useExistingFile = true)
+    private val supportFiles = WinRTAbiSupportFiles()
     private val thunkAccessors = mutableMapOf<NativeThunkFieldKey, IrSimpleFunctionSymbol>()
     fun emit(
         builder: DeclarationIrBuilder,
@@ -995,16 +995,15 @@ private class NativeCInteropSymbols private constructor(
     ): IrExpression {
         val source = ownerFunction.abiContainingFile()
             ?: error("kotlin-winrt could not locate the Native call site's file owner.")
-        val file = supportFiles.file(source, "native|" + transport.name + "|" +
-            inputs.joinToString("|") { it.shape.fieldNameComponent })
-        val key = NativeThunkFieldKey(file, transport, inputs.map { input -> input.shape })
+        val file = supportFiles.nativeFile(source)
+        val key = NativeThunkFieldKey(file, transport, inputs.size, inputs.encodedKinds())
         val accessor = thunkAccessors.getOrPut(key) {
             val ownerName = file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
             val ownerIdentity = supportFiles.identity(file, "native-owner|${file.packageFqName}|$ownerName")
 
             val fieldName = Name.identifier(
                 "kotlinWinRT${transport.fieldNameComponent}Thunk_" +
-                    inputs.joinToString("_") { input -> input.shape.fieldNameComponent }.ifEmpty { "no_args" } +
+                    inputs.joinToString("_") { input -> input.kind.name.lowercase() }.ifEmpty { "no_args" } +
                     "_" + ownerIdentity,
             )
             val accessorName = Name.identifier(fieldName.asString() + "Address")
@@ -1070,8 +1069,8 @@ private class NativeCInteropSymbols private constructor(
                                     val createdAddress = irTemporary(
                                         accessorBuilder.irCall(rawAddressValueGetter).apply {
                                             arguments[0] = accessorBuilder.irCall(factory(transport)).apply {
-                                                arguments[0] = accessorBuilder.irInt(inputs.size)
-                                                arguments[1] = accessorBuilder.irLong(inputs.floatingPointKinds())
+                                                arguments[0] = accessorBuilder.irInt(key.inputCount)
+                                                arguments[1] = accessorBuilder.irLong(key.encodedKinds)
                                             }
                                         },
                                         nameHint = "createdThunkAddress",
@@ -1304,18 +1303,10 @@ private enum class NativeThunkTransport(
 private data class NativeThunkFieldKey(
     val file: IrFile,
     val transport: NativeThunkTransport,
-    val inputs: List<NativeThunkInputShape>,
+    // The factory uses two bits per input. Count distinguishes trailing integer or address words.
+    val inputCount: Int,
+    val encodedKinds: Long,
 )
-
-private data class NativeThunkInputShape(
-    val kind: WinRTDirectCallInputKind,
-) {
-    val fieldNameComponent: String
-        get() = kind.name.lowercase()
-}
-
-private val WinRTDirectCallInput.shape: NativeThunkInputShape
-    get() = NativeThunkInputShape(kind)
 
 private val WinRTProjectionCallSiteAbiCarrier.directInputKind: WinRTDirectCallInputKind
     get() = when (this) {
@@ -1324,7 +1315,7 @@ private val WinRTProjectionCallSiteAbiCarrier.directInputKind: WinRTDirectCallIn
         else -> WinRTDirectCallInputKind.INTEGER_OR_ADDRESS
     }
 
-private fun List<WinRTDirectCallInput>.floatingPointKinds(): Long =
+private fun List<WinRTDirectCallInput>.encodedKinds(): Long =
     foldIndexed(0L) { index, encoded, input ->
         val bits = when (input.kind) {
             WinRTDirectCallInputKind.FLOAT32 -> 1L
