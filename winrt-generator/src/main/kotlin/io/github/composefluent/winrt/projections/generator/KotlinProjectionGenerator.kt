@@ -87,7 +87,6 @@ import io.github.composefluent.winrt.runtime.WinRTDelegateDescriptor
 import io.github.composefluent.winrt.runtime.WinRTDelegateReference
 import io.github.composefluent.winrt.runtime.WinRTDelegateValueKind
 import io.github.composefluent.winrt.runtime.WinRTEvent
-import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
@@ -2129,28 +2128,12 @@ internal fun List<KotlinProjectionFile>.groupByPackage(): List<KotlinProjectionF
     groupBy(KotlinProjectionFile::packageName)
         .toSortedMap()
         .flatMap { (packageName, files) ->
-            val structuredFiles = files
-                .sortedBy(KotlinProjectionFile::relativePath)
-                .map { file ->
-                    val kotlinPoetFile = requireNotNull(file.kotlinPoetFile) {
-                        "Projection file ${file.relativePath} is missing its KotlinPoet structure."
-                    }
-                    val imports = kotlinPoetFile.toBuilder().imports
-                    KotlinPoetGeneratedFile(
-                        source = file,
-                        file = kotlinPoetFile,
-                        fileComment = kotlinPoetFile.comment.toString().takeIf(String::isNotBlank),
-                        annotations = kotlinPoetFile.annotations,
-                        imports = imports,
-                        importedSimpleNames = imports.importedSimpleNames(),
-                        importedTargetsBySimpleName = imports.importedTargetsBySimpleName(),
-                        declaredTopLevelNames = kotlinPoetFile.declaredTopLevelNames(),
-                    )
-                }
-            structuredFiles.renderStablePackageShards(
-                packageName = packageName,
-                packageDeclaredNames = structuredFiles.flatMap(KotlinPoetGeneratedFile::declaredTopLevelNames).toSet(),
-            )
+            // groupBy preserves encounter order for every subsequent hash partition.
+            val structuredFiles = files.sortedBy(KotlinProjectionFile::relativePath).map(::KotlinPoetGeneratedFile)
+            val declaredNames = buildSet {
+                for (file in structuredFiles) file.file.collectDeclaredNames(this)
+            }
+            structuredFiles.renderStablePackageShards(packageName, declaredNames)
         }
 
 private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
@@ -2198,8 +2181,8 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     val fileName = packageName.replace('.', '_') + suffix
     if (fitsInStableShard(packageDeclaredNames)) {
         val merged = FileSpec.builder(packageName, fileName)
-            .apply { first().fileComment?.let { addFileComment("%L", CodeBlock.of(it)) } }
-            .addAnnotations(flatMap(KotlinPoetGeneratedFile::annotations).distinct())
+            .apply { first().file.comment.takeUnless { it.isEmpty() }?.let { addFileComment("%L", it) } }
+            .addAnnotations(flatMap { it.file.annotations }.distinct())
             .apply {
                 flatMap(KotlinPoetGeneratedFile::imports).distinct()
                     .sortedWith(compareBy({ it.qualifiedName }, { it.alias.orEmpty() }))
@@ -2221,59 +2204,45 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     if (bits < 63) {
         var splitBit = bits
         var splitSuffix = suffix
-        while (splitBit < 62 && map { (it.source.relativePath.stableShardHash() ushr splitBit) and 1L }.distinct().size == 1) {
-            splitSuffix += "_${(first().source.relativePath.stableShardHash() ushr splitBit) and 1L}"
+        while (splitBit < 62) {
+            val bit = first().bitAt(splitBit)
+            if (any { it.bitAt(splitBit) != bit }) break
+            splitSuffix += "_$bit"
             splitBit++
         }
-        return groupBy { (it.source.relativePath.stableShardHash() ushr splitBit) and 1L }
+        return groupBy { it.bitAt(splitBit) }
             .toSortedMap().flatMap { (bit, files) ->
                 files.renderStablePackageShards(packageName, packageDeclaredNames, splitBit + 1, "${splitSuffix}_$bit")
             }
     }
     // Full hash collisions remain deterministic without relying on process/history state.
-    return sortedBy { it.source.relativePath }.flatMapIndexed { index, file ->
+    return flatMapIndexed { index, file ->
         listOf(file).renderStablePackageShards(packageName, packageDeclaredNames, bits, "${suffix}_$index")
     }
 }
-private data class KotlinPoetGeneratedFile(
-    val source: KotlinProjectionFile,
-    val file: FileSpec,
-    val fileComment: String?,
-    val annotations: List<AnnotationSpec>,
-    val imports: List<Import>,
-    val importedSimpleNames: Set<String>,
-    val importedTargetsBySimpleName: Map<String, Set<String>>,
-    val declaredTopLevelNames: Set<String>,
-)
 
-private fun List<KotlinPoetGeneratedFile>.fitsInStableShard(
-    packageDeclaredNames: Set<String>,
-): Boolean {
+private class KotlinPoetGeneratedFile(source: KotlinProjectionFile) {
+    val file = requireNotNull(source.kotlinPoetFile) {
+        "Projection file ${source.relativePath} is missing its KotlinPoet structure."
+    }
+    val imports = file.toBuilder().imports
+    val targets = imports.importedTargetsBySimpleName()
+    private val hash = source.relativePath.stableShardHash()
+
+    fun bitAt(bit: Int): Long = (hash ushr bit) and 1L
+}
+
+private fun List<KotlinPoetGeneratedFile>.fitsInStableShard(packageDeclaredNames: Set<String>): Boolean {
     if (size <= 1) return true
-
-    var currentImportedNames = emptySet<String>()
-    var currentImportedTargetsByName = emptyMap<String, Set<String>>()
-    var currentDeclaredNames = emptySet<String>()
-    for (file in sortedBy { candidate -> candidate.source.relativePath }) {
-        val fileImportedNames = file.importedSimpleNames
-        val fileImportedTargetsByName = file.importedTargetsBySimpleName
-        val fileDeclaredNames = file.declaredTopLevelNames
-        if (fileImportedNames.any(packageDeclaredNames::contains)) return false
-        val hasImportDeclarationCollision =
-            currentImportedNames.any(fileDeclaredNames::contains) ||
-                fileImportedNames.any(currentDeclaredNames::contains)
-        val hasImportTargetCollision =
-            fileImportedTargetsByName.any { (name, targets) ->
-                val currentTargets = currentImportedTargetsByName[name].orEmpty()
-                currentTargets.isNotEmpty() && (currentTargets + targets).size > 1
-            }
-        if (hasImportDeclarationCollision || hasImportTargetCollision) {
-            return false
+    // Every declaration in this shard is already in the package index. Only imported
+    // targets need tracking here, including aliases shared by more than one file.
+    val claimed = HashMap<String, Set<String>>()
+    for (file in this) {
+        for ((name, targets) in file.targets) {
+            if (name in packageDeclaredNames) return false
+            val previous = claimed.putIfAbsent(name, targets) ?: continue
+            if (previous.size != 1 || previous != targets) return false
         }
-
-        currentImportedNames = currentImportedNames + fileImportedNames
-        currentImportedTargetsByName = currentImportedTargetsByName.mergeImportTargets(fileImportedTargetsByName)
-        currentDeclaredNames = currentDeclaredNames + fileDeclaredNames
     }
     return true
 }
@@ -2286,11 +2255,6 @@ private fun String.stableShardHash(): Long {
     return hash and Long.MAX_VALUE
 }
 
-private fun List<Import>.importedSimpleNames(): Set<String> =
-    mapTo(mutableSetOf()) { import ->
-        import.alias?.takeIf(String::isNotBlank) ?: import.qualifiedName.substringAfterLast('.')
-    }
-
 private fun List<Import>.importedTargetsBySimpleName(): Map<String, Set<String>> =
     groupBy(
         keySelector = { import ->
@@ -2300,22 +2264,8 @@ private fun List<Import>.importedTargetsBySimpleName(): Map<String, Set<String>>
     )
         .mapValues { (_, targets) -> targets.toSet() }
 
-private fun Map<String, Set<String>>.mergeImportTargets(
-    other: Map<String, Set<String>>,
-): Map<String, Set<String>> =
-    if (isEmpty()) {
-        other
-    } else {
-        buildMap {
-            putAll(this@mergeImportTargets)
-            other.forEach { (name, targets) ->
-                put(name, get(name).orEmpty() + targets)
-            }
-        }
-    }
-
-private fun FileSpec.declaredTopLevelNames(): Set<String> =
-    members.mapNotNullTo(mutableSetOf()) { member ->
+private fun FileSpec.collectDeclaredNames(names: MutableSet<String>) {
+    members.mapNotNullTo(names) { member ->
         when (member) {
             is TypeSpec -> member.name
             is TypeAliasSpec -> member.name
@@ -2324,6 +2274,7 @@ private fun FileSpec.declaredTopLevelNames(): Set<String> =
             else -> null
         }
     }
+}
 
 private fun FileSpec.addMembersTo(builder: FileSpec.Builder) {
     members.forEach { member ->
