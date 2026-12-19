@@ -23,6 +23,41 @@ import kotlin.test.assertTrue
 
 class TemporaryAsyncActionTest {
     @Test
+    fun temporary_operation_preserves_signed_argument_and_consumes_get_results_once() = runBlocking {
+        val operationId = WinRTAsyncOperationReference.interfaceId(WinRTTypeSignature.Int32Type)
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { error("unexpected slot") }
+        val status = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, WinRTAsyncStatus.Completed.abiValue)
+            KnownHResults.S_OK.value
+        }
+        var input = 0
+        var calls = 0
+        val results = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            calls++
+            PlatformAbi.writeInt32(args.single() as RawAddress, input + 1)
+            KnownHResults.S_OK.value
+        }
+        val operation = WinRTInspectableInterfaceDefinition(operationId, listOf(unused, unused, results))
+        val info = WinRTInspectableInterfaceDefinition(WinRTAsyncInterfaceIds.IAsyncInfo, listOf(unused, status))
+        val agile = WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown)
+        WinRTInspectableComObject(listOf(operation, info, agile), defaultInterfaceId = operationId).use { host ->
+            val method = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int32_Ptr) { args ->
+                input = args[0] as Int
+                PlatformAbi.writePointer(args[1] as RawAddress, checkNotNull(host.tryCreateDetachedReference(operationId)))
+                KnownHResults.S_OK.value
+            }
+            val iid = Guid("57a29051-e725-4713-b8d8-dd6645265155")
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(method)))).use { source ->
+                source.createReference(iid).use { reference ->
+                    val receiver = object : IWinRTObject { override val nativeObject = reference }
+                    assertEquals(-6, awaitTemporaryAsyncOperation(receiver, 6, -7, TemporaryOperationReaders.int32))
+                    assertEquals(1, calls)
+                }
+            }
+        }
+    }
+
+    @Test
     fun pending_action_resumes_or_cancels_through_the_installed_native_callback() = runBlocking {
         withTimeout(10_000) {
             for (cancel in listOf(false, true)) {

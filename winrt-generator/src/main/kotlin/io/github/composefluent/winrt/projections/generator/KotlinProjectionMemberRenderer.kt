@@ -433,9 +433,8 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
         .addModifiers(modifiers)
         .apply {
             ownedResultMarker(plan, binding, callPlan.returnBinding, getter = false,
-                primaryReceiver = usesPrimaryReceiver,
-                parameterless = callPlan.parameterSlots.isEmpty() && method.genericParameterCount == 0 &&
-                    method.genericParameters.isEmpty(),
+                primaryReceiver = usesPrimaryReceiver && method.genericParameterCount == 0 && method.genericParameters.isEmpty(),
+                parameters = callPlan.parameterSlots,
                 checked = !callPlan.suppressHResultCheck,
             )?.let { addAnnotation(it) }
             directPlan?.let {
@@ -687,7 +686,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     }
     ownedResultMarker(plan, getterBinding, getterBinding.returnBinding, getter = true,
         primaryReceiver = plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface",
-        parameterless = getterBinding.parameterBindings.isEmpty(), checked = !getterBinding.suppressHResultCheck,
+        parameters = emptyList(), checked = !getterBinding.suppressHResultCheck && getterBinding.parameterBindings.isEmpty(),
     )?.let { getter.addAnnotation(it) }
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)

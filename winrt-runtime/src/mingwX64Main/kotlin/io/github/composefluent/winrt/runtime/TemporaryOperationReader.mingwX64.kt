@@ -1,0 +1,43 @@
+package io.github.composefluent.winrt.runtime
+
+/** The scalar GetResults codec is selected statically. Only adoption needs the closed COM IIDs. */
+@PublishedApi
+internal class TemporaryOperationReader<T : Any>(
+    signature: WinRTTypeSignature,
+    private val scalar: WinRTScalarValueReader<T>,
+) : (WinRTAsyncOperationReference<T>) -> T {
+    private val ids by lazy {
+        WinRTAsyncOperationReference.interfaceId(signature) to
+            WinRTAsyncOperationReference.completedHandlerInterfaceId(signature)
+    }
+
+    fun read(raw: RawComPtr): T =
+        scalar.fromBits(readScalarGetterBits(raw.asRawAddress(), WinRTAsyncOperationVftblSlots.GetResults))
+
+    override fun invoke(operation: WinRTAsyncOperationReference<T>): T =
+        operation.comPtr.withCallPointer { read(it) }
+
+    fun adopt(raw: RawComPtr, mode: WinRTObjectReferenceMarshalingType): WinRTAsyncOperationReference<T> {
+        val (iid, completed) = ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) { ids }
+        val owner = createProjectedResultOwner(raw, iid, mode)
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) {
+            WinRTAsyncOperationReference(owner, completed, this)
+        }
+    }
+}
+
+@PublishedApi
+internal object TemporaryOperationReaders {
+    val boolean = TemporaryOperationReader(WinRTTypeSignature.BooleanType, WinRTScalarReaders.boolean)
+    val char16 = TemporaryOperationReader(WinRTTypeSignature.Char16Type, WinRTScalarReaders.char16)
+    val int8 = TemporaryOperationReader(WinRTTypeSignature.Int8Type, WinRTScalarReaders.int8)
+    val uint8 = TemporaryOperationReader(WinRTTypeSignature.UInt8Type, WinRTScalarReaders.uint8)
+    val int16 = TemporaryOperationReader(WinRTTypeSignature.Int16Type, WinRTScalarReaders.int16)
+    val uint16 = TemporaryOperationReader(WinRTTypeSignature.UInt16Type, WinRTScalarReaders.uint16)
+    val int32 = TemporaryOperationReader(WinRTTypeSignature.Int32Type, WinRTScalarReaders.int32)
+    val uint32 = TemporaryOperationReader(WinRTTypeSignature.UInt32Type, WinRTScalarReaders.uint32)
+    val int64 = TemporaryOperationReader(WinRTTypeSignature.Int64Type, WinRTScalarReaders.int64)
+    val uint64 = TemporaryOperationReader(WinRTTypeSignature.UInt64Type, WinRTScalarReaders.uint64)
+    val float32 = TemporaryOperationReader(WinRTTypeSignature.Float32Type, WinRTScalarReaders.float32)
+    val float64 = TemporaryOperationReader(WinRTTypeSignature.Float64Type, WinRTScalarReaders.float64)
+}

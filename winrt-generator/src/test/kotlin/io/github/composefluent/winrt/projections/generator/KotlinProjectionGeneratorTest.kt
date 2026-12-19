@@ -17059,6 +17059,12 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_emits_runtime_backed_async_abi_returns() {
+        val scalar = WinRTMethodDefinition(
+            name = "readAsync",
+            returnTypeName = "Windows.Foundation.IAsyncOperation<Int>",
+            parameters = listOf(WinRTParameterDefinition("number", "Int")),
+            methodRowId = 13,
+        )
         val model = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -17101,6 +17107,7 @@ class KotlinProjectionGeneratorTest {
                                     ),
                                     methodRowId = 12,
                                 ),
+                                scalar,
                             ),
                         ),
                         WinRTTypeDefinition(
@@ -17126,6 +17133,7 @@ class KotlinProjectionGeneratorTest {
                                         WinRTParameterDefinition("value", "Windows.Foundation.IAsyncAction"),
                                     ),
                                 ),
+                                scalar,
                             ),
                         ),
                     ),
@@ -17157,6 +17165,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents, widgetContents.contains("@WinRTAsyncActionResultMethod(slot = 6) override fun refreshAsync()"))
         assertEquals(1, Regex("@WinRTAsyncActionResultMethod").findAll(widgetContents).count())
         assertFalse(interfaceContents.contains("@WinRTAsyncActionResultMethod"))
+        assertFalse(interfaceContents.contains("@WinRTOwnedAsyncResult"))
+        assertEquals(1, Regex("@WinRTOwnedAsyncResult").findAll(widgetContents).count())
+        assertTrue(widgetContents, widgetContents.contains("input = \"i4\", output = \"i4\""))
         assertFalse(interfaceContents.contains("CompletableFuture"))
         assertTrue(interfaceContents.contains("fun refreshAsync(): WinRTAsyncActionReference"))
         assertTrue(interfaceContents.contains("fun fetchAsync(): WinRTAsyncOperationReference<String>"))
@@ -17165,7 +17176,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(interfaceContents.contains("fun refreshWithProgressAsync(): WinRTAsyncActionWithProgressReference<Int>"))
         assertTrue(interfaceContents.contains("fun fetchWithProgressAsync(): WinRTAsyncOperationWithProgressReference<String, UInt>"))
         assertTrue(interfaceContents, interfaceContents.contains("fun consumeAsync("))
-        assertEquals(7, Regex("WinRTModulePlatformAbiCall\\.callSite_").findAll(interfaceContents).count())
+        assertTrue(interfaceContents, interfaceContents.contains("fun readAsync(number: Int): WinRTAsyncOperationReference<Int>"))
+        assertEquals(8, Regex("WinRTModulePlatformAbiCall\\.callSite_").findAll(interfaceContents).count())
         val normalizedInterface = supportContents.normalizedSource()
         listOf(
             "Windows.Foundation.IAsyncAction",

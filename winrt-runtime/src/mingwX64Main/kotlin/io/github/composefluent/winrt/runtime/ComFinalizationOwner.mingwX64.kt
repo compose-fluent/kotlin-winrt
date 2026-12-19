@@ -84,7 +84,7 @@ private inline fun releaseAfterTracking(crossinline release: () -> Unit) {
     release()
 }
 
-internal fun releaseOwnedActionAfterTracking(pointer: RawAddress) {
+internal fun releaseOwnedAsyncAfterTracking(pointer: RawAddress) {
     releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
 }
 

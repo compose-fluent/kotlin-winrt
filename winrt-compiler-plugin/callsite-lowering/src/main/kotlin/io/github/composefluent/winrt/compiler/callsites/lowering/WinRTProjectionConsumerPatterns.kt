@@ -16,7 +16,8 @@ private val collectionOwners = setOf(
     "kotlin.collections.Collection", "kotlin.collections.MutableCollection",
     "kotlin.collections.List", "kotlin.collections.MutableList",
 )
-private val actionAwait = FqName("io.github.composefluent.winrt.runtime.await")
+private val operationAwaitMarker = FqName("io.github.composefluent.winrt.runtime.WinRTImmediateOperationAwait")
+private val asyncAwait = FqName("io.github.composefluent.winrt.runtime.await")
 private val actionAwaitMarker = FqName("io.github.composefluent.winrt.runtime.WinRTImmediateActionAwait")
 
 /** Only one argument may be evaluated. A custom message or any additional argument stays intact. */
@@ -51,11 +52,14 @@ internal fun IrCall.vectorReceiverCheck(plugin: IrPluginContext): IrCall? {
     return receiverCheck(plugin, allowAssertion = false)
 }
 
-/** Only this marked await can take ownership of an action across suspension. */
-internal fun IrCall.immediateActionResult(plugin: IrPluginContext): IrCall? {
+/** Only the marked library overloads may adopt an owned reference across suspension. */
+internal fun IrCall.immediateAsyncResult(plugin: IrPluginContext): IrCall? {
     val await = symbol.owner
-    if (!await.isSuspend || await.fqNameWhenAvailable != actionAwait || await.getAnnotation(actionAwaitMarker) == null ||
-        await.typeParameters.isNotEmpty() || type != plugin.irBuiltIns.unitType) return null
+    if (!await.isSuspend || await.fqNameWhenAvailable != asyncAwait) return null
+    if (await.typeParameters.isEmpty()) {
+        if (type != plugin.irBuiltIns.unitType || await.getAnnotation(actionAwaitMarker) == null) return null
+    } else if (await.typeParameters.size != 1 || typeArguments.singleOrNull() != type || type.isNullable() ||
+        await.getAnnotation(operationAwaitMarker) == null) return null
     val extension = await.parameters.singleOrNull() ?: return null
     if (extension.kind != IrParameterKind.ExtensionReceiver || extension.type.isNullable()) return null
     val checked = arguments.singleOrNull() as? IrCall ?: return null

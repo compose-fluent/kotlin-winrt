@@ -675,20 +675,21 @@ suspend fun WinRTAsyncActionReference.await() {
 
 internal suspend fun WinRTAsyncActionReference.awaitActionStatus(awaitContext: CoroutineContext, initialStatus: WinRTAsyncStatus) {
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        consumeCompletedAction({ awaitContext.ensureActive() }) { getResults() }
+        consumeCompletedAsync({ awaitContext.ensureActive() }) { getResults() }
         return
     }
     return awaitPendingAction(initialStatus)
 }
 
-internal inline fun consumeCompletedAction(checkCancellation: () -> Unit, getResults: () -> Unit) {
-    try {
+internal inline fun <T> consumeCompletedAsync(checkCancellation: () -> Unit, getResults: () -> T): T {
+    val result = try {
         getResults()
     } catch (error: Throwable) {
         checkCancellation()
         throw error
     }
     checkCancellation()
+    return result
 }
 
 private suspend fun WinRTAsyncActionReference.awaitPendingAction(initialStatus: WinRTAsyncStatus) {
@@ -748,22 +749,22 @@ suspend fun <TProgress> WinRTAsyncActionWithProgressReference<TProgress>.await()
     }
 }
 
+@WinRTImmediateOperationAwait
 suspend fun <T> WinRTAsyncOperationReference<T>.await(): T {
     val awaitContext = currentCoroutineContext()
     if (!awaitContext.isActive) {
         runCatching { cancel() }
         awaitContext.ensureActive()
     }
-    val initialStatus = status()
+    return awaitOperationStatus(awaitContext, status())
+}
+
+internal suspend fun <T> WinRTAsyncOperationReference<T>.awaitOperationStatus(
+    awaitContext: CoroutineContext,
+    initialStatus: WinRTAsyncStatus,
+): T {
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        val result = try {
-            getResults()
-        } catch (error: Throwable) {
-            awaitContext.ensureActive()
-            throw error
-        }
-        awaitContext.ensureActive()
-        return result
+        return consumeCompletedAsync({ awaitContext.ensureActive() }) { getResults() }
     }
     return suspendCancellableCoroutine { continuation ->
         val awaitState = WinRTAsyncAwaitState(continuation, this)

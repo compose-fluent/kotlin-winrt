@@ -20,6 +20,7 @@ import org.jetbrains.kotlin.ir.symbols.IrSymbol
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isNullable
 import org.jetbrains.kotlin.ir.types.isSubtypeOfClass
+import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.getAnnotation
 import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.FqName
@@ -28,16 +29,26 @@ import org.jetbrains.kotlin.name.Name
 private val delegateGetter = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter")
 private val vectorGetter = FqName("io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter")
 private val actionResultMethod = FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod")
+private val asyncResultMethod = FqName("io.github.composefluent.winrt.runtime.WinRTOwnedAsyncResult")
 private val delegateType = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateType")
 private val readDelegateNull = CallableId(delegateGetter.parent(), Name.identifier("isTemporaryDelegateResultNull"))
 
 /** Only final dispatch with the exact receiver type can bypass the Kotlin body. */
-internal fun IrCall.finalProjectionReceiver(): IrExpression? {
+private fun IrCall.finalProjectionReceiver(input: OwnedProjectionResult.Scalar? = null): IrExpression? {
     val method = symbol.owner
     val owner = method.parent as? IrClass ?: return null
-    val receiver = arguments.singleOrNull() ?: return null
+    val receiver = arguments.firstOrNull() ?: return null
+    val arity = if (input == null) 1 else 2
     if (owner.modality != Modality.FINAL || receiver.type.classOrNull != owner.symbol || superQualifierSymbol != null ||
-        method.parameters.singleOrNull()?.kind != IrParameterKind.DispatchReceiver) return null
+        method.parameters.size != arity || arguments.size != arity ||
+        method.parameters[0].kind != IrParameterKind.DispatchReceiver) return null
+    if (input != null) {
+        val parameter = method.parameters[1]
+        val argument = arguments[1] ?: return null
+        if (parameter.kind != IrParameterKind.Regular || parameter.varargElementType != null ||
+            parameter.type != argument.type || argument.type.isNullable() ||
+            argument.type.classOrNull?.owner?.fqNameWhenAvailable?.asString() != input.kotlinName) return null
+    }
     return receiver
 }
 
@@ -65,7 +76,7 @@ internal class ProjectionConsumptionPlanner(private val native: Boolean) {
         val result = if (symbol in producers) producers[symbol] else readProducer(symbol).also { producers[symbol] = it }
         if (result == null || !result.supports(use, native)) return null
         val receiver = when (result) {
-            is OwnedProjectionResult.Action -> call.finalProjectionReceiver()
+            is OwnedProjectionResult.Async -> call.finalProjectionReceiver(result.input)
             is OwnedProjectionResult.Vector, is OwnedProjectionResult.Delegate -> call.finalGetterReceiver()
         } ?: return null
         if (!native && call.type.classOrNull?.owner?.getAnnotation(delegateType) == null) return null
@@ -78,6 +89,15 @@ internal class ProjectionConsumptionPlanner(private val native: Boolean) {
         val delegate = body.getAnnotation(delegateGetter)
         val vector = body.getAnnotation(vectorGetter)
         val action = body.getAnnotation(actionResultMethod)
+        val async = body.getAnnotation(asyncResultMethod)
+        if (async != null) {
+            if (delegate != null || vector != null || action != null || async.arguments.size != 3) return null
+            return OwnedProjectionResult.async(
+                (async.arguments[0] as? IrConst)?.value as? Int,
+                (async.arguments[1] as? IrConst)?.value as? String ?: return null,
+                (async.arguments[2] as? IrConst)?.value as? String ?: return null,
+            )
+        }
         if (delegate != null) {
             if (vector != null || action != null) return null
             val slot = (delegate.arguments.singleOrNull() as? IrConst)?.value as? Int
@@ -92,7 +112,7 @@ internal class ProjectionConsumptionPlanner(private val native: Boolean) {
             return OwnedProjectionResult.Vector(OwnedProjectionResult.checkedSlot(slot) ?: return null, view, provider)
         }
         val slot = (action?.arguments?.singleOrNull() as? IrConst)?.value as? Int
-        return OwnedProjectionResult.Action(OwnedProjectionResult.checkedSlot(slot) ?: return null)
+        return OwnedProjectionResult.async(slot, "", "")
     }
 }
 

@@ -338,6 +338,14 @@ internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int
     decodeOptionalQueriedInt32(result) { it }
 }
 
+internal fun readTemporaryOperationStatus(active: RawComPtr): WinRTAsyncStatus? {
+    val iid = WinRTAsyncInterfaceIds.IAsyncInfo
+    val result = kotlin_winrt_optional_queried_int32(
+        active.value.toULong(), iid.abiLowBits.toULong(), iid.abiHighBits.toULong(), WinRTAsyncInfoVftblSlots.Status,
+    )
+    return decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
+}
+
 // The caller owns this agile action until after the second cancellation check.
 internal inline fun consumeAgileActionIfCompleted(
     active: RawComPtr,
@@ -353,7 +361,7 @@ internal inline fun consumeAgileActionIfCompleted(
         val status = decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
         if (status != WinRTAsyncStatus.Completed) return status
     }
-    consumeCompletedAction(checkCancellation) {
+    consumeCompletedAsync(checkCancellation) {
         val hr = if (called) result.getIntAt(2)
         else ComVtableInvoker.invoke(active, WinRTAsyncActionVftblSlots.GetResults)
         WinRTPlatformApi.checkSucceededRaw(hr)

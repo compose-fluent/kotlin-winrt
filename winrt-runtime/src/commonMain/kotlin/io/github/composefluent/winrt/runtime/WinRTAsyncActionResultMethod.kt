@@ -9,3 +9,13 @@ annotation class WinRTAsyncActionResultMethod(val slot: Int)
 @Target(AnnotationTarget.FUNCTION)
 @Retention(AnnotationRetention.BINARY)
 internal annotation class WinRTImmediateActionAwait
+
+/** Empty input denotes a parameterless method. Empty output denotes IAsyncAction.
+ * Other entries are the exact primitive WinRT signatures of the argument and GetResults. */
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTOwnedAsyncResult(val slot: Int, val input: String, val output: String)
+
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.BINARY)
+internal annotation class WinRTImmediateOperationAwait
