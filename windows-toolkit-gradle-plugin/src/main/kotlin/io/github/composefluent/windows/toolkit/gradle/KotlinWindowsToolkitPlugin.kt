@@ -2529,6 +2529,7 @@ private fun configureWinRTGeneration(
     val compilerPluginClasspath = kotlinWinRTCompilerPluginClasspath(project)
     val generatorWorkerClasspath = kotlinWinRTGeneratorWorkerClasspath(project)
     val authoringTargetArtifactName = kotlinWinRTAuthoringTargetArtifactName(project)
+    val nativeAuthoringTargetArtifactName = kotlinWinRTNativeAuthoringTargetArtifactName(project)
     val mergedCompilerSupportManifest = project.layout.buildDirectory.file(
         "generated/kotlin-winrt/compiler-support/merged/compiler-support.tsv",
     )
@@ -2732,7 +2733,7 @@ private fun configureWinRTGeneration(
         task.description = "Generates local Native authoring bodies without imported projection implementations."
         task.emitProjectionSources.set(false)
         task.emitJvmAuthoringHostExports.set(false)
-        task.authoringTargetArtifactName.set(kotlinWinRTNativeAuthoringTargetArtifactName(project))
+        task.authoringTargetArtifactName.set(nativeAuthoringTargetArtifactName)
         task.preparedMetadataManifest.set(prepareMetadataTask.flatMap {
             it.outputDirectory.file("kotlin-winrt-metadata/resolved-sources.tsv")
         })
@@ -2753,7 +2754,7 @@ private fun configureWinRTGeneration(
     project.plugins.withId("org.jetbrains.kotlin.multiplatform") {
         referenceTask.configure { task ->
             task.emitJvmAuthoringHostExports.set(false)
-            task.authoringTargetArtifactName.set(kotlinWinRTNativeAuthoringTargetArtifactName(project))
+            task.authoringTargetArtifactName.set(nativeAuthoringTargetArtifactName)
             task.additionalAuthoringTargetArtifactNames.set(authoringTargetArtifactName.map(::listOf))
         }
     }
@@ -2946,6 +2947,9 @@ private fun configureWinRTGeneration(
     // The reference producer supplies both declarations and support. Business compilers
     // must not choose one from each output tree, or pull JVM bodies into Native compilation.
     fun configureProjectionCompilers(generatedSources: Provider<Directory>, multiplatform: Boolean) {
+        // The initializer name includes the registrar owner. KMP shares the generated
+        // projection across targets, even when the JVM host has a custom JAR name.
+        val projectionOwner = if (multiplatform) nativeAuthoringTargetArtifactName else authoringTargetArtifactName
         configureKotlinWinRTCompilerPluginClasspath(project)
         configureKotlinWinRTCompilerPluginOptions(
             project = project,
@@ -2953,8 +2957,7 @@ private fun configureWinRTGeneration(
                 directory.file("kotlin-winrt-authoring/metadata-index.tsv")
             },
             authoringAssemblyName = project.provider { project.name },
-            authoringTargetArtifactName = authoringTargetArtifactName,
-            nativeAuthoringTargetArtifactName = kotlinWinRTNativeAuthoringTargetArtifactName(project),
+            staticProjectionSupportOwnerArtifactName = projectionOwner,
             compilerSupportManifest = mergedCompilerSupportManifest,
             jvmToolchainVersion = extension.application.jvmToolchainVersion,
         )
@@ -2964,6 +2967,7 @@ private fun configureWinRTGeneration(
             mergedCompilerSupportSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/compiler-support/merged"),
             compilerSupportManifest = mergedCompilerSupportManifest,
             projectionAuthoringTargetArtifactName = authoringTargetArtifactName,
+            projectionSupportOwnerArtifactName = projectionOwner,
             generateTask = generateTask,
             mergeCompilerSupportTask = mergeCompilerSupportTask,
             referenceSources = referenceSources,
@@ -3019,7 +3023,7 @@ private fun configureWinRTGeneration(
                 project.layout.buildDirectory.dir("generated/kotlin-winrt-native-authoring-host"),
             )
             task.emitJvmAuthoringHostExports.set(false)
-            task.authoringTargetArtifactName.set(kotlinWinRTNativeAuthoringTargetArtifactName(project))
+            task.authoringTargetArtifactName.set(nativeAuthoringTargetArtifactName)
             task.additionalAuthoringTargetArtifactNames.set(authoringTargetArtifactName.map(::listOf))
         }
         addGeneratedProjectionSourcesToKotlinMultiplatformWinuiMain(project,
@@ -3098,8 +3102,8 @@ private fun configureWinRTGeneration(
  * Gives generated JVM projections their own Kotlin compilation boundary.
  *
  * The generated source tree remains visible to KMP source sets so Native and metadata
- * compilations can consume it. JVM business compilations filter that tree and instead use the
- * standalone task's classes directory as a library. This keeps a method-body edit in business
+ * compilations can consume it. JVM business compilations filter that tree and use the
+ * standalone task's ABI directory as a library. This keeps a method-body edit in business
  * code from re-entering the fixed projection compiler invocation.
  */
 private fun configureStandaloneWinRTJvmProjectionCompilation(
@@ -3108,6 +3112,7 @@ private fun configureStandaloneWinRTJvmProjectionCompilation(
     mergedCompilerSupportSources: Provider<Directory>,
     compilerSupportManifest: Provider<org.gradle.api.file.RegularFile>,
     projectionAuthoringTargetArtifactName: Provider<String>,
+    projectionSupportOwnerArtifactName: Provider<String>,
     generateTask: TaskProvider<GenerateWinRTProjectionsTask>,
     mergeCompilerSupportTask: TaskProvider<MergeWinRTCompilerSupportTask>,
     referenceSources: Provider<Directory>,
@@ -3237,7 +3242,7 @@ private fun configureStandaloneWinRTJvmProjectionCompilation(
                     ),
                     authoringAssemblyName = project.provider { project.name },
                     authoringTargetArtifactName = projectionAuthoringTargetArtifactName,
-                    projectionSupportOwnerArtifactName = projectionAuthoringTargetArtifactName,
+                    projectionSupportOwnerArtifactName = projectionSupportOwnerArtifactName,
                     compilerSupportManifest = supportManifest,
                 )
                 task.multiPlatformEnabled.set(false)
@@ -3282,16 +3287,18 @@ private fun configureStandaloneWinRTJvmProjectionCompilation(
         val projectionClasses = winRTJvmProjectionOutputFiles(
             projectionTask.flatMap { it.destinationDirectory }, localGenerationRequired,
         )
-        // Compile against the ABI artifact; implementation-only projection changes no longer
-        // change the business compilation's classpath. Archives and execution still use classes.
-        val referenceOutput = jvmProjectionReferenceArtifact(project, referenceTaskName)
-        val projectionReference = project.files(referenceTask.map {
-            if (localGenerationRequired.get()) listOf(referenceOutput.get().asFile)
-            else emptyList<File>()
-        })
+        // Local projection compilation already emits the ABI. Keep the independent producer
+        // for SDK overlays and IDE sync, where implementation generation can be absent.
+        val abiProducer = if (compileUsesSdkOverlaySources(project, businessTask.name) || projectionIdeImport(project).get()) {
+            referenceTask
+        } else {
+            projectionTask
+        }
+        val projectionReference = project.files(winRTJvmProjectionOutputFiles(
+            jvmProjectionReferenceArtifact(project, abiProducer.name), localGenerationRequired,
+        )).builtBy(abiProducer)
         businessTask.libraries.from(projectionReference)
         businessTask.friendPaths.from(projectionReference)
-        businessTask.dependsOn(referenceTask)
 
         val jarTaskNames = if (!isMultiplatformProject && businessTask.name == "compileKotlin") {
             listOf("jar")
@@ -5516,18 +5523,10 @@ private fun configureKotlinWinRTCompilerPluginOptions(
     project: Project,
     metadataIndex: org.gradle.api.provider.Provider<org.gradle.api.file.RegularFile>,
     authoringAssemblyName: org.gradle.api.provider.Provider<String>,
-    authoringTargetArtifactName: org.gradle.api.provider.Provider<String>,
-    nativeAuthoringTargetArtifactName: org.gradle.api.provider.Provider<String> = authoringTargetArtifactName,
+    staticProjectionSupportOwnerArtifactName: Provider<String>,
     compilerSupportManifest: org.gradle.api.provider.Provider<org.gradle.api.file.RegularFile>,
     jvmToolchainVersion: Provider<Int>? = null,
 ) {
-    val staticProjectionSupportOwnerArtifactName = if (
-        project.extensions.findByType(KotlinMultiplatformExtension::class.java) != null
-    ) {
-        nativeAuthoringTargetArtifactName
-    } else {
-        authoringTargetArtifactName
-    }
     fun compilerInputs(task: Task): Pair<Provider<org.gradle.api.file.RegularFile>, Provider<org.gradle.api.file.RegularFile>> {
         val owner = when {
             task.name.startsWith("compileWinRTProjectionReferenceKotlin") ||
@@ -5561,7 +5560,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
                 projectName = project.name,
             ),
             authoringAssemblyName = authoringAssemblyName,
-            authoringTargetArtifactName = nativeAuthoringTargetArtifactName,
+            authoringTargetArtifactName = staticProjectionSupportOwnerArtifactName,
             projectionSupportOwnerArtifactName = staticProjectionSupportOwnerArtifactName,
             compilerSupportManifest = support,
             projectionSupportMode = if (taskNameOwnsStaticProjectionSupport(task.name)) "embedded" else "external",

@@ -295,15 +295,16 @@ class NativeProjectionCompilationTest {
         )
 
         assertTrue(consumer.tasks.none { it.path.startsWith(":externalLibrary:") })
-        // The generator leaves Uri to the library that owns it, so both standalone projection
-        // contract compilations must see the published module, not only the business compilations.
+        // The generator leaves Uri to the library that owns it. Both projection compilers
+        // must see that module. The JVM compiler emits its compile-only ABI in the same pass.
         val generated = fixture.resolve("consumer/build/generated/kotlin-winrt/src/winuiMain/kotlin/windows")
         assertTrue(Files.isDirectory(generated.resolve("applicationmodel/contacts")))
         assertTrue(Files.notExists(generated.resolve("foundation")))
         assertEquals(
             TaskOutcome.SUCCESS,
-            consumer.task(":externalConsumer:compileKotlinWinRTProjectionJvmReference")?.outcome,
+            consumer.task(":externalConsumer:compileKotlinWinRTProjectionJvm")?.outcome,
         )
+        assertTrue(consumer.task(":externalConsumer:compileKotlinWinRTProjectionJvmReference") == null)
         assertEquals(
             TaskOutcome.SUCCESS,
             consumer.task(":externalConsumer:compileWinRTProjectionReferenceKotlinMingwX64")?.outcome,

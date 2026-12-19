@@ -11079,7 +11079,7 @@ class WindowsToolkitPluginTest {
                 dependsOn("compileKotlinWinuiJvm")
                 doLast {
                     def supportRoot = layout.buildDirectory.dir(
-                        "classes/kotlin-winrt/reference-compiler/compileKotlinWinuiJvm/io/github/composefluent/winrt/projections/support",
+                        "classes/kotlin-winrt/projection/compileKotlinWinuiJvm/io/github/composefluent/winrt/projections/support",
                     ).get().asFile
                     def hasCompilerManifest = false
                     supportRoot.eachFileRecurse(groovy.io.FileType.FILES) {
@@ -11195,6 +11195,9 @@ class WindowsToolkitPluginTest {
             .build()
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":compileKotlinWinRTProjectionWinuiJvm")?.outcome)
+        assertTrue(result.task(":compileKotlinWinRTProjectionWinuiJvmReference") == null)
+        assertTrue(result.task(":generateWinRTReferenceProjections") == null)
         assertTrue(result.output.contains("plugin:io.github.composefluent.winrt.compiler:metadataIndex="))
         assertTrue(result.output.contains("plugin:io.github.composefluent.winrt.compiler:typeIndexOutput="))
         assertTrue(result.output.contains("plugin:io.github.composefluent.winrt.compiler:authoredCandidatesOutput="))

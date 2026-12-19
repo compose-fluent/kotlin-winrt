@@ -132,37 +132,33 @@ libraries, rejecting missing or incompatible markers. Overriding the runtime dep
 therefore cannot bypass validation by keeping a newer toolkit installed.
 Kotlin compiler/KLIB compatibility and shared publication ownership are separate checks.
 
-Local JVM projection compilations produce a separate reference class directory using the
-matching Kotlin compiler's `jvm-abi-gen` plugin. Business compilations use that reference
-directory (including Kotlin metadata and inline bodies), while archives and execution use
-the implementation classes. Changes to ordinary projection method bodies therefore do not
-change the business compiler's projection input. Reference classes are compile-only and
-must never replace implementation classes on the runtime classpath.
+Local JVM builds compile the projection once. Even a compile-only request for business
+code requires the implementation compilation on a cold build. In the same invocation,
+the matching Kotlin compiler's `jvm-abi-gen` plugin emits a separate ABI directory.
+Business compilation uses that directory for both its classpath and Kotlin friend paths.
+It contains Kotlin metadata and required inline bodies. Ordinary method bodies stay in
+the implementation classes used for packaging and execution. Reference classes are
+compile-only and must never replace implementation classes on the runtime classpath.
 
 `generateWinRTReferenceProjections` derives declarations from the same KotlinPoet tree as
-the implementation. `compileKotlinWinRTProjectionJvmReference` compiles them independently;
-business compilation does not require the full projection compilation. Inline bodies,
-default expressions, constants, delegation metadata and inbound compiler recipes are retained.
-Support sources without a structured declaration tree currently retain their original bodies.
+the implementation. IDE import, prebuilt SDK projections and Native compilation still use
+those declarations. `compileKotlinWinRTProjectionJvmReference` remains available to compile
+them independently. This path plans the complete selected surface and retains inline bodies,
+default expressions, constants, delegation metadata and inbound compiler recipes.
+Support sources without a structured declaration tree retain their original bodies.
 The CLI exposes the same generation mode as `--reference`.
-
-Reference generation still plans the complete selected declaration surface. It is not FIR
-declaration injection or method-level reachability compilation. A producer's first build may
-compile both reference and implementation artifacts, so the split does not promise a faster
-first source build. Reusing published SDK owners, avoiding implementation work during import,
-and keeping implementation-only changes out of consumer contracts are the intended savings.
 
 `verifyKotlinWinRTProjectionJvmReferenceAbi` compares the two compiler-produced ABI inventories,
 including Kotlin metadata and inline code, excluding debug locations and declaration-free file
 facades. Run it when changing generator rules. Other JVM target names use the corresponding
 task suffix.
 
-JVM API variants publish a `winrt-reference` JAR containing both the independent projection
-and the main compilation's Kotlin overlays, metadata and inline code. The main compilation
-remains incremental: unchanged reference files survive partial compilation and deleted types
+JVM API variants publish a `winrt-reference` JAR containing the same projection ABI used by
+the producer's business compilation plus its Kotlin overlays, metadata and inline code.
+During incremental business compilation, unchanged reference files survive and deleted types
 are pruned against the implementation output. Java overlays are included conservatively with
 their bodies. Runtime variants keep the implementation JAR. Gradle Module Metadata preserves
-this selection and transitive dependencies; Maven/POM-only consumers use the implementation
+this selection and transitive dependencies. Maven/POM-only consumers use the implementation
 JAR for both compilation and runtime. Never place the `winrt-reference` classifier on a runtime
 classpath. Project consumers selecting the classes variant receive the same complete surface.
 
