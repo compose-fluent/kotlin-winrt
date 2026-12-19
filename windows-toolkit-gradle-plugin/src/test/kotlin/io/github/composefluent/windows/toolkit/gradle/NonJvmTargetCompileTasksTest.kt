@@ -3,7 +3,9 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import org.gradle.api.Project
+import org.gradle.api.Task
 import org.gradle.api.internal.project.ProjectInternal
+import org.gradle.api.tasks.TaskProvider
 import org.gradle.testfixtures.ProjectBuilder
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinPlatformType
@@ -48,6 +50,30 @@ class NonJvmTargetCompileTasksTest {
 
         assertFalse(android.compilerOptions.freeCompilerArgs.get().any { it.contains("io.github.composefluent.winrt.compiler") })
         assertFalse(android.outputs.files.files.any { it.name == "type-index.tsv" })
+        assertNoWinRTCompilerSupport(android)
+    }
+
+    @Test
+    fun non_windows_native_compilations_get_no_winrt_support_tasks_or_options() {
+        val project = ProjectBuilder.builder().build()
+        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
+        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+        kotlin.jvm("desktop")
+        // The declared target name does not identify the Konan platform.
+        val linux = kotlin.linuxX64("mingwTools")
+        (project as ProjectInternal).evaluate()
+
+        linux.compilations.forEach {
+            val task = it.compileTaskProvider.get()
+            assertFalse(task.compilerOptions.freeCompilerArgs.get().any { option -> option.contains("io.github.composefluent.winrt.compiler") })
+            assertNoWinRTCompilerSupport(task)
+        }
+    }
+
+    private fun assertNoWinRTCompilerSupport(task: Task) {
+        val producers = task.dependsOn.filterIsInstance<TaskProvider<*>>().map { it.name }
+        assertFalse(producers.toString(), producers.any { it.startsWith("mergeWinRT") || it == "generateWinRTNativeAuthoring" })
     }
 
     private fun androidLikeProject(): Project {

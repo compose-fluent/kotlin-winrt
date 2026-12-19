@@ -1264,7 +1264,7 @@ private fun configureWinAppTasks(
         },
     )
     project.tasks.withType(KotlinJvmCompile::class.java).configureEach(Action<KotlinJvmCompile> { task ->
-        if (!taskNameOwnsStaticProjectionSupport(task.name)) {
+        if (!taskNameOwnsStaticProjectionSupport(task.name) && task.name !in nonJvmTargetCompileTaskNames(project)) {
             task.dependsOn(mingwApplicationEntryTask)
         }
     })
@@ -2853,7 +2853,7 @@ private fun configureWinRTGeneration(
         val originalSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/src").get().asFile.toPath().toAbsolutePath().normalize()
         val contractSources = referenceSources.get().asFile.toPath().toAbsolutePath().normalize()
         project.tasks.withType(KotlinJvmCompile::class.java).configureEach { task ->
-            if (compileUsesSdkOverlaySources(project, task.name)) {
+            if (compileUsesSdkOverlaySources(project, task.name) && task.name !in nonJvmTargetCompileTaskNames(project)) {
                 task.exclude {
                     val path = it.file.toPath().toAbsolutePath().normalize()
                     path.startsWith(originalSources) || path.startsWith(contractSources)
@@ -2875,14 +2875,18 @@ private fun configureWinRTGeneration(
         configureKotlinWinRTCompilerPluginClasspath(project)
         configureKotlinWinRTCompilerPluginOptions(
             project = project,
-            metadataIndex = generatedSources.map { directory ->
-                directory.file("kotlin-winrt-authoring/metadata-index.tsv")
-            },
             authoringAssemblyName = project.provider { project.name },
             staticProjectionSupportOwnerArtifactName = projectionOwner,
-            compilerSupportManifest = mergedCompilerSupportManifest,
             jvmToolchainVersion = extension.application.jvmToolchainVersion,
-        )
+        ) { task ->
+            when {
+                task.name.startsWith("compileWinRTProjectionReferenceKotlin") ||
+                    compileUsesSdkOverlaySources(project, task.name) -> referenceTask to referenceSupportTask
+                task is KotlinNativeCompile && !taskNameOwnsStaticProjectionSupport(task.name) ->
+                    nativeAuthoringTask to nativeSupportTask
+                else -> generateTask to mergeCompilerSupportTask
+            }
+        }
         configureStandaloneWinRTJvmProjectionCompilation(
             project = project,
             generatedProjectionSources = generatedSources,
@@ -2897,19 +2901,6 @@ private fun configureWinRTGeneration(
             referenceSupportTask = referenceSupportTask,
             compilerPluginClasspath = compilerPluginClasspath,
         )
-        fun dependencies(task: Task) {
-            val name = task.name
-            when {
-                name.startsWith("compileKotlinWinRTProjection") && name.endsWith("Reference") ||
-                    name.startsWith("compileWinRTProjectionReferenceKotlin") -> return
-                compileUsesSdkOverlaySources(project, name) -> task.dependsOn(referenceTask, referenceSupportTask)
-                multiplatform && task is KotlinNativeCompile && !taskNameOwnsStaticProjectionSupport(name) ->
-                    task.dependsOn(nativeAuthoringTask, nativeSupportTask)
-                else -> task.dependsOn(generateTask, mergeCompilerSupportTask)
-            }
-        }
-        project.tasks.withType(KotlinJvmCompile::class.java).configureEach { dependencies(it) }
-        project.tasks.withType(KotlinNativeCompile::class.java).configureEach { dependencies(it) }
     }
 
     project.plugins.withId("org.jetbrains.kotlin.jvm") {
@@ -2961,10 +2952,24 @@ private fun configureWinRTGeneration(
         // The source scanner retains the original fragment on every candidate.
         // TypeDetails for a JVM-only class must remain in that JVM fragment.
         project.afterEvaluate {
-            winRTMainSourceSets(project).forEach { sourceSet ->
+            val authoredSourceSets = winRTMainSourceSets(project)
+            authoredSourceSets.forEach { sourceSet ->
                 sourceSet.kotlin.srcDir(projectionBusinessSourceDirectory(project, generatedAuthoringSources,
                     referenceAuthoringSources).map { it.dir("sourceSets/${sourceSet.name}") })
             }
+            // Other targets can share a fragment such as commonMain. Its TypeDetails
+            // are the only generated sources they read, independently of compiler support.
+            val authoringProducer = if (project.plugins.hasPlugin("winrt.prebuilt-projection") ||
+                projectionIdeImport(project).get()) referenceTask else generateTask
+            project.extensions.getByType(KotlinMultiplatformExtension::class.java).targets
+                .filterNot { it.isWinRTTarget() }.forEach { target ->
+                    target.compilations.filter { it.allKotlinSourceSets.any(authoredSourceSets::contains) }
+                        .forEach { compilation ->
+                            compilation.compileTaskProvider.configure { task ->
+                                if (task is KotlinJvmCompile || task is KotlinNativeCompile) task.dependsOn(authoringProducer)
+                            }
+                        }
+                }
         }
         configureProjectionCompilers(generatedSources, multiplatform = true)
         configureStandaloneWinRTNativeProjectionCompilation(
@@ -3769,6 +3774,7 @@ private fun configureWinRTAuthoredCandidateValidation(
             taskNameOwnsStaticProjectionSupport(compileTask.name) ||
             // A XAML semantic compilation gets no authoring options and writes no candidates.
             isXamlSemanticTask(compileTask.name) ||
+            compileTask.name in nonJvmTargetCompileTaskNames(project) ||
             compileTask.name.contains("Test", ignoreCase = true)
         ) {
             return@all
@@ -5265,18 +5271,8 @@ private fun configureKotlinWinRTMultiplatformWinuiSourceSet(project: Project) {
     val winuiTest = kotlinExtension.sourceSets.maybeCreate("winuiTest")
     val commonTest = kotlinExtension.sourceSets.maybeCreate("commonTest")
     winuiTest.dependsOnIfAbsent(commonTest)
-    kotlinExtension.targets.withType(KotlinJvmTarget::class.java).configureEach { target ->
-        target.compilations.named("main").configure { compilation ->
-            compilation.defaultSourceSet.dependsOnIfAbsent(winuiMain)
-        }
-        target.compilations.matching { compilation -> compilation.name == "test" }.configureEach { compilation ->
-            compilation.defaultSourceSet.dependsOnIfAbsent(winuiTest)
-        }
-    }
-    kotlinExtension.targets.withType(KotlinNativeTarget::class.java).configureEach { target ->
-        if (!target.isMingwX64Target()) {
-            return@configureEach
-        }
+    kotlinExtension.targets.configureEach { target ->
+        if (!target.isWinRTTarget()) return@configureEach
         target.compilations.named("main").configure { compilation ->
             compilation.defaultSourceSet.dependsOnIfAbsent(winuiMain)
         }
@@ -5364,9 +5360,7 @@ internal fun KotlinNativeTarget.isMingwX64Target(): Boolean =
     konanTarget.name.equals("mingw_x64", ignoreCase = true)
 
 private fun KotlinNativeCompile.isMingwX64CompileTask(): Boolean =
-    target.equals("mingw_x64", ignoreCase = true) ||
-        target.equals("mingwX64", ignoreCase = true) ||
-        name.contains("mingw", ignoreCase = true)
+    target.equals("mingw_x64", ignoreCase = true) || target.equals("mingwX64", ignoreCase = true)
 
 private fun kotlinWinRTAuthoringTargetArtifactName(project: Project): Provider<String> =
     kotlinWinRTAuthoringTargetArtifactName(project, compileTaskName = null)
@@ -5452,23 +5446,16 @@ private fun kotlinNativeSharedLibraryFileStem(name: String): String =
 
 private fun configureKotlinWinRTCompilerPluginOptions(
     project: Project,
-    metadataIndex: org.gradle.api.provider.Provider<org.gradle.api.file.RegularFile>,
-    authoringAssemblyName: org.gradle.api.provider.Provider<String>,
+    authoringAssemblyName: Provider<String>,
     staticProjectionSupportOwnerArtifactName: Provider<String>,
-    compilerSupportManifest: org.gradle.api.provider.Provider<org.gradle.api.file.RegularFile>,
     jvmToolchainVersion: Provider<Int>? = null,
+    producers: (Task) -> Pair<TaskProvider<GenerateWinRTProjectionsTask>, TaskProvider<MergeWinRTCompilerSupportTask>>,
 ) {
-    fun compilerInputs(task: Task): Pair<Provider<org.gradle.api.file.RegularFile>, Provider<org.gradle.api.file.RegularFile>> {
-        val owner = when {
-            task.name.startsWith("compileWinRTProjectionReferenceKotlin") ||
-                compileUsesSdkOverlaySources(project, task.name) -> "generated/kotlin-winrt/reference"
-            task is KotlinNativeCompile && !taskNameOwnsStaticProjectionSupport(task.name) -> NATIVE_BUSINESS_PROJECTION_ROOT
-            else -> null
-        }
-        val index = owner?.let { project.layout.buildDirectory.file("$it/src/kotlin-winrt-authoring/metadata-index.tsv") }
-            ?: metadataIndex
-        val support = owner?.let { project.layout.buildDirectory.file("$it/compiler-support/compiler-support.tsv") }
-            ?: compilerSupportManifest
+    fun compilerInputs(task: Task): Pair<Provider<RegularFile>, Provider<RegularFile>> {
+        val (generator, merger) = producers(task)
+        task.dependsOn(generator, merger)
+        val index = generator.flatMap { it.outputDirectory.file("kotlin-winrt-authoring/metadata-index.tsv") }
+        val support = merger.flatMap { it.outputDirectory.file("compiler-support.tsv") }
         // Registrar changes affect file-local installation calls. A change to the scanned
         // inheritance graph can also add/remove constructor lowering in an unchanged base.
         task.inputs.files(index, index.map { it.asFile.resolveSibling("authored-candidates.tsv") },
@@ -5478,7 +5465,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
         return index to support
     }
     project.tasks.withType(KotlinNativeCompile::class.java).configureEach(Action<KotlinNativeCompile> { task ->
-        if (isXamlSemanticTask(task.name)) return@Action
+        if (isXamlSemanticTask(task.name) || !task.isMingwX64CompileTask()) return@Action
         val (index, support) = compilerInputs(task)
         val freeCompilerArgs = task.compilerOptions.freeCompilerArgs
         addWinRTCompilerPluginOptions(

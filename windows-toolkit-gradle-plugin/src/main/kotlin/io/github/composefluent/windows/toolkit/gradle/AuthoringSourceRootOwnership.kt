@@ -6,6 +6,7 @@ import org.gradle.api.Project
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.jetbrains.kotlin.gradle.plugin.KotlinCompilation
 import org.jetbrains.kotlin.gradle.plugin.KotlinSourceSet
+import org.jetbrains.kotlin.gradle.plugin.KotlinTarget
 import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import org.jetbrains.kotlin.gradle.targets.jvm.KotlinJvmTarget
 
@@ -27,10 +28,12 @@ internal fun isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(path: Path): B
     }
 }
 
-/** CsWinRT's CompilationProvider scope, adapted to KMP's original source fragments. */
+internal fun KotlinTarget.isWinRTTarget(): Boolean =
+    this is KotlinJvmTarget || this is KotlinNativeTarget && isMingwX64Target()
+
 internal fun winRTMainSourceSets(project: Project): Set<KotlinSourceSet> {
     val kotlin = project.extensions.findByType(KotlinMultiplatformExtension::class.java) ?: return emptySet()
-    return kotlin.targets.filter { it is KotlinJvmTarget || it is KotlinNativeTarget && it.konanTarget.name == "mingw_x64" }
+    return kotlin.targets.filter { it.isWinRTTarget() }
         .flatMap { it.compilations.filter { compilation -> compilation.name == "main" }.flatMap { compilation -> compilation.allKotlinSourceSets } }
         .toSet()
 }
