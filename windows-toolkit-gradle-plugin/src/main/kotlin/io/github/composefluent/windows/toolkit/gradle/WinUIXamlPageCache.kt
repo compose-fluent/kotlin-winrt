@@ -186,15 +186,7 @@ internal class WinUIXamlPageCache(private val root: Path) {
             pages = index.pages.filter { it.resourcePath in resources },
         )
         private fun JsonObject.paths(field: String) = (get(field) as? JsonArray).orEmpty().map { it.jsonPrimitive.content }
-        private fun textHash(text: String) = java.util.HexFormat.of().formatHex(
-            MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
-        private fun fileHash(path: Path): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(path).use { input ->
-                val buffer = ByteArray(16 * 1024)
-                while (true) { val size = input.read(buffer); if (size < 0) break; digest.update(buffer, 0, size) }
-            }
-            return java.util.HexFormat.of().formatHex(digest.digest())
-        }
+        private fun textHash(text: String) = projectionContractDigest(text)
+        private fun fileHash(path: Path) = PreparedProjectionFileFingerprints.hash(path)
     }
 }

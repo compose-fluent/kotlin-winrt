@@ -26,24 +26,27 @@ internal fun prepareProjectionSources(
     require(key.matches(Regex("[0-9a-f]{64}")))
     val entry = store.resolve(key)
     val sources = entry.resolve("sources")
-    if (!isPreparedStaticSourceValid(sources)) {
+    val inventory = validatedPreparedInventory(sources) ?: run {
         val temporary = Files.createTempDirectory(store, ".$key-")
         try {
             val destination = Files.createDirectories(temporary.resolve("sources"))
             generate(destination)
-            writePreparedStaticManifest(temporary.resolve("manifest.tsv"), emptyList(), model)
-            check(isPreparedStaticSourceValid(destination))
+            val generated = preparedOutputInventory(destination)
+            val manifest = temporary.resolve("manifest.tsv")
+            writePreparedStaticManifest(manifest, emptyList(), model, generated)
+            check(readPreparedInventory(manifest) == generated)
             if (Files.exists(entry)) GradleFileOperations.deleteDirectory(entry)
             try {
                 Files.move(temporary, entry, StandardCopyOption.ATOMIC_MOVE)
             } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
                 Files.move(temporary, entry)
             }
+            generated
         } finally {
             if (Files.exists(temporary)) GradleFileOperations.deleteDirectory(temporary)
         }
     }
-    materializePreparedStaticSources(sources, output)
+    materializePreparedStaticSources(sources, output, inventory)
     retainRecentPreparedSources(store, entry)
     sources
 }
@@ -126,11 +129,7 @@ internal fun preparedStaticImplementationFingerprint(roots: Iterable<Path>): Str
             JarFile(root.toFile()).use { jar ->
                 jar.entries().asSequence().filter { !it.isDirectory && projectionImplementationEntry(it.name) }
                     .forEach { entry ->
-                        val digest = MessageDigest.getInstance("SHA-256")
-                        java.security.DigestInputStream(jar.getInputStream(entry), digest).use {
-                            it.copyTo(java.io.OutputStream.nullOutputStream())
-                        }
-                        record(entry.name, digest.digest())
+                        jar.getInputStream(entry).use { record(entry.name, PreparedProjectionFileFingerprints.content(it)) }
                     }
             }
         }
@@ -141,98 +140,72 @@ internal fun preparedStaticImplementationFingerprint(roots: Iterable<Path>): Str
     return java.util.HexFormat.of().formatHex(digest.digest())
 }
 
-private fun updateFileContents(digest: MessageDigest, path: Path) {
-    Files.newInputStream(path).use { input ->
-        val buffer = ByteArray(16 * 1024)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            digest.update(buffer, 0, count)
-        }
+private fun preparedOutputInventory(root: Path): Map<String, String> = Files.walk(root).use { stream ->
+    stream.filter(Files::isRegularFile).sorted().iterator().asSequence().associate { file ->
+        root.relativize(file).toString().replace('\\', '/') to PreparedProjectionFileFingerprints.hash(file)
     }
 }
 
-internal fun writePreparedStaticManifest(path: Path, files: List<Path>, model: WinRTMetadataModel) {
+internal fun writePreparedStaticManifest(path: Path, files: List<Path>, model: WinRTMetadataModel) =
+    writePreparedStaticManifest(path, files, model, preparedOutputInventory(path.parent.resolve("sources")))
+
+private fun writePreparedStaticManifest(
+    path: Path, files: List<Path>, model: WinRTMetadataModel, inventory: Map<String, String>,
+) {
     val names = model.namespaces.flatMap { namespace -> namespace.types }.map { type -> type.qualifiedName }.sorted()
     val encodedFiles = files.sortedBy(Path::toString).joinToString("\n") { file ->
-        val digest = MessageDigest.getInstance("SHA-256")
-        updateFileContents(digest, file)
-        val digestHex = digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+        val digestHex = PreparedProjectionFileFingerprints.hash(file)
         "file\t${Base64.getUrlEncoder().withoutPadding().encodeToString(file.toString().toByteArray())}\t$digestHex"
     }
     val content = buildString {
         append(PREPARED_STATIC_HEADER).append('\n')
         append("types\t").append(names.joinToString(",")).append('\n')
         if (encodedFiles.isNotEmpty()) append(encodedFiles).append('\n')
-        val root = path.parent.resolve("sources")
-        Files.walk(root).use { paths ->
-            paths.filter(Files::isRegularFile).sorted().forEach { file ->
-                val relative = root.relativize(file).toString().replace('\\', '/')
-                val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(relative.toByteArray(Charsets.UTF_8))
-                append("output\t").append(encoded).append('\t').append(preparedOutputHash(file)).append('\n')
-            }
+        inventory.forEach { (relative, digest) ->
+            val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(relative.toByteArray(Charsets.UTF_8))
+            append("output\t").append(encoded).append('\t').append(digest).append('\n')
         }
     }
     GradleFileOperations.writeStringIfChanged(path, content)
 }
 
-private fun preparedOutputHash(path: Path): String {
-    return java.util.HexFormat.of().formatHex(PreparedProjectionFileFingerprints.content(path))
-}
-
-/** Validate both the output inventory and bytes before reusing a prepared projection. */
-internal fun isPreparedStaticSourceValid(sourceRoot: Path): Boolean = runCatching {
-    val manifest = sourceRoot.parent.resolve("manifest.tsv")
-    if (!Files.isDirectory(sourceRoot) || !Files.isRegularFile(manifest)) return false
+private fun readPreparedInventory(manifest: Path): Map<String, String> {
     val lines = Files.readAllLines(manifest)
-    if (lines.firstOrNull() != PREPARED_STATIC_HEADER) return false
-    val root = sourceRoot.toAbsolutePath().normalize()
-    val expected = mutableSetOf<Path>()
+    require(lines.firstOrNull() == PREPARED_STATIC_HEADER)
+    val expected = mutableMapOf<String, String>()
     for (line in lines.drop(1).filter { it.startsWith("output\t") }) {
         val fields = line.split('\t')
-        if (fields.size != 3) return false
-        val relative = Path.of(String(Base64.getUrlDecoder().decode(fields[1]), Charsets.UTF_8))
-        val file = root.resolve(relative).normalize()
-        if (relative.isAbsolute || !file.startsWith(root) || !expected.add(file)) return false
-        if (!Files.isRegularFile(file) || preparedOutputHash(file) != fields[2]) return false
+        require(fields.size == 3)
+        val relative = String(Base64.getUrlDecoder().decode(fields[1]), Charsets.UTF_8)
+        require(expected.put(relative, fields[2]) == null)
     }
-    Files.walk(root).use { paths ->
-        paths.filter(Files::isRegularFile).allMatch { it in expected }
-    }
-}.getOrDefault(false)
+    return expected
+}
+
+/** Only names enumerated from the actual source tree are ever used for copying. */
+internal fun validatedPreparedInventory(sourceRoot: Path): Map<String, String>? = runCatching {
+    val manifest = sourceRoot.parent.resolve("manifest.tsv")
+    if (!Files.isDirectory(sourceRoot) || !Files.isRegularFile(manifest)) return null
+    val expected = readPreparedInventory(manifest)
+    preparedOutputInventory(sourceRoot).takeIf { it == expected }
+}.getOrNull()
+
+internal fun isPreparedStaticSourceValid(sourceRoot: Path): Boolean = validatedPreparedInventory(sourceRoot) != null
 
 internal fun materializePreparedStaticSources(sourceRoot: Path, generatedRoot: Path) {
-    if (!Files.isDirectory(sourceRoot)) {
-        clearPreparedStaticSources(generatedRoot)
-        return
-    }
-    val manifest = generatedRoot.resolve(".kotlin-winrt-prepared-static-files.tsv")
-    val previousFiles = (if (Files.isRegularFile(manifest)) {
-        Files.readAllLines(manifest).filter(String::isNotBlank).toSet()
-    } else {
-        emptySet()
-    })
-    val previousOwnedFiles = previousFiles + markedGeneratedProjectionFiles(generatedRoot, previousFiles)
-    val currentFiles = mutableSetOf<String>()
-    Files.walk(sourceRoot).use { stream ->
-        stream.filter(Files::isRegularFile).forEach { source ->
-            val relative = sourceRoot.relativize(source).toString().replace('\\', '/')
-            currentFiles += relative
-            val target = generatedRoot.resolve(relative)
+    if (Files.isDirectory(sourceRoot)) materializePreparedStaticSources(sourceRoot, generatedRoot, preparedOutputInventory(sourceRoot))
+    else clearPreparedStaticSources(generatedRoot)
+}
+
+internal fun materializePreparedStaticSources(sourceRoot: Path, generatedRoot: Path, inventory: Map<String, String>) {
+    inventory.forEach { (relative, hash) ->
+        val target = generatedRoot.resolve(relative)
+        if (!Files.isRegularFile(target) || PreparedProjectionFileFingerprints.hash(target) != hash) {
             Files.createDirectories(target.parent)
-            if (!Files.isRegularFile(target) || preparedOutputHash(source) != preparedOutputHash(target)) {
-                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING)
-            }
+            Files.copy(sourceRoot.resolve(relative), target, StandardCopyOption.REPLACE_EXISTING)
         }
     }
-    previousOwnedFiles.asSequence()
-        .filterNot(currentFiles::contains)
-        .map(generatedRoot::resolve)
-        .forEach(Files::deleteIfExists)
-    GradleFileOperations.writeStringIfChanged(
-        manifest,
-        currentFiles.sorted().joinToString(separator = "\n", postfix = if (currentFiles.isEmpty()) "" else "\n"),
-    )
+    updatePreparedOwnership(generatedRoot, inventory.keys)
 }
 
 /** Adopts generated declarations and support records even when no cache ownership manifest exists.
@@ -255,27 +228,21 @@ private fun markedGeneratedProjectionFiles(root: Path, knownFiles: Set<String> =
     }
 }
 
-internal fun clearPreparedStaticSources(generatedRoot: Path) {
+internal fun clearPreparedStaticSources(generatedRoot: Path) = updatePreparedOwnership(generatedRoot, emptySet())
+
+private fun updatePreparedOwnership(generatedRoot: Path, retained: Set<String>) {
     val manifest = generatedRoot.resolve(".kotlin-winrt-prepared-static-files.tsv")
-    val previousFiles = (if (Files.isRegularFile(manifest)) Files.readAllLines(manifest) else emptyList()) +
-        markedGeneratedProjectionFiles(generatedRoot)
-    if (previousFiles.isEmpty()) return
+    val known = if (Files.isRegularFile(manifest)) Files.readAllLines(manifest).filter(String::isNotBlank).toSet() else emptySet()
+    val previous = known + markedGeneratedProjectionFiles(generatedRoot, known + retained)
+    if (previous.isEmpty() && retained.isEmpty()) return
     val normalizedRoot = generatedRoot.toAbsolutePath().normalize()
-    previousFiles
-        .asSequence()
-        .distinct()
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .map { relative ->
-            require(!Path.of(relative).isAbsolute) {
-                "Prepared static manifest contains an absolute path: $relative"
-            }
-            normalizedRoot.resolve(relative).normalize().also { target ->
-                require(target.startsWith(normalizedRoot)) {
-                    "Prepared static manifest escapes its generated root: $relative"
-                }
-            }
+    (previous - retained).forEach { relative ->
+        val target = normalizedRoot.resolve(relative).normalize()
+        require(!Path.of(relative).isAbsolute && target.startsWith(normalizedRoot) && target != normalizedRoot) {
+            "Prepared static manifest escapes its generated root: $relative"
         }
-        .forEach(Files::deleteIfExists)
-    GradleFileOperations.writeStringIfChanged(manifest, "")
+        Files.deleteIfExists(target)
+    }
+    GradleFileOperations.writeStringIfChanged(manifest,
+        retained.sorted().joinToString("\n", postfix = if (retained.isEmpty()) "" else "\n"))
 }

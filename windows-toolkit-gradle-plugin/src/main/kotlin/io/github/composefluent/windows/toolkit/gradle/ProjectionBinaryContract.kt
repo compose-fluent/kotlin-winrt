@@ -52,5 +52,4 @@ internal fun writeProjectionBinaryContract(
 }
 
 internal fun projectionContractDigest(text: String): String =
-    MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-        .joinToString("") { "%02x".format(it) }
+    java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.toByteArray()))
