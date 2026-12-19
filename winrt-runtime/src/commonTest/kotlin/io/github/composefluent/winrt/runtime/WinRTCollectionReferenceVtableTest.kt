@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class WinRTCollectionReferenceVtableTest {
     @Test
@@ -16,11 +17,40 @@ class WinRTCollectionReferenceVtableTest {
         }
     }
 
+    @Test
+    fun replace_all_releases_the_original_items_when_the_callback_clears_the_input() {
+        for (status in listOf(KnownHResults.S_OK, KnownHResults.E_FAIL)) {
+            ReplaceAllVectorComObject.create().use { host ->
+                WinRTInspectableComObject.inspectableBox(Any()).use { item ->
+                    val baseline = item.currentReferenceCount()
+                    val reference = item.createPrimaryReference()
+                    val items = mutableListOf(reference, reference)
+                    var during = 0
+                    host.onReplace = {
+                        items.clear()
+                        reference.close()
+                        during = item.currentReferenceCount()
+                        status.value
+                    }
+                    if (status.isSuccess) {
+                        host.reference.replaceAll(items)
+                    } else {
+                        val failure = assertFailsWith<WinRTRuntimeException> { host.reference.replaceAll(items) }
+                        assertEquals(status, failure.hResult)
+                    }
+                    assertEquals(baseline + 1, during)
+                    assertEquals(baseline, item.currentReferenceCount())
+                }
+            }
+        }
+    }
+
     private class ReplaceAllVectorComObject private constructor(
         private val scope: NativeScope,
         private val callback: NativeCallbackHandle,
         val reference: WinRTVectorReference,
     ) : AutoCloseable {
+        var onReplace: (() -> Int)? = null
         var capturedItems: List<Long> = emptyList()
             private set
 
@@ -41,7 +71,7 @@ class WinRTCollectionReferenceVtableTest {
                     host.capturedItems = List(size) { index ->
                         PlatformAbi.pointerKey(PlatformAbi.readPointerAt(items, index))
                     }
-                    KnownHResults.S_OK.value
+                    host.onReplace?.invoke() ?: KnownHResults.S_OK.value
                 }
                 val vtable = PlatformAbi.allocatePointerArray(scope, 18)
                 PlatformAbi.writePointerAt(vtable, 17, callback.pointer)

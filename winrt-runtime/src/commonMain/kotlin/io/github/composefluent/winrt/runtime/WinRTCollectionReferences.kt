@@ -223,21 +223,31 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         )
 
     protected fun invokeReplaceAllObjectArray(slot: Int, items: List<ComObjectReference>) {
+        // Native code can reenter and mutate the source list. Only this snapshot
+        // identifies the exact owners whose leases must unwind in reverse order.
+        val owners = items.toTypedArray()
         var acquired = 0
+        var failure: Throwable? = null
         try {
-            // CsWinRT array marshalers retain every element for the native call.
-            // A managed lease preserves that lifetime without per-element COM AddRef.
-            for (item in items) {
-                item.beginCall()
+            for (owner in owners) {
+                owner.beginCall()
                 acquired++
             }
-            RawObjectAbiSupport.replaceAllObjectArray(
-                items = items.map { it.pointerForActiveCall().asRawAddress() },
-                invoke = { size, itemsAbi -> invokeSlot(slot, size, itemsAbi) },
-            )
-        } finally {
-            while (acquired > 0) items[--acquired].endCall()
+            val layout = NativeAbiLayout.ADDRESS
+            allocateUninitializedBytesOwned(owners.size * layout.byteSize, layout.byteAlignment).use { buffer ->
+                owners.forEachIndexed { index, owner ->
+                    buffer.writePointer(index * layout.byteSize, owner.pointerForActiveCall().asRawAddress())
+                }
+                WinRTPlatformApi.checkSucceededRaw(invokeSlot(slot, owners.size, buffer.pointer))
+            }
+        } catch (error: Throwable) {
+            failure = error
         }
+        while (acquired > 0) {
+            val owner = owners[--acquired]
+            failure = failure.attemptRelease { owner.endCall() }
+        }
+        if (failure != null) throw failure
     }
 
     protected fun invokeMapViewSplitPointers(slot: Int): Pair<RawAddress, RawAddress> =

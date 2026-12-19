@@ -94,20 +94,6 @@ internal object RawObjectAbiSupport {
         }
     }
 
-    fun replaceAllObjectArray(
-        items: List<RawAddress>,
-        invoke: (size: Int, itemsAbi: RawAddress) -> Int,
-    ) {
-        PlatformAbi.confinedScope().use { scope ->
-            val itemsAbi = PlatformAbi.allocatePointerArray(scope, items.size)
-            items.forEachIndexed { index, item ->
-                PlatformAbi.writePointerAt(itemsAbi, index, item)
-            }
-            val hResult = invoke(items.size, itemsAbi)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-        }
-    }
-
     fun pointerPairResult(
         invoke: (firstOut: RawAddress, secondOut: RawAddress) -> Int,
     ): Pair<RawAddress, RawAddress> =
