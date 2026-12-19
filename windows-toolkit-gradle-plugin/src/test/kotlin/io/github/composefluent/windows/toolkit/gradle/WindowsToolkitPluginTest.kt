@@ -1001,6 +1001,11 @@ class WindowsToolkitPluginTest {
         assertTrue("generateWinRTNativeAuthoring" in nativeDependencies)
         assertTrue("mergeWinRTNativeCompilerSupport" in nativeDependencies)
         assertFalse("generateWinRTProjections" in nativeDependencies)
+        val details = project.tasks.named("generateCompileKotlinMingwX64WinRTCompilerAuthoredTypeDetails",
+            GenerateWinRTCompilerAuthoredTypeDetailsTask::class.java).get()
+        val registrars = details.projectionRegistrarFiles.files
+        assertTrue(project.file("build/$NATIVE_BUSINESS_PROJECTION_ROOT/compiler-support/projection-registrar.tsv") in registrars)
+        assertFalse(project.file("build/generated/kotlin-winrt/compiler-support/merged/projection-registrar.tsv") in registrars)
         assertFalse(producer.sources.files.contains(overlay))
         assertTrue(projection.associatedCompilations.isEmpty())
         assertFalse(projection.allKotlinSourceSets.any { it.name == "winuiMain" || it.name == "commonMain" })
@@ -4676,6 +4681,11 @@ class WindowsToolkitPluginTest {
         assertEquals(nativeLayoutTask.outputDirectory.get(), packageTask.packageDirectory.get())
         assertFalse("buildWinAppHost" in taskDependencyNames(packageTask))
         assertTrue(nativeLayoutTask.deferredManifestPayloadPaths.get().isEmpty())
+        val assets = project.tasks.getByName("stageWindowsPackageRuntimeAssetsWinuiMingwMainReleaseExecutable")
+        val owners = taskDependencyNames(assets)
+        assertTrue(owners.toString(), "validateCompileKotlinWinuiMingwWinRTAuthoredCandidates" in owners)
+        assertFalse(owners.toString(), "generateWinRTProjections" in owners)
+        assertFalse(owners.toString(), "validateCompileKotlinWinuiJvmWinRTAuthoredCandidates" in owners)
     }
 
     @Test

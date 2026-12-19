@@ -1258,7 +1258,11 @@ private fun configureWinAppTasks(
             task.authoredHostDllFiles.from(project.fileTree(buildAuthoringHostTask.flatMap { it.outputDirectory }) { spec ->
                 spec.include("*.dll")
             })
-            task.dependsOn("generateWinRTProjections")
+            // Native staging gets its local metadata from the selected compilation's
+            // validation task. Rendering the JVM projection adds no package inputs.
+            task.dependsOn(hasMingwReleaseExecutable.map { native ->
+                if (native) emptyList() else listOf("generateWinRTProjections")
+            })
             task.dependsOn(buildAuthoringHostTask)
             task.dependsOn(resolveRuntimeNuGetPackagesTask)
             task.dependsOn(restoreWinAppDependenciesTask)
@@ -2928,20 +2932,6 @@ private fun configureWinRTGeneration(
     }
     project.tasks.withType(GenerateWinRTCompilerAuthoredTypeDetailsTask::class.java).configureEach { task ->
         task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
-        task.projectionRegistrarFiles.from(
-            project.provider {
-                if (kotlinWinRTLocalGenerationRequired(project).get()) {
-                    listOf(
-                        project.layout.buildDirectory
-                            .file("generated/kotlin-winrt/compiler-support/merged/projection-registrar.tsv")
-                            .get()
-                            .asFile,
-                    )
-                } else {
-                    emptyList()
-                }
-            },
-        )
     }
 
     // The reference producer supplies both declarations and support. Business compilers
@@ -3929,6 +3919,8 @@ private fun registerWinRTAuthoredCandidateValidation(
     if (project.tasks.names.contains(validationTaskName)) {
         return
     }
+    val nativeBusiness = artifactPublication == WinRTAuthoredArtifactPublication.Native &&
+        !project.plugins.hasPlugin("winrt.prebuilt-projection")
     val validationTask = project.tasks.register(
         validationTaskName,
         ValidateWinRTAuthoredCandidatesTask::class.java,
@@ -3975,8 +3967,7 @@ private fun registerWinRTAuthoredCandidateValidation(
             task.outputFile.set(
                 project.layout.buildDirectory.file("kotlin-winrt/validation/${compileTaskName}/authored-candidates.txt"),
             )
-            task.dependsOn(if (artifactPublication == WinRTAuthoredArtifactPublication.Native &&
-                !project.plugins.hasPlugin("winrt.prebuilt-projection")) "generateWinRTNativeAuthoring" else "generateWinRTProjections")
+            task.dependsOn(if (nativeBusiness) "generateWinRTNativeAuthoring" else "generateWinRTProjections")
             task.dependsOn(compileTaskProvider)
         },
     )
@@ -4001,11 +3992,16 @@ private fun registerWinRTAuthoredCandidateValidation(
                     explicitMetadataInputFiles(extension.metadataInputs.get())
                 },
             )
-            task.projectionRegistrarFiles.from(
-                generatedSources.map { directory ->
-                    directory.file("kotlin-winrt-support/projection-registrar.tsv")
-                },
-            )
+            // Use the registrar merged for the same compilation. A JVM output left by
+            // an earlier build may describe an unrelated selection of interfaces.
+            val support = if (nativeBusiness) "$NATIVE_BUSINESS_PROJECTION_ROOT/compiler-support"
+                else "generated/kotlin-winrt/compiler-support/merged"
+            task.projectionRegistrarFiles.from(project.provider {
+                if (kotlinWinRTLocalGenerationRequired(project).get())
+                    listOf(project.layout.buildDirectory.file("$support/projection-registrar.tsv").get().asFile)
+                else emptyList()
+            })
+            task.projectionRegistrarFiles.from(generatedSources.map { it.file("kotlin-winrt-support/projection-registrar.tsv") })
             task.includeNamespaces.set(extension.includeNamespaces)
             task.includeTypes.set(
                 (extension as? PackageReferencesConfigurationSupport)?.effectiveIncludeTypes ?: extension.includeTypes,
