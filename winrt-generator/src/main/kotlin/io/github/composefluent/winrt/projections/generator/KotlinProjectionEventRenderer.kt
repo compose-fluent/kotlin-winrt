@@ -373,32 +373,39 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
         }
         .build()
 
+private class StaticMethodSignature(private val method: WinRTMethodDefinition) {
+    override fun hashCode(): Int = 31 * method.name.hashCode() + method.parameters.size
+
+    override fun equals(other: Any?): Boolean =
+        other is StaticMethodSignature && method.matchesMethodSignature(other.method)
+}
+
 internal fun mergedStaticMethods(
     plan: KotlinTypeProjectionPlan,
     staticMethods: List<WinRTMethodDefinition>,
-): List<WinRTMethodDefinition> {
-    val merged = linkedMapOf<String, WinRTMethodDefinition>()
-    staticMethods.forEach { method ->
-        merged.putIfAbsent(method.projectionSignatureIgnoringStaticKey(), method.copy(isStatic = true))
-    }
-    plan.staticInterfaceNames
-        .mapNotNull(plan.typesByQualifiedName::get)
-        .flatMap(WinRTTypeDefinition::methods)
-        .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-        .forEach { method ->
-            merged.putIfAbsent(method.projectionSignatureIgnoringStaticKey(), method.copy(isStatic = true))
+): List<WinRTMethodDefinition> = buildList {
+    val seen = hashSetOf<StaticMethodSignature>()
+    fun include(method: WinRTMethodDefinition) {
+        if (seen.add(StaticMethodSignature(method))) {
+            add(if (method.isStatic) method else method.copy(isStatic = true))
         }
-    return merged.values.toList()
+    }
+    staticMethods.forEach(::include)
+    for (name in plan.staticInterfaceNames) {
+        for (method in plan.typesByQualifiedName[name]?.methods.orEmpty()) {
+            if (method.isProjectedCallableMethod()) include(method)
+        }
+    }
 }
 
 internal fun mergedStaticProperties(
     plan: KotlinTypeProjectionPlan,
     staticProperties: List<WinRTPropertyDefinition>,
 ): List<WinRTPropertyDefinition> {
-    val merged = linkedMapOf<String, WinRTPropertyDefinition>()
+    val merged = linkedMapOf<Pair<String, String>, WinRTPropertyDefinition>()
     fun add(property: WinRTPropertyDefinition) {
         val staticProperty = property.copy(isStatic = true)
-        val key = staticProperty.projectionSignatureIgnoringStaticKey()
+        val key = property.name to property.typeName
         merged[key] = merged[key]?.mergeStaticAccessor(staticProperty) ?: staticProperty
     }
     staticProperties.forEach(::add)
@@ -475,7 +482,7 @@ internal fun staticMethodBindingName(
         .mapNotNull(plan.typesByQualifiedName::get)
         .firstNotNullOfOrNull { staticInterface ->
             staticInterface.methods
-                .firstOrNull { it.projectionSignatureIgnoringStaticKey() == method.projectionSignatureIgnoringStaticKey() }
+                .firstOrNull { it.matchesMethodSignature(method) }
                 ?.let { staticInterface to it }
         }
     return if (declaringStaticMethod != null) {

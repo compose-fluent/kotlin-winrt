@@ -4,10 +4,26 @@ import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class KotlinProjectionSignatureMetadataTest {
+    @Test
+    fun static_interface_matching_ignores_projection_nullability_but_preserves_winmd_direction() {
+        val input = WinRTParameterDefinition("item", "Sample.Item?")
+        val method = WinRTMethodDefinition("Convert", "String?", listOf(input))
+        val projected = method.copy(returnTypeName = "String", isStatic = true,
+            parameters = listOf(input.copy(name = "value", typeName = "Sample.Item")))
+        assertTrue(method.matchesMethodSignature(projected))
+        assertFalse(method.matchesMethodSignature(projected.copy(parameters = emptyList())))
+        assertFalse(method.matchesMethodSignature(projected.copy(returnTypeName = "Int32")))
+        for (direction in listOf(WinRTParameterDirection.Ref, WinRTParameterDirection.Out)) {
+            val other = method.copy(parameters = listOf(input.copy(direction = direction)))
+            assertFalse(other.matchesMethodSignature(projected))
+        }
+    }
+
     @Test
     fun vector_of_object_uses_the_same_signature_after_generic_substitution() {
         val iid = WinRTCollectionInterfaceIds.iVector

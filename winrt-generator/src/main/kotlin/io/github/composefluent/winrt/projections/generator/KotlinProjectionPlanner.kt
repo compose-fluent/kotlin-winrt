@@ -424,7 +424,7 @@ class KotlinProjectionPlanner(
         val methodSlotNamesByRowId = type.methods
             .mapNotNull { method -> method.methodRowId?.let { it to method.abiSlotConstantName(type.methods) } }
             .toMap()
-        val methodDescriptorsByConstant = semanticHelpers.vtableWriterDescriptor(type).methods
+        val methodDescriptorsByConstant = semanticHelpers.methodVtableDescriptors(type)
             .associateBy { descriptor ->
                 descriptor.methodRowId?.let(methodSlotNamesByRowId::get) ?: descriptor.methodName.methodSlotConstantName()
             }
@@ -489,14 +489,15 @@ class KotlinProjectionPlanner(
         return buildList {
             type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
                 val signatureDescriptor = semanticHelpers.signatureWriterDescriptor(method)
+                val slotName = method.abiSlotConstantName(type.methods)
                 resolveInstanceMemberBinding(
                     candidateInterfaces = candidateInterfaces,
                     typesByQualifiedName = typesByQualifiedName,
                     semanticHelpers = semanticHelpers,
                     abiSlotBindingCache = abiSlotBindingCache,
                     abiMemberCountCache = abiMemberCountCache,
-                    bindingName = method.abiSlotConstantName(type.methods),
-                    slotConstantName = method.abiSlotConstantName(type.methods),
+                    bindingName = slotName,
+                    slotConstantName = slotName,
                     returnBinding = classifyAbiTypeBinding(method.returnTypeName, type.namespace, typesByQualifiedName),
                     parameterBindings = method.parameters.map { parameter ->
                         KotlinProjectionAbiParameterBinding(
@@ -509,19 +510,19 @@ class KotlinProjectionPlanner(
                     marshalerPlanDescriptor = semanticHelpers.abiMarshalerPlanDescriptor(method),
                     suppressHResultCheckResolver = { interfaceType ->
                         interfaceType.methods
-                            .firstOrNull { it.projectionSignatureKey() == method.projectionSignatureKey() }
+                            .firstOrNull { it.isStatic == method.isStatic && it.matchesMethodSignature(method) }
                             ?.let(semanticHelpers::isNoException)
                             ?: semanticHelpers.isNoException(method)
                     },
                     signatureMatcher = { interfaceType ->
-                        interfaceType.methods.any { it.projectionSignatureKey() == method.projectionSignatureKey() }
+                        interfaceType.methods.any { it.isStatic == method.isStatic && it.matchesMethodSignature(method) }
                     },
                     ownerCachePropertyNameResolver = { _, slotInterface ->
                         fastAbiOwnerCachePropertyName(slotInterface, candidateInterfaces.firstOrNull(), typesByQualifiedName, semanticHelpers)
                     },
                     slotConstantNameResolver = { interfaceType ->
                         interfaceType.methods
-                            .firstOrNull { it.projectionSignatureKey() == method.projectionSignatureKey() }
+                            .firstOrNull { it.isStatic == method.isStatic && it.matchesMethodSignature(method) }
                             ?.abiSlotConstantName(interfaceType.methods)
                     },
                 )?.let(::add)
@@ -540,13 +541,13 @@ class KotlinProjectionPlanner(
                         parameterBindings = emptyList(),
                         suppressHResultCheckResolver = { interfaceType ->
                             interfaceType.properties
-                                .firstOrNull { it.projectionSignatureKey() == property.projectionSignatureKey() && it.hasNativeProjectionGetterAccessor() }
+                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionGetterAccessor() }
                                 ?.let(semanticHelpers::isNoException)
                                 ?: semanticHelpers.isNoException(property)
                         },
                         signatureMatcher = { interfaceType ->
                             interfaceType.properties.any {
-                                it.projectionSignatureKey() == property.projectionSignatureKey() && it.hasNativeProjectionGetterAccessor()
+                                it.matchesProperty(property) && it.hasNativeProjectionGetterAccessor()
                             }
                         },
                         ownerCachePropertyNameResolver = { _, slotInterface ->
@@ -571,13 +572,13 @@ class KotlinProjectionPlanner(
                         ),
                         suppressHResultCheckResolver = { interfaceType ->
                             interfaceType.properties
-                                .firstOrNull { it.projectionSignatureKey() == property.projectionSignatureKey() && it.hasNativeProjectionSetterAccessor() }
+                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionSetterAccessor() }
                                 ?.let(semanticHelpers::isNoException)
                                 ?: semanticHelpers.isNoException(property)
                         },
                         signatureMatcher = { interfaceType ->
                             interfaceType.properties.any {
-                                it.projectionSignatureKey() == property.projectionSignatureKey() && it.hasNativeProjectionSetterAccessor()
+                                it.matchesProperty(property) && it.hasNativeProjectionSetterAccessor()
                             }
                         },
                         ownerCachePropertyNameResolver = { _, slotInterface ->
@@ -751,7 +752,7 @@ class KotlinProjectionPlanner(
                     marshalerPlanDescriptor = semanticHelpers.abiMarshalerPlanDescriptor(method),
                     suppressHResultCheckResolver = { interfaceType ->
                         interfaceType.methods
-                            .firstOrNull { it.projectionSignatureIgnoringStaticKey() == method.projectionSignatureIgnoringStaticKey() }
+                            .firstOrNull { it.matchesMethodSignature(method) }
                             ?.let(semanticHelpers::isNoException)
                             ?: semanticHelpers.isNoException(method)
                     },
@@ -760,7 +761,7 @@ class KotlinProjectionPlanner(
                     },
                     slotConstantNameResolver = { interfaceType ->
                         interfaceType.methods
-                            .firstOrNull { it.projectionSignatureIgnoringStaticKey() == method.projectionSignatureIgnoringStaticKey() }
+                            .firstOrNull { it.matchesMethodSignature(method) }
                             ?.abiSlotConstantName(interfaceType.methods)
                     },
                 )?.let(::add)
@@ -782,7 +783,7 @@ class KotlinProjectionPlanner(
                         parameterBindings = emptyList(),
                         suppressHResultCheckResolver = { interfaceType ->
                             interfaceType.properties
-                                .firstOrNull { it.projectionSignatureKey() == property.projectionSignatureKey() && it.hasNativeProjectionGetterAccessor() }
+                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionGetterAccessor() }
                                 ?.let(semanticHelpers::isNoException)
                                 ?: semanticHelpers.isNoException(property)
                         },
@@ -809,7 +810,7 @@ class KotlinProjectionPlanner(
                         ),
                         suppressHResultCheckResolver = { interfaceType ->
                             interfaceType.properties
-                                .firstOrNull { it.projectionSignatureKey() == property.projectionSignatureKey() && it.hasNativeProjectionSetterAccessor() }
+                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionSetterAccessor() }
                                 ?.let(semanticHelpers::isNoException)
                                 ?: semanticHelpers.isNoException(property)
                         },
@@ -846,14 +847,14 @@ class KotlinProjectionPlanner(
                         signatureMatcher = { interfaceType ->
                             interfaceType.qualifiedName == staticInterface.qualifiedName &&
                                 interfaceType.events.any {
-                                    it.projectionSignatureIgnoringStaticKey() == event.projectionSignatureIgnoringStaticKey() &&
+                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
                                         it.hasNativeProjectionAddAccessor()
                                 }
                         },
                         slotConstantNameResolver = { interfaceType ->
                             interfaceType.events
                                 .firstOrNull {
-                                    it.projectionSignatureIgnoringStaticKey() == event.projectionSignatureIgnoringStaticKey() &&
+                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
                                         it.hasNativeProjectionAddAccessor()
                                 }
                                 ?.let { "${it.name.uppercase()}_ADD_SLOT" }
@@ -884,14 +885,14 @@ class KotlinProjectionPlanner(
                         signatureMatcher = { interfaceType ->
                             interfaceType.qualifiedName == staticInterface.qualifiedName &&
                                 interfaceType.events.any {
-                                    it.projectionSignatureIgnoringStaticKey() == event.projectionSignatureIgnoringStaticKey() &&
+                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
                                         it.hasNativeProjectionRemoveAccessor()
                                 }
                         },
                         slotConstantNameResolver = { interfaceType ->
                             interfaceType.events
                                 .firstOrNull {
-                                    it.projectionSignatureIgnoringStaticKey() == event.projectionSignatureIgnoringStaticKey() &&
+                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
                                         it.hasNativeProjectionRemoveAccessor()
                                 }
                                 ?.let { "${it.name.uppercase()}_REMOVE_SLOT" }
@@ -2462,53 +2463,22 @@ internal data class AbiMemberOrder(
     val constantName: String,
 )
 
-internal fun WinRTMethodDefinition.projectionSignatureKey(): String = buildString {
-    append(if (isStatic) 'S' else 'I')
-    append('|')
-    append(name)
-    append('|')
-    // CsWinRT helpers.h method_signature matches metadata types. Projection
-    // nullability annotations do not change the WinRT ABI method identity.
-    append(returnTypeName.removeSuffix("?"))
-    append('|')
-    append(parameters.joinToString(",") { "${it.typeName.removeSuffix("?")}:${it.direction}" })
+// Static interface methods project as class methods. Projection nullability also
+// does not participate in the WinMD signature; parameter direction does.
+internal fun WinRTMethodDefinition.matchesMethodSignature(other: WinRTMethodDefinition): Boolean {
+    if (this === other) return true
+    if (name != other.name || parameters.size != other.parameters.size ||
+        returnTypeName.removeSuffix("?") != other.returnTypeName.removeSuffix("?")
+    ) return false
+    return parameters.indices.all { i ->
+        val left = parameters[i]
+        val right = other.parameters[i]
+        left.direction == right.direction && left.typeName.removeSuffix("?") == right.typeName.removeSuffix("?")
+    }
 }
 
-internal fun WinRTMethodDefinition.projectionSignatureIgnoringStaticKey(): String = buildString {
-    append(name)
-    append('|')
-    append(returnTypeName.removeSuffix("?"))
-    append('|')
-    append(parameters.joinToString(",") { "${it.typeName.removeSuffix("?")}:${it.direction}" })
-}
-
-internal fun WinRTPropertyDefinition.projectionSignatureKey(): String = buildString {
-    append(if (isStatic) 'S' else 'I')
-    append('|')
-    append(name)
-    append('|')
-    append(typeName)
-}
-
-internal fun WinRTPropertyDefinition.projectionSignatureIgnoringStaticKey(): String = buildString {
-    append(name)
-    append('|')
-    append(typeName)
-}
-
-internal fun WinRTEventDefinition.projectionSignatureKey(): String = buildString {
-    append(if (isStatic) 'S' else 'I')
-    append('|')
-    append(name)
-    append('|')
-    append(delegateTypeName)
-}
-
-internal fun WinRTEventDefinition.projectionSignatureIgnoringStaticKey(): String = buildString {
-    append(name)
-    append('|')
-    append(delegateTypeName)
-}
+private fun WinRTPropertyDefinition.matchesProperty(other: WinRTPropertyDefinition): Boolean =
+    isStatic == other.isStatic && name == other.name && typeName == other.typeName
 
 internal fun WinRTMethodDefinition.methodRowConstantName(methods: List<WinRTMethodDefinition>): String {
     val baseName = "${name.uppercase()}_METHOD_ROW_ID"
