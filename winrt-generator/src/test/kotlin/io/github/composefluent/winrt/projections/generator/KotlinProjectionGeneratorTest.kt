@@ -13444,7 +13444,9 @@ class KotlinProjectionGeneratorTest {
         assertFalse(widgetContents.contains("fun addUpdated(handler: WidgetHandler?): EventRegistrationToken {\n        return __handlerHandle.createReference().use"))
         assertTrue(widgetContents.contains("public const val FACTORY_INTERFACE: String = \"Sample.Foundation.IWidgetFactory\""))
         assertTrue(widgetContents.contains("Projections.registerDefaultInterfaceType(Widget::class, IWidget::class, DEFAULT_INTERFACE_IID)"))
-        assertTrue(widgetContents.contains("Projections.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE"))
+        assertTrue(widgetContents.filterNot(Char::isWhitespace).contains(
+            "Projections.registerDefaultInterfaceTypeName(TYPE_NAME,DEFAULT_INTERFACE,\"{11111111-2222-3333-4444-555555555555}\")"
+        ))
     }
 
     @Test

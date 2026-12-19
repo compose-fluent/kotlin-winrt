@@ -1279,18 +1279,12 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     plan.defaultInterfaceName?.let { defaultInterfaceName ->
                         val defaultInterfaceSignature = plan.typesByQualifiedName[defaultInterfaceName]
                             ?.iid
-                            ?.let { iid ->
-                                CodeBlock.of(
-                                    "%T.guid(%T(%S))",
-                                    WINRT_TYPE_SIGNATURE_CLASS_NAME,
-                                    GUID_CLASS_NAME,
-                                    iid.toString(),
-                                )
-                            }
+                            ?.let { iid -> CodeBlock.of("%S", WinRTTypeSignature.guid(iid).render()) }
                             ?: abiTypeSignature(renderAbiTypeBinding(defaultInterfaceName, plan.typesByQualifiedName, plan.type.namespace))
+                                ?.let { signature -> CodeBlock.of("%L.render()", signature) }
                         if (defaultInterfaceSignature != null) {
                             add(
-                                "%T.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE, %L.render())\n",
+                                "%T.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE, %L)\n",
                                 PROJECTIONS_CLASS_NAME,
                                 defaultInterfaceSignature,
                             )
