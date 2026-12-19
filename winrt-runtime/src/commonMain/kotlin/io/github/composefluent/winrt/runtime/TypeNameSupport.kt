@@ -122,7 +122,7 @@ object TypeNameSupport {
                 }
             }
         }
-        typeNameCache.clear()
+        invalidateTypeLookups()
         invalidateTypeProjectionNameCache()
     }
 
@@ -143,7 +143,9 @@ object TypeNameSupport {
             val names = projectionTypeNameToBaseTypeNameMappingsLock.withLock {
                 projectionTypeNameToBaseTypeNameMappings[runtimeClassName]
             }
-            names?.firstNotNullOfOrNull { base ->
+            // Cache only declared inheritance edges, never arbitrary unknown class names.
+            if (names == null) return null
+            names.firstNotNullOfOrNull { base ->
                 findRcwKClassByNameCached(base)?.let(TypeLookupResult::Found)
             } ?: TypeLookupResult.Missing
         }

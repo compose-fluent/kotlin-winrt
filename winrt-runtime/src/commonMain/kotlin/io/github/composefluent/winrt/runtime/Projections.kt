@@ -17,7 +17,6 @@ object Projections {
     internal val mappingRegistrationLock = PlatformLock()
     private val customTypeToHelperTypeMappings = ConcurrentCacheMap<KClass<*>, KClass<*>>()
     private val runtimeClassToDefaultInterfaceMappings = ConcurrentCacheMap<KClass<*>, KClass<*>>()
-    private val isTypeWindowsRuntimeTypeCache = MetadataResolutionCache<KClass<*>, Boolean>()
 
     // Bootstrap from the public operations below. Class initialization must never wait for a
     // registering thread that may itself need Projections while evaluating an update.
@@ -26,7 +25,6 @@ object Projections {
         helperType: KClass<*>,
     ): Boolean {
         ensureProjectionMappingsRegistered()
-        clearDerivedCaches()
         explicitProjectedTypeName(publicType)?.let { projectedTypeName ->
             registerTypeDescriptor(
                 type = publicType,
@@ -48,7 +46,6 @@ object Projections {
         isRuntimeClass: Boolean = false,
     ): Boolean {
         ensureProjectionMappingsRegistered()
-        clearDerivedCaches()
         val helperAdded = customTypeToHelperTypeMappings.putIfAbsent(publicType, helperType) == null
         val existing = publicType.registeredWinRTType()
         registerTypeDescriptor(
@@ -70,7 +67,6 @@ object Projections {
     ): Boolean {
         require(runtimeClassName.isNotBlank()) { "Runtime class name must not be blank." }
         ensureProjectionMappingsRegistered()
-        clearDerivedCaches()
         val existing = publicType.registeredWinRTType()
         registerTypeDescriptor(
             type = publicType,
@@ -98,7 +94,6 @@ object Projections {
         require(projectedTypeName.isNotBlank()) { "Projected enum type name must not be blank." }
         require(signature.isNotBlank()) { "Projected enum signature must not be blank." }
         ensureProjectionMappingsRegistered()
-        clearDerivedCaches()
         val existing = type.registeredWinRTType()
         registerTypeDescriptor(
             type = type,
@@ -238,7 +233,13 @@ object Projections {
         type: KClass<*>,
     ): Boolean {
         ensureProjectionMappingsRegistered()
-        return isTypeWindowsRuntimeTypeCache.getOrResolveCurrent(type) { isTypeWindowsRuntimeTypeNoArray(type) }
+        // A negative classification must not pin an unregistered class or its loader.
+        val candidate = WinRTTypeClassifier.primitiveArrayElementType(type)
+            ?: TypeNameSupport.registeredReferenceArrayElementType(type)
+            ?: type
+        if (WinRTTypeClassifier.isIntrinsicScalarOrObjectType(candidate)) return true
+        val descriptor = candidate.registeredWinRTType() ?: return false
+        return descriptor.isWindowsRuntimeType || descriptor.isRuntimeClass
     }
 
     @WinRTProjectionLookup
@@ -278,7 +279,6 @@ object Projections {
         WinUIAuthoredTypeMetadata.clearForTests()
         customTypeToHelperTypeMappings.clear()
         runtimeClassToDefaultInterfaceMappings.clear()
-        clearDerivedCaches()
         WinRTTypeRegistry.clearForTests()
         ValueBoxingMetadata.clearDynamicDescriptorsForTests()
         ValueBoxingInterop.clearDynamicAdaptersForTests()
@@ -286,22 +286,6 @@ object Projections {
         WinRTValueBoxing.clearRuntimeClassProjectionPlans()
         clearProjectionMappingsForTests()
         ensureProjectionMappingsRegistered()
-    }
-
-    private fun isTypeWindowsRuntimeTypeNoArray(type: KClass<*>): Boolean {
-        val candidate = WinRTTypeClassifier.primitiveArrayElementType(type)
-            ?: TypeNameSupport.registeredReferenceArrayElementType(type)
-            ?: type
-        if (WinRTTypeClassifier.isIntrinsicScalarOrObjectType(candidate)) {
-            return true
-        }
-
-        return candidate.registeredWinRTType()?.isWindowsRuntimeType == true ||
-            candidate.registeredWinRTType()?.isRuntimeClass == true
-    }
-
-    internal fun clearDerivedCaches() {
-        isTypeWindowsRuntimeTypeCache.invalidate()
     }
 
     private fun explicitProjectedTypeName(type: KClass<*>): String? =

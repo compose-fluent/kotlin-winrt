@@ -60,8 +60,6 @@ fun registerGeneratedProjectionTypeIndexModule(module: GeneratedProjectionModule
         if (previous == null || !previous.contains(module)) {
             // Check all overlapping names before publishing any of the new aliases.
             installedDirectory = JvmProjectionDirectory(previous, InstalledModule(module))
-            TypeNameSupport.invalidateTypeLookups()
-            Projections.clearDerivedCaches()
             WinRTTypeRegistry.typesChanged()
             WinRTValueBoxing.clearRuntimeClassProjectionPlans()
         }

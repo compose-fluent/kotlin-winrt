@@ -31,6 +31,14 @@ data class WinRTRuntimeClassInfo(
     val isProjectedRuntimeClass: Boolean = false,
 )
 
+// Most projected types have exactly one spelling. Keep that public alias without
+// allocating a mutable hash table for every descriptor.
+internal fun Set<String>.withProjectionAlias(name: String): Set<String> = when {
+    isEmpty() -> setOf(name)
+    name in this -> this
+    else -> this + name
+}
+
 object WinRTTypeRegistry {
     @kotlin.concurrent.Volatile
     internal var referenceArgumentGeneration: Any = Any()
@@ -127,7 +135,7 @@ object WinRTTypeRegistry {
             @Suppress("UNCHECKED_CAST")
             index(
                 (existing as WinRTTypeId<Any>).copy(
-                    aliases = existing.aliases + alias,
+                    aliases = existing.aliases.withProjectionAlias(alias),
                 ),
             )
         }
@@ -207,6 +215,8 @@ object WinRTTypeRegistry {
     }
 
     internal fun typesChanged() {
+        // Publish every name, alias and helper before retiring the old lookup generation.
+        TypeNameSupport.invalidateTypeLookups()
         invalidateTypeProjectionNameCache()
         referenceArgumentGeneration = Any()
     }

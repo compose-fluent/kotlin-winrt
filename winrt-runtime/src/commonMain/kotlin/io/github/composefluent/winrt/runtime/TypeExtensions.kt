@@ -6,20 +6,16 @@ import kotlin.reflect.KClass
  * Shared registry-backed type-descriptor helpers corresponding to `.cswinrt/src/WinRT.Runtime/TypeExtensions.cs`.
  */
 object TypeExtensions {
-    private val helperTypeCache = ConcurrentCacheMap<KClass<*>, KClass<*>?>()
-    private val vftblTypeCache = ConcurrentCacheMap<KClass<*>, KClass<*>?>()
-
     @WinRTProjectionLookup
     fun findHelperType(
         type: KClass<*>,
         throwIfMissing: Boolean = true,
     ): KClass<*>? {
-        val helper = helperTypeCache.computeIfAbsent(type) { candidate ->
-            if (isExceptionType(candidate)) {
-                return@computeIfAbsent findHelperType(Exception::class, throwIfMissing = false)
-            }
-
-            Projections.findCustomHelperTypeMapping(candidate)
+        val descriptor = type.registeredWinRTType()
+        val helper = if (descriptor?.isExceptionType == true) {
+            Projections.findCustomHelperTypeMapping(Exception::class)
+        } else {
+            descriptor?.helperType ?: Projections.findCustomHelperTypeMapping(type)
         }
 
         if (helper == null && throwIfMissing) {
@@ -44,17 +40,10 @@ object TypeExtensions {
     @WinRTProjectionLookup
     fun findVftblType(
         helperType: KClass<*>,
-    ): KClass<*>? = vftblTypeCache.computeIfAbsent(helperType) { candidate ->
-        candidate.registeredWinRTType()?.vftblType
-    }
+    ): KClass<*>? = helperType.registeredWinRTType()?.vftblType
 
     @WinRTProjectionLookup
     fun isDelegate(
         type: KClass<*>,
     ): Boolean = type.registeredWinRTType()?.isDelegate == true
-
-    internal fun clearRegistriesForTests() {
-        helperTypeCache.clear()
-        vftblTypeCache.clear()
-    }
 }

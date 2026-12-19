@@ -44,9 +44,17 @@ internal actual class TypeNameLookupCache actual constructor(private val resolve
     actual fun get(name: String): KClass<*>? {
         val hash = spread(name.hashCode())
         probe(entries, hash) { entry, _ -> if (entry.name == name) return entry.type }
-        return lock.withLock {
-            probe(entries, hash) { entry, _ -> if (entry.name == name) return@withLock entry.type }
-            resolveAndStore(hash, name)
+        while (true) {
+            val started = lock.withLock {
+                probe(entries, hash) { entry, _ -> if (entry.name == name) return entry.type }
+                revision
+            }
+            // Registration retires this table while holding the mapping lock. Resolve
+            // outside the cache lock and retry if the mapping changed in the meantime.
+            val type = resolve(name)
+            lock.withLock {
+                if (started == revision) return store(hash, name, type)
+            }
         }
     }
 
@@ -129,11 +137,7 @@ internal actual class TypeNameLookupCache actual constructor(private val resolve
         }
     }
 
-    private fun resolveAndStore(hash: Int, name: String): KClass<*>? {
-        val started = revision
-        val type = resolve(name)
-        // A reentrant registration can invalidate the lookup or populate another slot.
-        if (revision != started) return type
+    private fun store(hash: Int, name: String, type: KClass<*>?): KClass<*>? {
         var table = entries
         if (size >= table.size - table.size / 4) {
             table = grow(table)

@@ -451,7 +451,6 @@ internal object RuntimeRegistryResetSupport {
         FreeThreadedMarshalerSupport.clearForTests()
         TypeNameSupport.clearRegistriesForTests()
         Projections.clearRegistriesForTests()
-        TypeExtensions.clearRegistriesForTests()
         WinRTBuiltInProjectionRuntimeHooks.clearForTests()
         platformEnsureInspectableProjectionInteropRegistered()
     }

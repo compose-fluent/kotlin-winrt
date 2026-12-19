@@ -85,13 +85,11 @@ internal fun registerResolvedGeneratedProjectionTypeIndex(
                 isDelegate = kind == "Delegate" || existing?.isDelegate == true,
                 isRuntimeClass = isRuntimeClass || existing?.isRuntimeClass == true,
                 isWindowsRuntimeType = true,
-                aliases = existing?.aliases.orEmpty() + projectedTypeName,
+                aliases = existing?.aliases.orEmpty().withProjectionAlias(projectedTypeName),
             )
         }
-        TypeNameSupport.registerProjectionType(
-            type = kClass,
-            runtimeClassName = projectedTypeName.takeIf { isRuntimeClass },
-        )
+        // The descriptor already indexed the name. TypeNameSupport's standalone mappings
+        // are for explicitly registered projections that may have no descriptor.
         if (isRuntimeClass && baseTypeName.isMeaningfulProjectionBaseTypeName()) {
             TypeNameSupport.registerProjectionTypeBaseTypeMapping(mapOf(projectedTypeName to baseTypeName))
         }
