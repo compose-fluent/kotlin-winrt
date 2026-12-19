@@ -4,6 +4,10 @@ package io.github.composefluent.winrt.compiler.callsites.lowering
 
 import java.security.MessageDigest
 import org.jetbrains.kotlin.descriptors.impl.EmptyPackageFragmentDescriptor
+import org.jetbrains.kotlin.fir.backend.FirMetadataSource
+import org.jetbrains.kotlin.fir.builder.buildPackageDirective
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationOrigin
+import org.jetbrains.kotlin.fir.declarations.builder.buildFile
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
@@ -60,6 +64,17 @@ internal class WinRTAbiSupportFiles(private val useExistingFile: Boolean = false
                 packageName,
                 source.module,
             ).also {
+                // This JVM file owns no Kotlin declarations. Give the ABI generator a real
+                // empty package facade, without copying the caller's declarations or annotations.
+                val caller = (source.metadata as? FirMetadataSource.File)?.fir
+                if (caller != null) {
+                    it.metadata = FirMetadataSource.File(buildFile {
+                        moduleData = caller.moduleData
+                        origin = FirDeclarationOrigin.Synthetic.PluginFile
+                        packageDirective = buildPackageDirective { packageFqName = packageName }
+                        name = fileName
+                    })
+                }
                 source.module.files += it
             }
         }

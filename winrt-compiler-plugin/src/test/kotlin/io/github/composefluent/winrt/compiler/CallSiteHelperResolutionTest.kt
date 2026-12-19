@@ -96,7 +96,7 @@ class CallSiteHelperResolutionTest {
             val calls = owner.methods.single { it.name == "consumeString" }.instructions.toArray()
                 .filterIsInstance<MethodInsnNode>()
             assertFalse(calls.any { it.owner == owner.name && it.name.startsWith("winRT") })
-            assertEquals(1, calls.count { it.name.startsWith("kotlinWinRTAbiInvoke_") })
+            assertEquals(1, calls.count { it.name.startsWith("access\$kotlinWinRTAbiInvoke_") })
         } finally {
             directory.deleteRecursively()
         }

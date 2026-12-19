@@ -902,7 +902,7 @@ class WinRTCallSiteLoweringContractTest {
     fun mixed_carriers_use_a_compiler_synthesized_static_exact_handle() {
         val bytecode = javap(Task2CallSiteLoweringFixture::class.java.name)
         val fieldOwner = sharedAbiBytecode(bytecode.methodBytecode("mixedCarriers"))
-        assertTrue(fieldOwner.contains("public static final java.lang.invoke.MethodHandle kotlinWinRTExactHResultHandle_int8_float32_float64"))
+        assertTrue(fieldOwner.contains("private static final java.lang.invoke.MethodHandle kotlinWinRTExactHResultHandle_int8_float32_float64"))
         assertFalse(bytecode.contains("hResult:(Ljava/lang/String;)"))
     }
 
@@ -931,7 +931,7 @@ class WinRTCallSiteLoweringContractTest {
 
     private fun sharedAbiBytecode(caller: String): String {
         val owner = requireNotNull(Regex(
-            "Method (io/github/composefluent/winrt/generated/abi/[^. ]+)\\.\"?kotlinWinRTAbiInvoke_"
+            "Method (io/github/composefluent/winrt/generated/abi/[^. ]+)\\.\"?(?:access[$])?kotlinWinRTAbiInvoke_"
         ).find(caller)) { caller }.groupValues[1]
         return javap(owner.replace('/', '.'))
     }

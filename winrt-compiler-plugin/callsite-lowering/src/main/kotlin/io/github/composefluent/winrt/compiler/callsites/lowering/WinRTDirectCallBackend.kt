@@ -461,7 +461,7 @@ private class JvmFfmSymbols private constructor(
                     endOffset = ownerFunction.endOffset
                     origin = IrDeclarationOrigin.DEFINED
                     name = fieldName
-                    visibility = DescriptorVisibilities.PUBLIC
+                    visibility = DescriptorVisibilities.PRIVATE
                     type = createExactHResultHandle.owner.returnType
                     isFinal = true
                     isStatic = true

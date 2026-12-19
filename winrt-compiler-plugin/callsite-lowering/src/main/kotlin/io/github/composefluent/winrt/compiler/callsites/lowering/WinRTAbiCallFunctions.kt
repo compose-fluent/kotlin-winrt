@@ -11,6 +11,8 @@ import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irReturn
+import org.jetbrains.kotlin.ir.declarations.IrDeclaration
+import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrExpression
@@ -41,9 +43,13 @@ internal class WinRTAbiCallFunctions {
             val identity = signature + "|" + file.packageFqName + "|" +
                 file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
             val name = Name.identifier("kotlinWinRTAbiInvoke_" + supportFiles.identity(source, identity))
-            file.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name == name }
+            val accessor = Name.identifier("access\$$name")
+            file.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name == accessor || it.name == name }
                 ?: context.irFactory.buildFun {
-                    this.name = name
+                    // Cross-package callers need public JVM access to the private handle.
+                    // Make the exact invocation itself the accessor, without a forwarding call.
+                    this.name = accessor
+                    origin = IrDeclarationOrigin.SYNTHETIC_ACCESSOR
                     visibility = DescriptorVisibilities.PUBLIC
                     returnType = resultType
                 }.apply {
@@ -56,11 +62,23 @@ internal class WinRTAbiCallFunctions {
                     file.declarations += this
                 }
         }
+        // Previously inlined consumers link the original value-class-mangled name directly.
+        // Promote the shared symbol in place, independent of the order of ordinary and inline callers.
+        if (function.origin == IrDeclarationOrigin.SYNTHETIC_ACCESSOR && owner.inInlineBody()) {
+            function.name = Name.identifier(function.name.asString().removePrefix("access\$"))
+            function.origin = IrDeclarationOrigin.DEFINED
+        }
         check(function.returnType == resultType && function.parameters.map { it.type } == callArguments.map { it.type }) {
             "A physical ABI identity must have one canonical Kotlin signature: $signature"
         }
         return builder.irCall(function.symbol).apply {
             callArguments.forEachIndexed { index, argument -> this.arguments[index] = argument }
         }
+    }
+
+    private tailrec fun IrDeclaration.inInlineBody(): Boolean {
+        if (this is IrSimpleFunction && isInline) return true
+        val outer = parent as? IrDeclaration ?: return false
+        return outer.inInlineBody()
     }
 }

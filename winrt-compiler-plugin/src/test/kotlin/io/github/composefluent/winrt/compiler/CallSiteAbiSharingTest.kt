@@ -30,7 +30,7 @@ class CallSiteAbiSharingTest {
                             package test.${name.lowercase()}
                             import io.github.composefluent.winrt.runtime.*
                             @WinRTAbiCallSite
-                            fun invoke$name(receiver: RawComPtr, slot: Int, value: $carrier): Int = TODO("ABI")
+                            ${if (name == "First") "inline " else ""}fun invoke$name(receiver: RawComPtr, slot: Int, value: $carrier): Int = TODO("ABI")
                         """.trimIndent())
                     }
                 }
@@ -60,24 +60,28 @@ class CallSiteAbiSharingTest {
                     assertTrue(owner.name.startsWith("io/github/composefluent/winrt/generated/abi/"))
                     assertEquals(1, owner.fields.count { it.desc == "Ljava/lang/invoke/MethodHandle;" })
                     assertTrue(owner.fields.single().access and Opcodes.ACC_FINAL != 0)
+                    assertTrue(owner.fields.single().access and Opcodes.ACC_PRIVATE != 0)
                 }
                 val calls = classes.flatMap { it.methods }.filter { it.name.startsWith("invoke") }
                 assertEquals(3, calls.size)
-                val physicalCalls = owners.flatMap { it.methods }.filter { it.name.startsWith("kotlinWinRTAbiInvoke_") }
+                val physicalCalls = owners.flatMap { it.methods }.filter { it.name.contains("kotlinWinRTAbiInvoke_") }
                 assertEquals(2, physicalCalls.size)
                 physicalCalls.forEach { method ->
+                    assertTrue(method.access and Opcodes.ACC_PUBLIC != 0)
                     assertEquals(1, method.instructions.toArray().filterIsInstance<MethodInsnNode>()
                         .count { it.owner == "java/lang/invoke/MethodHandle" && it.name == "invokeExact" })
                 }
-                calls.forEach { method ->
-                    assertEquals(1, method.instructions.toArray().filterIsInstance<MethodInsnNode>()
-                        .count { it.name.startsWith("kotlinWinRTAbiInvoke_") })
+                val reads = calls.map { method ->
                     assertEquals(0, method.instructions.toArray().filterIsInstance<MethodInsnNode>()
                         .count { it.owner == "java/lang/invoke/MethodHandle" })
-                }
-                val reads = calls.map { method ->
-                    method.instructions.toArray().filterIsInstance<MethodInsnNode>()
-                        .single { it.name.startsWith("kotlinWinRTAbiInvoke_") }.owner
+                    val call = method.instructions.toArray().filterIsInstance<MethodInsnNode>()
+                        .single { it.name.contains("kotlinWinRTAbiInvoke_") }
+                    val target = physicalCalls.single { it.name == call.name && it.desc == call.desc }
+                    // The first two files share a signature referenced by a public inline body.
+                    val implementationOnly = method.name.startsWith("invokeThird")
+                    assertEquals(implementationOnly, target.access and Opcodes.ACC_SYNTHETIC != 0)
+                    assertEquals(implementationOnly, call.name.startsWith("access\$"))
+                    call.owner
                 }
                 assertEquals(2, reads.toSet().size)
                 owners.map { it.name }.toSet()
