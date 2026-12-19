@@ -18,11 +18,10 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.name.Name
 
 /**
- * Shares only the physical invocation, after CsWinRT-style caller marshaling has completed.
- * No projected type, IID, ownership or codec participates in this platform boundary.
- * Native keeps the entry inline so LLVM can retain the direct typed pointer call.
+ * JVM MethodHandle.invokeExact needs one typed invocation per physical signature.
+ * Marshaling, ownership and projection types stay at the caller.
  */
-internal class WinRTAbiCallFunctions(private val inline: Boolean = false) {
+internal class WinRTAbiCallFunctions {
     private val functions = mutableMapOf<Pair<IrFile, String>, IrSimpleFunction>()
 
     fun call(
@@ -38,8 +37,7 @@ internal class WinRTAbiCallFunctions(private val inline: Boolean = false) {
         val source = requireNotNull(owner.abiContainingFile())
         val file = supportFiles.file(source, signature)
         val function = functions.getOrPut(file to signature) {
-            // Include the owner for Native's safe file-local fallback. On JVM each signature
-            // already has an isolated owner. Look up declarations across plugin invocations.
+            // The bootstrap and full plugins may both process this module.
             val identity = signature + "|" + file.packageFqName + "|" +
                 file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
             val name = Name.identifier("kotlinWinRTAbiInvoke_" + supportFiles.identity(source, identity))
@@ -48,7 +46,6 @@ internal class WinRTAbiCallFunctions(private val inline: Boolean = false) {
                     this.name = name
                     visibility = DescriptorVisibilities.PUBLIC
                     returnType = resultType
-                    isInline = inline
                 }.apply {
                     parent = file
                     callArguments.forEachIndexed { index, argument -> addValueParameter("p$index", argument.type) }

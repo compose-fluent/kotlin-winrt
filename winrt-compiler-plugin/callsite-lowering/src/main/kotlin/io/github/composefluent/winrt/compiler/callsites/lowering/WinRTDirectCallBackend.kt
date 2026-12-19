@@ -651,8 +651,7 @@ private class NativeCInteropSymbols private constructor(
     private val doubleToRawBits: IrSimpleFunctionSymbol,
 ) {
     private val supportFiles = WinRTAbiSupportFiles(useExistingFile = true)
-    private val calls = WinRTAbiCallFunctions(inline = true)
-    private val exactThunkFields = mutableMapOf<NativeThunkFieldKey, NativeThunkStorage>()
+    private val thunkAccessors = mutableMapOf<NativeThunkFieldKey, IrSimpleFunctionSymbol>()
     fun emit(
         builder: DeclarationIrBuilder,
         pluginContext: IrPluginContext,
@@ -967,25 +966,19 @@ private class NativeCInteropSymbols private constructor(
             builder.irCall(intToLong).apply { arguments[0] = slot },
         ) + words + trailingWords
         val invoke = invokesByArity[invokeArguments.size] ?: return null
-        return calls.call(
-            builder, pluginContext, ownerFunction, supportFiles,
-            "native|" + transport.name + "|" + inputs.joinToString("|") { it.shape.fieldNameComponent },
-            invokeArguments, resultType,
-        ) { bodyBuilder, function, operands ->
-            val pointer = functionPointer(
-                builder = bodyBuilder,
-                pluginContext = pluginContext,
-                address = thunkField(bodyBuilder, pluginContext, function, transport, inputs),
-                parameterTypes = operands.map(IrExpression::type),
-                resultType = resultType,
-            )
-            bodyBuilder.irCall(invoke, resultType).apply {
-                (operands.map(IrExpression::type) + resultType).forEachIndexed { index, type ->
-                    typeArguments[index] = type
-                }
-                this.arguments[0] = pointer
-                operands.forEachIndexed { index, argument -> this.arguments[index + 1] = argument }
-            }
+        // Native serializes the inlined pointer call in each body. Emit that IR directly
+        // and share only the thunk address. A body-only call shape must not add a public
+        // inline function to the KLIB declarations seen by downstream modules.
+        val parameterTypes = invokeArguments.map(IrExpression::type)
+        val pointer = functionPointer(
+            builder, pluginContext, thunkField(builder, pluginContext, ownerFunction, transport, inputs),
+            parameterTypes, resultType,
+        )
+        return builder.irCall(invoke, resultType).apply {
+            parameterTypes.forEachIndexed { index, type -> typeArguments[index] = type }
+            typeArguments[parameterTypes.size] = resultType
+            arguments[0] = pointer
+            invokeArguments.forEachIndexed { index, argument -> arguments[index + 1] = argument }
         }
     }
 
@@ -1001,7 +994,7 @@ private class NativeCInteropSymbols private constructor(
         val file = supportFiles.file(source, "native|" + transport.name + "|" +
             inputs.joinToString("|") { it.shape.fieldNameComponent })
         val key = NativeThunkFieldKey(file, transport, inputs.map { input -> input.shape })
-        val storage = exactThunkFields.getOrPut(key) {
+        val accessor = thunkAccessors.getOrPut(key) {
             val ownerName = file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
             val ownerIdentity = supportFiles.identity(file, "native-owner|${file.packageFqName}|$ownerName")
 
@@ -1016,7 +1009,7 @@ private class NativeCInteropSymbols private constructor(
             val existingAccessor = file.declarations.filterIsInstance<IrSimpleFunction>()
                 .singleOrNull { candidate -> candidate.name == accessorName }
             if (existingField != null && existingAccessor != null) {
-                NativeThunkStorage(existingField, existingAccessor)
+                existingAccessor.symbol
             } else {
                 val createdField = pluginContext.irFactory.buildField {
                     startOffset = ownerFunction.startOffset
@@ -1044,7 +1037,7 @@ private class NativeCInteropSymbols private constructor(
                     endOffset = ownerFunction.endOffset
                     origin = IrDeclarationOrigin.DEFINED
                     name = accessorName
-                    visibility = DescriptorVisibilities.PUBLIC
+                    visibility = DescriptorVisibilities.INTERNAL
                     returnType = pluginContext.irBuiltIns.longType
                 }.also { created ->
                     created.parent = file
@@ -1094,10 +1087,10 @@ private class NativeCInteropSymbols private constructor(
                 }
                 file.declarations += createdField
                 file.declarations += createdAccessor
-                NativeThunkStorage(createdField, createdAccessor)
+                createdAccessor.symbol
             }
         }
-        return builder.irCall(storage.accessor.symbol)
+        return builder.irCall(accessor)
     }
 
     private fun factory(transport: NativeThunkTransport): IrSimpleFunctionSymbol = when (transport) {
@@ -1308,11 +1301,6 @@ private data class NativeThunkFieldKey(
     val file: IrFile,
     val transport: NativeThunkTransport,
     val inputs: List<NativeThunkInputShape>,
-)
-
-private data class NativeThunkStorage(
-    val field: IrField,
-    val accessor: IrSimpleFunction,
 )
 
 private data class NativeThunkInputShape(
