@@ -13,6 +13,7 @@ import io.github.composefluent.winrt.compiler.callsites.lowering.lowerWinRTProje
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTWarning
 import io.github.composefluent.winrt.compiler.authoring.IndexedWinRTType
+import io.github.composefluent.winrt.compiler.authoring.AuthoringSourceFacts
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringCandidateFile
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringMetadataModel
@@ -364,27 +365,37 @@ class KotlinWinRTIrGenerationExtension(
             ?.let { readAuthoringMetadataIndex(Path.of(it)) }.orEmpty()
         val generatedSourceRoot = generatedSourceRootFromMetadataIndex(metadataIndexPath)
         val sourceState = CompilationSourceContributions.read(compilationSourcesPath)
-        val contextsByFile = moduleFragment.files.associate { file ->
-            val generated = isGeneratedSourceFile(file.fileEntry.name, generatedSourceRoot) || file.isKotlinWinRTGeneratedFile()
-            file.fileEntry.name to if (generated) emptyList() else file.declarations.flatMap { classContextsIn(it) }
+        val localCandidates = mutableMapOf<IrClass, KotlinWinRTAuthoredTypeCandidate>()
+        val current = moduleFragment.files.associate { file ->
+            val name = file.fileEntry.name
+            val contexts = if (winRTTypes.isEmpty() || isGeneratedSourceFile(name, generatedSourceRoot) ||
+                file.isKotlinWinRTGeneratedFile()) emptyList() else file.declarations.flatMap { classContextsIn(it) }
+            name to AuthoringSourceFacts(
+                contexts.mapNotNull { it.klass.fqNameWhenAvailable?.asString() },
+                contexts.flatMap { it.klass.superTypes }.mapNotNullTo(sortedSetOf()) { it.classFqName?.asString() },
+                contexts.filter(::isEffectivelyAuthorable).mapNotNull { context ->
+                    authoredTypeFor(context.klass, winRTTypes, isEffectivelyPublic(context))
+                        ?.also { localCandidates[context.klass] = it }
+                },
+            )
         }
-        val classContexts = contextsByFile.values.flatten()
-        val sourceSubtypedNames = if (sourceState == null) sourceSubtypedNames(classContexts) else
-            sourceState.merge("supertypes", contextsByFile.mapValues { (_, contexts) ->
-                contexts.flatMap { it.klass.superTypes }.mapNotNull { it.classFqName?.asString() }
-                    .distinct().sorted().joinToString("\n")
-            }).flatMap { it.lines() }.filter(String::isNotBlank).toSet()
+        val facts = sourceState.combine("declarations", current, AuthoringSourceFacts::encode, AuthoringSourceFacts.Companion::decode)
+        val authoredCandidates = AuthoringSourceFacts.eligible(facts)
+        val eligible = authoredCandidates.mapTo(hashSetOf()) { it.sourceTypeName }
+        localCandidates.values.removeAll { it.sourceTypeName !in eligible }
+        fun writeAuthoring() {
+            writeProjectionTypeIndex(facts.flatMap { it.names }, winRTTypes)
+            authoredCandidatesOutputPath?.takeIf(String::isNotBlank)?.let {
+                KotlinWinRTAuthoringCandidateFile.write(Path.of(it), authoredCandidates)
+            }
+            writeAuthoredSupportArtifacts(authoredCandidates)
+        }
         var invalidAuthoring = false
         val reportError: (String) -> Unit = { message ->
             invalidAuthoring = true
             pluginContext.reportWinRTError(message)
         }
-        classContexts.forEach { context ->
-            val klass = context.klass
-            if (!isEffectivelyAuthorable(context)) {
-                return@forEach
-            }
-            val authoredType = authoredTypeFor(klass, winRTTypes, isEffectivelyPublic(context), sourceSubtypedNames) ?: return@forEach
+        localCandidates.forEach { (klass, authoredType) ->
             validateAuthoredType(klass, authoredType, pluginContext.afterK2, winRTTypes, reportError)
         }
         if (invalidAuthoring) return
@@ -414,10 +425,10 @@ class KotlinWinRTIrGenerationExtension(
             collector.discover(file, nameBasedTypes[file].orEmpty(), trackLookups = !nativeTarget)
         } else emptyMap()
         val usage = if (usagePath != null) {
-            val uses = if (sourceState == null) discoveries.values.map { it.usage } else
-                sourceState.merge("uses", discoveries.entries.associate { (file, discovery) ->
-                    file.fileEntry.name to discovery.usage.encode(nativeTarget)
-                }).map { ProjectionUsage.decode(it.lines(), nativeTarget) }
+            val empty = ProjectionUsage.merge(emptyList())
+            val uses = sourceState.combine("uses", moduleFragment.files.associate { file ->
+                file.fileEntry.name to (discoveries[file]?.usage ?: empty)
+            }, { it.encode(nativeTarget) }, { ProjectionUsage.decode(it.lines(), nativeTarget) })
             ProjectionUsage.merge(uses).also { writeStringIfChanged(usagePath, it.encode(nativeTarget)) }
         } else null
         if (sourceState != null && usage != null && usage.types.isNotEmpty()) {
@@ -467,13 +478,7 @@ class KotlinWinRTIrGenerationExtension(
             )
         }
         if (moduleFragment.files.isEmpty()) {
-            val winRTTypes = metadataIndexPath
-                ?.takeIf(String::isNotBlank)
-                ?.let { path -> readAuthoringMetadataIndex(Path.of(path)) }
-                .orEmpty()
-            writeProjectionTypeIndex(emptyList(), winRTTypes)
-            writeAuthoredCandidates(emptyList(), winRTTypes)
-            writeAuthoredSupportArtifacts(emptyList())
+            writeAuthoring()
             return
         }
         if (nativeTarget) {
@@ -513,43 +518,10 @@ class KotlinWinRTIrGenerationExtension(
             manifestEntries = authoringRegistrarEntries,
             allowMissingRegistrar = projectionSupportMode.equals("embedded", ignoreCase = true),
         )
-        if (metadataIndexPath.isNullOrBlank()) {
-            writeProjectionTypeIndex(emptyList(), emptyMap())
-            writeAuthoredCandidates(emptyList(), emptyMap())
-            writeAuthoredSupportArtifacts(emptyList())
-            return
-        }
-        if (winRTTypes.isEmpty()) {
-            writeProjectionTypeIndex(emptyList(), winRTTypes)
-            writeAuthoredCandidates(emptyList(), winRTTypes)
-            writeAuthoredSupportArtifacts(emptyList())
-            return
-        }
-        val authoredTypeNames = classContexts
-            .filter(::isEffectivelyAuthorable)
-            .mapNotNull { context ->
-                authoredTypeFor(
-                    klass = context.klass,
-                    winRTTypes = winRTTypes,
-                    isPublic = isEffectivelyPublic(context),
-                    sourceSubtypedNames = sourceSubtypedNames,
-                )?.sourceTypeName
-            }
-            .toSet()
-        lowerAuthoredTypeConstructors(moduleFragment, pluginContext, authoredTypeNames, authoringRegistrarEntries)
-        val sourceNames = if (sourceState == null) null else sourceState.merge("source-types",
-            contextsByFile.mapValues { (_, contexts) ->
-                contexts.mapNotNull { it.klass.fqNameWhenAvailable?.asString() }.joinToString("\n")
-            }).flatMap { it.lines() }.filter(String::isNotBlank)
-        writeProjectionTypeIndex(classContexts, winRTTypes, sourceNames)
-        val authoredCandidates = if (sourceState == null) authoredCandidates(classContexts, winRTTypes, sourceSubtypedNames)
-            else sourceState.merge("authoring", contextsByFile.mapValues { (_, contexts) ->
-                KotlinWinRTAuthoringCandidateFile.encode(authoredCandidates(contexts, winRTTypes, emptySet()))
-            }).flatMap { KotlinWinRTAuthoringCandidateFile.decode(it.lines()) }
-                .filterNot { it.sourceTypeName in sourceSubtypedNames }
-                .distinctBy { it.sourceTypeName }.sortedBy { it.sourceTypeName }
-        writeAuthoredCandidates(authoredCandidates)
-        writeAuthoredSupportArtifacts(authoredCandidates)
+        lowerAuthoredTypeConstructors(moduleFragment, pluginContext,
+            localCandidates.values.mapTo(hashSetOf()) { it.sourceTypeName }, authoringRegistrarEntries)
+        writeAuthoring()
+        if (winRTTypes.isEmpty()) return
         reportRuntimeClassCastDiagnostics(moduleFragment, pluginContext, winRTTypes, authoredCandidates, generatedSourceRoot)
 
     }
@@ -715,12 +687,11 @@ class KotlinWinRTIrGenerationExtension(
     }
 
     private fun writeProjectionTypeIndex(
-        classContexts: List<AuthoredIrClassContext>,
+        sourceNames: List<String>,
         winRTTypes: Map<String, IndexedWinRTType>,
-        sourceNames: List<String>? = null,
     ) {
         val outputPath = typeIndexOutputPath?.takeIf(String::isNotBlank)?.let(Path::of) ?: return
-        val records = (sourceNames ?: classContexts.mapNotNull { context -> context.klass.fqNameWhenAvailable?.asString() })
+        val records = sourceNames
             .mapNotNull { sourceTypeName -> projectionTypeIndexRecordForSourceType(sourceTypeName, winRTTypes) }
             .distinctBy(KotlinWinRTProjectionTypeIndexRecord::sourceTypeName)
             .sortedBy(KotlinWinRTProjectionTypeIndexRecord::sourceTypeName)
@@ -729,33 +700,6 @@ class KotlinWinRTIrGenerationExtension(
             outputPath,
             records.joinToString(separator = "\n", postfix = if (records.isEmpty()) "" else "\n") { it.render() },
         )
-    }
-
-    private fun writeAuthoredCandidates(
-        classContexts: List<AuthoredIrClassContext>,
-        winRTTypes: Map<String, IndexedWinRTType>,
-    ) {
-        writeAuthoredCandidates(authoredCandidates(classContexts, winRTTypes))
-    }
-
-    private fun authoredCandidates(
-        classContexts: List<AuthoredIrClassContext>,
-        winRTTypes: Map<String, IndexedWinRTType>,
-        sourceSubtypedNames: Set<String> = sourceSubtypedNames(classContexts),
-    ): List<KotlinWinRTAuthoredTypeCandidate> =
-        classContexts
-            .asSequence()
-            .filter(::isEffectivelyAuthorable)
-            .mapNotNull { context -> authoredTypeFor(context.klass, winRTTypes, isEffectivelyPublic(context), sourceSubtypedNames) }
-            .distinctBy(KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
-            .sortedBy(KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
-            .toList()
-
-    private fun writeAuthoredCandidates(
-        candidates: List<KotlinWinRTAuthoredTypeCandidate>,
-    ) {
-        val outputPath = authoredCandidatesOutputPath?.takeIf(String::isNotBlank)?.let(Path::of) ?: return
-        KotlinWinRTAuthoringCandidateFile.write(outputPath, candidates)
     }
 
     private fun writeAuthoredSupportArtifacts(
@@ -801,13 +745,9 @@ class KotlinWinRTIrGenerationExtension(
     private fun authoredTypeFor(
         klass: IrClass,
         winRTTypes: Map<String, IndexedWinRTType>,
-        isPublic: Boolean = true,
-        sourceSubtypedNames: Set<String> = emptySet(),
+        isPublic: Boolean,
     ): KotlinWinRTAuthoredTypeCandidate? {
         val sourceTypeName = klass.fqNameWhenAvailable?.asString() ?: return null
-        if (sourceTypeName in sourceSubtypedNames && klass.modality != Modality.FINAL) {
-            return null
-        }
         val projectedMetadataName = projectionPackageToMetadataName(sourceTypeName)
         if (sourceTypeName.startsWith(PROJECTION_PACKAGE_PREFIX) ||
             (projectedMetadataName != sourceTypeName && projectedMetadataName in winRTTypes)
@@ -840,17 +780,6 @@ class KotlinWinRTIrGenerationExtension(
             activatableFactoryInterfaceName = annotation.activatableFactoryInterfaceName,
             staticFactoryInterfaceNames = annotation.staticFactoryInterfaceNames,
         )
-    }
-
-    @OptIn(UnsafeDuringIrConstructionAPI::class)
-    private fun sourceSubtypedNames(classContexts: List<AuthoredIrClassContext>): Set<String> {
-        val sourceClassNames = classContexts
-            .mapNotNullTo(mutableSetOf()) { context -> context.klass.fqNameWhenAvailable?.asString() }
-        return classContexts
-            .asSequence()
-            .flatMap { context -> context.klass.superTypes.asSequence() }
-            .mapNotNull { type -> type.classOrNull?.owner?.fqNameWhenAvailable?.asString() }
-            .filterTo(mutableSetOf()) { typeName -> typeName in sourceClassNames }
     }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)

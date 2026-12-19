@@ -2943,18 +2943,9 @@ private fun configureWinRTGeneration(
         )
     }
 
-    project.plugins.withId("org.jetbrains.kotlin.jvm") {
-        val generatedSources = generatedJvmSources
-        val generatedAuthoringSources = generatedJvmAuthoringSources
-        generateTask.configure { task ->
-            task.outputDirectory.set(generatedSources)
-            task.authoringTypeDetailsOutputDirectory.set(generatedAuthoringSources)
-            task.emitJvmAuthoringHostExports.set(true)
-        }
-        addGeneratedSourcesToKotlinMain(project,
-            projectionBusinessSourceDirectory(project, generatedAuthoringSources, referenceAuthoringSources))
-        addGeneratedSourcesToKotlinMain(project,
-            projectionBusinessSourceDirectory(project, generatedSources, referenceSources).map { it.dir("authoring-support") })
+    // The reference producer supplies both declarations and support. Business compilers
+    // must not choose one from each output tree, or pull JVM bodies into Native compilation.
+    fun configureProjectionCompilers(generatedSources: Provider<Directory>, multiplatform: Boolean) {
         configureKotlinWinRTCompilerPluginClasspath(project)
         configureKotlinWinRTCompilerPluginOptions(
             project = project,
@@ -2980,24 +2971,34 @@ private fun configureWinRTGeneration(
             referenceSupportTask = referenceSupportTask,
             compilerPluginClasspath = compilerPluginClasspath,
         )
-        project.tasks.withType(KotlinJvmCompile::class.java).configureEach(Action<KotlinJvmCompile> { task ->
-            if (task.name.startsWith("compileKotlinWinRTProjection") && task.name.endsWith("Reference")) return@Action
-            if (compileUsesSdkOverlaySources(project, task.name)) {
-                task.dependsOn(referenceTask, referenceSupportTask)
-                return@Action
+        fun dependencies(task: Task) {
+            val name = task.name
+            when {
+                name.startsWith("compileKotlinWinRTProjection") && name.endsWith("Reference") ||
+                    name.startsWith("compileWinRTProjectionReferenceKotlin") -> return
+                compileUsesSdkOverlaySources(project, name) -> task.dependsOn(referenceTask, referenceSupportTask)
+                multiplatform && task is KotlinNativeCompile && !taskNameOwnsStaticProjectionSupport(name) ->
+                    task.dependsOn(nativeAuthoringTask, nativeSupportTask)
+                else -> task.dependsOn(generateTask, mergeCompilerSupportTask)
             }
-            task.dependsOn(generateTask)
-            task.dependsOn(mergeCompilerSupportTask)
-        })
-        project.tasks.withType(KotlinNativeCompile::class.java).configureEach(Action<KotlinNativeCompile> { task ->
-            if (task.name.startsWith("compileWinRTProjectionReferenceKotlin")) return@Action
-            if (compileUsesSdkOverlaySources(project, task.name)) {
-                task.dependsOn(referenceTask, referenceSupportTask)
-                return@Action
-            }
-            task.dependsOn(generateTask)
-            task.dependsOn(mergeCompilerSupportTask)
-        })
+        }
+        project.tasks.withType(KotlinJvmCompile::class.java).configureEach { dependencies(it) }
+        project.tasks.withType(KotlinNativeCompile::class.java).configureEach { dependencies(it) }
+    }
+
+    project.plugins.withId("org.jetbrains.kotlin.jvm") {
+        val generatedSources = generatedJvmSources
+        val generatedAuthoringSources = generatedJvmAuthoringSources
+        generateTask.configure { task ->
+            task.outputDirectory.set(generatedSources)
+            task.authoringTypeDetailsOutputDirectory.set(generatedAuthoringSources)
+            task.emitJvmAuthoringHostExports.set(true)
+        }
+        addGeneratedSourcesToKotlinMain(project,
+            projectionBusinessSourceDirectory(project, generatedAuthoringSources, referenceAuthoringSources))
+        addGeneratedSourcesToKotlinMain(project,
+            projectionBusinessSourceDirectory(project, generatedSources, referenceSources).map { it.dir("authoring-support") })
+        configureProjectionCompilers(generatedSources, multiplatform = false)
         configureWinRTAuthoredCandidateValidation(project, extension.packageReferences, generatedSources, generatedAuthoringSources)
     }
 
@@ -3039,52 +3040,7 @@ private fun configureWinRTGeneration(
                     referenceAuthoringSources).map { it.dir("sourceSets/${sourceSet.name}") })
             }
         }
-        configureKotlinWinRTCompilerPluginClasspath(project)
-        configureKotlinWinRTCompilerPluginOptions(
-            project = project,
-            metadataIndex = generatedSources.map { directory ->
-                directory.file("kotlin-winrt-authoring/metadata-index.tsv")
-            },
-            authoringAssemblyName = project.provider { project.name },
-            authoringTargetArtifactName = authoringTargetArtifactName,
-            nativeAuthoringTargetArtifactName = kotlinWinRTNativeAuthoringTargetArtifactName(project),
-            compilerSupportManifest = mergedCompilerSupportManifest,
-            jvmToolchainVersion = extension.application.jvmToolchainVersion,
-        )
-        configureStandaloneWinRTJvmProjectionCompilation(
-            project = project,
-            generatedProjectionSources = generatedSources,
-            mergedCompilerSupportSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/compiler-support/merged"),
-            compilerSupportManifest = mergedCompilerSupportManifest,
-            projectionAuthoringTargetArtifactName = kotlinWinRTNativeAuthoringTargetArtifactName(project),
-            generateTask = generateTask,
-            mergeCompilerSupportTask = mergeCompilerSupportTask,
-            referenceSources = referenceSources,
-            referenceGeneratorTask = referenceTask,
-            referenceSupportTask = referenceSupportTask,
-            compilerPluginClasspath = compilerPluginClasspath,
-        )
-        project.tasks.withType(KotlinJvmCompile::class.java).configureEach(Action<KotlinJvmCompile> { task ->
-            if (task.name.startsWith("compileKotlinWinRTProjection") && task.name.endsWith("Reference")) return@Action
-            if (compileUsesSdkOverlaySources(project, task.name)) {
-                task.dependsOn(referenceTask, referenceSupportTask)
-                return@Action
-            }
-            task.dependsOn(generateTask)
-            task.dependsOn(mergeCompilerSupportTask)
-        })
-        project.tasks.withType(KotlinNativeCompile::class.java).configureEach(Action<KotlinNativeCompile> { task ->
-            if (task.name.startsWith("compileWinRTProjectionReferenceKotlin")) return@Action
-            if (compileUsesSdkOverlaySources(project, task.name)) {
-                task.dependsOn(referenceTask, referenceSupportTask)
-                return@Action
-            }
-            if (taskNameOwnsStaticProjectionSupport(task.name)) {
-                task.dependsOn(generateTask, mergeCompilerSupportTask)
-            } else {
-                task.dependsOn(nativeAuthoringTask, nativeSupportTask)
-            }
-        })
+        configureProjectionCompilers(generatedSources, multiplatform = true)
         configureStandaloneWinRTNativeProjectionCompilation(
             project, generatedSources,
             project.layout.buildDirectory.dir("generated/kotlin-winrt/compiler-support/merged"),
@@ -5651,21 +5607,34 @@ private fun configureKotlinWinRTCompilerPluginOptions(
     } else {
         authoringTargetArtifactName
     }
+    fun compilerInputs(task: Task): Pair<Provider<org.gradle.api.file.RegularFile>, Provider<org.gradle.api.file.RegularFile>> {
+        val owner = when {
+            task.name.startsWith("compileWinRTProjectionReferenceKotlin") ||
+                compileUsesSdkOverlaySources(project, task.name) -> "generated/kotlin-winrt/reference"
+            task is KotlinNativeCompile && !taskNameOwnsStaticProjectionSupport(task.name) -> NATIVE_BUSINESS_PROJECTION_ROOT
+            else -> null
+        }
+        val index = owner?.let { project.layout.buildDirectory.file("$it/src/kotlin-winrt-authoring/metadata-index.tsv") }
+            ?: metadataIndex
+        val support = owner?.let { project.layout.buildDirectory.file("$it/compiler-support/compiler-support.tsv") }
+            ?: compilerSupportManifest
+        // Registrar changes affect file-local installation calls. A change to the scanned
+        // inheritance graph can also add/remove constructor lowering in an unchanged base.
+        task.inputs.files(index, index.map { it.asFile.resolveSibling("authored-candidates.tsv") },
+            support.map { it.asFile.parentFile })
+            .withPropertyName("winrtBusinessProjectionSupport")
+            .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+        return index to support
+    }
     project.tasks.withType(KotlinNativeCompile::class.java).configureEach(Action<KotlinNativeCompile> { task ->
         if (isXamlSemanticTask(task.name)) return@Action
-        val referenceCompilation = task.name.startsWith("compileWinRTProjectionReferenceKotlin") ||
-            compileUsesSdkOverlaySources(project, task.name)
-        val nativeBusiness = !referenceCompilation && !taskNameOwnsStaticProjectionSupport(task.name)
+        val (index, support) = compilerInputs(task)
         val freeCompilerArgs = task.compilerOptions.freeCompilerArgs
         addWinRTCompilerPluginOptions(
             project = project,
             freeCompilerArgs = freeCompilerArgs,
             taskName = task.name,
-            metadataIndex = if (referenceCompilation) project.layout.buildDirectory.file(
-                "generated/kotlin-winrt/reference/src/kotlin-winrt-authoring/metadata-index.tsv",
-            ) else if (nativeBusiness) project.layout.buildDirectory.file(
-                "$NATIVE_BUSINESS_PROJECTION_ROOT/src/kotlin-winrt-authoring/metadata-index.tsv",
-            ) else metadataIndex,
+            metadataIndex = index,
             outputs = compilerAuthoringOutputs(
                 outputDirectory = nativeAuthoringOutputDirectory(project, task.name),
                 projectName = project.name,
@@ -5673,11 +5642,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
             authoringAssemblyName = authoringAssemblyName,
             authoringTargetArtifactName = nativeAuthoringTargetArtifactName,
             projectionSupportOwnerArtifactName = staticProjectionSupportOwnerArtifactName,
-            compilerSupportManifest = if (referenceCompilation) project.layout.buildDirectory.file(
-                "generated/kotlin-winrt/reference/compiler-support/compiler-support.tsv",
-            ) else if (nativeBusiness) project.layout.buildDirectory.file(
-                "$NATIVE_BUSINESS_PROJECTION_ROOT/compiler-support/compiler-support.tsv",
-            ) else compilerSupportManifest,
+            compilerSupportManifest = support,
             projectionSupportMode = if (taskNameOwnsStaticProjectionSupport(task.name)) "embedded" else "external",
         )
     })
@@ -5701,14 +5666,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
         )
         task.outputs.file(outputs.typeIndex)
         task.outputs.file(outputs.outputDirectory.map { it.file("kotlin-winrt/projection-uses.tsv") })
-        val businessSupport = if (compileUsesSdkOverlaySources(project, task.name)) project.layout.buildDirectory.file(
-            "generated/kotlin-winrt/reference/compiler-support/compiler-support.tsv",
-        ) else compilerSupportManifest
-        // File-local installation calls name a class derived from the complete registrar.
-        // A changed registrar must invalidate wrappers in otherwise unchanged Kotlin files.
-        task.inputs.files(businessSupport.map { it.asFile.parentFile })
-            .withPropertyName("winrtBusinessProjectionSupport")
-            .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
+        val (index, support) = compilerInputs(task)
         configureWinRTCompilationSources(project, task as org.jetbrains.kotlin.gradle.tasks.KotlinCompile)
         task.outputs.file(outputs.authoredCandidates)
         task.outputs.file(outputs.authoredMetadata)
@@ -5718,18 +5676,12 @@ private fun configureKotlinWinRTCompilerPluginOptions(
             project = project,
             freeCompilerArgs = freeCompilerArgs,
             taskName = task.name,
-            metadataIndex = if (compileUsesSdkOverlaySources(project, task.name)) project.layout.buildDirectory.file(
-                "generated/kotlin-winrt/reference/src/kotlin-winrt-authoring/metadata-index.tsv",
-            ) else metadataIndex,
+            metadataIndex = index,
             outputs = outputs,
             authoringAssemblyName = authoringAssemblyName,
-            authoringTargetArtifactName = if (taskNameOwnsStaticProjectionSupport(task.name)) {
-                staticProjectionSupportOwnerArtifactName
-            } else {
-                kotlinWinRTAuthoringTargetArtifactName(project, task.name)
-            },
+            authoringTargetArtifactName = kotlinWinRTAuthoringTargetArtifactName(project, task.name),
             projectionSupportOwnerArtifactName = staticProjectionSupportOwnerArtifactName,
-            compilerSupportManifest = businessSupport,
+            compilerSupportManifest = support,
         )
     })
 }

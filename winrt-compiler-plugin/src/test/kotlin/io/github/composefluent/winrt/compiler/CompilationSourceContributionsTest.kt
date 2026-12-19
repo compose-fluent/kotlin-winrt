@@ -1,14 +1,62 @@
 package io.github.composefluent.winrt.compiler
 
 import io.github.composefluent.winrt.compiler.xaml.XamlSourceType
+import io.github.composefluent.winrt.compiler.authoring.AuthoringSourceFacts
+import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeCandidate
 import io.github.composefluent.winrt.metadata.*
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
 
 class CompilationSourceContributionsTest {
+    @Test fun partialIrCannotOverwriteMissingOrTruncatedState() {
+        val root = Files.createTempDirectory("winrt-source-recovery")
+        try {
+            val state = root.resolve("state")
+            val file = state.resolve("uses.tsv")
+            val inventory = Files.write(root.resolve("inputs"), listOf(root.toString(), state.toString(), "A.kt", "B.kt"))
+            val sources = requireNotNull(CompilationSourceContributions.read(inventory.toString()))
+            val dirty = mapOf("A.kt" to "changed")
+            assertTrue(runCatching { sources.merge("uses", dirty) }.exceptionOrNull() is IllegalStateException)
+            assertTrue(Files.notExists(file))
+            val full = mapOf("A.kt" to "a", "B.kt" to "b")
+            sources.merge("uses", full)
+            Files.write(file, Files.readAllLines(file).dropLast(1))
+            val partial = Files.readString(file)
+            assertTrue(runCatching { sources.merge("uses", dirty) }.exceptionOrNull() is IllegalStateException)
+            assertEquals(partial, Files.readString(file))
+            assertEquals(listOf("a", "b"), sources.merge("uses", full))
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun inheritanceIsRecomputedFromAllLiveFilesIncludingExternalSources() {
+        val root = Files.createTempDirectory("winrt-source-inheritance")
+        try {
+            fun candidate(name: String) = KotlinWinRTAuthoredTypeCandidate("app", name, "app.$name",
+                "Windows.UI.Xaml.Controls.Page", emptyList(), emptyList())
+            val base = candidate("Base")
+            val page = candidate("Page")
+            val external = root.resolveSibling("shared").resolve("Base.kt").toString()
+            val inputs = root.resolve("sources.txt")
+            val paths = listOf(root.toString(), root.resolve("state").toString(), "../shared/Base.kt")
+            Files.write(inputs, paths + "Page.kt")
+            fun merge(vararg dirty: Pair<String, AuthoringSourceFacts>) = AuthoringSourceFacts.eligible(
+                CompilationSourceContributions.read(inputs.toString()).combine("declarations", dirty.toMap(),
+                    AuthoringSourceFacts::encode, AuthoringSourceFacts.Companion::decode))
+            val parent = AuthoringSourceFacts(listOf("app.Base"), emptySet(), listOf(base))
+            val child = AuthoringSourceFacts(listOf("app.Page"), setOf("app.Base"), listOf(page))
+            assertEquals(listOf(page), merge(external to parent, "Page.kt" to child))
+            assertEquals(listOf(page), merge())
+            assertEquals(listOf(base), merge("Page.kt" to AuthoringSourceFacts(emptyList(), emptySet(), emptyList())))
+            assertEquals(listOf(page), merge("Page.kt" to child))
+            Files.write(inputs, paths)
+            assertEquals(listOf(base), merge())
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun partialIrReplacesSourcesAndRemovesDeletedOrRenamedContributions() {
         val root = Files.createTempDirectory("winrt-source-merge")
         try {

@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.compiler.xaml
 
 import io.github.composefluent.winrt.compiler.KotlinWinRTCommandLineProcessor
 import io.github.composefluent.winrt.compiler.CompilationSourceContributions
+import io.github.composefluent.winrt.compiler.combine
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
 import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
 import io.github.composefluent.winrt.compiler.authoring.resolveIndexedWinRTTypeByProjectedName
@@ -98,9 +99,9 @@ internal data class XamlSourceType(
 
     companion object {
         fun merge(state: CompilationSourceContributions?, current: Map<String, List<XamlSourceType>>): List<XamlSourceType> {
-            val values = if (state == null) current.values.flatten() else state.merge("xaml",
-                current.mapValues { (_, types) -> JsonArray(types.map { it.encode() }).toString() }
-            ).flatMap { text ->
+            val values = state.combine("xaml", current, { types ->
+                JsonArray(types.map { it.encode() }).toString()
+            }) { text ->
                 Json.parseToJsonElement(text).jsonArray.map { element ->
                     val row = element.jsonObject
                     XamlSourceType(
@@ -110,7 +111,7 @@ internal data class XamlSourceType(
                     )
                 }
             }
-            return values.sortedWith(compareBy({ it.page == null }, { it.descriptor.runtimeClassName }))
+            return values.flatten().sortedWith(compareBy({ it.page == null }, { it.descriptor.runtimeClassName }))
         }
     }
 }

@@ -20,29 +20,38 @@ internal class CompilationSourceContributions private constructor(
     }
 
     /** Replace an entire file's contribution, including the empty set after removing its last use. */
-    fun merge(kind: String, current: Map<String, String>): List<String> {
+    fun merge(kind: String, current: Map<String, String>): List<String> =
+        merge(kind, current, { it }, { it })
+
+    fun <T> merge(kind: String, current: Map<String, T>, serialize: (T) -> String, parse: (String) -> T): List<T> {
         val file = state.resolve("$kind.tsv")
         val latest = current.mapKeys { identity(it.key) }
-        val values = sortedMapOf<String, String>()
-        if (!latest.keys.containsAll(sources) && Files.isRegularFile(file)) {
-            Files.newBufferedReader(file).use { input ->
-                check(input.readLine() == HEADER) { "Incompatible Kotlin/WinRT compiler state in $file" }
-                input.forEachLine { row ->
-                    val key = decode(row.substringBefore('\t'))
-                    if (key in sources && key !in latest) values[key] = decode(row.substringAfter('\t'))
-                }
+        val rows = sortedMapOf<String, String>()
+        val previous = if (Files.isRegularFile(file)) Files.readString(file) else null
+        if (!latest.keys.containsAll(sources) && previous != null) {
+            val lines = previous.lineSequence().iterator()
+            check(lines.next() == HEADER) { "Incompatible Kotlin/WinRT compiler state in $file" }
+            for (row in lines) if (row.isNotEmpty()) {
+                val key = decode(row.substringBefore('\t'))
+                if (key in sources && key !in latest) rows[key] = row.substringAfter('\t')
             }
         }
-        values.putAll(latest)
+        // Gradle tracks these files as outputs, so removing one forces a non-incremental
+        // invocation. If a partial invocation still lacks a source, never publish a subset.
+        latest.forEach { (source, value) -> rows[source] = encode(serialize(value)) }
+        check(rows.keys.containsAll(sources)) {
+            "Incomplete Kotlin/WinRT state in $file. Recompile all sources. Missing: ${sources - rows.keys}"
+        }
+        val merged = rows.map { (source, encoded) -> latest[source] ?: parse(decode(encoded)) }
         val text = buildString {
             appendLine(HEADER)
-            values.forEach { (source, payload) ->
-                append(encode(source)).append('\t').appendLine(encode(payload))
-            }
+            rows.forEach { (source, payload) -> append(encode(source)).append('\t').appendLine(payload) }
         }
-        Files.createDirectories(state)
-        if (!Files.isRegularFile(file) || Files.readString(file) != text) Files.writeString(file, text)
-        return values.values.toList()
+        if (previous != text) {
+            Files.createDirectories(state)
+            Files.writeString(file, text)
+        }
+        return merged
     }
 
     companion object {
@@ -57,3 +66,7 @@ internal class CompilationSourceContributions private constructor(
         }
     }
 }
+
+internal fun <T> CompilationSourceContributions?.combine(
+    kind: String, current: Map<String, T>, serialize: (T) -> String, parse: (String) -> T,
+): List<T> = this?.merge(kind, current, serialize, parse) ?: current.values.toList()

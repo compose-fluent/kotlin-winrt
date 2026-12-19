@@ -42,6 +42,32 @@ data class KotlinWinRTAuthoredTypeCandidate(
     val sourceSetName: String? = null,
 )
 
+/** Store candidates before applying the compilation-wide inheritance rule. An untouched
+ * base can become exportable when the last derived source disappears. */
+internal class AuthoringSourceFacts(
+    val names: List<String>,
+    val bases: Set<String>,
+    private val candidates: List<KotlinWinRTAuthoredTypeCandidate>,
+) {
+    fun encode(): String = names.joinToString("\t") + "\n" + bases.joinToString("\t") + "\n" +
+        KotlinWinRTAuthoringCandidateFile.encode(candidates)
+
+    companion object {
+        fun decode(value: String): AuthoringSourceFacts {
+            val (names, bases, candidates) = value.split('\n', limit = 3)
+            return AuthoringSourceFacts(names.split('\t').filter(String::isNotEmpty),
+                bases.split('\t').filterTo(mutableSetOf(), String::isNotEmpty),
+                KotlinWinRTAuthoringCandidateFile.decode(candidates.lines()))
+        }
+
+        fun eligible(facts: List<AuthoringSourceFacts>): List<KotlinWinRTAuthoredTypeCandidate> {
+            val bases = facts.flatMapTo(hashSetOf()) { it.bases }
+            return facts.asSequence().flatMap { it.candidates }.filterNot { it.sourceTypeName in bases }
+                .distinctBy { it.sourceTypeName }.sortedBy { it.sourceTypeName }.toList()
+        }
+    }
+}
+
 data class KotlinWinRTAuthoredRuntimeClassAnnotation(
     val baseClassName: String? = null,
     val interfaceNames: List<String> = emptyList(),
