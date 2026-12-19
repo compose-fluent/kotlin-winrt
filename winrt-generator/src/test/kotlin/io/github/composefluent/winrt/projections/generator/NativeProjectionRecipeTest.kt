@@ -23,7 +23,12 @@ class NativeProjectionRecipeTest {
                 emptySet(), emptySet(), emptySet(), emptySet())
             val plan = ProjectionImplementationPlan(listOf(recipe), listOf(usage))
             assertEquals(recipe.ownedTypes, plan.selectedTypes(recipe))
+            assertTrue(Files.isRegularFile(root.resolve("kotlin-winrt-support/type-shape-descriptors.tsv")))
             plan.generate(recipe, root.resolve("implementation"))
+            val support = root.resolve("implementation/kotlin-winrt-support")
+            assertTrue(Files.isRegularFile(support.resolve("projection-registrar.tsv")))
+            assertFalse(Files.exists(support.resolve("type-shape-descriptors.tsv")))
+            assertFalse(Files.exists(support.resolve("source-additions.tsv")))
             assertTrue(root.resolve("implementation").toFile().walkTopDown().any { it.name == "State.kt" })
         } finally { root.toFile().deleteRecursively() }
     }

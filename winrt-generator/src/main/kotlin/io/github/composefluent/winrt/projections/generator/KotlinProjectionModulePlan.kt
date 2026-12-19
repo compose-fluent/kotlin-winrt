@@ -2,9 +2,11 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
+import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
 import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
+import io.github.composefluent.winrt.metadata.projectionInventory
 import io.github.composefluent.winrt.metadata.semanticHelpers
 
 /** Retained for one producer and its exact projection context, never shared across SDK owners. */
@@ -14,28 +16,54 @@ internal class KotlinProjectionDeclarations(
     val helpers: WinRTMetadataSemanticHelpers,
 )
 
+/** Per generation pass. A selected implementation must not reuse the full declaration inventory. */
+internal class KotlinProjectionInputs(
+    val model: WinRTMetadataModel,
+    val helpers: WinRTMetadataSemanticHelpers,
+    val context: WinRTMetadataProjectionContext,
+    private val excludedAdditions: Set<String>,
+) {
+    val inventory by lazy(LazyThreadSafetyMode.NONE) { model.supportInventory(context, excludedAdditions) }
+    val instantiations by lazy(LazyThreadSafetyMode.NONE) { helpers.genericInstantiationWorklist(context).pending }
+
+    fun select(types: Set<String>, demand: NativeInstanceMemberDemand?, abiOnly: Set<String>): KotlinProjectionInputs {
+        val selected = model.selectProjectionDefinitions(types)
+        val selectedHelpers = demand?.dependencies(selected, abiOnly)?.semanticHelpers() ?: helpers
+        return KotlinProjectionInputs(selected, selectedHelpers, context, excludedAdditions)
+    }
+}
+
+internal fun WinRTMetadataModel.supportInventory(
+    context: WinRTMetadataProjectionContext,
+    excluded: Set<String>,
+): WinRTMetadataProjectionInventory {
+    val inventory = projectionInventory(context)
+    if (excluded.isEmpty()) return inventory
+    return inventory.copy(namespaceAdditions = inventory.namespaceAdditions.mapNotNull { addition ->
+        if (addition.generatedTypeNames.isEmpty()) return@mapNotNull addition
+        val names = addition.generatedTypeNames.filterNot(excluded::contains)
+        if (names.isEmpty()) null else addition.copy(generatedTypeNames = names)
+    })
+}
+
 /**
  * Declaration plans always come from the complete WinMD input. A consumer may select which
  * bodies and helpers to emit, but cannot change inherited slots, overload names or visibility.
  */
 internal class KotlinProjectionModulePlan(
-    contracts: WinRTMetadataModel,
+    contracts: KotlinProjectionInputs,
     declarations: List<KotlinTypeProjectionPlan>,
-    contractHelpers: WinRTMetadataSemanticHelpers,
     implementationTypes: Set<String>?,
     demand: NativeInstanceMemberDemand?,
     abiOnlyInterfaces: Set<String>,
-    authoredTypes: (WinRTMetadataModel) -> Set<String>,
+    suppressed: Set<String>,
 ) {
-    val model = implementationTypes?.let(contracts::selectProjectionDefinitions) ?: contracts
-    val helpers = if (implementationTypes == null || demand == null) contractHelpers
-        else demand.dependencies(model, abiOnlyInterfaces).semanticHelpers()
+    val inputs = implementationTypes?.let { contracts.select(it, demand, abiOnlyInterfaces) } ?: contracts
     val types = if (implementationTypes == null) declarations else declarations.filter {
         it.type.qualifiedName in implementationTypes
     }
-    private val authored = authoredTypes(model)
     val emitted = types.filterNot { plan ->
-        plan.type.qualifiedName in authored ||
+        plan.type.qualifiedName in suppressed ||
             (plan.type.kind == WinRTTypeKind.Delegate &&
                 mappedTypeByAbiName(plan.type.qualifiedName)?.runtimeOwnedPublicDeclaration == true)
     }

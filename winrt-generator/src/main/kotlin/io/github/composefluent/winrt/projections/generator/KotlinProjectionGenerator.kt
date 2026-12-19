@@ -16,13 +16,10 @@ import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDe
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventoryBuilder
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
@@ -36,13 +33,11 @@ import io.github.composefluent.winrt.metadata.WinRTTypeRefKind
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
 import io.github.composefluent.winrt.metadata.filterProjectionSurface
-import io.github.composefluent.winrt.metadata.projectionInventory
 import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.isWinRTGuidTypeName
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
 import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.requireValidForProjection
-import io.github.composefluent.winrt.metadata.semanticHelpers
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
 import io.github.composefluent.winrt.runtime.ActivationFactory
@@ -172,19 +167,17 @@ class KotlinProjectionGenerator(
     /** Authoring exports belong to this component even when dependencies own every SDK projection. */
     fun generateAuthoringSupportTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
         val declarations = declarations(model)
-        val normalizedModel = declarations.model
+        val inputs = declarations.inputs()
         val plans = declarations.types
-        val semanticHelpers = declarations.helpers
         // Imported projection bodies are validated by their owner. This pass only emits
         // the component's own CCW/factory contracts, using dependency plans for signatures.
         val componentPlans = plans.filter { plan ->
             plan.type.kind != WinRTTypeKind.RuntimeClass || authoredRuntimeClassNames.isEmpty() ||
                 plan.type.qualifiedName in authoredRuntimeClassNames
         }
-        validateAuthoredCcwBindingContracts(normalizedModel, componentPlans, semanticHelpers)
-        validateAuthoringActivationFactorySupportContracts(normalizedModel, componentPlans, semanticHelpers)
+        validateAuthoringContracts(inputs, componentPlans)
         return writeFiles(
-            projectionContents(supportFiles(normalizedModel, plans, semanticHelpers, null, ProjectionOutput.Authoring)),
+            projectionContents(supportFiles(inputs, completeSupportPlans(inputs, plans), null, ProjectionOutput.Authoring)),
             outputRoot,
         )
     }
@@ -216,7 +209,7 @@ class KotlinProjectionGenerator(
         val mode = if (writeRecipe && emitSupportFiles && generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet)
             ProjectionOutput.ReferenceWithRecipe else ProjectionOutput.Sources
         val result = writeFiles(renderModule(module, mode), outputRoot)
-        if (writeRecipe) NativeProjectionRecipe.writePlanned(outputRoot.resolve("kotlin-winrt-native-recipe"), module.model,
+        if (writeRecipe) NativeProjectionRecipe.writePlanned(outputRoot.resolve("kotlin-winrt-native-recipe"), module.inputs.model,
             projectionContext, suppressedProjectionTypeNames, suppressedSourceAdditionTypeNames,
             authoredRuntimeClassNames, requireNotNull(supportOwnerIdentity), module.types)
         return result
@@ -244,21 +237,25 @@ class KotlinProjectionGenerator(
     ): KotlinProjectionWriteSummary =
         writeFiles(renderModule(planModule(declarations, implementationTypes), ProjectionOutput.NativeImplementation), outputRoot)
 
+    private fun KotlinProjectionDeclarations.inputs() =
+        KotlinProjectionInputs(model, helpers, projectionContext, suppressedSourceAdditionTypeNames)
+
     private fun planModule(model: WinRTMetadataModel, implementationTypes: Set<String>?): KotlinProjectionModulePlan =
         planModule(declarations(model), implementationTypes)
 
     private fun planModule(declarations: KotlinProjectionDeclarations, implementationTypes: Set<String>?): KotlinProjectionModulePlan {
-        validateGeneratorContracts(declarations.model, declarations.types, declarations.helpers)
+        val contracts = declarations.inputs()
+        validateGeneratorContracts(contracts, declarations.types)
         return KotlinProjectionModulePlan(
-            declarations.model, declarations.types, declarations.helpers, implementationTypes, nativeInstanceMemberDemand,
-            nativeAbiOnlyInterfaces, ::authoredProjectedTypeNames,
+            contracts, declarations.types, implementationTypes, nativeInstanceMemberDemand,
+            nativeAbiOnlyInterfaces, suppressedProjectionTypeNames,
         )
     }
 
     private fun renderModule(module: KotlinProjectionModulePlan, output: ProjectionOutput): List<KotlinProjectionFile> {
         val writing = output != ProjectionOutput.InMemory
-        val normalizedModel = module.model
-        val semanticHelpers = module.helpers
+        val inputs = module.inputs
+        val semanticHelpers = inputs.helpers
         val plans = module.types
         val projectionPlans = module.emitted
         val projectedInterfaceCcwPlans = module.inbound
@@ -267,11 +264,14 @@ class KotlinProjectionGenerator(
             (writing && groupProjectionFilesByPackageOnWrite) || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
         })
         val durationAliasPackages = if (writing && emitSupportFiles) plans.kotlinDurationAliasPackages() else emptySet()
+        val supportPlans = if (emitSupportFiles) completeSupportPlans(inputs, plans) else emptyList()
         val modulePlatformAbiCalls = modulePlatformAbiCallSupport(
-            model = normalizedModel,
+            inputs = inputs,
             plans = projectionPlans,
-            semanticHelpers = semanticHelpers,
-            renderedPlans = if (writing) plans else projectionPlans,
+            // In-memory output collects only emitted declarations, including runtime-owned supplements.
+            supportPlans = if (emitSupportFiles && !writing && plans.size != projectionPlans.size) {
+                completeSupportPlans(inputs, projectionPlans)
+            } else supportPlans,
             projectedSlotLiterals = projectedSlotLiterals.takeIf { writing },
             durationAliasPackages = durationAliasPackages.takeIf { writing },
         )
@@ -311,40 +311,20 @@ class KotlinProjectionGenerator(
                     supportOwnerIdentity,
                 ),
         )
-        val support = projectedInterfaceCcwFiles + if (emitSupportFiles) {
-            supportFiles(
-                model = normalizedModel,
-                output = output,
-                plans = plans,
-                semanticHelpers = semanticHelpers,
-                modulePlatformAbiCalls = modulePlatformAbiCalls,
-            )
+        val support = if (emitSupportFiles) {
+            supportFiles(inputs, supportPlans, modulePlatformAbiCalls, output)
         } else {
-            val closedGenericFiles = closedGenericProjectionFiles(
-                model = normalizedModel,
+            renderClosedGenericProjectionHelpers(
+                planner = planner,
+                model = inputs.model,
                 plans = plans,
-                semanticHelpers = semanticHelpers,
+                instantiations = inputs.instantiations,
                 modulePlatformAbiCalls = modulePlatformAbiCalls,
-            )
-            closedGenericFiles + modulePlatformAbiCalls.orEmptyFiles()
+                supportOwnerIdentity = supportOwnerIdentity,
+            ) + modulePlatformAbiCalls.orEmptyFiles()
         }
-        return projectionFiles + projectionContents(support, writing)
+        return projectionFiles + projectionContents(projectedInterfaceCcwFiles + support, writing)
     }
-
-    private fun closedGenericProjectionFiles(
-        model: WinRTMetadataModel,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-    ): List<KotlinProjectionFile> =
-        renderClosedGenericProjectionHelpers(
-            planner = planner,
-            model = model,
-            plans = plans,
-            instantiations = semanticHelpers.genericInstantiationWorklist(projectionContext).pending,
-            modulePlatformAbiCalls = modulePlatformAbiCalls,
-            supportOwnerIdentity = supportOwnerIdentity,
-        )
 
     internal fun writeFiles(
         files: List<KotlinProjectionFile>,
@@ -407,9 +387,6 @@ class KotlinProjectionGenerator(
             windowsSdkSelections = loadedSupplementalModel.windowsSdkSelections + normalizedModel.windowsSdkSelections,
         ).normalized()
     }
-
-    private fun authoredProjectedTypeNames(model: WinRTMetadataModel): Set<String> =
-        suppressedProjectionTypeNames
 
     private fun WinRTMetadataModel.withoutExcludedProjectionSurfaceReferences(): WinRTMetadataModel {
         val excludedProjectionSurfaceNames = projectionContext.excludedTypes
@@ -475,24 +452,19 @@ class KotlinProjectionGenerator(
     private fun String.isExcludedProjectionSurface(excludedProjectionSurfaceNames: Set<String>): Boolean =
         excludedProjectionSurfaceNames.any { excluded -> this == excluded || startsWith("$excluded.") }
 
-    private fun validateGeneratorContracts(
-        model: WinRTMetadataModel,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ) {
+    private fun validateGeneratorContracts(inputs: KotlinProjectionInputs, plans: List<KotlinTypeProjectionPlan>) {
         if (generationLayout == KotlinProjectionGenerationLayout.ExpectActualJvm) {
             return
         }
         validateEventAccessorPairContracts(plans)
-        validateAuthoredCcwBindingContracts(model, plans, semanticHelpers)
-        validateAuthoringActivationFactorySupportContracts(model, plans, semanticHelpers)
+        validateAuthoringContracts(inputs, plans)
         plans.forEach { plan ->
             plan.type.events.filter { event -> shouldValidateEventAbiContracts(plan, event) }.forEach { event ->
                 validateEventDelegateContract(plan, event)
             }
         }
         validateEventAccessorBindingContracts(plans)
-        validateEventSourceHelperContracts(model, plans, semanticHelpers)
+        validateEventSourceHelperContracts(inputs, plans)
         val runtimeClassStaticInterfaceNames = plans
             .filter { plan -> plan.type.kind == WinRTTypeKind.RuntimeClass }
             .flatMap { plan -> plan.staticInterfaceNames }
@@ -636,19 +608,14 @@ class KotlinProjectionGenerator(
         }
     }
 
-    private fun validateEventSourceHelperContracts(
-        model: WinRTMetadataModel,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ) {
-        val typesByQualifiedName = model.typesByQualifiedName
+    private fun validateEventSourceHelperContracts(inputs: KotlinProjectionInputs, plans: List<KotlinTypeProjectionPlan>) {
+        val typesByQualifiedName = inputs.model.typesByQualifiedName
         val plansByType = plans.associateBy { plan -> plan.type.qualifiedName }
-        val genericInstantiations = semanticHelpers.genericInstantiationWorklist(projectionContext).pending
         val descriptorsByOwnerAndEvent = planner.eventSourceDescriptors(
-            model = model,
-            helpers = semanticHelpers,
+            model = inputs.model,
+            helpers = inputs.helpers,
             plans = plans,
-            instantiations = genericInstantiations,
+            instantiations = inputs.instantiations,
         )
             .associateBy { descriptor -> descriptor.ownerTypeName to descriptor.eventTypeName }
         plans.forEach { plan ->
@@ -797,54 +764,28 @@ class KotlinProjectionGenerator(
         }
     }
 
-    private fun validateAuthoredCcwBindingContracts(
-        model: WinRTMetadataModel,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ) {
-        if (!projectionContext.component) {
-            return
-        }
-        val authoredTypeNames = model.projectionInventory(projectionContext)
-            .authoredMetadataTypeMappings
-            .mapTo(mutableSetOf()) { it.projectedTypeName }
-        if (authoredTypeNames.isEmpty()) {
-            return
-        }
+    private fun validateAuthoringContracts(inputs: KotlinProjectionInputs, plans: List<KotlinTypeProjectionPlan>) {
+        if (!inputs.context.component) return
+        val names = inputs.inventory.authoredMetadataTypeMappings.mapTo(hashSetOf()) { it.projectedTypeName }
+        if (names.isEmpty()) return
+        val authored = plans.filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in names }
         val plansByQualifiedName = plans.associateBy { it.type.qualifiedName }
-        val supportPlansByQualifiedName = supportPlansByQualifiedName(model, plans, semanticHelpers)
-        plans
-            .filter { plan -> plan.type.kind == WinRTTypeKind.RuntimeClass && plan.type.qualifiedName in authoredTypeNames }
+        val runtimeOwnedPlans = supportPlansByQualifiedName(inputs, plans)
+        authored
             .forEach { authoredPlan ->
                 authoredPlan.type.implementedInterfaces
                     .map { implementation -> implementation.interfaceName.substringBefore('<') }
                     .distinct()
                     .forEach { interfaceName ->
-                        val interfacePlan = plansByQualifiedName[interfaceName] ?: supportPlansByQualifiedName[interfaceName]
+                        val interfacePlan = plansByQualifiedName[interfaceName] ?: runtimeOwnedPlans[interfaceName]
                         require(interfacePlan != null) {
                             "Generator requires authored runtime class ${authoredPlan.type.qualifiedName} CCW interface $interfaceName to have a projection plan before support rendering."
                         }
                         validateAuthoredCcwInterfaceBindingContracts(authoredPlan, interfacePlan)
                     }
-        }
-    }
-
-    private fun validateAuthoringActivationFactorySupportContracts(
-        model: WinRTMetadataModel,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ) {
-        if (!projectionContext.component) {
-            return
-        }
-        val authoredTypeNames = model.projectionInventory(projectionContext)
-            .authoredMetadataTypeMappings
-            .mapTo(mutableSetOf()) { it.projectedTypeName }
-        if (authoredTypeNames.isEmpty()) {
-            return
-        }
-        plans
-            .filter { plan -> plan.type.kind == WinRTTypeKind.RuntimeClass && plan.type.qualifiedName in authoredTypeNames }
+            }
+        val semanticHelpers = inputs.helpers
+        authored
             .filterNot { plan -> semanticHelpers.isStatic(plan.type) }
             .forEach { plan ->
                 val factory = plan.factorySurfaceDescriptor ?: semanticHelpers.factorySurfaceDescriptor(plan.type)
@@ -1943,21 +1884,18 @@ class KotlinProjectionGenerator(
             .toMap()
 
     private fun supportFiles(
-        model: WinRTMetadataModel,
+        inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
         output: ProjectionOutput,
     ): List<KotlinProjectionFile> {
-        val supportPlans = plans + supportPlansByQualifiedName(model, plans, semanticHelpers).values
         val supportRendererFiles = supportRenderer
             .withModulePlatformAbiCalls(modulePlatformAbiCalls, supportOwnerIdentity)
-            .renderWithSemanticHelpers(
-                model = model,
-                plans = supportPlans.distinctBy { it.type.qualifiedName },
-                context = projectionContext,
+            .renderSupport(
+                inputs = inputs,
+                plans = plans,
                 emitProjectionRegistrar = generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet,
-                excludedProjectionTypeNames = authoredProjectedTypeNames(model),
+                excludedProjectionTypeNames = suppressedProjectionTypeNames,
                 authoredRuntimeClassNames = authoredRuntimeClassNames,
                 authoringHostExportsClassName = authoringHostExportsClassName,
                 authoringServerActivationFactoriesClassName = authoringServerActivationFactoriesClassName,
@@ -1966,9 +1904,7 @@ class KotlinProjectionGenerator(
                 eventProjectionHelperFilePrefix = eventProjectionHelperFilePrefix,
                 namespaceAdditionsClassName = namespaceAdditionsClassName,
                 supportOwnerIdentity = supportOwnerIdentity,
-                excludedSourceAdditionTypeNames = suppressedSourceAdditionTypeNames,
                 modulePlatformAbiCalls = modulePlatformAbiCalls,
-                semanticHelpers = semanticHelpers,
                 output = output,
                 nativeInstanceMemberDemand = nativeInstanceMemberDemand,
                 nativeStaticMemberDemand = nativeStaticMemberDemand,
@@ -1984,30 +1920,29 @@ class KotlinProjectionGenerator(
         return files + modulePlatformAbiCalls.orEmptyFiles()
     }
 
+    private fun completeSupportPlans(inputs: KotlinProjectionInputs, plans: List<KotlinTypeProjectionPlan>) =
+        (plans + supportPlansByQualifiedName(inputs, plans).values).distinctBy { it.type.qualifiedName }
+
     private fun supportPlansByQualifiedName(
-        model: WinRTMetadataModel,
+        inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
     ): Map<String, KotlinTypeProjectionPlan> {
-        val plannedTypeNames = plans.mapTo(mutableSetOf()) { it.type.qualifiedName }
-        val typesByQualifiedName = model.typesByQualifiedName
-        return model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .asSequence()
-            .filter { type -> type.qualifiedName !in plannedTypeNames }
+        val planned = plans.mapTo(hashSetOf()) { it.type.qualifiedName }
+        val types = inputs.model.typesByQualifiedName
+        return inputs.model.namespaces.asSequence()
+            .flatMap { it.types }
             .filter { type ->
-                type.kind in setOf(WinRTTypeKind.Interface, WinRTTypeKind.Delegate) &&
-                    isRuntimeOwnedPublicDeclarationTypeName(type.qualifiedName)
+                (type.kind == WinRTTypeKind.Interface || type.kind == WinRTTypeKind.Delegate) &&
+                    type.qualifiedName !in planned && isRuntimeOwnedPublicDeclarationTypeName(type.qualifiedName)
             }
-            .mapNotNull { type -> planner.planSupportType(type, typesByQualifiedName, semanticHelpers) }
+            .mapNotNull { planner.planSupportType(it, types, inputs.helpers) }
             .associateBy { it.type.qualifiedName }
     }
 
     private fun modulePlatformAbiCallSupport(
-        model: WinRTMetadataModel,
+        inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        renderedPlans: List<KotlinTypeProjectionPlan> = plans,
+        supportPlans: List<KotlinTypeProjectionPlan>,
         projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int>? = null,
         durationAliasPackages: Set<String>? = null,
     ): KotlinModulePlatformAbiCallSupport? {
@@ -2025,15 +1960,11 @@ class KotlinProjectionGenerator(
             enabledCalls = emptySet(),
             abiSupportShardCount = abiSupportShardCount,
         )
-        val renderers = ModuleRenderers(collector, semanticHelpers, projectedSlotLiterals.orEmpty(), durationAliasPackages.orEmpty())
+        val renderers = ModuleRenderers(collector, inputs.helpers, projectedSlotLiterals.orEmpty(), durationAliasPackages.orEmpty())
         plans.forEach { plan -> renderers[plan].collectCallSites(plan) }
         supportRenderer.collectModulePlatformAbiCalls(
-            model = model,
-            semanticHelpers = semanticHelpers,
-            plans = (renderedPlans + supportPlansByQualifiedName(model, renderedPlans, semanticHelpers).values)
-                .distinctBy { plan -> plan.type.qualifiedName },
-            context = projectionContext,
-            excludedSourceAdditionTypeNames = suppressedSourceAdditionTypeNames,
+            inputs = inputs,
+            plans = supportPlans,
             modulePlatformAbiCalls = collector,
             supportOwnerIdentity = supportOwnerIdentity,
         )

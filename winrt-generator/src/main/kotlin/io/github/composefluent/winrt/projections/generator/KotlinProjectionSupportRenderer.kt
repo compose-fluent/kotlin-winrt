@@ -21,7 +21,6 @@ import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDe
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventoryBuilder
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
@@ -161,10 +160,9 @@ class KotlinProjectionSupportRenderer private constructor(
         supportOwnerIdentity: String? = null,
         excludedSourceAdditionTypeNames: Set<String> = emptySet(),
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport? = null,
-    ): List<KotlinProjectionFile> = renderWithSemanticHelpers(
-        model = model,
+    ): List<KotlinProjectionFile> = renderSupport(
+        inputs = KotlinProjectionInputs(model, model.semanticHelpers(), context, excludedSourceAdditionTypeNames),
         plans = plans,
-        context = context,
         emitProjectionRegistrar = emitProjectionRegistrar,
         excludedProjectionTypeNames = excludedProjectionTypeNames,
         authoredRuntimeClassNames = authoredRuntimeClassNames,
@@ -175,15 +173,12 @@ class KotlinProjectionSupportRenderer private constructor(
         eventProjectionHelperFilePrefix = eventProjectionHelperFilePrefix,
         namespaceAdditionsClassName = namespaceAdditionsClassName,
         supportOwnerIdentity = supportOwnerIdentity,
-        excludedSourceAdditionTypeNames = excludedSourceAdditionTypeNames,
         modulePlatformAbiCalls = modulePlatformAbiCalls,
-        semanticHelpers = model.semanticHelpers(),
     ).map(KotlinProjectionFile::withContents)
 
-    internal fun renderWithSemanticHelpers(
-        model: WinRTMetadataModel,
+    internal fun renderSupport(
+        inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
-        context: WinRTMetadataProjectionContext,
         emitProjectionRegistrar: Boolean,
         excludedProjectionTypeNames: Set<String>,
         authoredRuntimeClassNames: Set<String>,
@@ -194,15 +189,15 @@ class KotlinProjectionSupportRenderer private constructor(
         eventProjectionHelperFilePrefix: String,
         namespaceAdditionsClassName: ClassName,
         supportOwnerIdentity: String?,
-        excludedSourceAdditionTypeNames: Set<String>,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
         output: ProjectionOutput = ProjectionOutput.Sources,
         nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
         nativeStaticMemberDemand: Set<String>? = null,
         runtimeClassRegistration: String? = null,
     ): List<KotlinProjectionFile> {
-        val inventory = projectionInventory(model, context, excludedSourceAdditionTypeNames).let { inventory ->
+        val model = inputs.model
+        val semanticHelpers = inputs.helpers
+        val inventory = inputs.inventory.let { inventory ->
             if (authoredRuntimeClassNames.isEmpty()) inventory else {
                 // CsWinRT component authoring owns only the component's authored types.
                 // The metadata model also contains referenced SDK runtime classes: they
@@ -212,14 +207,15 @@ class KotlinProjectionSupportRenderer private constructor(
                 }
                 inventory.copy(authoredMetadataTypeMappings = authored,
                     helperOutputs = inventory.helperOutputs.copy(
-                        authoringMetadataTypeMappingHelperRequired = context.component && authored.isNotEmpty()))
+                        authoringMetadataTypeMappingHelperRequired = inputs.context.component && authored.isNotEmpty()))
             }
         }
         val projectionTypes = model.typesByQualifiedName
         typeRenderer.projectionTypesByQualifiedName = projectionTypes
         supportTypeRenderer.projectionTypesByQualifiedName = projectionTypes
         validateAuthoringMetadataProjectionPlans(inventory, plans)
-        val authoringFiles = if (output == ProjectionOutput.NativeImplementation) emptyList() else listOfNotNull(
+        val implementation = output == ProjectionOutput.NativeImplementation
+        val authoringFiles = if (implementation) emptyList() else listOfNotNull(
             renderAuthoringMetadataTypeMappingHelper(inventory, authoredRuntimeClassNames),
             renderAuthoringWrapperPlan(inventory, plans, authoredRuntimeClassNames),
             renderAuthoringAbiClassPlan(inventory, plans, semanticHelpers, authoredRuntimeClassNames),
@@ -254,16 +250,15 @@ class KotlinProjectionSupportRenderer private constructor(
             ),
         )
         if (output == ProjectionOutput.Authoring) return authoringFiles
-        val genericInstantiationWorklist = semanticHelpers.genericInstantiationWorklist(context)
         val registrations = if (emitProjectionRegistrar) {
             ProjectionRegistrationPlan(plans, inventory, excludedProjectionTypeNames, typeRenderer)
         } else null
         return buildList {
             addAll(authoringFiles)
+            val projected = plans.filterNot { it.type.qualifiedName in excludedProjectionTypeNames }
+            // Only published projections feed type visibility and source additions into identity.
+            if (!implementation) renderTypeShapeDescriptorCompilerInput(projected)?.let(::add)
             listOfNotNull(
-                renderTypeShapeDescriptorCompilerInput(
-                    plans.filterNot { plan -> plan.type.qualifiedName in excludedProjectionTypeNames },
-                ),
                 registrations?.compilerInput(),
                 renderCompilerSupportManifest(
                     model,
@@ -273,10 +268,10 @@ class KotlinProjectionSupportRenderer private constructor(
                 ),
                 renderWinUIXamlComponentResourceInput(model, plans),
                 renderNamespaceAdditions(inventory, namespaceAdditionsClassName),
-                renderSourceAdditionCompilerInput(inventory),
             ).forEach(::add)
-            if (output != ProjectionOutput.NativeImplementation) {
-                val names = plans.mapTo(hashSetOf()) { it.type.qualifiedName } - excludedProjectionTypeNames
+            if (!implementation) {
+                renderSourceAdditionCompilerInput(inventory)?.let(::add)
+                val names = projected.mapTo(hashSetOf()) { it.type.qualifiedName }
                 if (output == ProjectionOutput.ReferenceWithRecipe) {
                     // Business KLIBs cannot rely on implementation-only module helpers.
                     // Materialize executable overlays once alongside the portable recipe.
@@ -298,16 +293,16 @@ class KotlinProjectionSupportRenderer private constructor(
                     planner = planner,
                     model = model,
                     plans = plans,
-                    instantiations = genericInstantiationWorklist.pending,
+                    instantiations = inputs.instantiations,
                     modulePlatformAbiCalls = modulePlatformAbiCalls,
                     supportOwnerIdentity = supportOwnerIdentity,
                 ),
             )
             addAll(renderEventProjectionHelpers(
                 model,
-                eventOwnerPlans = plans.filterNot { plan -> plan.type.qualifiedName in excludedProjectionTypeNames },
+                eventOwnerPlans = projected,
                 allPlans = plans,
-                instantiations = genericInstantiationWorklist.pending,
+                instantiations = inputs.instantiations,
                 eventProjectionHelperFilePrefix = eventProjectionHelperFilePrefix,
                 supportOwnerIdentity = supportOwnerIdentity,
                 semanticHelpers = semanticHelpers,
@@ -318,25 +313,22 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     internal fun collectModulePlatformAbiCalls(
-        model: WinRTMetadataModel,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
+        inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
-        context: WinRTMetadataProjectionContext,
-        excludedSourceAdditionTypeNames: Set<String>,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport,
         supportOwnerIdentity: String?,
     ) {
         // Keep published helper selection independent of which compilation owns the overlay.
         collectSourceAdditionCallSites(
-            model = model,
-            inventory = projectionInventory(model, context, excludedSourceAdditionTypeNames),
+            model = inputs.model,
+            inventory = inputs.inventory,
             modulePlatformAbiCalls = modulePlatformAbiCalls,
         )
         collectClosedGenericProjectionHelpers(
             planner = planner,
-            model = model,
+            model = inputs.model,
             plans = plans,
-            instantiations = semanticHelpers.genericInstantiationWorklist(context).pending,
+            instantiations = inputs.instantiations,
             modulePlatformAbiCalls = modulePlatformAbiCalls,
             supportOwnerIdentity = supportOwnerIdentity,
         )
@@ -372,15 +364,6 @@ class KotlinProjectionSupportRenderer private constructor(
                     }
             }
     }
-
-    private fun projectionInventory(
-        model: WinRTMetadataModel,
-        context: WinRTMetadataProjectionContext,
-        excludedSourceAdditionTypeNames: Set<String>,
-    ): WinRTMetadataProjectionInventory =
-        WinRTMetadataProjectionInventoryBuilder.create(model, context)
-            .build()
-            .withoutSourceAdditions(excludedSourceAdditionTypeNames)
 
     internal fun runtimeClassRegistration(owner: String?): MemberName {
         val suffix = winRTSupportOwnerIdentifierSuffix(owner)?.let { "_$it" }.orEmpty()
@@ -1449,7 +1432,7 @@ class KotlinProjectionSupportRenderer private constructor(
         excludedSourceAdditionTypeNames: Set<String>,
         excludedProjectionTypeNames: Set<String>,
     ): List<KotlinProjectionFile> = businessOverlays(
-        model, projectionInventory(model, context, excludedSourceAdditionTypeNames),
+        model, model.supportInventory(context, excludedSourceAdditionTypeNames),
         model.typesByQualifiedName.keys - excludedProjectionTypeNames,
     )
 
@@ -5107,24 +5090,6 @@ ${invocation.toString().prependIndent("                        ")}
         code.unindent()
         code.add(")")
         return code.build()
-    }
-
-    private fun WinRTMetadataProjectionInventory.withoutSourceAdditions(
-        excludedTypeNames: Set<String>,
-    ): WinRTMetadataProjectionInventory {
-        if (excludedTypeNames.isEmpty()) {
-            return this
-        }
-        return copy(
-            namespaceAdditions = namespaceAdditions.mapNotNull { addition ->
-                if (addition.generatedTypeNames.isEmpty()) {
-                    addition
-                } else {
-                    val generatedTypeNames = addition.generatedTypeNames.filterNot(excludedTypeNames::contains)
-                    generatedTypeNames.takeIf { it.isNotEmpty() }?.let { addition.copy(generatedTypeNames = it) }
-                }
-            },
-        )
     }
 
     private fun authoringWrapperEntriesCode(
