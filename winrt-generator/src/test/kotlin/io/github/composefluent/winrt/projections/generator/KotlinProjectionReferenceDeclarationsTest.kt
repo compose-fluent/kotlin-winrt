@@ -33,6 +33,23 @@ class KotlinProjectionReferenceDeclarationsTest {
         assertFalse(reference, reference.contains("implementation initializer"))
     }
 
+    @Test fun reference_keeps_the_jvm_facade_when_removing_large_method_bodies() {
+        fun file(name: String, function: FunSpec) = KotlinProjectionFile(
+            "probe/$name.kt", "probe", "", FileSpec.builder("probe", name).addFunction(function).build(),
+        )
+        val files = listOf(
+            file("Body", FunSpec.builder("body").addCode("/* %L */", "x".repeat(221_000)).build()),
+            file("Adapter", FunSpec.builder("adapter").addAnnotation(PublishedApi::class)
+                .addModifiers(KModifier.INTERNAL, KModifier.INLINE).addStatement("body()").build()),
+        )
+        val implementation = files.groupByPackage()
+        val reference = files.reversed().groupByPackage(referenceProjection = true)
+        assertEquals(2, implementation.size)
+        assertEquals(implementation.map { it.relativePath }, reference.map { it.relativePath })
+        assertEquals(implementation.single { "adapter()" in it.contents }, reference.single { "adapter()" in it.contents })
+        assertFalse(reference.any { "xxx" in it.contents })
+    }
+
     private val model = WinRTMetadataModel(listOf(WinRTNamespace("ReferenceFixture", listOf(
         WinRTTypeDefinition(namespace = "ReferenceFixture", name = "Point", kind = WinRTTypeKind.Struct,
             fields = listOf(WinRTFieldDefinition("X", "Int32"), WinRTFieldDefinition("Y", "Int32"))),

@@ -256,16 +256,15 @@ class KotlinProjectionGenerator(
         )
         val groupedProjectionOutput = writing && groupProjectionFilesByPackageOnWrite &&
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
-        // Strip bodies while each declaration tree is still available. Package shards
-        // contain formatted text and cannot recover a reference surface afterwards.
         val declarations = projectionPlans.flatMap { plan ->
-            when {
-                referenceProjection -> projectionContents(projectionRenderer.renderStructured(plan), writing)
-                groupedProjectionOutput -> projectionRenderer.renderStructured(plan)
-                else -> projectionRenderer.render(plan)
-            }
+            if (groupedProjectionOutput || referenceProjection) projectionRenderer.renderStructured(plan)
+            else projectionRenderer.render(plan)
         }
-        val projectionFiles = if (groupedProjectionOutput) declarations.groupByPackage() else declarations
+        val projectionFiles = when {
+            groupedProjectionOutput -> declarations.groupByPackage(referenceProjection)
+            referenceProjection -> projectionContents(declarations, writing)
+            else -> declarations
+        }
         val projectedInterfaceCcwFiles = listOfNotNull(
             supportRenderer
                 .withModulePlatformAbiCalls(modulePlatformAbiCalls, supportOwnerIdentity)
@@ -2124,7 +2123,9 @@ internal interface KotlinProjectionFileRenderer {
     fun renderStructured(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> = render(plan)
 }
 
-internal fun List<KotlinProjectionFile>.groupByPackage(): List<KotlinProjectionFile> =
+internal fun List<KotlinProjectionFile>.groupByPackage(
+    referenceProjection: Boolean = false,
+): List<KotlinProjectionFile> =
     groupBy(KotlinProjectionFile::packageName)
         .toSortedMap()
         .flatMap { (packageName, files) ->
@@ -2133,7 +2134,7 @@ internal fun List<KotlinProjectionFile>.groupByPackage(): List<KotlinProjectionF
             val declaredNames = buildSet {
                 for (file in structuredFiles) file.file.collectDeclaredNames(this)
             }
-            structuredFiles.renderStablePackageShards(packageName, declaredNames)
+            structuredFiles.renderStablePackageShards(packageName, declaredNames, referenceProjection)
         }
 
 private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
@@ -2174,6 +2175,7 @@ private fun TypeSpec.forFacadeSizing(): TypeSpec = toBuilder().apply {
 private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     packageName: String,
     packageDeclaredNames: Set<String>,
+    referenceProjection: Boolean,
     bits: Int = 0,
     suffix: String = "",
 ): List<KotlinProjectionFile> {
@@ -2190,12 +2192,14 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
                 for (file in this@renderStablePackageShards) file.file.addMembersTo(this)
             }
             .build()
-        val contents = merged.toString()
+        // Inline clients link top-level adapters by JVM file facade. Choose the partition
+        // from the implementation first, then strip bodies from the retained declaration tree.
+        val contents = if (referenceProjection && size == 1) "" else merged.toString()
         if (size == 1 || contents.length <= MAX_GROUPED_PROJECTION_BODY_CHARS || merged.fitsPublishedFacade()) {
             return listOf(KotlinProjectionFile(
                 relativePath = packageName.replace('.', '/') + "/$fileName.kt",
                 packageName = packageName,
-                contents = contents,
+                contents = if (referenceProjection) merged.referenceDeclarations().toString() else contents,
             ))
         }
     }
@@ -2212,12 +2216,12 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
         }
         return groupBy { it.bitAt(splitBit) }
             .toSortedMap().flatMap { (bit, files) ->
-                files.renderStablePackageShards(packageName, packageDeclaredNames, splitBit + 1, "${splitSuffix}_$bit")
+                files.renderStablePackageShards(packageName, packageDeclaredNames, referenceProjection, splitBit + 1, "${splitSuffix}_$bit")
             }
     }
     // Full hash collisions remain deterministic without relying on process/history state.
     return flatMapIndexed { index, file ->
-        listOf(file).renderStablePackageShards(packageName, packageDeclaredNames, bits, "${suffix}_$index")
+        listOf(file).renderStablePackageShards(packageName, packageDeclaredNames, referenceProjection, bits, "${suffix}_$index")
     }
 }
 
