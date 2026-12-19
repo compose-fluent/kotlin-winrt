@@ -11,8 +11,54 @@ import kotlin.native.ref.WeakReference
 import kotlin.native.runtime.GC
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class WeakKeyStateReclamationNativeTest {
+    @Test
+    fun explicitly_removed_values_are_collectible_without_cache_traffic() {
+        val cache = WeakKeyStateMap<Any, Any>()
+        val keys = List(257) { Any() }
+        fun discardValues(): List<WeakReference<Any>> {
+            val values = keys.map { key -> cache.getOrPut(key) { Any() } }
+            for (index in keys.indices step 2) assertSame(values[index], cache.remove(keys[index]))
+            for (index in 1 until keys.size step 2) assertTrue(cache.remove(keys[index], values[index]))
+            return values.map { WeakReference(it) }
+        }
+
+        val retired = discardValues()
+        // Neither a post-GC notification nor a subsequent cache operation can
+        // unlink a stale sweep entry for this ordinary, now idle map.
+        repeat(4) { GC.collect() }
+        retired.forEach { assertNull(it.get()) }
+        winRTKeepAlive(cache)
+        winRTKeepAlive(keys)
+    }
+
+    @Test
+    fun only_collection_releases_are_deferred_while_waiting() {
+        val releases = AtomicInt(0)
+        val cache = WeakKeyStateMap<Any, Int> { releases.fetchAndAdd(it) }
+        cache.enableGcReclamation()
+        val live = Any()
+        cache.getOrPut(live) { 1 }
+        fun abandonOwners() {
+            repeat(257) { cache.getOrPut(Any()) { 2 } }
+        }
+
+        WaitedFinalizerReleases.runAfter {
+            abandonOwners()
+            repeat(3) { GC.collect() }
+            assertEquals(0, releases.load())
+            assertEquals(1, cache.remove(live))
+            assertEquals(1, releases.load())
+        }
+        assertEquals(1 + 257 * 2, releases.load())
+        winRTKeepAlive(cache)
+        winRTKeepAlive(live)
+    }
+
     @Test
     fun cache_traffic_finishes_gc_cleanup_that_could_not_take_the_identity_lock() {
         // CLR ComWrappers reclaims its weak CCW identity state with the GC. The

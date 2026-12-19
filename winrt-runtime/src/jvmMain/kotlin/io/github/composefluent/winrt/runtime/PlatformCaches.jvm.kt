@@ -251,41 +251,29 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     }
 
     actual operator fun get(key: K): V? {
-        val identityHashCode = System.identityHashCode(key)
-        core.fastValue(key, identityHashCode)?.let { return it }
-        return mutate {
-            drainClearedKeys()
-            core.value(key, identityHashCode)
-        }
+        val hash = System.identityHashCode(key)
+        return core.fastValue(key, hash) ?: slowValue(key, hash, null)
     }
 
-    actual fun getOrPut(
-        key: K,
-        defaultValue: () -> V,
-    ): V {
-        val identityHashCode = System.identityHashCode(key)
-        core.fastValue(key, identityHashCode)?.let { return it }
-        return mutate {
-            drainClearedKeys()
-            core.getOrPut(key, identityHashCode, defaultValue)
-        }
+    actual fun getOrPut(key: K, defaultValue: () -> V): V {
+        val hash = System.identityHashCode(key)
+        return core.fastValue(key, hash) ?: slowValue(key, hash, defaultValue)!!
     }
 
-    actual fun remove(key: K): V? =
+    private fun slowValue(key: K, hash: Int, defaultValue: (() -> V)?): V? =
         mutate {
             drainClearedKeys()
-            val identityHashCode = System.identityHashCode(key)
-            core.remove(key, identityHashCode)
+            core.value(key, hash, defaultValue)
         }
 
-    actual fun remove(
-        key: K,
-        value: V,
-    ): Boolean =
+    actual fun remove(key: K): V? = removeValue(key, null)
+
+    actual fun remove(key: K, value: V): Boolean = removeValue(key, value) != null
+
+    private fun removeValue(key: K, expected: V?): V? =
         mutate {
             drainClearedKeys()
-            val identityHashCode = System.identityHashCode(key)
-            core.remove(key, identityHashCode, value) != null
+            core.removeEntry(key, System.identityHashCode(key), expected)?.value
         }
 
     actual fun clear() {

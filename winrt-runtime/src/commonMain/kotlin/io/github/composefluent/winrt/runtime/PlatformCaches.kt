@@ -172,22 +172,14 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
     fun value(
         key: K,
         identityHashCode: Int,
+        defaultValue: (() -> V)?,
     ): V? {
-        val entry = findEntry(key, identityHashCode) ?: return null
-        lastEntry.store(entry)
-        return entry.value
-    }
-
-    fun getOrPut(
-        key: K,
-        identityHashCode: Int,
-        defaultValue: () -> V,
-    ): V {
         findEntry(key, identityHashCode)?.let { entry ->
             lastEntry.store(entry)
             return entry.value
         }
 
+        if (defaultValue == null) return null
         factoryDepth++
         val value = try { defaultValue() } finally { factoryDepth-- }
         ensureInsertCapacity()
@@ -200,11 +192,11 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
         return value
     }
 
-    fun remove(
+    fun removeEntry(
         key: K,
         identityHashCode: Int,
-        expectedValue: V? = null,
-    ): V? {
+        expectedValue: V?,
+    ): WeakKeyStateEntry<K, V>? {
         val bucketIndex = bucketIndex(identityHashCode, buckets.size)
         var previous: WeakKeyStateEntry<K, V>? = null
         var entry = buckets[bucketIndex]
@@ -214,7 +206,7 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
                 (expectedValue == null || entry.value === expectedValue)
             ) {
                 unlink(bucketIndex, previous, entry)
-                return entry.value
+                return entry
             }
             previous = entry
             entry = entry.bucketNext
