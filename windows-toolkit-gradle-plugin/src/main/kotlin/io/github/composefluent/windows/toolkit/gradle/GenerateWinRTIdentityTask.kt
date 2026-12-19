@@ -162,8 +162,9 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
                 appendLine("  \"metadataInputs\": ${portablePublishedMetadataInputs(metadataInputs.get()).toJsonArray()},")
                 appendLine("  \"includeNamespaces\": ${includeNamespaces.get().toJsonArray()},")
                 appendLine("  \"includeTypes\": ${includeTypes.get().toJsonArray()},")
-                appendLine("  \"projectedTypes\": ${readProjectedTypeNames(projectionRegistrarFiles.files, typeShapeDescriptorFiles.files).toJsonArray()},")
-                appendLine("  \"internalProjectedTypes\": ${readInternalProjectedTypeNames(typeShapeDescriptorFiles.files).toJsonArray()},")
+                val (projectedTypes, internalTypes) = readProjectionVisibility(projectionRegistrarFiles.files, typeShapeDescriptorFiles.files)
+                appendLine("  \"projectedTypes\": ${projectedTypes.toJsonArray()},")
+                appendLine("  \"internalProjectedTypes\": ${internalTypes.toJsonArray()},")
                 appendLine("  \"authoredTypes\": ${authoredTypes.toJsonArray()},")
                 appendLine("  \"sourceAdditions\": ${readGeneratedSourceAdditionTypeNames(sourceAdditionManifestFiles.files).toJsonArray()},")
                 appendLine("  \"excludeNamespaces\": ${excludeNamespaces.get().toJsonArray()},")
@@ -191,17 +192,25 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
 internal fun readProjectedTypeNames(
     projectionRegistrarFiles: Iterable<File>,
     typeShapeDescriptorFiles: Iterable<File> = emptyList(),
-): List<String> =
-    (
-        projectionRegistrarFiles
-        .filter(File::isFile)
-        .flatMap(::readProjectionRegistrarProjectedTypeNames) +
-            typeShapeDescriptorFiles
-                .filter(File::isFile)
-                .flatMap(::readTypeShapeDescriptorProjectedTypeNames)
-        )
-            .distinct()
-            .sorted()
+): List<String> = readProjectionVisibility(projectionRegistrarFiles, typeShapeDescriptorFiles).first
+
+internal fun readInternalProjectedTypeNames(files: Iterable<File>): List<String> =
+    readProjectionVisibility(emptyList(), files).second
+
+private fun readProjectionVisibility(registrars: Iterable<File>, descriptors: Iterable<File>): Pair<List<String>, List<String>> {
+    val projected = hashSetOf<String>()
+    val internalTypes = hashSetOf<String>()
+    for (file in registrars) if (file.isFile) {
+        file.forEachProjectionEntry { entry, _ -> projected += entry.projectedTypeName }
+    }
+    for (file in descriptors) if (file.isFile) {
+        file.forEachTypeShape { name, hidden ->
+            projected += name
+            if (hidden) internalTypes += name
+        }
+    }
+    return projected.sorted() to internalTypes.sorted()
+}
 
 internal fun readGeneratedSourceAdditionTypeNames(
     sourceAdditionManifestFiles: Iterable<File>,
@@ -283,10 +292,6 @@ private inline fun File.forEachProjectionEntry(accept: (KotlinWinRTProjectionReg
     }
 }
 
-private fun readProjectionRegistrarProjectedTypeNames(file: File): List<String> = buildList {
-    file.forEachProjectionEntry { entry, _ -> add(entry.projectedTypeName) }
-}
-
 internal fun readProjectionRegistrarInterfaceIids(files: Iterable<File>): Map<String, Guid> {
     val result = linkedMapOf<String, Guid>()
     for (file in files) {
@@ -305,41 +310,27 @@ internal fun readProjectionRegistrarInterfaceIids(files: Iterable<File>): Map<St
     return result
 }
 
-private val typeShapeDescriptorHeader = listOf(
-    "projectedTypeName",
-    "key",
-    "value",
-)
-
-private fun readTypeShapeDescriptorProjectedTypeNames(file: File): List<String> =
-    readTypeShapeDescriptorRows(file).map { it[0] }
-
-internal fun readInternalProjectedTypeNames(files: Iterable<File>): List<String> =
-    files.filter(File::isFile).flatMap(::readTypeShapeDescriptorRows)
-        .filter { it[1] == "PROJECTION_VISIBILITY" && it[2] == "internal" }
-        .map { it[0] }.distinct().sorted()
-
-private fun readTypeShapeDescriptorRows(file: File): List<List<String>> {
-    val lines = file.readLines()
-    val header = lines.firstOrNull()?.split('\t')
-        ?: throw GradleException("Type shape descriptor '${file.absolutePath}' is missing a header.")
-    if (header != typeShapeDescriptorHeader) {
-        throw GradleException(
-            "Type shape descriptor '${file.absolutePath}' has malformed header '${lines.first()}'.",
-        )
-    }
-    return lines.drop(1).mapIndexedNotNull { index, line ->
-        if (line.isBlank()) {
-            return@mapIndexedNotNull null
+private inline fun File.forEachTypeShape(accept: (String, Boolean) -> Unit) {
+    bufferedReader().use { reader ->
+        val header = reader.readLine()
+            ?: throw GradleException("Type shape descriptor '$absolutePath' is missing a header.")
+        if (header != "projectedTypeName\tkey\tvalue") {
+            throw GradleException("Type shape descriptor '$absolutePath' has malformed header '$header'.")
         }
-        val rowNumber = index + 2
-        val parts = line.split('\t')
-        if (parts.size != typeShapeDescriptorHeader.size || parts.take(2).any(String::isBlank)) {
-            throw GradleException(
-                "Type shape descriptor '${file.absolutePath}' has malformed row $rowNumber.",
-            )
+        var number = 1
+        while (true) {
+            val line = reader.readLine() ?: break
+            number++
+            if (line.isBlank()) continue
+            // Most rows carry large ABI descriptors. Validate all three columns without copying the value.
+            val nameEnd = line.indexOf('\t')
+            val keyEnd = line.indexOf('\t', nameEnd + 1)
+            val name = if (nameEnd > 0) line.substring(0, nameEnd) else ""
+            if (name.isBlank() || keyEnd <= nameEnd + 1 || line.indexOf('\t', keyEnd + 1) >= 0 ||
+                line.substring(nameEnd + 1, keyEnd).isBlank()
+            ) throw GradleException("Type shape descriptor '$absolutePath' has malformed row $number.")
+            accept(name, line.endsWith("\tPROJECTION_VISIBILITY\tinternal"))
         }
-        parts
     }
 }
 
