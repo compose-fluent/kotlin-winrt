@@ -10,6 +10,7 @@ import kotlin.reflect.KClass
  * CsWinRT's `As<TInterface>(this object value)` plus `TryUnwrapObject` split.
  */
 @Suppress("UNCHECKED_CAST")
+@WinRTProjectionLookup
 inline fun <reified T : Any> Any.asWinRT(): T {
     if (this is T) {
         return this
@@ -18,6 +19,7 @@ inline fun <reified T : Any> Any.asWinRT(): T {
     return winRTCast(this, typeHandle, T::class)
 }
 
+@WinRTProjectionLookup
 fun requireRegisteredWinRTInterfaceTypeHandle(type: KClass<*>): WinRTTypeHandle {
     val typeId = WinRTTypeRegistry.findByClass(type)
     val iid = typeId?.iid
@@ -29,6 +31,7 @@ fun requireRegisteredWinRTInterfaceTypeHandle(type: KClass<*>): WinRTTypeHandle 
     )
 }
 
+@WinRTProjectionLookup
 fun <T : Any> winRTCast(
     value: Any,
     typeHandle: WinRTTypeHandle,
@@ -63,6 +66,7 @@ fun <T : Any> winRTCast(
 }
 
 @Suppress("UNCHECKED_CAST")
+@WinRTProjectionLookup
 fun Any.winrtAs(typeHandle: WinRTTypeHandle): Any {
     if (this is IWinRTObject && primaryTypeHandle == typeHandle) {
         return this

@@ -79,10 +79,62 @@ class ProjectionRuntimeCompatibilityTest {
         }
     }
 
-    private fun compile(arguments: List<String>): Pair<ExitCode, String> {
+    @Test fun top_level_lookups_install_the_same_lazy_index_as_the_published_initializer() {
+        val root = temporary.newFolder()
+        val iid = "d75ebfaa-fd99-4477-bf8b-e0ed3a19e53e"
+        val source = root.resolve("Consumer.kt").apply {
+            writeText("""
+                package indexedconsumer
+                import io.github.composefluent.winrt.runtime.*
+                var hits = 0
+                interface First { companion object Metadata { init { hits++ } } }
+                interface Late { companion object Metadata { init { error("unrelated metadata") } } }
+                fun lookup() = requireRegisteredWinRTInterfaceTypeHandle(First::class).interfaceId
+                fun cast(value: Any) = value.asWinRT<First>()
+                fun reference() = ::requireRegisteredWinRTInterfaceTypeHandle
+            """.trimIndent())
+        }
+        val input = root.resolve("projection-registrar.tsv").apply {
+            writeText("kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid\n" +
+                "indexedconsumer.First\tIndexedConsumer.First\tInterface\t\tindexedconsumer.First.Metadata\t$iid\n" +
+                "indexedconsumer.Late\tIndexedConsumer.Late\tInterface\t\tindexedconsumer.Late.Metadata\t\n")
+        }
+        val manifest = root.resolve("compiler-support.tsv").apply {
+            writeText("kind\tclassName\tsourceFile\tentries\n" +
+                "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\t${input.name}\t2\n")
+        }
+        val classes = listOf(Unit::class.java, Guid::class.java, GuidGenerator::class.java)
+        val classpath = classes.map { File(it.protectionDomain.codeSource.location.toURI()).path }
+            .distinct().joinToString(File.pathSeparator)
+        val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator) +
+            System.getProperty("winrt.test.fullPluginJar")
+        val output = root.resolve("classes")
+        val support = root.resolve("support")
+        val option = "plugin:io.github.composefluent.winrt.compiler:"
+        val (exit, diagnostics) = compile(listOf("-classpath", classpath, "-Xplugin=${plugins.joinToString(",")}",
+            "-P", "${option}compilerSupportManifest=${manifest.path}",
+            "-P", "${option}compilerSupportClassOutputDirectory=${support.path}",
+            "-d", output.path, source.path), target = Runtime.version().feature().toString())
+        assertEquals(diagnostics, ExitCode.OK, exit)
+        val owner = ClassNode().apply { ClassReader(output.resolve("indexedconsumer/ConsumerKt.class").readBytes()).accept(this, 0) }
+        for (name in listOf("lookup", "cast", "reference")) {
+            val calls = owner.methods.single { it.name == name }.instructions.toArray().filterIsInstance<MethodInsnNode>()
+            assertTrue(name, calls.any { it.name.startsWith("kotlinWinRTProjectionSupportInitialize_") })
+        }
+        val entry = projectionSupportInitializerInternalName(readProjectionRegistrarEntries(input.toPath()))
+        java.net.URLClassLoader(arrayOf(output.toURI().toURL(), support.toURI().toURL()), javaClass.classLoader).use { loader ->
+            val consumer = loader.loadClass("indexedconsumer.ConsumerKt")
+            assertEquals(0, consumer.getMethod("getHits").invoke(null))
+            assertEquals(Guid(iid), consumer.getMethod("lookup").invoke(null))
+            loader.loadClass(entry.replace('/', '.')).getMethod("initialize").invoke(null)
+            assertEquals(1, consumer.getMethod("getHits").invoke(null))
+        }
+    }
+
+    private fun compile(arguments: List<String>, target: String = "17"): Pair<ExitCode, String> {
         val diagnostics = ByteArrayOutputStream()
         val exit = PrintStream(diagnostics).use { output ->
-            K2JVMCompiler().exec(output, *(listOf("-no-stdlib", "-no-reflect", "-jvm-target", "17") + arguments).toTypedArray())
+            K2JVMCompiler().exec(output, *(listOf("-no-stdlib", "-no-reflect", "-jvm-target", target) + arguments).toTypedArray())
         }
         return exit to diagnostics.toString(Charsets.UTF_8.name())
     }

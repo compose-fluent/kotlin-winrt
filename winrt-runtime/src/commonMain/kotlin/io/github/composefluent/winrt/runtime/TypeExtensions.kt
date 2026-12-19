@@ -9,6 +9,7 @@ object TypeExtensions {
     private val helperTypeCache = ConcurrentCacheMap<KClass<*>, KClass<*>?>()
     private val vftblTypeCache = ConcurrentCacheMap<KClass<*>, KClass<*>?>()
 
+    @WinRTProjectionLookup
     fun findHelperType(
         type: KClass<*>,
         throwIfMissing: Boolean = true,
@@ -28,22 +29,26 @@ object TypeExtensions {
         return helper
     }
 
+    @WinRTProjectionLookup
     fun getHelperType(
         type: KClass<*>,
     ): KClass<*> =
         findHelperType(type, throwIfMissing = true)
             ?: error("Unreachable: helper type lookup must either return a type or throw.")
 
+    @WinRTProjectionLookup
     fun getGuidType(
         type: KClass<*>,
     ): KClass<*> = findHelperType(type, throwIfMissing = false) ?: type
 
+    @WinRTProjectionLookup
     fun findVftblType(
         helperType: KClass<*>,
     ): KClass<*>? = vftblTypeCache.computeIfAbsent(helperType) { candidate ->
         candidate.registeredWinRTType()?.vftblType
     }
 
+    @WinRTProjectionLookup
     fun isDelegate(
         type: KClass<*>,
     ): Boolean = type.registeredWinRTType()?.isDelegate == true

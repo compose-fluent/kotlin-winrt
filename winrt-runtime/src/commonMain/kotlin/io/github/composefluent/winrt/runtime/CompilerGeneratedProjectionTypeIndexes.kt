@@ -39,9 +39,22 @@ public fun registerGeneratedProjectionTypeIndex(
     if (projectedTypeName.isBlank()) {
         return
     }
+    registerResolvedGeneratedProjectionTypeIndex(
+        kClass, projectedTypeName, kind, baseTypeName, interfaceIid.takeIf(String::isNotBlank)?.let(::Guid),
+    )
+}
+
+// JVM indexed slots have already validated and decoded the IID for identity checks.
+@Suppress("UNCHECKED_CAST")
+internal fun registerResolvedGeneratedProjectionTypeIndex(
+    kClass: KClass<*>,
+    projectedTypeName: String,
+    kind: String,
+    baseTypeName: String,
+    iid: Guid?,
+) {
     val typedClass = kClass as KClass<Any>
     val isRuntimeClass = kind == "RuntimeClass"
-    val iid = interfaceIid.takeIf(String::isNotBlank)?.let(::Guid)
     GeneratedProjectionTypeOwners.lock.withLock {
         projectionTypeDirectory?.checkOwner(projectedTypeName, kClass, kind, baseTypeName, iid)
         val previous = GeneratedProjectionTypeOwners.owners[projectedTypeName]

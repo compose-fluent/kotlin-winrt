@@ -1,0 +1,83 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
+package io.github.composefluent.winrt.runtime
+
+import kotlin.test.AfterTest
+import kotlin.test.BeforeTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+
+class GeneratedProjectionModuleTest {
+    private interface First
+    private interface Second
+    private val iid = Guid("d75ebfaa-fd99-4477-bf8b-e0ed3a19e53e")
+
+    @BeforeTest fun setup() = WinRTTypeRegistry.clearForTests()
+    @AfterTest fun cleanup() = WinRTTypeRegistry.clearForTests()
+
+    private fun indexed(vararg records: String, dispatch: (Int) -> GeneratedProjectionBlock): GeneratedProjectionModule {
+        val tables = JvmProjectionIndex.encode(records.asList())
+        return generatedIndexedProjectionModule(Array(records.size) { records[it] },
+            tables.names.segments, tables.classes.segments, tables.interfaces.segments, dispatch)
+    }
+
+    @Test fun cold_install_keeps_resolvers_unloaded_and_checks_full_keys_before_dispatch() {
+        val loaded = mutableListOf<Int>()
+        val initialized = mutableListOf<Int>()
+        val module = indexed(
+            "${First::class.java.name}\tIndex.Aa\tInterface\t\t$iid",
+            "${Second::class.java.name}\tIndex.BB\tInterface\t\t",
+        ) { block ->
+            loaded.add(block)
+            generatedProjectionBlock("") { _, initialize ->
+                if (initialize) initialized.add(block)
+                if (block == 0) First::class else Second::class
+            }
+        }
+        registerGeneratedProjectionTypeIndexModule(module)
+        assertEquals("Index.Aa".hashCode(), "Index.BB".hashCode())
+        assertNull(WinRTTypeRegistry.findByName("Index.Missing"))
+        assertEquals(emptyList(), loaded)
+        assertEquals(Second::class, WinRTTypeRegistry.findByName("Index.BB")?.kClass)
+        assertEquals(listOf(1), loaded)
+        repeat(3) { assertEquals(iid, requireRegisteredWinRTInterfaceTypeHandle(First::class).interfaceId) }
+        assertEquals(listOf(1, 0), initialized)
+        WinRTTypeRegistry.clearForTests()
+        registerGeneratedProjectionTypeIndexModule(module)
+        assertEquals(First::class, WinRTTypeRegistry.findByTypeHandle(WinRTTypeHandle("index.aa", iid))?.kClass)
+        assertEquals(listOf(1, 0, 0), initialized)
+    }
+
+    @Test fun failed_or_recursive_initialization_does_not_publish_a_partial_slot() {
+        var attempts = 0
+        val module = indexed("${First::class.java.name}\tRetry.First\tInterface\t\t$iid") {
+            generatedProjectionBlock("") { _, initialize ->
+                if (initialize) {
+                    assertNull(WinRTTypeRegistry.findByName("Retry.First"))
+                    if (++attempts == 1) error("retry")
+                }
+                First::class
+            }
+        }
+        registerGeneratedProjectionTypeIndexModule(module)
+        assertFailsWith<IllegalStateException> { WinRTTypeRegistry.findByClass(First::class) }
+        assertEquals(First::class, WinRTTypeRegistry.findByName("Retry.First")?.kClass)
+        assertEquals(2, attempts)
+    }
+
+    @Test fun conflicting_module_cannot_publish_aliases_or_replace_the_original_owner() {
+        val first = indexed("${First::class.java.name}\tAlias.First\tInterface\t\t$iid") {
+            generatedProjectionBlock("") { _, _ -> First::class }
+        }
+        val conflict = indexed(
+            "${Second::class.java.name}\tAlias.Other\tInterface\t\t$iid",
+            "${Second::class.java.name}\tAlias.First\tInterface\t\t$iid",
+        ) { generatedProjectionBlock("") { _, _ -> Second::class } }
+        registerGeneratedProjectionTypeIndexModule(first)
+        assertFailsWith<IllegalArgumentException> { registerGeneratedProjectionTypeIndexModule(conflict) }
+        assertNull(WinRTTypeRegistry.findByName("Alias.Other"))
+        assertEquals(First::class, WinRTTypeRegistry.findByName("Alias.First")?.kClass)
+    }
+}

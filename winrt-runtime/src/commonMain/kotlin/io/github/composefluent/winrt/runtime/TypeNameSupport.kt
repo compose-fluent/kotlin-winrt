@@ -160,6 +160,7 @@ object TypeNameSupport {
 
     internal fun findKClassByAbiName(name: RawAddress): KClass<*>? = typeNameCache.getAbiName(name)
 
+    @WinRTProjectionLookup
     fun getNameForType(
         type: KClass<*>?,
         flags: Set<TypeNameGenerationFlag> = emptySet(),

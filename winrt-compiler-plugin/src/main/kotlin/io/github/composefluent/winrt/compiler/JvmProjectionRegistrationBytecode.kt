@@ -11,28 +11,50 @@ private const val FACTORY = "$RUNTIME/GeneratedProjectionModuleKt"
 private const val BLOCK = "$RUNTIME/GeneratedProjectionBlock"
 private const val MODULE = "$RUNTIME/GeneratedProjectionModule"
 private const val RESOLVER = "kotlin/jvm/functions/Function2"
+private const val DISPATCH = "kotlin/jvm/functions/Function1"
 
 /** Same static entry point as the reference artifact, without linking the compiler into the app. */
 internal fun JvmProjectionRegistration.writeClasses(output: Path, owner: String) {
     val names = blocks.indices.map { projectionRegistrarChunkInternalName(owner, it) }
-    val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
-    writer.visit(V17, ACC_PUBLIC or ACC_FINAL or ACC_SUPER, owner, null, "java/lang/Object", null)
+    val writer = ClassWriter(ClassWriter.COMPUTE_FRAMES)
+    writer.visit(V17, ACC_PUBLIC or ACC_FINAL or ACC_SUPER, owner, null, "java/lang/Object", arrayOf(DISPATCH))
     writer.visitSource("compiler-support.tsv", null)
     writer.addDefaultConstructor()
     writer.visitField(ACC_PRIVATE or ACC_FINAL or ACC_STATIC, "module", "L$MODULE;", null, null).visitEnd()
     writer.visitMethod(ACC_STATIC, "<clinit>", "()V", null, null).apply {
         visitCode()
-        visitLdcInsn(names.size)
-        visitTypeInsn(ANEWARRAY, BLOCK)
-        names.forEachIndexed { index, name ->
-            visitInsn(DUP)
-            visitLdcInsn(index)
-            visitMethodInsn(INVOKESTATIC, name, "block", "()L$BLOCK;", false)
-            visitInsn(AASTORE)
+        for (values in constants) {
+            visitLdcInsn(values.size)
+            visitTypeInsn(ANEWARRAY, "java/lang/String")
+            values.forEachIndexed { index, text ->
+                visitInsn(DUP)
+                visitLdcInsn(index)
+                visitLdcInsn(text)
+                visitInsn(AASTORE)
+            }
         }
-        visitMethodInsn(INVOKESTATIC, FACTORY, "generatedProjectionModule", "([L$BLOCK;)L$MODULE;", false)
+        visitTypeInsn(NEW, owner)
+        visitInsn(DUP)
+        visitMethodInsn(INVOKESPECIAL, owner, "<init>", "()V", false)
+        visitMethodInsn(INVOKESTATIC, FACTORY, "generatedIndexedProjectionModule",
+            "(${"[Ljava/lang/String;".repeat(constants.size)}L$DISPATCH;)L$MODULE;", false)
         visitFieldInsn(PUTSTATIC, owner, "module", "L$MODULE;")
         visitInsn(RETURN)
+        visitMaxs(0, 0)
+        visitEnd()
+    }
+    writer.visitMethod(ACC_PUBLIC or ACC_FINAL, "invoke", "(Ljava/lang/Object;)Ljava/lang/Object;", null, null).apply {
+        visitCode()
+        val arms = Array(names.size) { Label() }
+        visitVarInsn(ALOAD, 1)
+        visitTypeInsn(CHECKCAST, "java/lang/Number")
+        visitMethodInsn(INVOKEVIRTUAL, "java/lang/Number", "intValue", "()I", false)
+        visitTableSwitchInsn(0, names.lastIndex, arms.last(), *arms)
+        names.forEachIndexed { index, name ->
+            visitLabel(arms[index])
+            visitMethodInsn(INVOKESTATIC, name, "block", "()L$BLOCK;", false)
+            visitInsn(ARETURN)
+        }
         visitMaxs(0, 0)
         visitEnd()
     }
@@ -59,7 +81,7 @@ private fun JvmProjectionBlock.bytecode(owner: String): ByteArray {
     writer.addDefaultConstructor()
     writer.visitMethod(ACC_PUBLIC or ACC_STATIC, "block", "()L$BLOCK;", null, null).apply {
         visitCode()
-        visitLdcInsn(index)
+        visitLdcInsn("")
         visitTypeInsn(NEW, owner)
         visitInsn(DUP)
         visitMethodInsn(INVOKESPECIAL, owner, "<init>", "()V", false)

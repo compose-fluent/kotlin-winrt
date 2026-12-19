@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.compiler
 
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
+import io.github.composefluent.winrt.runtime.JvmProjectionIndex
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
@@ -45,6 +46,11 @@ internal class JvmProjectionRegistration private constructor(
     private val moduleFactory: IrSimpleFunctionSymbol,
     private val install: IrSimpleFunctionSymbol,
 ) {
+    // The same constants and resolver ordinals back both embedded and published producers.
+    val tables = JvmProjectionIndex.encode(blocks.map { it.index })
+    val constants = listOf(blocks.map { it.index }, tables.names.segments.asList(),
+        tables.classes.segments.asList(), tables.interfaces.segments.asList())
+
     companion object {
         fun create(
             context: IrPluginContext,
@@ -58,7 +64,7 @@ internal class JvmProjectionRegistration private constructor(
             // Older runtimes expose only the original five-argument registration API.
             val install = runtime("registerGeneratedProjectionTypeIndexModule") ?: return null
             val blockFactory = requireNotNull(runtime("generatedProjectionBlock"))
-            val moduleFactory = requireNotNull(runtime("generatedProjectionModule"))
+            val moduleFactory = runtime("generatedIndexedProjectionModule") ?: return null
             val resolved = resolveProjectionRegistrarClasses(entries) { name ->
                 context.findClassSymbol(ClassId.topLevel(FqName(name)), file)
             }
@@ -103,7 +109,8 @@ internal class JvmProjectionRegistration private constructor(
             val resolver = resolver(context, factory, block)
             factory.body = DeclarationIrBuilder(context, factory.symbol).irBlockBody {
                 +irReturn(irCall(blockFactory).apply {
-                    arguments[0] = irString(block.index)
+                    // The module already owns the text. A loaded resolver only needs its dispatch.
+                    arguments[0] = irString("")
                     arguments[1] = resolver
                 })
             }
@@ -111,6 +118,38 @@ internal class JvmProjectionRegistration private constructor(
             factory
         }
         val file = anchors.first()
+        val create = context.irFactory.buildFun {
+            name = Name.identifier("kotlinWinRTCreateProjectionModule_$hash")
+            returnType = moduleFactory.owner.returnType
+            visibility = DescriptorVisibilities.PRIVATE
+            modality = Modality.FINAL
+        }.apply { parent = file }
+        val dispatch = context.irFactory.buildFun {
+            name = SpecialNames.ANONYMOUS
+            returnType = blockType
+            visibility = DescriptorVisibilities.LOCAL
+            origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+        }.apply { parent = create }
+        val chunk = dispatch.addValueParameter("chunk", context.irBuiltIns.intType)
+        dispatch.body = DeclarationIrBuilder(context, dispatch.symbol).irBlockBody {
+            +irReturn(irWhen(blockType, mutableListOf()).apply {
+                factories.forEachIndexed { index, factory ->
+                    val load = irCall(factory.symbol)
+                    branches += if (index == factories.lastIndex) irElseBranch(load)
+                    else irBranch(irEquals(irGet(chunk), irInt(index)), load)
+                }
+            })
+        }
+        create.body = DeclarationIrBuilder(context, create.symbol).irBlockBody {
+            +irReturn(irCall(moduleFactory).apply {
+                constants.forEachIndexed { i, values ->
+                    arguments[i] = irVararg(context.irBuiltIns.stringType, values.map { irString(it) })
+                }
+                arguments[4] = IrFunctionExpressionImpl(create.startOffset, create.endOffset,
+                    moduleFactory.owner.parameters[4].type, dispatch, IrStatementOrigin.LAMBDA)
+            })
+        }
+        file.declarations += create
         val module = context.irFactory.buildField {
             name = Name.identifier("kotlinWinRTProjectionModule_$hash")
             type = moduleFactory.owner.returnType
@@ -120,9 +159,7 @@ internal class JvmProjectionRegistration private constructor(
         }.apply {
             parent = file
             val builder = DeclarationIrBuilder(context, symbol)
-            initializer = context.irFactory.createExpressionBody(startOffset, endOffset, builder.irCall(moduleFactory).apply {
-                arguments[0] = builder.irVararg(blockType, factories.map { builder.irCall(it.symbol) })
-            })
+            initializer = context.irFactory.createExpressionBody(startOffset, endOffset, builder.irCall(create.symbol))
         }
         // A file without a dedicated anchor may already have top-level property initializers.
         file.declarations.add(0, module)

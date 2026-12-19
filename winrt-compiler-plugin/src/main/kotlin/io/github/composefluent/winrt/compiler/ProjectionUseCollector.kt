@@ -7,8 +7,12 @@ import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.jetbrains.kotlin.ir.util.hasAnnotation
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
+import org.jetbrains.kotlin.name.FqName
+
+internal val projectionLookupMarker = FqName("io.github.composefluent.winrt.runtime.WinRTProjectionLookup")
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun IrElement.referencedDeclaration(): IrDeclaration? = when (this) {
@@ -19,7 +23,10 @@ internal fun IrElement.referencedDeclaration(): IrDeclaration? = when (this) {
 
 /** Shared semantic discovery. The producer contract is independent of JVM or Native linkage. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistrarEntry>) {
+internal class ProjectionUseCollector(
+    entries: List<KotlinWinRTProjectionRegistrarEntry>,
+    private val explicitLookups: Boolean = false,
+) {
     private companion object {
         val lookupOwners = setOf("TypeNameSupport", "WinRTTypeRegistry", "Projections", "ComWrappersSupport",
             "WinRTValueBoxing", "GuidGenerator", "TypeExtensions")
@@ -104,6 +111,7 @@ internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistr
         val exposed = linkedSetOf<String>()
         val constructed = linkedSetOf<String>()
         val lookups = mutableSetOf<IrExpression>()
+        private val lookupFunctions = mutableMapOf<IrSimpleFunction, Boolean>()
         private val referenced = mutableSetOf<IrDeclaration>()
         private val inherited = mutableSetOf<IrClass>()
 
@@ -162,7 +170,7 @@ internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistr
             reference(declaration)
             if (trackLookups && declaration is IrSimpleFunction && element is IrExpression &&
                 (element is IrCall || element is IrFunctionReference || element is IrRichFunctionReference) &&
-                declaration.isProjectionLookup()
+                lookupFunctions.getOrPut(declaration) { declaration.isProjectionLookup() }
             ) lookups += element
         }
     }
@@ -170,7 +178,15 @@ internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistr
     // A direct lookup in user code may precede any projected constructor or Metadata access.
     // Only these sites need an extra installation edge. Normal ABI calls remain untouched.
     private fun IrSimpleFunction.isProjectionLookup(): Boolean {
-        val owner = parent as? IrClass ?: return false
+        if (explicitLookups) return hasAnnotation(projectionLookupMarker)
+        // Older runtime artifacts have no lookup annotations.
+        val owner = parent as? IrClass ?: return when (fqNameWhenAvailable?.asString()) {
+            "io.github.composefluent.winrt.runtime.asWinRT",
+            "io.github.composefluent.winrt.runtime.winRTCast",
+            "io.github.composefluent.winrt.runtime.winrtAs",
+            "io.github.composefluent.winrt.runtime.requireRegisteredWinRTInterfaceTypeHandle" -> true
+            else -> false
+        }
         val name = owner.name.asString()
         if (name !in lookupOwners || owner.fqNameWhenAvailable?.asString() != "io.github.composefluent.winrt.runtime.$name") return false
         val method = this.name.asString()

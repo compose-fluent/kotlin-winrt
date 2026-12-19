@@ -136,6 +136,7 @@ object ComWrappersSupport {
         factory: (IUnknownReference) -> Any,
     ): Boolean = RcwProjectionFactoryRegistry.registerInterfaceProjectionFactory(projectedTypeName, factory)
 
+    @WinRTProjectionLookup
     fun wrapGeneratedInterfaceProjection(
         typeHandle: WinRTTypeHandle,
         instance: IUnknownReference,
@@ -147,6 +148,7 @@ object ComWrappersSupport {
                 KnownHResults.E_NOINTERFACE,
             )
 
+    @WinRTProjectionLookup
     fun wrapGeneratedInterfaceProjection(
         projectedTypeName: String,
         instance: IUnknownReference,
@@ -269,6 +271,7 @@ object ComWrappersSupport {
      * `FindObject` for that reason (`MarshalInspectable<T>.FromAbi`), so a miss on the pointer
      * itself is followed by the lookup of the COM identity.
      */
+    @WinRTProjectionLookup
     fun <T : Any> findObject(
         pointer: RawAddress,
         expectedType: KClass<T>,
@@ -303,6 +306,7 @@ object ComWrappersSupport {
         return if (expectedType.isInstance(managedValue)) managedValue as T else null
     }
 
+    @WinRTProjectionLookup
     inline fun <reified T : Any> findObject(pointer: RawAddress): T? = findObject(pointer, T::class)
 
     fun tryUnwrapObject(
@@ -320,6 +324,7 @@ object ComWrappersSupport {
         )?.let(::cloneComReference)
     }
 
+    @WinRTProjectionLookup
     fun createRcwForComObject(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle? = null,
@@ -360,6 +365,7 @@ object ComWrappersSupport {
      * wrapper on the cold path, so object returns do not create a borrowed wrapper followed by a
      * second identity-owning RCW.
      */
+    @WinRTProjectionLookup
     fun createRcwForOwnedComObject(
         pointer: RawAddress,
         tryUseCache: Boolean = true,
@@ -439,6 +445,7 @@ object ComWrappersSupport {
      * Projects an ABI-owned COM pointer and transfers that ownership to the resulting RCW.
      * A cache hit consumes the duplicate ABI reference without constructing another [ComPtr].
      */
+    @WinRTProjectionLookup
     fun <T : Any> createRcwForOwnedComObject(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
@@ -447,6 +454,7 @@ object ComWrappersSupport {
         factory(IUnknownReference(owner), staticallyDeterminedType)
     }
 
+    @WinRTProjectionLookup
     internal fun <T : Any> createRcwForOwnedRuntimeClass(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
@@ -461,6 +469,7 @@ object ComWrappersSupport {
      * The owner is established before the factory runs, so a failed allocation or constructor
      * uses the same dispose-once cleanup as [createRcwForOwnedComObject].
      */
+    @WinRTProjectionLookup
     fun <T : Any> createRcwForOwnedObjectReference(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
@@ -471,6 +480,7 @@ object ComWrappersSupport {
 
     /** Generated fixed-signature delegates keep their native registration from construction through final release. */
     @Suppress("UNCHECKED_CAST")
+    @WinRTProjectionLookup
     fun <T : Any> createRcwForOwnedGeneratedDelegate(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
@@ -488,6 +498,7 @@ object ComWrappersSupport {
      * can also own the incoming COM reference until explicit close, eviction, ComPtr export or collection.
      */
     @Suppress("UNCHECKED_CAST")
+    @WinRTProjectionLookup
     fun <T : Any> createRcwForOwnedDelegateResult(
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
@@ -763,6 +774,7 @@ object ComWrappersSupport {
      * to one wrapper at runtime. The factory must keep its new wrapper private until publication.
      */
     @PublishedApi
+    @WinRTProjectionLookup
     internal inline fun <T : IWinRTObject> createRcwForOwnedInterfaceProjection(
         pointer: RawAddress,
         interfaceId: Guid,
@@ -780,6 +792,7 @@ object ComWrappersSupport {
         findClosedInterfaceAfterDirectMiss(key, directKey, ClosedProjectionShape(iid))
 
     @PublishedApi
+    @WinRTProjectionLookup
     internal inline fun <T : IWinRTObject> createRcwForOwnedInterfaceProjection(
         pointer: RawAddress,
         shape: ClosedProjectionShape,
@@ -1245,6 +1258,7 @@ object ComWrappersSupport {
      * ComWrappers callback, creation stays outside the publication lock; this
      * owner publishes with the identity already obtained by the initial lookup.
      */
+    @WinRTProjectionLookup
     fun <T : Any> wrapGeneratedSealedRuntimeClass(
         instance: IInspectableReference,
         staticallyDeterminedType: KClass<T>,

@@ -2,6 +2,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.reflect.KClass
 
 /**
@@ -20,49 +21,50 @@ fun generatedProjectionBlock(index: String, resolve: (Int, Boolean) -> KClass<*>
     GeneratedProjectionBlock(index, resolve)
 
 @InternalWinRTApi
-class GeneratedProjectionModule internal constructor(internal val blocks: Array<out GeneratedProjectionBlock>) {
+class GeneratedProjectionModule internal constructor(
+    internal val records: Array<String>,
+    internal val tables: JvmProjectionIndex.Tables,
+    internal val dispatch: (Int) -> GeneratedProjectionBlock,
+    internal val indexed: Boolean,
+) {
     @Volatile
     internal var installedGeneration: Any? = null
 }
 
+/** Compatibility entry point for artifacts compiled before the producer emitted indexes. */
 @InternalWinRTApi
-fun generatedProjectionModule(vararg blocks: GeneratedProjectionBlock): GeneratedProjectionModule =
-    GeneratedProjectionModule(blocks)
+fun generatedProjectionModule(vararg blocks: GeneratedProjectionBlock): GeneratedProjectionModule {
+    val records = Array(blocks.size) { blocks[it].index }
+    return GeneratedProjectionModule(records, JvmProjectionIndex.encode(records.asList()), { blocks[it] }, false)
+}
 
-/** Used by both embedded IR and separately published JVM implementation artifacts. */
+/** The producer transfers its constant pools. No block, slot, class or GUID is resolved here. */
+@InternalWinRTApi
+fun generatedIndexedProjectionModule(
+    records: Array<String>,
+    names: Array<String>,
+    classes: Array<String>,
+    interfaces: Array<String>,
+    dispatch: (Int) -> GeneratedProjectionBlock,
+): GeneratedProjectionModule = GeneratedProjectionModule(records, JvmProjectionIndex.Tables(
+    JvmProjectionIndex(names), JvmProjectionIndex(classes), JvmProjectionIndex(interfaces),
+), dispatch, true)
+
+/** Both embedded IR and separately published JVM implementations install the same tables. */
 @InternalWinRTApi
 fun registerGeneratedProjectionTypeIndexModule(module: GeneratedProjectionModule) {
     if (module.installedGeneration === directoryGeneration) return
-    val entries = ArrayList<ProjectionSlot>()
-    for (block in module.blocks) {
-        val records = block.index
-        var start = 0
-        var index = 0
-        while (start < records.length) {
-            val end = records.indexOf('\n', start).let { if (it < 0) records.length else it }
-            fun separator(from: Int): Int = records.indexOf('\t', from).also {
-                require(it in from until end) { "Invalid generated projection block at row $index" }
-            }
-            val name = separator(start) + 1
-            val kind = separator(name) + 1
-            val base = separator(kind) + 1
-            val iid = separator(base) + 1
-            require(name > start + 1 && kind > name + 1 && records.indexOf('\t', iid) !in iid until end)
-            entries += ProjectionSlot(block, index, records.substring(start, name - 1),
-                records.substring(name, kind - 1), records.substring(kind, base - 1),
-                records.substring(base, iid - 1), records.substring(iid, end))
-            start = end + 1
-            index++
-        }
-    }
-    // Publish all aliases together. An invalid module must not hide a previously registered owner.
     Projections.mappingRegistrationLock.withLock {
         if (module.installedGeneration === directoryGeneration) return
-        installedDirectory = JvmProjectionDirectory(installedDirectory, entries)
-        TypeNameSupport.invalidateTypeLookups()
-        Projections.clearDerivedCaches()
-        WinRTTypeRegistry.typesChanged()
-        WinRTValueBoxing.clearRuntimeClassProjectionPlans()
+        val previous = installedDirectory
+        if (previous == null || !previous.contains(module)) {
+            // Check all overlapping names before publishing any of the new aliases.
+            installedDirectory = JvmProjectionDirectory(previous, InstalledModule(module))
+            TypeNameSupport.invalidateTypeLookups()
+            Projections.clearDerivedCaches()
+            WinRTTypeRegistry.typesChanged()
+            WinRTValueBoxing.clearRuntimeClassProjectionPlans()
+        }
         module.installedGeneration = directoryGeneration
     }
 }
@@ -75,25 +77,99 @@ private var installedDirectory: JvmProjectionDirectory? = null
 
 internal actual val projectionTypeDirectory: ProjectionTypeDirectory? get() = installedDirectory
 
+/** Generation-local state. Resetting the directory also discards the published bits. */
+private class InstalledModule(val module: GeneratedProjectionModule) {
+    val tables = module.tables
+    private val blocks = ConcurrentHashMap<Int, GeneratedProjectionBlock>()
+    private val slots = ConcurrentHashMap<Int, ProjectionSlot>()
+
+    fun sameLoader(other: GeneratedProjectionModule): Boolean =
+        module.indexed && other.indexed &&
+            module.dispatch.javaClass.classLoader === other.dispatch.javaClass.classLoader
+
+    fun matches(table: JvmProjectionIndex, row: Int, key: String): Boolean {
+        val text = module.records[table.block(row)]
+        var start = table.offset(row)
+        if (table === tables.names) start = text.indexOf('\t', start) + 1
+        return text.getOrNull(start + key.length) == '\t' && text.regionMatches(start, key, 0, key.length)
+    }
+
+    fun slot(table: JvmProjectionIndex, row: Int): ProjectionSlot {
+        val block = table.block(row)
+        val index = table.slot(row)
+        val key = (block shl 16) or index
+        slots[key]?.let { return it }
+        val text = module.records[block]
+        val start = table.offset(row)
+        val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+        val fields = text.substring(start, end).split('\t')
+        val created = ProjectionSlot(this, block, index, fields[1], fields[2], fields[3], fields[4])
+        return slots.putIfAbsent(key, created) ?: created
+    }
+
+    fun resolve(block: Int, index: Int, initialize: Boolean): KClass<*> {
+        // Keep producer code outside computeIfAbsent. Class loading may re-enter this directory.
+        val resolver = blocks[block] ?: module.dispatch(block).let { blocks.putIfAbsent(block, it) ?: it }
+        return resolver.resolve(index, initialize)
+    }
+
+    fun named(name: String): ProjectionSlot? {
+        val names = tables.names
+        names.candidates(name.hashCode()) { row ->
+            if (matches(names, row, name)) return slot(names, row)
+        }
+        return null
+    }
+
+    // Compare packed rows first. Installing overlapping subsets from one producer should
+    // not load thousands of classes, and colliding hashes need an exact name comparison.
+    fun checkOverlap(previous: InstalledModule) {
+        val names = tables.names
+        val other = previous.tables.names
+        val sharedLoader = sameLoader(previous.module)
+        var cursor = 0
+        for (row in 0 until names.size) {
+            val hash = names.hash(row)
+            while (cursor < other.size && other.hash(cursor) < hash) cursor++
+            if (cursor == other.size) break
+            var i = cursor
+            while (i < other.size && other.hash(i) == hash) {
+                val text = module.records[names.block(row)]
+                val start = names.offset(row)
+                val oldText = previous.module.records[other.block(i)]
+                val oldStart = other.offset(i)
+                if (sharedLoader) {
+                    val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+                    val length = end - start
+                    if (text.regionMatches(start, oldText, oldStart, length) &&
+                        (oldStart + length == oldText.length || oldText[oldStart + length] == '\n')) break
+                }
+                val from = text.indexOf('\t', start) + 1
+                val name = text.substring(from, text.indexOf('\t', from))
+                if (previous.matches(other, i, name)) {
+                    val next = slot(names, row)
+                    previous.slot(other, i).checkOwner(next.literal(), next.kind, next.base, next.iid)
+                    break
+                }
+                i++
+            }
+        }
+    }
+}
+
 private class ProjectionSlot(
-    private val block: GeneratedProjectionBlock,
+    private val module: InstalledModule,
+    private val block: Int,
     private val index: Int,
-    val binaryName: String,
     val name: String,
     val kind: String,
     val base: String,
-    val iidText: String,
+    iidText: String,
 ) {
     val iid = iidText.takeIf(String::isNotEmpty)?.let(::Guid)
     @Volatile private var published = false
 
-    fun literal(): KClass<*> = block.resolve(index, false)
-
-    // IR and the published initializer can both describe this block. A symbolic reference
-    // with the same binary name in the same defining loader denotes the same JVM class.
-    fun sameDefinition(other: ProjectionSlot): Boolean =
-        binaryName == other.binaryName && kind == other.kind && base == other.base && iid == other.iid &&
-            block.resolve.javaClass.classLoader === other.block.resolve.javaClass.classLoader
+    fun literal(): KClass<*> = module.resolve(block, index, false)
 
     fun checkOwner(type: KClass<*>, kind: String, base: String, iid: Guid?) {
         require(this.kind == kind && this.base == base &&
@@ -110,10 +186,10 @@ private class ProjectionSlot(
         val active = initializing.get()
         if (!active.add(this)) return
         try {
-            val type = block.resolve(index, true)
+            val type = module.resolve(block, index, true)
             Projections.mappingRegistrationLock.withLock {
                 if (!published) {
-                    registerGeneratedProjectionTypeIndex(type, name, kind, base, iidText)
+                    registerResolvedGeneratedProjectionTypeIndex(type, name, kind, base, iid)
                     published = true
                 }
             }
@@ -127,71 +203,113 @@ private class ProjectionSlot(
     }
 }
 
-/** Immutable name indexes. A later module reuses every already installed slot and its state. */
-private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, entries: List<ProjectionSlot>) :
+/** Immutable module order. Adding a module shares prior resolvers and publication state. */
+private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: InstalledModule) :
     ProjectionTypeDirectory {
-    private val names: MutableMap<String, ProjectionSlot> = HashMap(previous?.names.orEmpty())
-    private val classes: MutableMap<String, ProjectionSlot> = HashMap(previous?.classes.orEmpty())
-    private val aliases: MutableMap<String, List<ProjectionSlot>> = HashMap(previous?.aliases.orEmpty())
-    private val interfaces: MutableMap<Guid, ProjectionSlot> = HashMap(previous?.interfaces.orEmpty())
-    private val alternateNames: MutableMap<Guid, List<ProjectionSlot>> = HashMap(previous?.alternateNames.orEmpty())
+    private val modules: List<InstalledModule> = previous?.modules.orEmpty() + added
+    private val names = ConcurrentHashMap<String, ProjectionSlot>()
+    private val classes = ConcurrentHashMap<String, List<ProjectionSlot>>()
+    private val interfaces = ConcurrentHashMap<Guid, List<ProjectionSlot>>()
 
     init {
-        for (entry in entries) {
-            val prior = names[entry.name]
-            if (prior != null && prior.sameDefinition(entry)) continue
-            GeneratedProjectionTypeOwners.owners[entry.name]?.let {
-                entry.checkOwner(it.type, it.kind, it.base, it.iid)
-            }
-            if (prior != null) {
-                prior.checkOwner(entry.literal(), entry.kind, entry.base, entry.iid)
-                if (prior.iid != null || entry.iid == null) continue
-            }
-            names[entry.name] = entry
-            val other = classes.putIfAbsent(entry.binaryName, entry)
-            if (other != null) {
-                aliases[entry.binaryName] = aliases[entry.binaryName].orEmpty() + entry
-            }
-            if (entry.iid != null) {
-                val iid = entry.iid
-                if (entry.kind != "Interface" || interfaces.putIfAbsent(iid, entry) != null) {
-                    alternateNames[iid] = alternateNames[iid].orEmpty() + entry
-                }
-            }
+        previous?.modules?.forEach { added.checkOverlap(it) }
+        for ((name, owner) in GeneratedProjectionTypeOwners.owners) {
+            added.named(name)?.checkOwner(owner.type, owner.kind, owner.base, owner.iid)
         }
     }
 
+    fun contains(module: GeneratedProjectionModule): Boolean = modules.any {
+        it.sameLoader(module) && it.module.records.contentEquals(module.records)
+    }
+
+    // A later, compatible declaration may supply an IID missing from an older artifact.
+    private fun named(name: String): ProjectionSlot? {
+        names[name]?.let { return it }
+        var found: ProjectionSlot? = null
+        for (module in modules) {
+            val slot = module.named(name) ?: continue
+            if (found == null || slot.iid != null) found = slot
+            if (slot.iid != null) break
+        }
+        val slot = found ?: return null
+        names[slot.name] = slot
+        return slot
+    }
+
+    private fun aliases(binaryName: String): List<ProjectionSlot> {
+        classes[binaryName]?.let { return it }
+        var found: MutableList<ProjectionSlot>? = null
+        for (module in modules) {
+            val table = module.tables.classes
+            table.candidates(binaryName.hashCode()) { row ->
+                if (module.matches(table, row, binaryName)) {
+                    val slot = module.slot(table, row)
+                    val owner = if (modules.size == 1) slot else requireNotNull(named(slot.name))
+                    val matches = found ?: mutableListOf<ProjectionSlot>().also { found = it }
+                    if (owner !in matches) matches.add(owner)
+                }
+            }
+        }
+        val result = found ?: return emptyList()
+        classes[binaryName] = result
+        return result
+    }
+
     override fun ensureClass(type: KClass<*>) {
-        val binaryName = type.javaObjectType.name
-        classes[binaryName]?.ensure(type) ?: return
-        aliases[binaryName]?.forEach { it.ensure(type) }
+        val matches = aliases(type.javaObjectType.name)
+        for (i in matches.indices) matches[i].ensure(type)
     }
 
     override fun ensureName(name: String) {
-        names[name]?.ensure()
+        named(name)?.ensure()
     }
 
     override fun ensureHandle(handle: WinRTTypeHandle) {
         val name = handle.projectedTypeName
-        val direct = names[name]
-        if (direct != null) {
-            direct.ensure()
+        named(name)?.let {
+            it.ensure()
             return
         }
-        // Kotlin handle packages are lower-case. WinRTTypeRegistry still checks the IID
-        // and the oldest active spelling after these candidate descriptors are published.
-        classes[name]?.ensure()
-        aliases[name]?.forEach { it.ensure() }
-        interfaces[handle.interfaceId]?.takeIf { it.name.equals(name, ignoreCase = true) }?.ensure()
-        alternateNames[handle.interfaceId]?.forEach { if (it.name.equals(name, ignoreCase = true)) it.ensure() }
+        // Kotlin handle names use lowercase packages. The registry keeps the earliest
+        // active spelling for a folded name, and gives an exact match precedence.
+        val binary = aliases(name)
+        for (i in binary.indices) binary[i].ensure()
+        val matches = interfaceAliases(handle.interfaceId)
+        for (i in matches.indices) {
+            val slot = matches[i]
+            if (slot.name.equals(name, ignoreCase = true)) slot.ensure()
+        }
+    }
+
+    private fun interfaceAliases(iid: Guid): List<ProjectionSlot> {
+        interfaces[iid]?.let { return it }
+        var found: MutableList<ProjectionSlot>? = null
+        for (module in modules) {
+            val table = module.tables.interfaces
+            table.candidates(JvmProjectionIndex.interfaceHash(iid)) { row ->
+                val slot = module.slot(table, row)
+                if (slot.iid == iid) {
+                    val owner = if (modules.size == 1) slot else requireNotNull(named(slot.name))
+                    val matches = found ?: mutableListOf<ProjectionSlot>().also { found = it }
+                    if (owner !in matches) matches.add(owner)
+                }
+            }
+        }
+        val result = found ?: return emptyList()
+        // The first interface is the IID owner. Runtime classes and additional aliases
+        // retain their relative order for case-insensitive handle matching.
+        val primary = result.indexOfFirst { it.kind == "Interface" }
+        if (primary > 0) result.add(0, result.removeAt(primary))
+        interfaces[iid] = result
+        return result
     }
 
     override fun ensureInterface(iid: Guid) {
-        interfaces[iid]?.ensure()
+        interfaceAliases(iid).firstOrNull()?.takeIf { it.kind == "Interface" }?.ensure()
     }
 
     override fun checkOwner(name: String, type: KClass<*>, kind: String, base: String, iid: Guid?) {
-        names[name]?.checkOwner(type, kind, base, iid)
+        named(name)?.checkOwner(type, kind, base, iid)
     }
 
     override fun clearForTests() {

@@ -190,6 +190,7 @@ object Projections {
             (normalizedSignature != null && existing.defaultInterfaceSignature != normalizedSignature)
     }
 
+    @WinRTProjectionLookup
     fun findCustomHelperTypeMapping(
         publicType: KClass<*>,
         filterToRuntimeClass: Boolean = false,
@@ -205,6 +206,7 @@ object Projections {
         return null
     }
 
+    @WinRTProjectionLookup
     fun findCustomPublicTypeForAbiType(
         abiType: KClass<*>,
     ): KClass<*>? {
@@ -219,6 +221,7 @@ object Projections {
         return WinRTTypeRegistry.findByName(abiTypeName)?.kClass
     }
 
+    @WinRTProjectionLookup
     fun findCustomAbiTypeNameForType(
         type: KClass<*>,
     ): String? {
@@ -230,6 +233,7 @@ object Projections {
         return null
     }
 
+    @WinRTProjectionLookup
     fun isTypeWindowsRuntimeType(
         type: KClass<*>,
     ): Boolean {
@@ -237,6 +241,7 @@ object Projections {
         return isTypeWindowsRuntimeTypeCache.getOrResolveCurrent(type) { isTypeWindowsRuntimeTypeNoArray(type) }
     }
 
+    @WinRTProjectionLookup
     fun tryGetDefaultInterfaceTypeForRuntimeClassType(
         runtimeClass: KClass<*>,
     ): KClass<*>? {
@@ -246,6 +251,7 @@ object Projections {
         return null
     }
 
+    @WinRTProjectionLookup
     fun tryGetDefaultInterfaceTypeNameForRuntimeClassName(
         runtimeClassName: String,
     ): String? {
@@ -253,6 +259,7 @@ object Projections {
         return WinRTTypeRegistry.findRuntimeClassInfo(runtimeClassName)?.defaultInterfaceName
     }
 
+    @WinRTProjectionLookup
     fun tryGetDefaultInterfaceSignatureForRuntimeClassName(
         runtimeClassName: String,
     ): String? {

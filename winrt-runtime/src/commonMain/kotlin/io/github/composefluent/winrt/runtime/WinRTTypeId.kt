@@ -50,16 +50,19 @@ object WinRTTypeRegistry {
     }
 
     @Suppress("UNCHECKED_CAST")
+    @WinRTProjectionLookup
     fun <T : Any> findByClass(type: KClass<T>): WinRTTypeId<T>? {
         projectionTypeDirectory?.ensureClass(type)
         return byClass[type] as? WinRTTypeId<T>
     }
 
+    @WinRTProjectionLookup
     fun findByName(name: String): WinRTTypeId<*>? {
         projectionTypeDirectory?.ensureName(name)
         return byName[name]
     }
 
+    @WinRTProjectionLookup
     fun findByProjectedName(projectedTypeName: String): WinRTTypeId<*>? = findByName(projectedTypeName)
 
     /**
@@ -81,6 +84,7 @@ object WinRTTypeRegistry {
         }
     }
 
+    @WinRTProjectionLookup
     fun findByHelperClass(helperType: KClass<*>): WinRTTypeId<*>? {
         projectionTypeDirectory?.ensureClass(helperType)
         return byHelperClass[helperType]
@@ -98,11 +102,13 @@ object WinRTTypeRegistry {
         }
     }
 
+    @WinRTProjectionLookup
     fun findRuntimeClassInfo(runtimeClassName: String): WinRTRuntimeClassInfo? {
         projectionTypeDirectory?.ensureName(runtimeClassName)
         return runtimeClassInfoByName[runtimeClassName]
     }
 
+    @WinRTProjectionLookup
     fun isProjectedRuntimeClassName(runtimeClassName: String): Boolean {
         projectionTypeDirectory?.ensureName(runtimeClassName)
         return lock.withLock {
@@ -117,6 +123,7 @@ object WinRTTypeRegistry {
     ) {
         lock.withLock {
             val existing = byClass[type] ?: return
+            if (byName[alias] === existing && alias in existing.aliases) return
             @Suppress("UNCHECKED_CAST")
             index(
                 (existing as WinRTTypeId<Any>).copy(
@@ -126,6 +133,7 @@ object WinRTTypeRegistry {
         }
     }
 
+    @WinRTProjectionLookup
     fun <T : Any> update(
         type: KClass<T>,
         transform: (WinRTTypeId<T>?) -> WinRTTypeId<T>,
@@ -181,6 +189,7 @@ object WinRTTypeRegistry {
             aliases = aliases,
         ).also(::register)
 
+    @WinRTProjectionLookup
     inline fun <reified T : Any> find(): WinRTTypeId<T>? = findByClass(T::class)
 
     internal fun clearForTests() {
