@@ -772,7 +772,7 @@ class WinRTCallSiteLoweringContractTest {
         assertEquals(1, receiveArray.countOccurrences("kotlinWinRTAbiInvoke_"), receiveArray)
         assertTrue(sharedAbiBytecode(receiveArray).contains("MethodHandle.invokeExact:(Ljava/lang/foreign/MemorySegment;JJJ)I"))
         assertEquals(0, receiveArray.countOccurrences("MemorySegment.ofAddress:(J)"))
-        receiveArray.assertOrderedAfter("throwHResultFailure", "aload_3", "aload         4", "decodeIntArray")
+        receiveArray.assertOrderedAfter("ExceptionHelpers.throwExceptionForHR", "aload_3", "aload         4", "decodeIntArray")
         assertTrue(receiveArray.indexOf("disposeIntArray") > receiveArray.indexOf("kotlinWinRTAbiInvoke_"))
     }
 
@@ -884,11 +884,11 @@ class WinRTCallSiteLoweringContractTest {
         val method = bytecode.substring(methodStart, methodEnd)
         val downcall = method.indexOf("kotlinWinRTAbiInvoke_")
         val firstFence = method.indexOf("java/lang/ref/Reference.reachabilityFence:(Ljava/lang/Object;)V")
-        val successBranch = method.indexOf("ifge", firstFence)
-        val failureTranslation = method.indexOf("HResultKt.\"throwHResultFailure")
+        val check = javap(ExceptionHelpers::class.java.name).methodBytecode("throwExceptionForHR(")
+        val failureTranslation = method.indexOf("ExceptionHelpers.throwExceptionForHR")
         assertTrue(downcall >= 0 && firstFence > downcall, method)
-        assertTrue(successBranch > firstFence, method)
-        assertTrue(failureTranslation > successBranch, method)
+        assertTrue(failureTranslation > firstFence, method)
+        check.assertOrderedAfter("ifge", "exceptionFor", "athrow")
         // CsWinRT 3 AddRefUnsafe/ReleaseUnsafe: both leases are released on normal
         // and exceptional exits. JVM keeps the transitions in small JIT helpers.
         assertEquals(1, method.countOccurrences("java/lang/ref/Reference.reachabilityFence:(Ljava/lang/Object;)V"))

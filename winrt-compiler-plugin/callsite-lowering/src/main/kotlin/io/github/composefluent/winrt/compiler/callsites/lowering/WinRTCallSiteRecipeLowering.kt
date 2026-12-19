@@ -158,19 +158,20 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         backendFactory()
     }
 
-    private val comReferenceBeginCall by lazy {
-        resolver.function(WINRT_COM_OBJECT_REFERENCE_FQ_NAME, "beginCall", emptyList(), "kotlin.Unit")
-            ?: abortCallSiteLowering()
+    // JVM already has these exact hooks. Calling them directly avoids inlining the
+    // forwarding members on both exits of each reference scope.
+    private fun referenceCall(member: String, jvm: String, result: String): IrSimpleFunctionSymbol {
+        val reference = WINRT_COM_OBJECT_REFERENCE_FQ_NAME
+        if (!directCallBackend.supportsNativeRecipeThunks) {
+            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, jvm, listOf(reference.asString()), result)?.let { return it }
+        }
+        return resolver.function(reference, member, emptyList(), result) ?: abortCallSiteLowering()
     }
 
-    private val comReferenceEndCall by lazy {
-        resolver.function(WINRT_COM_OBJECT_REFERENCE_FQ_NAME, "endCall", emptyList(), "kotlin.Unit")
-            ?: abortCallSiteLowering()
-    }
-
+    private val comReferenceBeginCall by lazy { referenceCall("beginCall", "beginComCall", "kotlin.Unit") }
+    private val comReferenceEndCall by lazy { referenceCall("endCall", "endComCallJvm", "kotlin.Unit") }
     private val comReferenceActivePointer by lazy {
-        resolver.function(WINRT_COM_OBJECT_REFERENCE_FQ_NAME, "pointerForActiveCall", emptyList(), WINRT_RAW_COM_PTR_FQ_NAME.asString())
-            ?: abortCallSiteLowering()
+        referenceCall("pointerForActiveCall", "pointerForActiveComCall", WINRT_RAW_COM_PTR_FQ_NAME.asString())
     }
 
     private class ReceiverStateSymbols(
@@ -721,6 +722,28 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             "HResult.requireSuccess",
             resolver.function(WINRT_HRESULT_FQ_NAME, "requireSuccess", listOf("kotlin.String"), "io.github.composefluent.winrt.runtime.HResult"),
         ) ?: abortCallSiteLowering()
+    }
+
+    // Match HResult.requireSuccess without copying its failure path into every JVM caller.
+    private val jvmHResultCheck by lazy {
+        if (directCallBackend.supportsNativeRecipeThunks) null else resolver.function(
+            FqName("io.github.composefluent.winrt.runtime.ExceptionHelpers"),
+            "throwExceptionForHR", listOf("kotlin.Int", "kotlin.String"), "kotlin.Unit",
+        )
+    }
+
+    private fun checkCallResult(builder: DeclarationIrBuilder, result: IrVariable): IrExpression {
+        val operation = builder.irString("WinRT call")
+        jvmHResultCheck?.let { check ->
+            return resolver.memberCall(
+                builder, check, builder.irGetObject((check.owner.parent as IrClass).symbol),
+                listOf(builder.irGet(result), operation),
+            )
+        }
+        return builder.irCall(hResultRequireSuccess).apply {
+            arguments[0] = builder.irCall(hResultConstructor).apply { arguments[0] = builder.irGet(result) }
+            arguments[1] = operation
+        }
     }
 
     private val winRTConsumeOwnedHStringScalarResult: IrSimpleFunctionSymbol by lazy {
@@ -1359,12 +1382,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 isMutable = false,
                                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
                             )
-                            +builder.irCall(hResultRequireSuccess).apply {
-                                arguments[0] = builder.irCall(hResultConstructor).apply {
-                                    arguments[0] = builder.irGet(hResult)
-                                }
-                                arguments[1] = builder.irString("WinRT call")
-                            }
+                            +checkCallResult(builder, hResult)
                         }
                         PreparedResult(
                             slot = resultSlot,
@@ -1402,12 +1420,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 isMutable = false,
                                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
                             )
-                            +builder.irCall(hResultRequireSuccess).apply {
-                                arguments[0] = builder.irCall(hResultConstructor).apply {
-                                    arguments[0] = builder.irGet(hResult)
-                                }
-                                arguments[1] = builder.irString("WinRT call")
-                            }
+                            +checkCallResult(builder, hResult)
                         }
                         PreparedResult(
                             slot = resultSlot,
@@ -3024,12 +3037,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             +builder.irCall(winRTKeepAlive).apply { arguments[0] = owner }
         }
         if (descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK) {
-            +builder.irCall(hResultRequireSuccess).apply {
-                arguments[0] = builder.irCall(hResultConstructor).apply {
-                    arguments[0] = builder.irGet(hResult)
-                }
-                arguments[1] = builder.irString("WinRT call")
-            }
+            +checkCallResult(builder, hResult)
         }
         state.postCalls.forEach { postCall -> +(postCall() ?: return null) }
         state.outputs.forEach { output ->
@@ -3157,10 +3165,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         fun checkedHResult() = builder.irCall(hResultConstructor).apply {
             arguments[0] = builder.irGet(hResult)
         }
-        fun requireSuccess() = builder.irCall(hResultRequireSuccess).apply {
-            arguments[0] = checkedHResult()
-            arguments[1] = builder.irString("WinRT call")
-        }
+        fun requireSuccess() = checkCallResult(builder, hResult)
         if (!consumingOwnedProjection) return requireSuccess()
         return builder.irIfThen(
             type = pluginContext.irBuiltIns.unitType,
