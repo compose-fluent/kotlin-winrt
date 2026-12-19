@@ -352,11 +352,17 @@ object ComWrappersSupport {
             }
         }
 
-        return createRcwCore(pointer, staticallyDeterminedType, createSealed = { factory, inspectable ->
-            createGeneratedSealedRcw(factory, inspectable, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType)
-        }) { rcw ->
-            if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey, staticallyDeterminedType) else rcw
+        val inspected = tryQueryComInterface(pointer, IID.IInspectable)
+        if (!PlatformAbi.isNull(inspected)) {
+            val name = withProjectionFailureCleanup(inspected) { tryReadRuntimeClassName(inspected) }
+            return projectOwnedInspectableAfterIdentity(
+                inspected, name, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType,
+            )
         }
+        val type = staticallyDeterminedType ?: return null
+        val typed = tryQueryComInterface(pointer, type.interfaceId)
+        if (PlatformAbi.isNull(typed)) return null
+        return projectOwnedInterface(typed, type, pointerKey, directPointerKey, tryUseCache, inspectable = false)
     }
 
     /**
@@ -403,42 +409,88 @@ object ComWrappersSupport {
                     return cached
                 }
             }
-            val projectionPlan = RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName)
-            val factory = projectionPlan?.factory
-            if (factory is GeneratedSealedRuntimeClassFactory) {
-                return createGeneratedSealedRcw(factory, pointer, pointerKey, directPointerKey, tryUseCache)
-            }
-            if (factory == null) {
-                projectionPlan?.valuePlan?.let { plan ->
-                    ownsRawPointer = false
-                    plan.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
-                    ownsRawPointer = true
-                }
-            }
-
-            val inspectable = IInspectableReference(pointer.asRawComPtr(), IID.IInspectable)
             ownsRawPointer = false
-            var ownershipTransferred = false
-            try {
-                factory?.let {
-                    val rcw = it(inspectable)
-                    ownershipTransferred = true
-                    return if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey) else rcw
-                }
-                tryProjectInspectableValue(
-                    inspectable,
-                    runtimeClassName,
-                    runtimeClassProjectionAttempted = true,
-                )?.let { return it }
-
-                ownershipTransferred = true
-                return if (tryUseCache) publishCacheableRcw(inspectable, pointerKey, directPointerKey) else inspectable
-            } finally {
-                if (!ownershipTransferred && !inspectable.isDisposed) inspectable.close()
-            }
+            return projectOwnedInspectableAfterIdentity(pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache, null)
         } finally {
             if (ownsRawPointer) WinRTPlatformApi.releaseRaw(pointer)
         }
+    }
+
+    // A successful borrowed QI and a transferred ABI result each own one IInspectable.
+    // Keep the original input's direct and canonical keys across interface tear-offs.
+    private fun projectOwnedInspectableAfterIdentity(
+        pointer: RawAddress,
+        runtimeClassName: String?,
+        pointerKey: Long,
+        directPointerKey: Long,
+        tryUseCache: Boolean,
+        staticType: WinRTTypeHandle?,
+    ): Any {
+        var ownsRawPointer = true
+        val factory: ((IInspectableReference) -> Any)?
+        try {
+            val plan = if (staticType == null) RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName) else null
+            factory = if (staticType == null) {
+                plan?.factory
+            } else {
+                RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticType, runtimeClassName)
+            }
+            // A static fallback's marshaling metadata need not describe the actual class.
+            if (factory is GeneratedSealedRuntimeClassFactory &&
+                (staticType == null || factory.type.projectedTypeName == runtimeClassName)
+            ) {
+                return createGeneratedSealedRcw(factory, pointer, pointerKey, directPointerKey, tryUseCache, staticType)
+            }
+            if (factory == null && staticType != null) {
+                val typed = queryOwnedInterface(pointer, staticType.interfaceId)
+                ownsRawPointer = false
+                withProjectionFailureCleanup(typed) { disposeComAbi(pointer) }
+                return projectOwnedInterface(typed, staticType, pointerKey, directPointerKey, tryUseCache, inspectable = true)
+            }
+            // A value plan consumes its owned pointer on success or failure, returning it on a miss.
+            ownsRawPointer = false
+            plan?.valuePlan?.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
+        } finally {
+            if (ownsRawPointer) disposeComAbi(pointer)
+        }
+
+        val inspectable = adoptInspectable(pointer)
+        if (factory != null) {
+            // Once construction succeeds the factory owns the reference, even if publication
+            // reenters or the factory retained it separately from its returned object.
+            val rcw = withProjectionFailureCleanup(inspectable) { factory(inspectable) }
+            return if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey, staticType) else rcw
+        }
+        val value = withProjectionFailureCleanup(inspectable) {
+            tryProjectInspectableValue(inspectable, runtimeClassName, runtimeClassProjectionAttempted = true)
+        }
+        if (value != null) {
+            inspectable.close()
+            return value
+        }
+        return if (tryUseCache) publishCacheableRcw(inspectable, pointerKey, directPointerKey) else inspectable
+    }
+
+    private fun projectOwnedInterface(
+        pointer: RawAddress,
+        type: WinRTTypeHandle,
+        pointerKey: Long,
+        directPointerKey: Long,
+        tryUseCache: Boolean,
+        inspectable: Boolean,
+    ): Any {
+        val factory = withProjectionFailureCleanup(pointer) {
+            RcwProjectionFactoryRegistry.resolveInterfaceProjectionFactory(type, type.projectedTypeName)
+        }
+        val reference = createReferenceForOwnedInterfaceResult(pointer, type.interfaceId) { owner ->
+            if (factory != null || !inspectable) IUnknownReference(owner)
+            else ComReferenceWrapperSupport.wrap(ComReferenceWrapperSupport.kindForInterfaceId(type.interfaceId), owner)
+        }
+        val rcw = withProjectionFailureCleanup(reference) {
+            if (factory != null) factory(reference as IUnknownReference)
+            else SingleInterfaceOptimizedObject(primaryTypeHandle = type, nativeObject = reference)
+        }
+        return if (tryUseCache) publishRcw(rcw, pointerKey, directPointerKey, type) else rcw
     }
 
     /**
@@ -2158,91 +2210,6 @@ object ComWrappersSupport {
         return winner
     }
 
-    private inline fun createRcwCore(
-        pointer: RawAddress,
-        staticallyDeterminedType: WinRTTypeHandle?,
-        createSealed: (GeneratedSealedRuntimeClassFactory, RawAddress) -> Any,
-        publishIdentity: (Any) -> Any,
-    ): Any? {
-        val inspected = tryQueryComInterface(pointer, IID.IInspectable)
-        if (!PlatformAbi.isNull(inspected)) {
-            var transferred = false
-            val runtimeClassName: String?
-            val factory: ((IInspectableReference) -> Any)?
-            try {
-                runtimeClassName = tryReadRuntimeClassName(inspected)
-                val dynamicPlan = if (staticallyDeterminedType == null) {
-                    RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName)
-                } else null
-                factory = if (staticallyDeterminedType == null) dynamicPlan?.factory else {
-                    RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticallyDeterminedType, runtimeClassName)
-                }
-                // A static fallback may select a type whose marshaling metadata
-                // does not describe the object that actually supplied this pointer.
-                if (factory is GeneratedSealedRuntimeClassFactory && factory.type.projectedTypeName == runtimeClassName) {
-                    return createSealed(factory, inspected)
-                }
-                // QI lent us a separate owned IInspectable. A closed value plan consumes it
-                // on success or failure; a miss hands it to the ordinary wrapper below.
-                transferred = true
-                dynamicPlan?.valuePlan?.projectOwnedOrReturnOnMiss(inspected)?.let { return it }
-            } finally {
-                if (!transferred) disposeComAbi(inspected)
-            }
-            val inspectable = createReferenceForOwnedInterfaceResult(inspected, IID.IInspectable, createReference = ::InspectableReference)
-            if (factory != null) return publishIdentity(factory(inspectable))
-            if (staticallyDeterminedType == null) {
-                tryProjectInspectableValue(inspectable, runtimeClassName, runtimeClassProjectionAttempted = true)?.let { projectedValue ->
-                    inspectable.close()
-                    return projectedValue
-                }
-            }
-            if (staticallyDeterminedType == null) {
-                return publishIdentity(inspectable)
-            }
-
-            val typedReference = try {
-                inspectable.queryInterface(staticallyDeterminedType.interfaceId).getOrThrow()
-            } finally {
-                inspectable.close()
-            }
-            RcwProjectionFactoryRegistry.resolveInterfaceProjectionFactory(
-                staticallyDeterminedType,
-                staticallyDeterminedType.projectedTypeName,
-            )?.let { factory ->
-                return publishIdentity(factory(typedReference.asUnknownReference(staticallyDeterminedType.interfaceId)))
-            }
-            return publishIdentity(SingleInterfaceOptimizedObject(
-                primaryTypeHandle = staticallyDeterminedType,
-                nativeObject = typedReference,
-            ))
-        }
-
-        if (staticallyDeterminedType != null) {
-            val typedReference = tryQueryBorrowedInterface(pointer, staticallyDeterminedType.interfaceId)
-                ?.let(::IUnknownReference) ?: return null
-            RcwProjectionFactoryRegistry.resolveInterfaceProjectionFactory(
-                staticallyDeterminedType,
-                staticallyDeterminedType.projectedTypeName,
-            )?.let { factory ->
-                return publishIdentity(factory(typedReference))
-            }
-            return publishIdentity(SingleInterfaceOptimizedObject(
-                primaryTypeHandle = staticallyDeterminedType,
-                nativeObject = typedReference,
-            ))
-        }
-
-        return null
-    }
-
-    private fun ComObjectReference.asUnknownReference(interfaceId: Guid): IUnknownReference =
-        this as? IUnknownReference ?: try {
-            IUnknownReference(acquireOwnedPointer(), interfaceId)
-        } finally {
-            close()
-        }
-
     private fun hasReferenceTracker(pointer: RawAddress): Boolean =
         supportsComInterface(pointer, IID.IReferenceTracker)
 
@@ -2252,45 +2219,36 @@ object ComWrappersSupport {
     ): RawAddress? {
         // Mirrors CsWinRT IObjectReference.TryAs(Guid, out IntPtr) used from ICustomQueryInterface:
         // the QI result is an ABI-owned pointer and must not take the aggregated As<T>() release path.
-        val result = reference.comPtr.withCallPointer { pointer ->
-            WinRTPlatformApi.queryInterfaceRaw(pointer.asRawAddress(), requestedInterfaceId)
-        }
-        val queriedPointer = result.pointer
-        if (result.hResultValue == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(queriedPointer)) {
-            return null
-        }
-        WinRTPlatformApi.checkSucceededRaw(result.hResultValue)
-        return queriedPointer
+        return reference.readOwnedAbiResult { pointer ->
+            tryQueryOwnedInterface(pointer.asRawAddress(), requestedInterfaceId)
+        }.takeUnless(PlatformAbi::isNull)
     }
 
     private fun queryInterfacePointerForComposableInstance(
         pointer: RawAddress,
         requestedInterfaceId: Guid,
     ): RawAddress {
-        val result = WinRTPlatformApi.queryInterfaceRaw(pointer, requestedInterfaceId)
-        val queriedPointer = result.pointer
-        if (result.hResultValue == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(queriedPointer)) {
+        val queriedPointer = tryQueryOwnedInterface(pointer, requestedInterfaceId)
+        if (PlatformAbi.isNull(queriedPointer)) {
             throw WinRTUnsupportedOperationException(
                 "Composable factory instance does not implement interface '$requestedInterfaceId'.",
                 KnownHResults.E_NOINTERFACE,
             )
         }
-        WinRTPlatformApi.checkSucceededRaw(result.hResultValue)
         return queriedPointer
     }
 
     @PublishedApi
     internal fun rcwCacheKey(pointer: RawAddress): Long = queryComIdentityKey(pointer)
 
-    private fun wrapInspectable(pointer: RawAddress): IInspectableReference? =
-        tryQueryBorrowedInterface(pointer, IID.IInspectable)?.let(::InspectableReference)
+    private fun wrapInspectable(pointer: RawAddress): IInspectableReference? {
+        val inspected = tryQueryComInterface(pointer, IID.IInspectable)
+        if (PlatformAbi.isNull(inspected)) return null
+        return adoptInspectable(inspected)
+    }
 
-    // WindowsRuntimeComWrappers.CreateObject queries the ABI pointer directly.
-    // The input remains borrowed; only a successful QI supplies an owned reference.
-    private fun tryQueryBorrowedInterface(pointer: RawAddress, iid: Guid): ComPtr? =
-        withQueryInterfaceResult(pointer, iid) { hr, result ->
-            if (hr < 0 || PlatformAbi.isNull(result)) null else ComPtr.createForOwnedAbi(result.asRawComPtr(), iid)
-        }
+    private fun adoptInspectable(pointer: RawAddress): IInspectableReference =
+        createReferenceForOwnedInterfaceResult(pointer, IID.IInspectable, createReference = ::InspectableReference)
 
     private fun createCcwDefinition(
         value: Any,

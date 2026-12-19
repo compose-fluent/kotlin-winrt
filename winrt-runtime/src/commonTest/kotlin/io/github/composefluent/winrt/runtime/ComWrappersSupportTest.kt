@@ -273,6 +273,57 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun borrowed_rcw_releases_its_queried_reference_when_a_projection_factory_throws() {
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("test.IBorrowedFailure", Guid("d8d45091-15a2-46a3-9177-84fad8a5de8a"))
+        val name = "test.BorrowedFailure"
+        try {
+            WinRTInspectableComObject(
+                interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(type.interfaceId, emptyList())),
+                defaultInterfaceId = type.interfaceId,
+                runtimeClassName = name,
+            ).use { host ->
+                val pointer = host.borrowCachedInterfacePointer(IID.IInspectable)
+                val before = host.currentReferenceCount()
+                fun verify(requested: WinRTTypeHandle?, expected: IllegalStateException) {
+                    val failure = assertFailsWith<IllegalStateException> {
+                        ComWrappersSupport.createRcwForComObject(pointer, requested, tryUseCache = false)
+                    }
+                    assertSame(expected, failure)
+                    assertEquals(before, host.currentReferenceCount())
+                }
+
+                val interfaceFailure = IllegalStateException("interface")
+                ComWrappersSupport.registerInterfaceProjectionFactory(type) { throw interfaceFailure }
+                verify(type, interfaceFailure)
+                val typedFailure = IllegalStateException("typed")
+                ComWrappersSupport.registerTypedRcwFactory(type) { throw typedFailure }
+                verify(type, typedFailure)
+                val classFailure = IllegalStateException("runtime class")
+                ComWrappersSupport.registerRuntimeClassFactory(name) { throw classFailure }
+                verify(null, classFailure)
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun borrowed_rcw_releases_inspectable_when_value_readback_without_a_class_name_fails() {
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { KnownHResults.E_FAIL.value }
+        val definition = WinRTInspectableInterfaceDefinition(IID.NullableInt, listOf(getter))
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = IID.NullableInt).use { host ->
+            val pointer = host.borrowCachedInterfacePointer(IID.IInspectable)
+            val before = host.currentReferenceCount()
+            val failure = assertFailsWith<WinRTRuntimeException> {
+                ComWrappersSupport.createRcwForComObject(pointer, tryUseCache = false)
+            }
+            assertEquals(KnownHResults.E_FAIL, failure.hResult)
+            assertEquals(before, host.currentReferenceCount())
+        }
+    }
+
+    @Test
     fun create_rcw_uses_runtime_class_factory_and_caches_wrapper_identity() {
         ComWrappersSupport.clearRegistriesForTests()
         val created = mutableListOf<TestRuntimeClassWrapper>()
