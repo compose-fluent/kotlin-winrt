@@ -14,6 +14,7 @@ import org.gradle.api.provider.MapProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.Nested
+import java.nio.file.Path
 import javax.inject.Inject
 
 private const val DEFAULT_WINUI_XAML_COMPILER_VERSION = "0.1.0-preview.6"
@@ -183,6 +184,8 @@ abstract class WindowsExtension @Inject constructor(
         .convention(WinAppConfigurationDefaults.WINDOWS_SDK_TOOLS_VERSION)
 
     val applicationEnabled: Property<Boolean> = objects.property(Boolean::class.java).convention(false)
+
+    internal val generatedSourceRoots = objects.listProperty(Path::class.java)
 
     /** The forked compiler package; local overrides use the same versioned protocol. */
     @get:Nested

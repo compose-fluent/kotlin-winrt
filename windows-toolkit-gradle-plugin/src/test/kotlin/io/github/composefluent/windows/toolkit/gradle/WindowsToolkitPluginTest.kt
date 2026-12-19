@@ -1747,8 +1747,19 @@ class WindowsToolkitPluginTest {
         val project = ProjectBuilder.builder().withProjectDir(projectDir.toFile()).build()
 
         project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        project.extensions.getByType(KotlinMultiplatformExtension::class.java).jvm("winuiJvm")
+        val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
+        val jvm = kotlin.jvm("winuiJvm")
+        val native = kotlin.mingwX64()
+        native.binaries.executable()
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        project.extensions.getByType(WindowsExtension::class.java).application { it.mainClass.set("sample.MainKt") }
+
+        val entry = "generateWinAppMingwEntryMingwX64MainDebugExecutable"
+        val redirected = projectDir.resolve("build/custom-entry")
+        project.afterEvaluate {
+            project.tasks.named(entry, GenerateWinAppMingwEntryTask::class.java).get().outputDirectory.set(redirected.toFile())
+        }
+        (project as org.gradle.api.internal.project.ProjectInternal).evaluate()
 
         val userRoot = projectDir.resolve("src/winuiMain/kotlin")
         val debugEntryRoot = projectDir.resolve(
@@ -1757,7 +1768,8 @@ class WindowsToolkitPluginTest {
         val releaseEntryRoot = projectDir.resolve(
             "build/generated/kotlin-winrt-application-entry/mingwX64_main_releaseExecutable/src/kotlin",
         )
-        listOf(userRoot, debugEntryRoot, releaseEntryRoot).forEach { root ->
+        val roots = listOf(userRoot, debugEntryRoot, releaseEntryRoot, redirected)
+        roots.forEach { root ->
             Files.createDirectories(root.resolve("sample"))
             Files.writeString(root.resolve("sample/Root.kt"), "package sample\nobject Root\n")
         }
@@ -1766,7 +1778,7 @@ class WindowsToolkitPluginTest {
             "generateWinRTProjections",
             GenerateWinRTProjectionsTask::class.java,
         )
-        generateTask.get().sourceRoots.setFrom(project.files(userRoot, debugEntryRoot, releaseEntryRoot))
+        generateTask.get().sourceRoots.setFrom(roots)
         val scannerTask = project.tasks.named(
             "generateWinRTAuthoringCandidates",
             GenerateWinRTAuthoringCandidatesTask::class.java,
@@ -1777,6 +1789,14 @@ class WindowsToolkitPluginTest {
         assertTrue(userRoot.toAbsolutePath().normalize() in scannerRoots)
         assertFalse(debugEntryRoot.toAbsolutePath().normalize() in scannerRoots)
         assertFalse(releaseEntryRoot.toAbsolutePath().normalize() in scannerRoots)
+        assertFalse(redirected.toAbsolutePath().normalize() in scannerRoots)
+        val compilation = native.compilations.getByName("main")
+        assertTrue(redirected.toFile() in compilation.defaultSourceSet.kotlin.srcDirs)
+        assertFalse(redirected.toFile() in winUIXamlCompilationSourceRoots(project, compilation))
+        assertTrue(entry in taskDependencyNames(compilation.compileTaskProvider.get()))
+        listOf(generateTask.get(), scannerTask, jvm.compilations.getByName("main").compileTaskProvider.get()).forEach { task ->
+            assertFalse(task.name, taskDependencyNames(task).any { it.startsWith("generateWinAppMingwEntry") })
+        }
     }
 
     @Test

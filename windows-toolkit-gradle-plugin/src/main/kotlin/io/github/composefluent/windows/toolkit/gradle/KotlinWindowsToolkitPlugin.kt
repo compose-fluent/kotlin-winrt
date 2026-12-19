@@ -1251,23 +1251,6 @@ private fun configureWinAppTasks(
             })
         },
     )
-    addGeneratedSourcesToSelectedKotlinMultiplatformMingwCompilation(
-        project,
-        mingwApplicationEntryTask,
-        selectedVariant,
-    )
-    project.tasks.matching { task -> task.name == "generateWinRTProjections" }.configureEach(
-        Action<Task> { task ->
-            // Projection generation inspects KMP source roots, including the selected Native
-            // compilation. Declare the entry generator dependency explicitly for Gradle validation.
-            task.dependsOn(mingwApplicationEntryTask)
-        },
-    )
-    project.tasks.withType(KotlinJvmCompile::class.java).configureEach(Action<KotlinJvmCompile> { task ->
-        if (!taskNameOwnsStaticProjectionSupport(task.name) && task.name !in nonJvmTargetCompileTaskNames(project)) {
-            task.dependsOn(mingwApplicationEntryTask)
-        }
-    })
     val visualAssets = project.tasks.register(taskName("generateWinAppVisualAssets"), GenerateWinAppVisualAssetsTask::class.java) { task ->
         task.group = "windows-package"
         task.description = "Renders package images and a launcher icon from the application's artwork."
@@ -1440,6 +1423,7 @@ private fun configureWinAppTasks(
     )
     configureMingwApplicationEntry(
         project,
+        extension,
         mingwApplicationEntryTask,
         stageRuntimeAssetsTask,
         listOf(stageApplicationPackageTask) + formatStages.values,
@@ -2199,6 +2183,7 @@ private fun configureKmpJvmApplicationHostClasspath(
 
 private fun configureMingwApplicationEntry(
     project: Project,
+    extension: WindowsExtension,
     entryTask: TaskProvider<GenerateWinAppMingwEntryTask>,
     stageRuntimeAssetsTask: TaskProvider<StageWindowsPackageRuntimeAssetsTask>,
     stageApplicationPackageTasks: List<TaskProvider<StageWinAppPackageTask>>,
@@ -2223,6 +2208,11 @@ private fun configureMingwApplicationEntry(
             ?: throw org.gradle.api.GradleException(
                 "Selected mingwX64 executable '${variant.executableName}' is no longer available on target '${target.name}'.",
             )
+        // Only the selected compilation consumes the entry. Scanners need the output
+        // location to exclude redirected wrappers, never a dependency on their producer.
+        extension.generatedSourceRoots.add(entryTask.flatMap { it.outputDirectory.locationOnly }
+            .map { it.asFile.toPath().toAbsolutePath().normalize() })
+        executable.compilation.defaultSourceSet.kotlin.srcDir(entryTask)
         // Runtime assets alone do not opt an executable into the generated application host.
         // Keep its own entry (including main(args)) when no user main was supplied for a wrapper.
         if (!entryTask.flatMap { it.mainClass }.orNull.isNullOrBlank()) {
@@ -2533,9 +2523,8 @@ private fun configureWinRTGeneration(
             task.dependsOn(generateWinAppConfigurationTask)
         },
     )
-    val projectionRoots = project.objects.listProperty(Path::class.java)
     val authoringSourceRoots = project.provider {
-        filterPluginOwnedAuthoringSourceRoots(kotlinWinRTAuthoringSourceDirs(project), projectionRoots.get())
+        filterPluginOwnedAuthoringSourceRoots(kotlinWinRTAuthoringSourceDirs(project), extension.generatedSourceRoots.get())
     }
     val preparedMetadataSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/prepared")
     val preparedMetadataAuthoringSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/prepared-authoring")
@@ -2776,7 +2765,7 @@ private fun configureWinRTGeneration(
     authoringCandidatesTask.configure { task ->
         task.sourceRoots.setFrom(
             project.provider {
-                filterPluginOwnedAuthoringSourceRoots(generateTask.get().sourceRoots.files, projectionRoots.get())
+                filterPluginOwnedAuthoringSourceRoots(generateTask.get().sourceRoots.files, extension.generatedSourceRoots.get())
             },
         )
     }
@@ -2830,7 +2819,7 @@ private fun configureWinRTGeneration(
     // Redirected producer outputs can be outside the reserved generated/kotlin-winrt tree.
     for (producer in listOf(implementation, reference)) {
         for (root in listOf(producer.sources, producer.authoringSources, producer.supportSources)) {
-            projectionRoots.add(root.map { it.asFile.toPath().toAbsolutePath().normalize() })
+            extension.generatedSourceRoots.add(root.map { it.asFile.toPath().toAbsolutePath().normalize() })
         }
     }
     if (project.plugins.hasPlugin("winrt.prebuilt-projection")) {
@@ -5249,32 +5238,6 @@ private fun addGeneratedSourcesToKotlinMultiplatformWinuiMain(
     }
 }
 
-private fun addGeneratedSourcesToSelectedKotlinMultiplatformMingwCompilation(
-    project: Project,
-    generatedSourcesTask: TaskProvider<out Task>,
-    selectedVariant: Provider<WinAppVariant>,
-) {
-    val kotlinExtension = project.extensions.findByType(KotlinMultiplatformExtension::class.java) ?: return
-    project.afterEvaluate {
-        val variant = selectedVariant.get()
-        if (variant.kind != WinAppVariantKind.MingwX64) return@afterEvaluate
-        val target = kotlinExtension.targets
-            .withType(KotlinNativeTarget::class.java)
-            .singleOrNull { it.name.equals(variant.targetName, ignoreCase = true) }
-            ?: throw org.gradle.api.GradleException(
-                "Selected mingwX64 target '${variant.targetName}' is no longer available.",
-            )
-        val executable = target.binaries
-            .withType(Executable::class.java)
-            .singleOrNull { it.name.equals(variant.executableName, ignoreCase = true) }
-            ?: throw org.gradle.api.GradleException(
-                "Selected mingwX64 executable '${variant.executableName}' is no longer available on target '${target.name}'.",
-            )
-        val compilation = executable.compilation
-        compilation.defaultSourceSet.kotlin.srcDir(generatedSourcesTask)
-    }
-}
-
 internal fun KotlinNativeTarget.isMingwX64Target(): Boolean =
     konanTarget.name.equals("mingw_x64", ignoreCase = true)
 
@@ -5565,26 +5528,6 @@ private fun kotlinWinRTAuthoringSourceDirs(project: Project): List<File> {
         ?.srcDirs
         .orEmpty()
         .toList()
-}
-
-/**
- * Removes source roots owned by Kotlin/WinRT tasks from the scanner input. The compatibility
- * sourceRoots override is evaluated after the normal source-set collection, so this check must be
- * applied to both paths. Ownership is identified by the generated output family under this
- * project, rather than by a single output directory prefix; this covers per-variant entry roots
- * such as debug and release while retaining user generated source directories elsewhere.
- */
-private fun filterPluginOwnedAuthoringSourceRoots(
-    sourceRoots: Iterable<File>,
-    knownGeneratedRoots: Iterable<Path>,
-): List<File> {
-    return sourceRoots
-        .map { sourceRoot -> sourceRoot.toPath().toAbsolutePath().normalize() to sourceRoot }
-        .filterNot { (path, _) ->
-            knownGeneratedRoots.any(path::startsWith) || isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(path)
-        }
-        .distinctBy { (path, _) -> path }
-        .map { (_, sourceRoot) -> sourceRoot }
 }
 
 /** CsWinRT includes only the current projection's compile inputs; stale outputs have no ownership. */
