@@ -37,6 +37,7 @@ internal class XamlLibraryRegistrationsIr(
     private val framework: XamlFramework = XamlFramework.WinUI,
 ) {
     private val knownTypes = mutableMapOf<String, IrType>()
+    private val classesByName = classes.groupBy { it.fqNameWhenAvailable?.asString() }
     private val runtimePackage = FqName("io.github.composefluent.winrt.runtime")
 
     private fun remember(type: IrType) {
@@ -49,7 +50,7 @@ internal class XamlLibraryRegistrationsIr(
 
     private fun resolveType(source: String): IrType = knownTypes[source] ?: run {
         val name = source.removeSuffix("?").substringBefore('<')
-        val klass = classes.singleOrNull { it.fqNameWhenAvailable?.asString() == name }
+        val klass = classesByName[name]?.singleOrNull()
             ?: requireNotNull(pluginContext.referenceClass(ClassId.topLevel(FqName(name)))) {
                 "Cannot resolve XAML registration Kotlin type: $source"
             }.owner
@@ -253,7 +254,7 @@ internal class XamlLibraryRegistrationsIr(
                     schema.contentProperty?.let { args["contentProperty"] = irString(it) }
                     xamlCreateFromStringMethodSource(name, members)?.let { factory ->
                         val ownerName = factory.substringBeforeLast('.')
-                        val owner = classes.singleOrNull { it.fqNameWhenAvailable?.asString() == ownerName }
+                        val owner = classesByName[ownerName]?.singleOrNull()
                             ?: requireNotNull(pluginContext.referenceClass(ClassId.topLevel(FqName(ownerName)))).owner
                         val function = publicFunctions(owner).single { it.name.asString() == factory.substringAfterLast('.').removeSurrounding("`") &&
                             it.parameters.filter { p -> p.kind == IrParameterKind.Regular }.let { p -> p.size == 1 && p[0].type.isString() } }

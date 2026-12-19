@@ -283,49 +283,51 @@ class KotlinWinRTCompilerPluginRegistrar : CompilerPluginRegistrar() {
     override val supportsK2: Boolean = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
-        XamlLibraryOptions.export(configuration)?.let {
+        val declarations = XamlSemanticOptions.declarations(configuration)
+        val projection = KotlinWinRTIrGenerationExtension(
+            metadataIndexPath = configuration.get(KotlinWinRTCommandLineProcessor.METADATA_INDEX_KEY),
+            typeIndexOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.TYPE_INDEX_OUTPUT_KEY),
+            authoredCandidatesOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_CANDIDATES_OUTPUT_KEY),
+            authoredMetadataOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_METADATA_OUTPUT_KEY),
+            authoredWinmdOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_WINMD_OUTPUT_KEY),
+            authoredHostManifestOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_HOST_MANIFEST_OUTPUT_KEY),
+            authoringAssemblyName = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORING_ASSEMBLY_NAME_KEY),
+            authoringTargetArtifactName = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORING_TARGET_ARTIFACT_NAME_KEY),
+            projectionSupportOwnerArtifactName = configuration.get(KotlinWinRTCommandLineProcessor.PROJECTION_SUPPORT_OWNER_ARTIFACT_NAME_KEY),
+            compilerSupportManifestPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_MANIFEST_KEY),
+            compilerSupportClassOutputDirectoryPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY),
+            projectionSupportMode = configuration.get(KotlinWinRTCommandLineProcessor.PROJECTION_SUPPORT_MODE_KEY),
+            compilerSupportReferenceOutputDirectoryPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_REFERENCE_OUTPUT_DIRECTORY_KEY),
+            compilationSourcesPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILATION_SOURCES_KEY),
+            xamlFramework = declarations?.framework ?: XamlSemanticOptions.framework(configuration),
+        )
+        XamlLibraryOptions.export(configuration, projection.inputs)?.let {
             IrGenerationExtension.registerExtension(it)
             if (!XamlLibraryOptions.compileLibrary(configuration)) return
         }
-        var xamlFramework = XamlSemanticOptions.framework(configuration)
-        XamlSemanticOptions.compilation(configuration)?.let { xaml ->
-            xamlFramework = xaml.declarations.framework
-            FirExtensionRegistrarAdapter.registerExtension(XamlFirRegistrar(xaml.declarations))
-            val xamlRegistrars = if (!xaml.semanticOnly) readCompilerSupportManifestIfConfigured(
-                configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_MANIFEST_KEY))
-                .filter { it.kind == "xaml-type-registrar" }.map { it.className } else emptyList()
-            if (xaml.semanticOnly) {
-                IrGenerationExtension.registerExtension(XamlPageBodies(xaml.declarations, true, xamlRegistrars))
-                // Isolated semantic pass: these binaries are never runtime or packaging inputs.
-                IrGenerationExtension.registerExtension(requireNotNull(xaml.semanticExport))
+        if (declarations != null) {
+            val export = XamlSemanticOptions.export(configuration, declarations, projection.inputs)
+            FirExtensionRegistrarAdapter.registerExtension(XamlFirRegistrar(declarations))
+            if (export?.semanticOnly == true) {
+                IrGenerationExtension.registerExtension(XamlPageBodies(declarations, true))
+                IrGenerationExtension.registerExtension(export)
                 return
             }
-            // Export from the original, fully inferred module before generating executable
-            // page bodies. XAMLC validates the same declaration contract after compilation.
-            xaml.semanticExport?.let { IrGenerationExtension.registerExtension(it) }
-            IrGenerationExtension.registerExtension(XamlPageBodies(xaml.declarations, false, xamlRegistrars, xaml.incremental))
+            // Export inferred signatures before generating executable page bodies.
+            export?.let { IrGenerationExtension.registerExtension(it) }
+            val registrars = projection.inputs.supportEntries.filter { it.kind == "xaml-type-registrar" }.map { it.className }
+            IrGenerationExtension.registerExtension(XamlPageBodies(declarations, false, registrars, export?.incremental == true))
         }
-        IrGenerationExtension.registerExtension(
-            KotlinWinRTIrGenerationExtension(
-                metadataIndexPath = configuration.get(KotlinWinRTCommandLineProcessor.METADATA_INDEX_KEY),
-                typeIndexOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.TYPE_INDEX_OUTPUT_KEY),
-                authoredCandidatesOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_CANDIDATES_OUTPUT_KEY),
-                authoredMetadataOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_METADATA_OUTPUT_KEY),
-                authoredWinmdOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_WINMD_OUTPUT_KEY),
-                authoredHostManifestOutputPath = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORED_HOST_MANIFEST_OUTPUT_KEY),
-                authoringAssemblyName = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORING_ASSEMBLY_NAME_KEY),
-                authoringTargetArtifactName = configuration.get(KotlinWinRTCommandLineProcessor.AUTHORING_TARGET_ARTIFACT_NAME_KEY),
-                projectionSupportOwnerArtifactName = configuration.get(KotlinWinRTCommandLineProcessor.PROJECTION_SUPPORT_OWNER_ARTIFACT_NAME_KEY),
-                compilerSupportManifestPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_MANIFEST_KEY),
-                compilerSupportClassOutputDirectoryPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY),
-                projectionSupportMode = configuration.get(KotlinWinRTCommandLineProcessor.PROJECTION_SUPPORT_MODE_KEY),
-                compilerSupportReferenceOutputDirectoryPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_REFERENCE_OUTPUT_DIRECTORY_KEY),
-                compilationSourcesPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILATION_SOURCES_KEY),
-                xamlFramework = xamlFramework,
-            ),
-        )
+        IrGenerationExtension.registerExtension(projection)
         IrGenerationExtension.registerExtension(XamlConstruction())
     }
+}
+
+/** Shared by the IR extensions of one compiler invocation, never retained by the daemon. */
+internal class WinRTCompilationInputs(metadata: String?, inventory: String?, support: String?) {
+    val types by lazy { metadata?.takeIf(String::isNotBlank)?.let { readAuthoringMetadataIndex(Path.of(it)) } }
+    val sourceState by lazy { CompilationSourceContributions.read(inventory) }
+    val supportEntries by lazy { readCompilerSupportManifestIfConfigured(support) }
 }
 
 class KotlinWinRTIrGenerationExtension(
@@ -343,8 +345,10 @@ class KotlinWinRTIrGenerationExtension(
     private val projectionSupportMode: String?,
     private val xamlFramework: XamlFramework = XamlFramework.WinUI,
     private val compilerSupportReferenceOutputDirectoryPath: String? = null,
-    private val compilationSourcesPath: String? = null,
+    compilationSourcesPath: String? = null,
 ) : IrGenerationExtension {
+    internal val inputs = WinRTCompilationInputs(metadataIndexPath, compilationSourcesPath, compilerSupportManifestPath)
+
     @OptIn(UnsafeDuringIrConstructionAPI::class)
     override fun generate(
         moduleFragment: IrModuleFragment,
@@ -354,17 +358,16 @@ class KotlinWinRTIrGenerationExtension(
             !validateResolvedProjectionRuntimeAbi(pluginContext) { message ->
                 pluginContext.reportWinRTError(message)
             }) return
-        val compilerSupportEntries = readCompilerSupportManifest()
+        val compilerSupportEntries = inputs.supportEntries
         val projectionRegistrarEntries = readProjectionRegistrarEntries(compilerSupportEntries)
         val nativeTarget = pluginContext.platform?.componentPlatforms?.any { it.platformName == "Native" } == true
         // CsWinRT Authoring/WinRT.SourceGenerator/Generator.Generate checks diagnostics
         // before emitting support. Validate before rewriting constructors/intrinsics. Invalid
         // authored types have no generated registrar; lowering them first hides the
         // actionable authoring diagnostic behind a missing-support exception.
-        val winRTTypes = metadataIndexPath?.takeIf(String::isNotBlank)
-            ?.let { readAuthoringMetadataIndex(Path.of(it)) }.orEmpty()
+        val winRTTypes = inputs.types.orEmpty()
         val generatedSourceRoot = generatedSourceRootFromMetadataIndex(metadataIndexPath)
-        val sourceState = CompilationSourceContributions.read(compilationSourcesPath)
+        val sourceState = inputs.sourceState
         val localCandidates = mutableMapOf<IrClass, KotlinWinRTAuthoredTypeCandidate>()
         val current = moduleFragment.files.associate { file ->
             val name = file.fileEntry.name
@@ -587,10 +590,6 @@ class KotlinWinRTIrGenerationExtension(
                         KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER in argument.stringArrayConstantValue()
                 }
         }
-
-    private fun readCompilerSupportManifest(): List<KotlinWinRTCompilerSupportManifestEntry> {
-        return readCompilerSupportManifestIfConfigured(compilerSupportManifestPath)
-    }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)
     private fun writeCompilerSupportClasses(

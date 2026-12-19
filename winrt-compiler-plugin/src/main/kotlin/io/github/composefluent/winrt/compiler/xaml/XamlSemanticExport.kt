@@ -1,10 +1,9 @@
 package io.github.composefluent.winrt.compiler.xaml
 
-import io.github.composefluent.winrt.compiler.KotlinWinRTCommandLineProcessor
+import io.github.composefluent.winrt.compiler.WinRTCompilationInputs
 import io.github.composefluent.winrt.compiler.CompilationSourceContributions
 import io.github.composefluent.winrt.compiler.combine
 import io.github.composefluent.winrt.compiler.callsites.lowering.reportWinRTError
-import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
 import io.github.composefluent.winrt.compiler.authoring.resolveIndexedWinRTTypeByProjectedName
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.XamlFramework
@@ -42,7 +41,7 @@ internal object XamlSemanticOptions {
     fun framework(configuration: CompilerConfiguration): XamlFramework =
         configuration.get(keys.getValue("xamlFramework"))?.let(::parseXamlFramework) ?: XamlFramework.WinUI
 
-    fun compilation(configuration: CompilerConfiguration): XamlCompilation? {
+    fun declarations(configuration: CompilerConfiguration): WinUIXamlDeclarationIndex? {
         fun value(name: String) = configuration.get(keys.getValue(name))
         if (keys.keys.filterNot { it == "xamlFramework" }.all { value(it) == null }) return null
         val declarationPath = Path.of(requireNotNull(value("xamlDeclarations")))
@@ -50,6 +49,12 @@ internal object XamlSemanticOptions {
         value("xamlFramework")?.let { require(parseXamlFramework(it) == declarations.framework) {
             "XAML framework option does not match the declaration index"
         } }
+        return declarations
+    }
+
+    fun export(configuration: CompilerConfiguration, declarations: WinUIXamlDeclarationIndex,
+               inputs: WinRTCompilationInputs): XamlSemanticExport? {
+        fun value(name: String) = configuration.get(keys.getValue(name))
         val finalPath = value("xamlImplementation")
         if (finalPath != null) {
             require(value("xamlSemanticOutput") == null) { "XAML final and semantic modes are mutually exclusive" }
@@ -61,7 +66,7 @@ internal object XamlSemanticOptions {
                 WinUIXamlDeclarations.canonicalText(actual) == WinUIXamlDeclarations.canonicalText(declarations)) {
                 "XAML final plan does not match declaration input"
             }
-            return XamlCompilation(declarations, null)
+            return null
         }
         val output = Path.of(requireNotNull(value("xamlSemanticOutput")))
         // Invalidate before frontend analysis too: syntax/type errors never reach IR export.
@@ -72,17 +77,11 @@ internal object XamlSemanticOptions {
         }
         val references = value("xamlReferencesFile")?.let { Files.readAllLines(Path.of(it)).filter(String::isNotBlank) }
             ?: requireNotNull(value("xamlReferences")).split(File.pathSeparator)
-        val metadataIndex = Path.of(requireNotNull(configuration.get(KotlinWinRTCommandLineProcessor.METADATA_INDEX_KEY)))
         val semanticOnly = value("xamlCompile")?.toBooleanStrict()?.not() ?: true
-        val state = if (semanticOnly) null else CompilationSourceContributions.read(
-            configuration.get(KotlinWinRTCommandLineProcessor.COMPILATION_SOURCES_KEY))
-        return XamlCompilation(declarations, XamlSemanticExport(declarationPath, output, references.map(Path::of), metadataIndex,
-            value("xamlApplicationHeader")?.let(Path::of), semanticOnly, state), semanticOnly, state != null)
+        return XamlSemanticExport(declarations, output, references.map(Path::of), inputs,
+            value("xamlApplicationHeader")?.let(Path::of), semanticOnly)
     }
 }
-
-internal data class XamlCompilation(val declarations: WinUIXamlDeclarationIndex, val semanticExport: IrGenerationExtension?,
-    val semanticOnly: Boolean = false, val incremental: Boolean = false)
 
 /** A file may declare multiple application models and at most one page. Keep inferred signatures
  * and handler symbols together, so replacing a source cannot leave any of its old members. */
@@ -117,40 +116,36 @@ internal data class XamlSourceType(
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-private class XamlSemanticExport(
-    private val declarationPath: Path,
+internal class XamlSemanticExport(
+    private val index: WinUIXamlDeclarationIndex,
     private val output: Path,
     private val references: List<Path>,
-    private val metadataIndex: Path,
+    private val inputs: WinRTCompilationInputs,
     private val applicationHeader: Path?,
-    private val semanticOnly: Boolean,
-    private val state: CompilationSourceContributions?,
+    val semanticOnly: Boolean,
 ) : IrGenerationExtension {
+    private val state = if (semanticOnly) null else inputs.sourceState
+    val incremental: Boolean get() = state != null
+
     override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
-        Files.deleteIfExists(output)
-        WinRTMetadataFiles.deleteGenerated(output.resolveSibling("KotlinXaml.winmd"))
-        val declarations = WinUIXamlDeclarations.parse(Files.readString(declarationPath)).let { index ->
-            // Runtime/IDE source hashes belong to executable page bodies, not XAMLC's
-            // semantic contract. Both isolated and combined export use the same schema.
-            index.copy(pages = index.pages.map { it.copy(sourceHash = "") })
-        }
-        val types = readAuthoringMetadataIndex(metadataIndex)
+        // Isolated and combined semantic export share the same hash-independent schema.
+        val declarations = index.copy(pages = index.pages.map { it.copy(sourceHash = "") })
+        val types = requireNotNull(inputs.types) { "XAML semantic export requires the WinRT metadata index" }
         val classes = moduleFragment.files.flatMap { file ->
             file.declarations.filterIsInstance<IrClass>().map { it to file }
-        }
+        }.withIndex().groupBy { it.value.first.fqNameWhenAvailable?.asString() }
+        fun localClass(name: String) = classes[name]?.singleOrNull()?.value
         // The CLR symbol sidecar cannot express Kotlin nullability. Validate against
         // the projected delegate here, before XamlCompiler accepts that sidecar.
         var invalidHandler = false
         for (page in declarations.pages) {
-            val (klass, file) = classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == page.className }
-                ?: continue
+            val (klass, file) = localClass(page.className) ?: continue
             for (event in page.connections.flatMap { it.events }) {
                 val handler = xamlIrFunctions(klass, event.handlerName).singleOrNull()
                 val declaringId = xamlTypeClassId(event.declaringTypeName)
-                val declaringClass = classes.firstOrNull {
-                    it.first.fqNameWhenAvailable?.asString() == event.declaringTypeName ||
-                        it.first.fqNameWhenAvailable == declaringId.asSingleFqName()
-                }?.first
+                // Preserve declaration order when both source and projected spellings occur.
+                val declaringClass = listOfNotNull(classes[event.declaringTypeName]?.firstOrNull(),
+                    classes[declaringId.asSingleFqName().asString()]?.firstOrNull()).minByOrNull { it.index }?.value?.first
                     ?: pluginContext.referenceClass(declaringId)?.owner
                     ?: if (state != null) pluginContext.referenceClass(
                         org.jetbrains.kotlin.name.ClassId.topLevel(org.jetbrains.kotlin.name.FqName(event.declaringTypeName))
@@ -175,10 +170,14 @@ private class XamlSemanticExport(
         val headerTypes = applicationHeader?.let { WinRTMetadataLoader.load(it).namespaces.flatMap { it.types } }.orEmpty()
         val dependencyTypes = references.filter { it.fileName.toString().endsWith(".KotlinXaml.winmd") }
             .flatMap { WinRTMetadataLoader.load(it).namespaces.flatMap { namespace -> namespace.types } }
-        val applicationTypes = (declarations.pages.map { it.className } + headerTypes.map { it.qualifiedName } +
-            dependencyTypes.map { it.qualifiedName }).toSet()
+        val pageNames = declarations.pages.mapTo(hashSetOf()) { it.className }
+        val applicationTypes = buildSet {
+            addAll(pageNames)
+            headerTypes.mapTo(this) { it.qualifiedName }
+            dependencyTypes.mapTo(this) { it.qualifiedName }
+        }
         for (page in declarations.pages.sortedBy { it.className }) {
-            val local = classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == page.className }
+            val local = localClass(page.className)
             if (local == null && state != null) continue
             val (klass, file) = requireNotNull(local) {
                 "XAML ${page.resourcePath}: missing top-level Kotlin class ${page.className}"
@@ -227,9 +226,9 @@ private class XamlSemanticExport(
             current.getValue(file.fileEntry.name) += XamlSourceType(descriptor, members,
                 buildJsonObject { put("ClassName", page.className); put("Handlers", JsonArray(handlers)) })
         }
-        headerTypes.filterNot { type -> declarations.pages.any { it.className == type.qualifiedName } }
+        headerTypes.filterNot { it.qualifiedName in pageNames }
             .sortedBy { it.qualifiedName }.forEach { type ->
-                val local = classes.singleOrNull { it.first.fqNameWhenAvailable?.asString() == type.qualifiedName }
+                val local = localClass(type.qualifiedName)
                 if (local == null && state != null) return@forEach
                 val (klass, file) = requireNotNull(local) {
                     "XAML application type ${type.qualifiedName} is missing from Kotlin semantic compilation"
