@@ -968,7 +968,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             direction = WinRTProjectionCallSiteSlotDirection.RETURN,
             ownership = WinRTProjectionCallSiteSlotDirection.RETURN.ownership(recipe.requiresNativeOwnership),
             recipe = recipe,
-        )
+        ).requireLowerable()
         return decodeDirectResult(
             builder = builder,
             returnType = projectedType,
@@ -4674,10 +4674,6 @@ private val WinRTProjectionCallSiteAbiCarrier.directInputKindForLowering: WinRTD
     }
 
 private const val MAX_SCALAR_RESULT_ARGUMENT_WORD_COUNT = 6
-
-private val WinRTProjectionCallSiteSlotDirection.isProjectedResult: Boolean
-    get() = this == WinRTProjectionCallSiteSlotDirection.RETURN ||
-        this == WinRTProjectionCallSiteSlotDirection.RECEIVE_ARRAY
 
 private class PrimitiveCallSiteSymbols private constructor(
     private val ubyteConstructor: IrConstructorSymbol,

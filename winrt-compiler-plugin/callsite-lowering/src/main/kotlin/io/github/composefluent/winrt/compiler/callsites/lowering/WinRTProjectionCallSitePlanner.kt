@@ -109,7 +109,7 @@ internal class WinRTProjectionCallSitePlanner(
                 direction = direction,
                 ownership = direction.ownership(recipe.requiresNativeOwnership),
                 recipe = recipe,
-            )
+            ).requireLowerable()
         }.toMutableList()
 
         val callerOwnedConstructor = if (metadata.resultKind == WinRTProjectionCallSiteResultKind.CALLER_OWNED) {
@@ -140,7 +140,7 @@ internal class WinRTProjectionCallSitePlanner(
                     direction = WinRTProjectionCallSiteSlotDirection.CALLER_OUT,
                     ownership = WinRTProjectionCallSiteSlotDirection.CALLER_OUT.ownership(recipe.requiresNativeOwnership),
                     recipe = recipe,
-                )
+                ).requireLowerable()
             }
             constructor.symbol
         } else null
@@ -159,7 +159,7 @@ internal class WinRTProjectionCallSitePlanner(
                 direction = direction,
                 ownership = direction.ownership(recipe.requiresNativeOwnership),
                 recipe = recipe,
-            )
+            ).requireLowerable()
         }
 
         return PlannedWinRTProjectionCallSite(

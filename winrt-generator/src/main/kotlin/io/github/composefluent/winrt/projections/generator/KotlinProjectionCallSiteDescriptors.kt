@@ -869,6 +869,8 @@ private fun KotlinProjectionRenderer.arrayElementDecodeExpression(
                     CodeBlock.of("%T((%L).asRawComPtr())", IUNKNOWN_REFERENCE_CLASS_NAME, pointer)
                 WinRTProjectionCallSiteReferenceAccess.INSPECTABLE_REFERENCE ->
                     CodeBlock.of("%T((%L).asRawComPtr())", IINSPECTABLE_REFERENCE_CLASS_NAME, pointer)
+                WinRTProjectionCallSiteReferenceAccess.MANAGED_INSPECTABLE,
+                WinRTProjectionCallSiteReferenceAccess.PROJECTED_INTERFACE,
                 null -> error("COM array recipe '${recipe.typeSignature}' has no reference access contract.")
             }
         }
