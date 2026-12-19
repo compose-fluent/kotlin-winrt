@@ -2,6 +2,12 @@ package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
+import io.github.composefluent.winrt.metadata.WinRTPortableExecutableInterfaceDescriptor
+import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
+import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
+import io.github.composefluent.winrt.metadata.WinRTMetadataSource
+import io.github.composefluent.winrt.metadata.WinRTWindowsSdkSelection
+import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
@@ -17,6 +23,52 @@ import org.junit.rules.TemporaryFolder
 /** Gradle cache policy around the cswinrt/main.cpp input-cache and generator boundary. */
 class WinRTBuildCacheTest {
     @get:Rule val temporary = TemporaryFolder()
+
+    @Test fun prepared_model_reuse_requires_matching_ordered_files_and_sdk_selection() {
+        fun input(name: String, id: Int) = temporary.newFile("$name.winmd").toPath().also { file ->
+            WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
+                assemblyName = name,
+                interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
+                    interfaceName = "Sample.I$name", iid = "00000000-0000-0000-0000-00000000000$id")),
+                runtimeClasses = emptyList(), outputFile = file,
+            )
+        }
+        val files = listOf(input("First", 1), input("Second", 2))
+        val context = WinRTMetadataProjectionContext(files.map(WinRTMetadataSource::path),
+            include = setOf("Sample.IFirst", "Sample.ISecond"), exclude = setOf("Sample.ISecond"),
+            excludedTypes = setOf("Sample.ISecond"), inaccessibleDependencyTypes = setOf("Sample.ISecond"))
+        val source = context.resolveCache()
+        val snapshot = PreparedMetadataSnapshot(source, temporary.newFolder("metadata").toPath())
+        assertSame(snapshot.model, snapshot.load(WinRTMetadataCache(files.toList())))
+        assertNotSame(snapshot.model, snapshot.load(WinRTMetadataCache(files.reversed())))
+        val selected = source.copy(windowsSdkSelections = listOf(WinRTWindowsSdkSelection("10.0.1.0", emptyList())))
+        assertEquals(selected.windowsSdkSelections, snapshot.load(selected).windowsSdkSelections)
+        val subset = WinRTMetadataCache(files.take(1))
+        assertEquals(subset.load(), snapshot.load(subset))
+
+        // The second type is excluded from supplemental selection. The first is absent
+        // from the local input, so bypassing the merge entirely would lose its declarations.
+        val local = WinRTMetadataModel(emptyList())
+        for (reference in listOf(false, true)) {
+            val generator = KotlinProjectionGenerator(emitSupportFiles = true, projectionContext = context,
+                supportOwnerIdentity = "sample.dll", referenceProjection = reference)
+            val expected = temporary.newFolder("original-$reference")
+            val actual = temporary.newFolder("prepared-$reference")
+            if (reference) generator.generateReferenceTo(local, expected.toPath())
+            else generator.generateTo(local, expected.toPath())
+            var requests = 0
+            generator.generatePreparedTo(local, actual.toPath()) { requested ->
+                requests++
+                snapshot.load(requested).also { assertSame(snapshot.model, it) }
+            }
+            assertEquals(1, requests)
+            fun filesIn(root: java.io.File) = root.walkTopDown().filter { it.isFile }
+                .map { it.relativeTo(root).invariantSeparatorsPath }.toSet()
+            val paths = filesIn(expected)
+            assertEquals(paths, filesIn(actual))
+            paths.forEach { path -> assertEquals(path, -1L, Files.mismatch(expected.resolve(path).toPath(), actual.resolve(path).toPath())) }
+        }
+    }
 
     @Test fun prepared_metadata_resolves_owned_files_after_the_output_moves() {
         val output = temporary.newFolder("prepared").toPath()

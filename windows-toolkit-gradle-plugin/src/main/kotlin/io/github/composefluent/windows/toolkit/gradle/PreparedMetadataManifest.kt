@@ -1,6 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
+import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataSourceKind
 import org.gradle.api.GradleException
 import java.nio.file.Files
@@ -9,6 +10,16 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 private const val PREPARED_METADATA_MANIFEST_HEADER = "kotlin-winrt-prepared-metadata-v1"
+
+/** Bound to one worker invocation. WinMD merge order and SDK contracts both affect the model. */
+internal class PreparedMetadataSnapshot(cache: WinRTMetadataCache, modelCacheDirectory: Path) {
+    private val files = cache.files.toList()
+    val model = cache.load(modelCacheDirectory)
+
+    fun load(request: WinRTMetadataCache): WinRTMetadataModel =
+        if (request.files == files && request.windowsSdkSelections == model.windowsSdkSelections) model
+        else request.load()
+}
 
 internal fun readPreparedMetadataCache(path: Path): WinRTMetadataCache {
     val lines = Files.readAllLines(path)

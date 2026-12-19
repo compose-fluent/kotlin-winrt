@@ -383,7 +383,8 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         // SDK source additions (WinRT.Interop and the COM interop helpers), as in CsWinRT input preparation. The resolver de-duplicates the files.
         val sources = metadataCache.files.map(WinRTMetadataSource::path) + declaredWindowsSdkSources()
         val effectiveExcludeTypes = parameters.excludeTypes.get()
-        val unfilteredModel = metadataCache.load(parameters.metadataModelCacheDirectory.get().asFile.toPath())
+        val snapshot = PreparedMetadataSnapshot(metadataCache, parameters.metadataModelCacheDirectory.get().asFile.toPath())
+        val unfilteredModel = snapshot.model
         val effectiveIncludeTypes = parameters.includeTypes.get() +
             automaticXamlComponentResourceDictionaryTypes(unfilteredModel, parameters.includeTypes.get().toSet())
         val selection = io.github.composefluent.winrt.metadata.WinRTProjectionSurfaceFilter(
@@ -519,10 +520,10 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 emitJvmAuthoringHostExports = parameters.emitJvmAuthoringHostExports.get(),
             )
             fun generate(destination: Path) {
-                if (parameters.referenceProjection.get()) {
-                    generator.generateReferenceTo(
-                        projectionModel.copy(windowsSdkSelections = unfilteredModel.windowsSdkSelections), destination)
-                } else generator.generateTo(projectionModel, destination)
+                val input = if (parameters.referenceProjection.get())
+                    projectionModel.copy(windowsSdkSelections = unfilteredModel.windowsSdkSelections)
+                else projectionModel
+                generator.generatePreparedTo(input, destination, snapshot::load)
             }
             val store = parameters.projectionSourceCacheDirectory.orNull?.asFile?.toPath()
             if (store != null && authoringCandidates.isEmpty()) {
