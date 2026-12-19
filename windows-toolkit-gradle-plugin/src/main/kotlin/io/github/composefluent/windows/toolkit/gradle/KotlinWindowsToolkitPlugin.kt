@@ -3989,6 +3989,7 @@ private fun registerWinRTAuthoredCandidateValidation(
                 outputs.authoredCandidates,
             )
             task.metadataInputs.set(extension.metadataInputs)
+            task.metadataModelCacheDirectory.set(sharedWinRTCacheDirectory(project, "metadata-models").toFile())
             task.metadataInputFiles.from(
                 project.provider {
                     explicitMetadataInputFiles(extension.metadataInputs.get())

@@ -17,8 +17,6 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
-import io.github.composefluent.winrt.metadata.WinRTMetadataSourceKind
-import io.github.composefluent.winrt.metadata.WinRTMetadataSourceResolver
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.metadata.WinRTTypeRefKind
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
@@ -377,11 +375,13 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         }
         val dependencies = ProjectionDependencyInputs(parameters.dependencyIdentityFiles.files)
         dependencies.validateOwnership()
-        val metadataCache = metadataCache(dependencies)
-        // The resolved files carry the metadata; the declared SDK source carries the fact that
-        // this projection has a Windows SDK and its UniversalApiContract, which select the
-        // SDK source additions (WinRT.Interop and the COM interop helpers), as in CsWinRT input preparation. The resolver de-duplicates the files.
-        val sources = metadataCache.files.map(WinRTMetadataSource::path) + declaredWindowsSdkSources()
+        val inputs = ProjectionMetadataSources(
+            parameters.windowsSdkRegistryRoots.orNull, parameters.windowsSdkDeclared.get(),
+            parameters.windowsSdkVersion.orNull, parameters.includeWindowsSdkExtensions.get(),
+        )
+        val metadataCache = metadataCache(inputs, dependencies)
+        // Preserve the declared SDK for source additions even when the files came from a prepared manifest.
+        val sources = metadataCache.files.map(WinRTMetadataSource::path) + inputs.sdkSources
         val effectiveExcludeTypes = parameters.excludeTypes.get()
         val snapshot = PreparedMetadataSnapshot(metadataCache, parameters.metadataModelCacheDirectory.get().asFile.toPath())
         val unfilteredModel = snapshot.model
@@ -626,50 +626,12 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 if (suffix.firstOrNull()?.isDigit() == true) "_$suffix" else suffix
             }
 
-    private fun declaredWindowsSdkSources(): List<WinRTMetadataSource> {
-        if (!parameters.windowsSdkDeclared.get()) {
-            return emptyList()
-        }
-        return listOf(
-            WinRTMetadataSource.windowsSdk(
-                version = parameters.windowsSdkVersion.orNull,
-                includeExtensions = parameters.includeWindowsSdkExtensions.get(),
-                registryRoots = parameters.windowsSdkRegistryRoots.orNull
-                    ?.orNullIfEmpty()
-                    ?.map(Path::of),
-            ),
-        )
-    }
-
-    private fun metadataSources(manifestDirectory: Path, dependencies: ProjectionDependencyInputs): List<WinRTMetadataSource> {
-        val registryRoots = parameters.windowsSdkRegistryRoots.orNull
-            ?.orNullIfEmpty()
-            ?.map(Path::of)
-        val explicitSources = parameters.metadataInputs.get()
-            .map(WinRTMetadataSource::parse)
-            .map { source -> source.withWindowsSdkRegistryRoots(registryRoots) }
-        val packageSpecs = (parameters.nugetPackages.get() + dependencies.nugetPackages)
-            .distinct()
-            .sorted()
-        val sdkSource = declaredWindowsSdkSources()
-        // Gradle restores the manifest and these extracted files as one task output.
-        val dependencyDirectory = manifestDirectory.resolve("dependency-authored-metadata")
-        GradleFileOperations.cleanDirectory(dependencyDirectory)
-        val dependencyAuthoredMetadataSources = writeDependencyAuthoredMetadataRecords(
-            records = dependencies.authoredMetadata,
-            outputRoot = dependencyDirectory,
-        )
-            .map(WinRTMetadataSource::path)
-        return resolveWinAppProjectionSources(explicitSources, packageSpecs, parameters.winAppRestoreLockFiles.files) +
-            sdkSource + dependencyAuthoredMetadataSources
-    }
-
     /**
      * Resolve external metadata once and hand the stable file list to downstream work. The
      * manifest is deliberately text based so it can be inspected in build scans and restored
      * by the build cache without retaining compiler objects or a mutable metadata model.
      */
-    private fun metadataCache(dependencies: ProjectionDependencyInputs): WinRTMetadataCache {
+    private fun metadataCache(inputs: ProjectionMetadataSources, dependencies: ProjectionDependencyInputs): WinRTMetadataCache {
         parameters.preparedMetadataManifest.orNull
             ?.asFile
             ?.toPath()
@@ -682,7 +644,10 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         // exactly this SDK selection without resolving a second metadata graph.
         val manifest = parameters.outputDirectory.get().asFile.toPath()
             .resolve(PREPARED_METADATA_MANIFEST_RELATIVE_PATH).toAbsolutePath().normalize()
-        val cache = WinRTMetadataSourceResolver.resolve(metadataSources(manifest.parent, dependencies))
+        val cache = inputs.resolve(
+            parameters.metadataInputs.get(), parameters.nugetPackages.get(), parameters.winAppRestoreLockFiles.files,
+            dependencies, manifest.parent,
+        )
         writePreparedMetadataCache(manifest, cache)
         return cache
     }
@@ -848,9 +813,6 @@ internal class ProjectionDependencyInputs(
 
 internal fun dependencyProjectedTypeNames(model: WinRTMetadataModel, identityFiles: Iterable<File>): Set<String> =
     ProjectionDependencyInputs(identityFiles).projectedTypes(model).first
-
-internal fun dependencyProjectionSurfaceTypeNames(identityFiles: Iterable<File>): List<String> =
-    ProjectionDependencyInputs(identityFiles).surfaceTypes
 
 internal fun dependencyInternalProjectedTypeNames(model: WinRTMetadataModel, identityFiles: Iterable<File>): Set<String> =
     ProjectionDependencyInputs(identityFiles).projectedTypes(model).second
