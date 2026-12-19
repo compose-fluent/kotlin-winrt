@@ -28,9 +28,8 @@ open class WinRTBindableIterableReference(
     preventReleaseOnDispose: Boolean = false,
 ) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
     open fun first(): WinRTBindableIteratorReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.IterableFirst, resultOut) },
-            wrap = { pointer -> createIteratorReference(pointer, WinRTBindableInterfaceIds.IBindableIterator) },
+        createIteratorReference(
+            winRTReadOwnedInterfaceGetter(this, WinRTBindableSlots.IterableFirst), WinRTBindableInterfaceIds.IBindableIterator,
         )
 
     protected open fun createIteratorReference(
@@ -51,11 +50,10 @@ open class WinRTBindableIteratorReference(
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun currentOrNull(): IUnknownReference? =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.IteratorCurrent, resultOut) },
-            wrap = { pointer -> createUnknownReference(pointer, IID.IInspectable) },
-        )
+    open fun currentOrNull(): IUnknownReference? {
+        val pointer = winRTReadOwnedInterfaceGetter(this, WinRTBindableSlots.IteratorCurrent)
+        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IInspectable)
+    }
 
     open fun hasCurrent(): Boolean =
         WinRTProjectionIntrinsic.getBoolean(this, WinRTBindableSlots.IteratorHasCurrent)
@@ -93,11 +91,10 @@ open class WinRTBindableVectorViewReference(
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun getAtOrNull(index: UInt): IUnknownReference? =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.VectorGetAt, index, resultOut) },
-            wrap = { pointer -> createUnknownReference(pointer, IID.IInspectable) },
-        )
+    open fun getAtOrNull(index: UInt): IUnknownReference? {
+        val pointer = readOwnedInterfaceAt(WinRTBindableSlots.VectorGetAt, index)
+        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IInspectable)
+    }
 
     open fun size(): UInt =
         WinRTProjectionIntrinsic.getUInt32(this, WinRTBindableSlots.VectorSize)
@@ -135,19 +132,17 @@ open class WinRTBindableVectorReference(
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun getAtOrNull(index: UInt): IUnknownReference? =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.VectorGetAt, index, resultOut) },
-            wrap = { pointer -> createUnknownReference(pointer, IID.IInspectable) },
-        )
+    open fun getAtOrNull(index: UInt): IUnknownReference? {
+        val pointer = readOwnedInterfaceAt(WinRTBindableSlots.VectorGetAt, index)
+        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IInspectable)
+    }
 
     open fun size(): UInt =
         WinRTProjectionIntrinsic.getUInt32(this, WinRTBindableSlots.VectorSize)
 
     open fun getView(): WinRTBindableVectorViewReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTBindableSlots.VectorGetView, resultOut) },
-            wrap = { pointer -> createVectorViewReference(pointer, WinRTBindableInterfaceIds.IBindableVectorView) },
+        createVectorViewReference(
+            winRTReadOwnedInterfaceGetter(this, WinRTBindableSlots.VectorGetView), WinRTBindableInterfaceIds.IBindableVectorView,
         )
 
     open fun indexOf(valuePointer: RawAddress): Pair<Boolean, UInt> =

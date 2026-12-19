@@ -168,7 +168,7 @@ open class WinRTAsyncActionReference internal constructor(
     }
 
     open fun getCompletedHandler(): ComObjectReference? =
-        comPtr.getAsyncHandler(WinRTAsyncActionVftblSlots.GetCompleted, WinRTAsyncInterfaceIds.AsyncActionCompletedHandler)
+        getAsyncHandler(WinRTAsyncActionVftblSlots.GetCompleted, WinRTAsyncInterfaceIds.AsyncActionCompletedHandler)
 
     open fun getResults() {
         comPtr.getAsyncActionResults(WinRTAsyncActionVftblSlots.GetResults)
@@ -210,7 +210,7 @@ open class WinRTAsyncOperationReference<T> internal constructor(
     }
 
     open fun getCompletedHandler(): ComObjectReference? =
-        comPtr.getAsyncHandler(WinRTAsyncOperationVftblSlots.GetCompleted, completedHandlerInterfaceId)
+        getAsyncHandler(WinRTAsyncOperationVftblSlots.GetCompleted, completedHandlerInterfaceId)
 
     open fun getResults(): T = resultReader(this)
 
@@ -264,14 +264,14 @@ open class WinRTAsyncActionWithProgressReference<TProgress> internal constructor
     }
 
     open fun getProgressHandler(): ComObjectReference? =
-        comPtr.getAsyncHandler(WinRTAsyncActionWithProgressVftblSlots.GetProgress, progressHandlerInterfaceId)
+        getAsyncHandler(WinRTAsyncActionWithProgressVftblSlots.GetProgress, progressHandlerInterfaceId)
 
     open fun setCompletedHandler(handler: ComObjectReference) {
         comPtr.setAsyncHandler(WinRTAsyncActionWithProgressVftblSlots.PutCompleted, handler)
     }
 
     open fun getCompletedHandler(): ComObjectReference? =
-        comPtr.getAsyncHandler(WinRTAsyncActionWithProgressVftblSlots.GetCompleted, completedHandlerInterfaceId)
+        getAsyncHandler(WinRTAsyncActionWithProgressVftblSlots.GetCompleted, completedHandlerInterfaceId)
 
     open fun getResults() {
         comPtr.getAsyncActionResults(WinRTAsyncActionWithProgressVftblSlots.GetResults)
@@ -645,14 +645,14 @@ open class WinRTAsyncOperationWithProgressReference<T, TProgress> internal const
     }
 
     open fun getProgressHandler(): ComObjectReference? =
-        comPtr.getAsyncHandler(WinRTAsyncOperationWithProgressVftblSlots.GetProgress, progressHandlerInterfaceId)
+        getAsyncHandler(WinRTAsyncOperationWithProgressVftblSlots.GetProgress, progressHandlerInterfaceId)
 
     open fun setCompletedHandler(handler: ComObjectReference) {
         comPtr.setAsyncHandler(WinRTAsyncOperationWithProgressVftblSlots.PutCompleted, handler)
     }
 
     open fun getCompletedHandler(): ComObjectReference? =
-        comPtr.getAsyncHandler(WinRTAsyncOperationWithProgressVftblSlots.GetCompleted, completedHandlerInterfaceId)
+        getAsyncHandler(WinRTAsyncOperationWithProgressVftblSlots.GetCompleted, completedHandlerInterfaceId)
 
     open fun getResults(): T = resultReader(this)
 

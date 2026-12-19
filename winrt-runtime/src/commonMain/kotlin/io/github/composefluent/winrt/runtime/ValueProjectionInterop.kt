@@ -167,24 +167,15 @@ object WinRTReferenceProjectionInterop {
         reference: ComObjectReference,
         slot: Int,
         interfaceId: Guid,
-    ): T =
-        acquireNativeScalarScratchFrame().use { frame ->
-            val resultOut = frame.pointer
-            val hr = reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                instance = leasedPointer,
-                slot = slot,
-                arg0 = resultOut,
-            ) }
-            HResult(hr).requireSuccess()
-            val result = PlatformAbi.readPointer(resultOut)
-            try {
-                WinRTReferenceProjection.fromAbi(result, interfaceId) as T
-            } finally {
-                if (!PlatformAbi.isNull(result)) {
-                    disposeComAbi(result)
-                }
-            }
+    ): T {
+        val owned = winRTReadOwnedInterfaceGetter(reference, slot)
+        if (PlatformAbi.isNull(owned)) return null as T
+        val result = ComWrappersSupport.withProjectionFailureCleanup(owned) {
+            WinRTReferenceProjection.fromAbi(owned, interfaceId)
         }
+        WinRTPlatformApi.releaseRaw(owned)
+        return result as T
+    }
 
     fun setReferenceValue(
         reference: ComObjectReference,

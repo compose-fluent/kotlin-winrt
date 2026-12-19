@@ -111,6 +111,15 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
             invokeSlot(slot, resultOut)
         }
 
+    // Only for an indexed getter known to return a COM interface, never an HSTRING or a raw value.
+    internal fun readOwnedInterfaceAt(slot: Int, index: UInt): RawAddress =
+        readOwnedAbiResult { instance ->
+            withVtablePointerResult(instance, slot, index) { hr, pointer ->
+                if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
+                pointer
+            }
+        }
+
     protected fun invokeNullableAbiMethodWithUInt32Arg(slot: Int, value: UInt): RawAddress? =
         comPtr.withCallPointer { active ->
             withVtablePointerResult(active, slot, value) { hr, pointer ->
@@ -319,10 +328,7 @@ open class WinRTIterableReference : WinRTCollectionReferenceBase {
     ) : super(pointer, interfaceId, preventReleaseOnDispose)
 
     open fun first(iteratorInterfaceId: Guid): WinRTIteratorReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTCollectionSlots.IterableFirst, resultOut) },
-            wrap = { pointer -> createIteratorReference(pointer, iteratorInterfaceId) },
-        )
+        createIteratorReference(winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.IterableFirst), iteratorInterfaceId)
 
     protected open fun createIteratorReference(
         pointer: RawAddress,
@@ -463,10 +469,7 @@ open class WinRTVectorReference : WinRTCollectionReferenceBase {
     internal fun listSize(): Int = size().toIntChecked("IVector.Size")
 
     open fun getView(vectorViewInterfaceId: Guid): WinRTVectorViewReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTCollectionSlots.VectorGetView, resultOut) },
-            wrap = { pointer -> createVectorViewReference(pointer, vectorViewInterfaceId) },
-        )
+        createVectorViewReference(winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.VectorGetView), vectorViewInterfaceId)
 
     open fun indexOf(value: ComObjectReference): Pair<Boolean, UInt> =
         invokeIndexOfMethodWithObjectArg(slot = 9, value = value)
@@ -739,10 +742,7 @@ open class WinRTMapReference : WinRTCollectionReferenceBase {
         }
 
     open fun getView(mapViewInterfaceId: Guid): WinRTMapViewReference =
-        RawAbiResultSupport.objectResult(
-            invoke = { resultOut -> invokeSlot(WinRTCollectionSlots.MapGetView, resultOut) },
-            wrap = { pointer -> createMapViewReference(pointer, mapViewInterfaceId) },
-        )
+        createMapViewReference(winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.MapGetView), mapViewInterfaceId)
 
     open fun insert(key: ComObjectReference, value: ComObjectReference): Boolean =
         key.comPtr.withCallPointer { keyPointer ->
