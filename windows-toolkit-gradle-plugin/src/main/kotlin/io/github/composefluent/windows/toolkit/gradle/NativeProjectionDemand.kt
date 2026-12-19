@@ -368,8 +368,7 @@ internal fun configureNativeDemandVariant(
     val usageFileName = "${target.name}.winrt-uses"
     val usageOutput = project.layout.buildDirectory.file("kotlin-winrt/native-demand-uses/$usageFileName")
     val usage = if (hasBusiness) project.tasks.register("${target.name}WinRTNativeUses", PackWinRTNativeUsesTask::class.java) {
-        it.semanticUses.from(project.files(project.layout.buildDirectory.file(
-            "kotlin-winrt/native-authoring/${business.compileTaskProvider.name}/kotlin-winrt/native-projection-uses.tsv")).builtBy(business.compileTaskProvider))
+        it.semanticUses.from(nativeProjectionUses(project, business.compileTaskProvider))
         it.compilationOutputs.from(business.compileTaskProvider.flatMap { compile -> compile.outputFile })
         it.outputFile.set(usageOutput)
     } else null

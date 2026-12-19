@@ -907,9 +907,15 @@ class WindowsToolkitPluginTest {
         project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
         val target = kotlin.mingwX64()
+        target.compilations.create("custom")
         target.binaries.executable()
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
         (project as org.gradle.api.internal.project.ProjectInternal).evaluate()
+        target.compilations.forEach { compilation ->
+            val task = compilation.compileTaskProvider.get()
+            val root = project.layout.buildDirectory.dir("kotlin-winrt/native-authoring/${task.name}").get().asFile
+            assertTrue("${task.name} must cache its WinRT compiler outputs", root in task.outputs.files.files)
+        }
         listOf("main", "winRTProjection", "winRTProjectionReference").forEach { name ->
             val compilation = target.compilations.getByName(name)
             assertEquals(name, "reference", project.configurations.getByName(compilation.compileDependencyConfigurationName)

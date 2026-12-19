@@ -72,6 +72,7 @@ class NonJvmTargetCompileTasksTest {
     }
 
     private fun assertNoWinRTCompilerSupport(task: Task) {
+        assertFalse(task.outputs.files.files.any { it.invariantSeparatorsPath.contains("/kotlin-winrt/native-authoring/") })
         val producers = task.dependsOn.filterIsInstance<TaskProvider<*>>().map { it.name }
         assertFalse(producers.toString(), producers.any { it.startsWith("mergeWinRT") || it == "generateWinRTNativeAuthoring" })
     }

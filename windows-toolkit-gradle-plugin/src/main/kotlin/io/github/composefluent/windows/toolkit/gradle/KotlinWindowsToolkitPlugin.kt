@@ -3482,7 +3482,6 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             task.legacyUnpackedKlib?.set(false)
             task.dependsOn(referenceGeneratorTask, referenceSupportTask)
             task.onlyIf { localGenerationRequired.get() }
-            task.outputs.dir(nativeAuthoringOutputDirectory(project, task.name))
         }
         projection.defaultSourceSet.kotlin.setSrcDirs(emptyList<String>())
         projection.defaultSourceSet.dependsOn(sharedProjectionSources)
@@ -3506,7 +3505,6 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             })
                 .withPropertyName("winRTProjectionRegistrar")
                 .withPathSensitivity(org.gradle.api.tasks.PathSensitivity.RELATIVE)
-            task.outputs.dir(nativeAuthoringOutputDirectory(project, task.name))
             task.dependsOn(generateTask)
             task.onlyIf { localGenerationRequired.get() }
         }
@@ -3646,8 +3644,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                     })
                     if (hasProjection) task.demandArtifacts.from(project.tasks.named("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java).flatMap { it.outputFile })
                     localBusinessCompilations.forEach { compilation ->
-                        task.localUses.from(project.files(nativeAuthoringOutputDirectory(project, compilation.compileTaskProvider.name)
-                            .map { it.file("kotlin-winrt/native-projection-uses.tsv") }).builtBy(compilation.compileTaskProvider))
+                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider))
                     }
                     task.referenceLibraries.from(binary.compilation.compileDependencyFiles)
                     if (hasProjection) task.referenceLibraries.from(project.files(localReference).builtBy(projectionReference.compileTaskProvider))
@@ -3802,10 +3799,8 @@ private fun configureWinRTAuthoredCandidateValidation(
         if (!compileTask.isMingwX64CompileTask()) {
             return@all
         }
-        val outputDirectory = nativeAuthoringOutputDirectory(project, compileTask.name)
-        compileTask.outputs.dir(outputDirectory)
         val outputs = compilerAuthoringOutputs(
-            outputDirectory = outputDirectory,
+            outputDirectory = nativeAuthoringOutputDirectory(project, compileTask.name),
             projectName = project.name,
         )
         registerWinRTAuthoredCandidateValidation(
@@ -4107,6 +4102,10 @@ private fun nativeAuthoringOutputDirectory(
     compileTaskName: String,
 ): Provider<Directory> =
     project.layout.buildDirectory.dir("kotlin-winrt/native-authoring/$compileTaskName")
+
+internal fun nativeProjectionUses(project: Project, compileTask: TaskProvider<*>): org.gradle.api.file.FileCollection =
+    project.files(nativeAuthoringOutputDirectory(project, compileTask.name)
+        .map { it.file("kotlin-winrt/native-projection-uses.tsv") }).builtBy(compileTask)
 
 private fun compilerAuthoringTypeDetailsOutputDirectory(
     project: Project,
@@ -5467,6 +5466,9 @@ private fun configureKotlinWinRTCompilerPluginOptions(
     project.tasks.withType(KotlinNativeCompile::class.java).configureEach(Action<KotlinNativeCompile> { task ->
         if (isXamlSemanticTask(task.name) || !task.isMingwX64CompileTask()) return@Action
         val (index, support) = compilerInputs(task)
+        // Cache the usage manifest with its KLIB, including test and custom compilations.
+        val outputDirectory = nativeAuthoringOutputDirectory(project, task.name)
+        task.outputs.dir(outputDirectory).withPropertyName("winrtNativeAuthoring")
         val freeCompilerArgs = task.compilerOptions.freeCompilerArgs
         addWinRTCompilerPluginOptions(
             project = project,
@@ -5474,7 +5476,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
             taskName = task.name,
             metadataIndex = index,
             outputs = compilerAuthoringOutputs(
-                outputDirectory = nativeAuthoringOutputDirectory(project, task.name),
+                outputDirectory = outputDirectory,
                 projectName = project.name,
             ),
             authoringAssemblyName = authoringAssemblyName,
