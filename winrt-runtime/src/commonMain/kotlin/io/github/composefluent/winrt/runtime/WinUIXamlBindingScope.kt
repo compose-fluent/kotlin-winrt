@@ -16,7 +16,7 @@ fun weakXamlBindingScopeWriteBack(scope: WinUIXamlBindingScope, bindingId: Int):
 class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int) : AutoCloseable {
     private val owner = WeakReference(owner)
     private val targets = mutableMapOf<Int, Any>()
-    private val phases = mutableMapOf<Int, Int>()
+    private var phases: MutableMap<Int, Int>? = null
     private var completedPhases = 0
     private var updatingPhases = -1
     private var closed = false
@@ -64,10 +64,30 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
         targets.remove(connectionId)
     }
 
-    fun registerPhase(connectionId: Int, phase: Int) { if (!closed) phases[connectionId] = phase }
-    fun phaseOf(connectionId: Int): Int = phases[connectionId] ?: 0
-    fun phaseTargets(phase: Int): List<Any> = phases.filterValues { it == phase }.keys.mapNotNull(targets::get)
-    fun phasedTargets(): List<Any> = phases.filterValues { it != 0 }.keys.mapNotNull(targets::get)
+    fun registerPhase(connectionId: Int, phase: Int) {
+        if (closed) return
+        val table = phases ?: linkedMapOf<Int, Int>().also { phases = it }
+        table[connectionId] = phase
+    }
+
+    fun phaseOf(connectionId: Int): Int = phases?.get(connectionId) ?: 0
+    fun phaseTargets(phase: Int): List<Any> = collectTargets { it == phase }
+    fun phasedTargets(): List<Any> = collectTargets { it != 0 }
+
+    private inline fun collectTargets(include: (Int) -> Boolean): List<Any> {
+        val table = phases ?: return emptyList()
+        return buildList {
+            for ((connection, phase) in table) if (include(phase)) targets[connection]?.let(::add)
+        }
+    }
+
+    private fun nextPhase(after: Int): Int {
+        val table = phases ?: return -1
+        var next = -1
+        for (phase in table.values) if (phase > after && (next == -1 || phase < next)) next = phase
+        return next
+    }
+
     fun isPhaseActive(phase: Int): Boolean = (updatingPhases and (1 shl phase)) != 0
 
     @OptIn(InternalWinRTApi::class)
@@ -121,7 +141,7 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
         setDataRoot(data)
         if (data != null) {
             completedPhases = completedPhases or 1
-            updatingPhases = if (phases.values.any { it != 0 }) 1 else -1
+            updatingPhases = if (phases?.values?.any { it != 0 } == true) 1 else -1
             try { state.initialize(::update) } finally { updatingPhases = completedPhases }
         }
     }
@@ -139,7 +159,7 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
             completedPhases = completedPhases or updatingPhases
             try { state.updatePhase(phase, ::update) } finally { updatingPhases = completedPhases }
         }
-        return phases.values.filter { it > phase }.minOrNull() ?: -1
+        return nextPhase(phase)
     }
 
     private fun update(initial: Boolean) {
@@ -167,7 +187,7 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
         templateRoot = null
         dataRoot = null
         targets.clear()
-        phases.clear()
+        phases = null
         val lifetime = realization
         realization = null
         val failure = null.attemptRelease { disconnectDataContext() }

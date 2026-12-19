@@ -10,12 +10,7 @@ class WinUIXamlConnectionState : AutoCloseable {
     // Component-owned, never rooted by the development session registry.
     internal var hotReloadBaseline: WinUIXamlCollectionBaseline? = null
 
-    private class Subscription(
-        val connectionId: Int,
-        val templateSource: ManagedWeakTarget<out Any>? = null,
-        val remove: () -> Unit,
-    )
-    private var subscriptions: MutableList<Subscription>? = null
+    private var subscriptions: XamlSubscription? = null
     private var failure: Throwable? = null
     private var closed = false
     private var templates: MutableList<ManagedWeakTarget<WinUIXamlBindingScope>>? = null
@@ -72,8 +67,7 @@ class WinUIXamlConnectionState : AutoCloseable {
             }
             throw IllegalStateException("XAML event cleanup failed; restart the component", error)
         }
-        val pending = subscriptions ?: mutableListOf<Subscription>().also { subscriptions = it }
-        pending += Subscription(connectionId) { remove(source, registration) }
+        subscriptions = XamlSubscription(connectionId, subscriptions) { remove(source, registration) }
     }
 
     /** A template can realize a connection ID many times. Keep each original publisher weak. */
@@ -87,8 +81,7 @@ class WinUIXamlConnectionState : AutoCloseable {
         if (closed || failure != null) return trackEvent(connectionId, source, registration, remove)
         if (!managed) return
         val publisher = ManagedWeakTarget.of(source)
-        val pending = subscriptions ?: mutableListOf<Subscription>().also { subscriptions = it }
-        pending += Subscription(connectionId, publisher) { publisher.get()?.let { remove(it, registration) } }
+        subscriptions = XamlSubscription(connectionId, subscriptions, publisher) { publisher.get()?.let { remove(it, registration) } }
     }
 
     /** Detach before reconnecting a slot; a failed removal must never add another handler. */
@@ -115,24 +108,9 @@ class WinUIXamlConnectionState : AutoCloseable {
 
     private fun release(connectionId: Int?, source: Any? = null) {
         if (!closed) failure?.let { throw IllegalStateException("XAML event cleanup failed; restart the component", it) }
-        val current = subscriptions ?: return
-        val pending = if (connectionId == null) {
-            subscriptions = null
-            current
-        } else {
-            val matches = mutableListOf<Subscription>()
-            current.removeAll { item ->
-                val publisher = item.templateSource?.get()
-                if (item.templateSource != null && publisher == null) return@removeAll true
-                if (item.connectionId != connectionId || publisher !== source) return@removeAll false
-                matches.add(item)
-            }
-            matches
+        subscriptions?.drain(connectionId, source) { subscriptions = it }?.let {
+            failure = it
+            throw it
         }
-        var error: Throwable? = null
-        for (index in pending.lastIndex downTo 0) {
-            error = error.attemptRelease { pending[index].remove() }
-        }
-        error?.let { failure = it; throw it }
     }
 }

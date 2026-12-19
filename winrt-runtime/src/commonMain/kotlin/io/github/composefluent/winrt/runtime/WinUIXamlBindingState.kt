@@ -13,13 +13,17 @@ class WinUIXamlBindingState : AutoCloseable {
     // DisconnectUnloadedObject, rather than StopTracking, owns their removal.
     val eventConnections = WinUIXamlConnectionState()
     private var designSuppressed = emptySet<String>()
-    private val designTargets = mutableMapOf<Int, Any>()
+    private var designTargets: MutableMap<Int, Any>? = null
     @InternalWinRTApi
-    fun registerDesignTarget(connectionId: Int, target: Any?) { if (!closed && target != null) designTargets[connectionId] = target }
+    fun registerDesignTarget(connectionId: Int, target: Any?) {
+        if (closed || target == null) return
+        val targets = designTargets ?: mutableMapOf<Int, Any>().also { designTargets = it }
+        targets[connectionId] = target
+    }
     @InternalWinRTApi
-    fun designTarget(connectionId: Int): Any? = designTargets[connectionId]
+    fun designTarget(connectionId: Int): Any? = designTargets?.get(connectionId)
     @InternalWinRTApi
-    fun stopDesignBindings() { stopTracking(); designTargets.clear() }
+    fun stopDesignBindings() { stopTracking(); designTargets = null }
     @InternalWinRTApi
     fun configureDesignBindings(suppressed: String) {
         stopTracking()
@@ -39,10 +43,9 @@ class WinUIXamlBindingState : AutoCloseable {
     private var generation: Generation? = null
     internal fun listenerGeneration(): Generation =
         generation ?: Generation(active && !closed).also { if (it.live) generation = it }
-    private data class Subscription(val phase: Int, val remove: () -> Unit)
-    private var subscriptions: MutableList<Subscription>? = null
+    private var subscriptions: XamlSubscription? = null
     private var trackingPhase = 0
-    private val deferredAssignments = mutableMapOf<Pair<Int, String>, () -> Unit>()
+    private var deferredAssignments: MutableMap<Int, MutableMap<String, () -> Unit>>? = null
 
     fun initialize(update: (Boolean) -> Unit) {
         if (closed || active) return
@@ -72,20 +75,24 @@ class WinUIXamlBindingState : AutoCloseable {
 
     /** XamlCompiler stores typed values until a deferred element is connected. */
     fun defer(connectionId: Int, member: String, assignment: () -> Unit) {
-        if (active) deferredAssignments[connectionId to member] = assignment
+        if (!active) return
+        val deferred = deferredAssignments ?: mutableMapOf<Int, MutableMap<String, () -> Unit>>()
+            .also { deferredAssignments = it }
+        deferred.getOrPut(connectionId) { linkedMapOf() }[member] = assignment
     }
 
     fun connected(connectionId: Int): Boolean {
-        val pending = deferredAssignments.filterKeys { it.first == connectionId }
-        if (pending.isEmpty()) return false
-        pending.keys.forEach(deferredAssignments::remove)
+        val deferred = deferredAssignments ?: return false
+        val pending = deferred.remove(connectionId) ?: return false
+        if (deferred.isEmpty()) deferredAssignments = null
+        val activation = listenerGeneration()
         // CSharpPagePass2.Connect applies deferred values before installing
         // TwoWay listeners. Reconnection is still a source-to-target update.
         val wasUpdating = updating
         updating = true
         try {
             eventConnections.runConnected {
-                for (assignment in pending.values) if (active) assignment()
+                for (assignment in pending.values) if (activation.live) assignment()
             }
         } catch (error: Throwable) {
             failUpdate(error)
@@ -120,7 +127,7 @@ class WinUIXamlBindingState : AutoCloseable {
         active = false
         generation?.live = false
         generation = null
-        deferredAssignments.clear()
+        deferredAssignments = null
         disconnect()
     }
 
@@ -128,7 +135,7 @@ class WinUIXamlBindingState : AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
-        designTargets.clear()
+        designTargets = null
         designSuppressed = emptySet()
         val failure = null.attemptRelease { stopTracking() }
         failure.attemptRelease { eventConnections.close() }?.let { throw it }
@@ -142,24 +149,12 @@ class WinUIXamlBindingState : AutoCloseable {
     }
 
     private fun disconnect(phase: Int? = null) {
-        val current = subscriptions ?: return
-        val pending = if (phase == null) {
-            subscriptions = null
-            current
-        } else {
-            current.filter { it.phase == phase }.also { current.removeAll { it.phase == phase } }
-        }
-        var failure: Throwable? = null
-        for (index in pending.lastIndex downTo 0) {
-            failure = failure.attemptRelease { pending[index].remove() }
-        }
-        failure?.let { throw it }
+        subscriptions?.drain(phase) { subscriptions = it }?.let { throw it }
     }
 
     private fun track(remove: () -> Unit) {
         if (!active) return remove()
-        val pending = subscriptions ?: mutableListOf<Subscription>().also { subscriptions = it }
-        pending += Subscription(trackingPhase, remove)
+        subscriptions = XamlSubscription(trackingPhase, subscriptions, remove = remove)
     }
 
     fun <Source : Any, Property : Any> trackProperty(
