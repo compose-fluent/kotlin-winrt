@@ -498,7 +498,7 @@ class XamlSemanticExportTest {
         val references = System.getenv("WINRT_TEST_XAMLC_REFERENCES")
         val compiler = System.getenv("WINRT_TEST_XAMLC")
         val genXbf = System.getenv("WINRT_TEST_GENXBF")
-        assumeTrue("Windows XamlCompiler, GenXbf and SDK references are required",
+        assumeTrue("Kotlin-enabled XamlCompiler, GenXbf and SDK references are required",
             !references.isNullOrBlank() && !compiler.isNullOrBlank() && !genXbf.isNullOrBlank())
         val root = File("build/xaml-semantic-integration").absoluteFile.apply { mkdirs() }
         val xaml = File(root, "MainPage.xaml").apply { writeText("""
@@ -548,11 +548,15 @@ class XamlSemanticExportTest {
         fun invokeXaml(name: String, input: JsonObject): JsonObject {
             val inputFile = File(root, "$name.input.json").apply { writeText(input.toString()) }
             val outputFile = File(root, "$name.output.json")
+            Files.deleteIfExists(outputFile.toPath())
             val console = File(root, "$name.console.txt")
             val process = ProcessBuilder(compiler!!, inputFile.absolutePath, outputFile.absolutePath)
                 .redirectErrorStream(true).redirectOutput(console).start()
             if (!process.waitFor(45, TimeUnit.SECONDS)) { process.destroyForcibly(); fail("XamlCompiler timed out") }
-            assertEquals(outputFile.takeIf { it.exists() }?.readText() ?: console.readText(), 0, process.exitValue())
+            if (process.exitValue() != 0) {
+                val details = outputFile.takeIf(File::isFile)?.readText().orEmpty()
+                fail("XamlCompiler $name failed (${process.exitValue()})\n${console.readText()}\n$details")
+            }
             return Json.parseToJsonElement(outputFile.readText()).jsonObject
         }
         invokeXaml("declaration", compilerInput)
