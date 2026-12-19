@@ -104,10 +104,10 @@ open class WinRTBindableVectorViewReference(
             invokeSlot(WinRTBindableSlots.VectorViewIndexOf, valuePointer, indexOut, foundOut)
         }
 
-    open fun asIterable(): WinRTBindableIterableReference =
-        queryInterface(WinRTBindableInterfaceIds.IBindableIterable).getOrThrow().use { reference ->
-            createIterableReference(reference.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableIterable)
-        }
+    open fun asIterable(): WinRTBindableIterableReference {
+        val iid = WinRTBindableInterfaceIds.IBindableIterable
+        return createIterableReference(queryOwnedInterfaceAbi(iid), iid)
+    }
 
     protected open fun createUnknownReference(
         pointer: RawAddress,
@@ -117,7 +117,8 @@ open class WinRTBindableVectorViewReference(
     protected open fun createIterableReference(
         pointer: RawAddress,
         interfaceId: Guid,
-    ): WinRTBindableIterableReference = WinRTBindableIterableReference(pointer, interfaceId)
+    ): WinRTBindableIterableReference =
+        ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableIterableReference(pointer, interfaceId) }
 }
 
 open class WinRTBindableVectorReference(
@@ -178,10 +179,10 @@ open class WinRTBindableVectorReference(
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
 
-    open fun asIterable(): WinRTBindableIterableReference =
-        queryInterface(WinRTBindableInterfaceIds.IBindableIterable).getOrThrow().use { reference ->
-            createIterableReference(reference.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableIterable)
-        }
+    open fun asIterable(): WinRTBindableIterableReference {
+        val iid = WinRTBindableInterfaceIds.IBindableIterable
+        return createIterableReference(queryOwnedInterfaceAbi(iid), iid)
+    }
 
     protected open fun createUnknownReference(
         pointer: RawAddress,
@@ -196,7 +197,8 @@ open class WinRTBindableVectorReference(
     protected open fun createIterableReference(
         pointer: RawAddress,
         interfaceId: Guid,
-    ): WinRTBindableIterableReference = WinRTBindableIterableReference(pointer, interfaceId)
+    ): WinRTBindableIterableReference =
+        ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableIterableReference(pointer, interfaceId) }
 
     private fun invokeNullableInspectableMethod(
         slot: Int,

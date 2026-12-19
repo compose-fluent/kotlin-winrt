@@ -159,15 +159,8 @@ object WinUIXamlMetadataProvider {
                 initialize(activationFactory)
             }
             activationFactory.activateInstance().use { instance ->
-                instance.queryInterface(WinUIXamlInterfaceIds.IXamlMetadataProvider)
-                    .getOrThrow()
-                    .let { reference ->
-                        try {
-                            WinUIXamlMetadataProviderReference(reference.acquireOwnedPointer().asRawAddress(), WinUIXamlInterfaceIds.IXamlMetadataProvider)
-                        } finally {
-                            reference.close()
-                        }
-                    }
+                val owned = instance.queryOwnedInterfaceAbi(WinUIXamlInterfaceIds.IXamlMetadataProvider)
+                ComWrappersSupport.withProjectionFailureCleanup(owned) { WinUIXamlMetadataProviderReference(owned) }
             }
         }
     }
@@ -207,8 +200,9 @@ object XamlMetadataProvider {
         }
         return ActivationFactory.get(runtimeClassName).use { factory ->
             factory.activateInstance().use { instance ->
-                instance.queryInterface(abi.metadataProvider).getOrThrow().use { reference ->
-                    XamlMetadataProviderReference(reference.acquireOwnedPointer().asRawAddress(), abi.metadataProvider, abi.type)
+                val owned = instance.queryOwnedInterfaceAbi(abi.metadataProvider)
+                ComWrappersSupport.withProjectionFailureCleanup(owned) {
+                    XamlMetadataProviderReference(owned, abi.metadataProvider, abi.type)
                 }
             }
         }

@@ -134,10 +134,10 @@ object WinRTBindableIterableProjection {
             FromAbiHelper(WinRTBindableIterableReference(pointer, WinRTBindableInterfaceIds.IBindableIterable))
         }
 
-    fun fromAbi(reference: IUnknownReference): FromAbiHelper =
-        reference.queryInterface(WinRTBindableInterfaceIds.IBindableIterable).getOrThrow().use {
-            FromAbiHelper(WinRTBindableIterableReference(it.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableIterable))
-        }
+    fun fromAbi(reference: IUnknownReference): FromAbiHelper {
+        val owned = reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableIterable)
+        return FromAbiHelper(ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTBindableIterableReference(owned) })
+    }
 }
 
 object WinRTBindableIteratorProjection {
@@ -353,10 +353,10 @@ object WinRTBindableVectorViewProjection {
             FromAbiHelper(WinRTBindableVectorViewReference(pointer, WinRTBindableInterfaceIds.IBindableVectorView))
         }
 
-    fun fromAbi(reference: IUnknownReference): FromAbiHelper =
-        reference.queryInterface(WinRTBindableInterfaceIds.IBindableVectorView).getOrThrow().use {
-            FromAbiHelper(WinRTBindableVectorViewReference(it.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableVectorView))
-        }
+    fun fromAbi(reference: IUnknownReference): FromAbiHelper {
+        val owned = reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVectorView)
+        return FromAbiHelper(ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTBindableVectorViewReference(owned) })
+    }
 }
 
 object WinRTBindableVectorProjection {
@@ -451,10 +451,10 @@ object WinRTBindableVectorProjection {
             FromAbiHelper(WinRTBindableVectorReference(pointer, WinRTBindableInterfaceIds.IBindableVector))
         }
 
-    fun fromAbi(reference: IUnknownReference): FromAbiHelper =
-        reference.queryInterface(WinRTBindableInterfaceIds.IBindableVector).getOrThrow().use {
-            FromAbiHelper(WinRTBindableVectorReference(it.acquireOwnedPointer().asRawAddress(), WinRTBindableInterfaceIds.IBindableVector))
-        }
+    fun fromAbi(reference: IUnknownReference): FromAbiHelper {
+        val owned = reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVector)
+        return FromAbiHelper(ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTBindableVectorReference(owned) })
+    }
 }
 
 internal fun bindableVectorDefinition(): WinRTInspectableInterfaceDefinition = managedBindableVectorDefinition

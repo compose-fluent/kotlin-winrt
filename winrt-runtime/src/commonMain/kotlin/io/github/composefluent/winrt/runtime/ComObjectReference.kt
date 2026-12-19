@@ -485,20 +485,23 @@ class InspectableReference internal constructor(
 typealias IInspectableReference = InspectableReference
 
 // The caller receives an independent ABI reference, including for an aggregated source.
-internal fun ComObjectReference.acquireOwnedInterfaceAbi(iid: Guid): RawAddress {
-    if (interfaceId == iid) return acquireOwnedPointer().asRawAddress()
-    return readOwnedAbiResult { pointer ->
+internal fun ComObjectReference.acquireOwnedInterfaceAbi(iid: Guid): RawAddress =
+    if (interfaceId == iid) acquireOwnedPointer().asRawAddress() else queryOwnedInterfaceAbi(iid, "QueryInterface")
+
+// A cast must validate the IID even when the source declares the same interface.
+// Transfer QI's own +1 directly. A temporary aggregated view would return it too early.
+internal fun ComObjectReference.queryOwnedInterfaceAbi(iid: Guid, operation: String = "WinRT call"): RawAddress =
+    readOwnedAbiResult { pointer ->
         val source = pointer.asRawAddress()
-        if (!borrowsNativePointer) return@readOwnedAbiResult queryOwnedInterface(source, iid)
+        if (!borrowsNativePointer) return@readOwnedAbiResult queryOwnedInterface(source, iid, operation)
 
         // A lease delays closing our wrapper. A borrowed wrapper needs a native reference
         // as well, since QueryInterface can reenter the owner of the borrowed pointer.
         WinRTPlatformApi.addRefRaw(source)
-        val result = ComWrappersSupport.withProjectionFailureCleanup(source) { queryOwnedInterface(source, iid) }
+        val result = ComWrappersSupport.withProjectionFailureCleanup(source) { queryOwnedInterface(source, iid, operation) }
         ComWrappersSupport.withProjectionFailureCleanup(result) { disposeComAbi(source) }
         result
     }
-}
 
 internal fun throwNoInterface(iid: Guid): Nothing =
     throw WinRTUnsupportedOperationException(
@@ -515,7 +518,10 @@ internal fun tryQueryOwnedInterface(source: RawAddress, iid: Guid, operation: St
     }
 
 internal fun queryOwnedInterface(source: RawAddress, iid: Guid): RawAddress =
-    tryQueryOwnedInterface(source, iid, "QueryInterface").also { if (PlatformAbi.isNull(it)) throwNoInterface(iid) }
+    queryOwnedInterface(source, iid, "QueryInterface")
+
+private fun queryOwnedInterface(source: RawAddress, iid: Guid, operation: String): RawAddress =
+    tryQueryOwnedInterface(source, iid, operation).also { if (PlatformAbi.isNull(it)) throwNoInterface(iid) }
 
 // The caller transfers its owned ABI result even if constructing the wrapper fails.
 internal inline fun <T : ComObjectReference> createReferenceForOwnedInterfaceResult(

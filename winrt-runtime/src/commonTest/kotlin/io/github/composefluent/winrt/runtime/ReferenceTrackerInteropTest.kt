@@ -568,6 +568,62 @@ class ReferenceTrackerInteropTest {
         }
     }
 
+    private fun FakeReferenceTrackerHost.tearOffSource(iid: Guid, fail: () -> Boolean = { false }) =
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+            queryInterfaceFallback = { requested ->
+                if (requested != iid) null else {
+                    if (fail()) throw WinRTUnsupportedOperationException("target", KnownHResults.E_FAIL)
+                    WinRTPlatformApi.addRefRaw(objectPointer)
+                    objectPointer
+                }
+            },
+        )
+
+    @Test
+    fun aggregated_bindable_cast_keeps_the_tear_off_alive_until_the_result_closes() {
+        FakeReferenceTrackerHost.create().use { target ->
+            target.tearOffSource(WinRTBindableInterfaceIds.IBindableIterable).use { host ->
+                val pointer = host.acquireReference(IID.IInspectable).asRawComPtr()
+                val result = IUnknownReference(pointer, IID.IInspectable, isAggregated = true).use {
+                    WinRTBindableIterableProjection.fromAbi(it)
+                }
+                result.use {
+                    assertEquals(0, target.objectReleaseCalls)
+                    assertEquals(1, target.objectAddRefCalls)
+                }
+                assertEquals(1, target.objectReleaseCalls)
+                assertEquals(1, host.currentReferenceCount())
+            }
+        }
+    }
+
+    @Test
+    fun scoped_aggregated_query_keeps_distinct_nested_tear_offs_alive_until_callback_exit() {
+        FakeReferenceTrackerHost.create().use { target ->
+            val iid = IID.IWeakReferenceSource
+            target.tearOffSource(iid).use { host ->
+                val pointer = host.acquireReference(IID.IInspectable).asRawComPtr()
+                ComPtr.create(pointer, IID.IInspectable, isAggregated = true).use { parent ->
+                    parent.tryWithQueryInterfacePointer(iid) { first ->
+                        val failure = IllegalStateException("nested")
+                        val thrown = assertFailsWith<IllegalStateException> {
+                            parent.tryWithQueryInterfacePointer(iid) { nested ->
+                                assertEquals(first, nested)
+                                assertEquals(0, target.objectReleaseCalls)
+                                throw failure
+                            }
+                        }
+                        assertSame(failure, thrown)
+                        assertEquals(1, target.objectReleaseCalls)
+                    }
+                }
+                assertEquals(2, target.objectReleaseCalls)
+                assertEquals(1, host.currentReferenceCount())
+            }
+        }
+    }
+
     @Test
     fun scoped_aggregated_query_releases_query_reference_before_callback_only_once() {
         FakeReferenceTrackerHost.create().use { host ->
@@ -1281,16 +1337,7 @@ class ReferenceTrackerInteropTest {
             IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable).use { reference ->
                 assertTrue(reference.tryInitializeReferenceTracker())
                 var fail = false
-                WinRTInspectableComObject(
-                    interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
-                    queryInterfaceFallback = { iid ->
-                        if (iid != IID.IReferenceTrackerTarget) null else {
-                            if (fail) throw WinRTUnsupportedOperationException("target", KnownHResults.E_FAIL)
-                            WinRTPlatformApi.addRefRaw(host.objectPointer)
-                            host.objectPointer
-                        }
-                    },
-                ).use { source ->
+                host.tearOffSource(IID.IReferenceTrackerTarget) { fail }.use { source ->
                     PlatformAbi.confinedScope().use { scope ->
                         val out = PlatformAbi.allocatePointerSlot(scope)
                         fun resolve() = ComVtableInvoker.invokeArgs(

@@ -652,9 +652,7 @@ open class WinRTMapViewReference : WinRTCollectionReferenceBase {
         invokeSplit(WinRTCollectionSlots.MapViewSplit, mapViewInterfaceId)
 
     open fun asIterable(iterableInterfaceId: Guid): WinRTIterableReference =
-        queryInterface(iterableInterfaceId).getOrThrow().use { reference ->
-            createIterableReference(reference.acquireOwnedPointer().asRawAddress(), iterableInterfaceId)
-        }
+        createIterableReference(queryOwnedInterfaceAbi(iterableInterfaceId), iterableInterfaceId)
 
     protected open fun createUnknownReference(
         pointer: RawAddress,
@@ -669,7 +667,8 @@ open class WinRTMapViewReference : WinRTCollectionReferenceBase {
     protected open fun createIterableReference(
         pointer: RawAddress,
         interfaceId: Guid,
-    ): WinRTIterableReference = WinRTIterableReference(pointer, interfaceId)
+    ): WinRTIterableReference =
+        WinRTIterableReference(ComPtr.createForOwnedAbi(pointer.asRawComPtr(), interfaceId))
 
     protected open fun invokeSplit(
         slot: Int,
@@ -699,10 +698,10 @@ open class WinRTMapReference : WinRTCollectionReferenceBase {
         preventReleaseOnDispose: Boolean = false,
     ) : super(pointer, interfaceId, preventReleaseOnDispose)
 
-    open fun asIterable(iterableInterfaceId: Guid): WinRTIterableReference =
-        queryInterface(iterableInterfaceId).getOrThrow().use { reference ->
-            WinRTIterableReference(reference.acquireOwnedPointer().asRawAddress(), iterableInterfaceId)
-        }
+    open fun asIterable(iterableInterfaceId: Guid): WinRTIterableReference {
+        val owned = queryOwnedInterfaceAbi(iterableInterfaceId)
+        return WinRTIterableReference(ComPtr.createForOwnedAbi(owned.asRawComPtr(), iterableInterfaceId))
+    }
 
     open fun lookup(key: ComObjectReference): IUnknownReference =
         lookupOrNull(key)

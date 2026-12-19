@@ -235,8 +235,10 @@ internal sealed class ComPtr private constructor(
     ): T? =
         withQueryInterfaceResult(activePointer.asRawAddress(), interfaceId) { hResult, pointer ->
             if (hResult != KnownHResults.S_OK.value || PlatformAbi.isNull(pointer)) return null
-            val aggregated = isAggregated
-            if (aggregated) WinRTPlatformApi.releaseRaw(pointer)
+            // A distinct tear-off may disappear on Release. Only the parent's own
+            // pointer is protected by its active call for the entire callback.
+            val borrowed = isAggregated && pointer == activePointer.asRawAddress()
+            if (borrowed) WinRTPlatformApi.releaseRaw(pointer)
             val tracker = referenceTrackerHandle
             var trackerSourceAdded = false
             try {
@@ -249,7 +251,7 @@ internal sealed class ComPtr private constructor(
                 try {
                     if (trackerSourceAdded) invokeReferenceTrackerReleaseOnPointer(tracker)
                 } finally {
-                    if (!aggregated) WinRTPlatformApi.releaseRaw(pointer)
+                    if (!borrowed) WinRTPlatformApi.releaseRaw(pointer)
                 }
             }
         }
