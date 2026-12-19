@@ -247,12 +247,8 @@ class WinRTDelegateReference internal constructor(
             return HResult(comPtr.withCallPointer { ComVtableInvoker.invoke(it, WinRTDelegateVftblSlots.Invoke) })
         }
         return WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = false) { words ->
-            HResult(callWithArgumentWords(words))
+            comPtr.withCallPointer { HResult(descriptor.preparedCall.invoke(it, WinRTDelegateVftblSlots.Invoke, words)) }
         }
-    }
-
-    private fun callWithArgumentWords(words: LongArray): Int = comPtr.withCallPointer { pointer ->
-        descriptor.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
     }
 
     fun invoke(arguments: List<Any?>): Any? {
@@ -271,13 +267,27 @@ class WinRTDelegateReference internal constructor(
             Unit
         } else {
             PlatformAbi.confinedScope().use { scope ->
-                WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = true) { words ->
-                    val resultOut = WinRTDelegateAbiMarshaller.allocateReturnOut(descriptor, scope)
-                    words[words.lastIndex] = resultOut.value
-                    val hr = callWithArgumentWords(words)
-                    WinRTPlatformApi.checkSucceededRaw(hr)
-                    WinRTDelegateAbiMarshaller.decodeReturnValue(descriptor, resultOut)
+                val resultOut = WinRTDelegateAbiMarshaller.allocateReturnOut(descriptor, scope)
+                var initialized = false
+                try {
+                    WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = true) { words ->
+                        words[words.lastIndex] = resultOut.value
+                        val lease = beginCallWithState()
+                        try {
+                            val hr = descriptor.preparedCall.invoke(pointerForCallState(lease), WinRTDelegateVftblSlots.Invoke, words)
+                            // Capture the ABI failure before a final Release can replace it.
+                            WinRTPlatformApi.checkSucceededRaw(hr)
+                        } catch (failure: Throwable) {
+                            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(lease) }
+                        }
+                        // Even if ending the receiver lease fails, a successful STRUCT is now ours.
+                        initialized = true
+                        endCallWithState(lease)
+                    }
+                } catch (failure: Throwable) {
+                    WinRTDelegateAbiMarshaller.discardReturnAfterFailure(descriptor, resultOut, initialized, failure)
                 }
+                WinRTDelegateAbiMarshaller.decodeReturnValue(descriptor, resultOut)
             }
         }
     }

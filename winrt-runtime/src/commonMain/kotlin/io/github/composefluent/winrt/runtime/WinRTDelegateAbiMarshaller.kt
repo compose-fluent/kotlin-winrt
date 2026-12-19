@@ -110,17 +110,19 @@ internal object WinRTDelegateAbiMarshaller {
         hasResultSlot: Boolean,
         crossinline call: (LongArray) -> R,
     ): R {
-        val result = if (descriptor.mayOwnArguments) {
-            val owned = ArrayList<AutoCloseable>(arguments.size)
-            AutoCloseable { closeDelegateArguments(owned) }.use {
-                call(encodeArgumentWords(descriptor, arguments, hasResultSlot, owned))
+        try {
+            return if (descriptor.mayOwnArguments) {
+                val owned = ArrayList<AutoCloseable>(arguments.size)
+                AutoCloseable { closeDelegateArguments(owned) }.use {
+                    call(encodeArgumentWords(descriptor, arguments, hasResultSlot, owned))
+                }
+            } else {
+                call(encodeArgumentWords(descriptor, arguments, hasResultSlot, null))
             }
-        } else {
-            call(encodeArgumentWords(descriptor, arguments, hasResultSlot, null))
+        } finally {
+            // Keep borrowed wrappers alive through call failure and argument cleanup.
+            winRTKeepAlive(arguments)
         }
-        // A raw argument can borrow a pointer from a managed interface wrapper.
-        winRTKeepAlive(arguments)
-        return result
     }
 
     private fun encodeArgumentWords(
@@ -188,24 +190,17 @@ internal object WinRTDelegateAbiMarshaller {
     fun decodeReturnValue(kind: WinRTDelegateValueKind, resultOut: RawAddress): Any? =
         when (kind) {
             WinRTDelegateValueKind.UNIT -> Unit
-            WinRTDelegateValueKind.OBJECT -> WinRTObjectMarshaller.fromAbi(PlatformAbi.readPointer(resultOut))
-
-            WinRTDelegateValueKind.IUNKNOWN -> {
-                val pointer = PlatformAbi.readPointer(resultOut)
-                if (PlatformAbi.isNull(pointer)) null else IUnknownReference(pointer.asRawComPtr())
-            }
-
+            // An Invoke result transfers one owned reference. The input decoder
+            // deliberately borrows the same ABI shapes.
+            WinRTDelegateValueKind.OBJECT -> WinRTObjectMarshaller.fromOwnedAbi(PlatformAbi.readPointer(resultOut))
+            WinRTDelegateValueKind.IUNKNOWN,
             WinRTDelegateValueKind.IINSPECTABLE -> {
                 val pointer = PlatformAbi.readPointer(resultOut)
-                if (PlatformAbi.isNull(pointer)) {
-                    null
+                if (PlatformAbi.isNull(pointer)) null
+                else if (kind == WinRTDelegateValueKind.IUNKNOWN) {
+                    winRTAdoptProjectedInterfaceReference(pointer, IID.IUnknown)
                 } else {
-                    val reference = IUnknownReference(pointer.asRawComPtr())
-                    try {
-                        reference.asInspectable()
-                    } finally {
-                        reference.close()
-                    }
+                    createReferenceForOwnedInterfaceResult(pointer, IID.IInspectable, createReference = ::InspectableReference)
                 }
             }
 
@@ -217,7 +212,7 @@ internal object WinRTDelegateAbiMarshaller {
                 if (PlatformAbi.isNull(handle)) {
                     null
                 } else {
-                    HString.fromHandle(handle, owner = true).use { it.toKString() }
+                    consumeOwnedHString(handle)
                 }
             }
             else -> checkNotNull(kind.scalarReader).read(resultOut)
@@ -245,6 +240,24 @@ internal object WinRTDelegateAbiMarshaller {
             decodeReturnValue(descriptor.returnKind, resultOut)
         }
 
+    // The call may have written an owned pointer even on HRESULT failure.
+    // A struct adapter can dispose only a fully initialized successful result.
+    fun discardReturnAfterFailure(
+        descriptor: WinRTDelegateDescriptor,
+        resultOut: RawAddress,
+        initialized: Boolean,
+        failure: Throwable,
+    ): Nothing = ComWrappersSupport.rethrowAfterProjectionCleanup(failure) {
+        when (descriptor.returnKind) {
+            WinRTDelegateValueKind.OBJECT,
+            WinRTDelegateValueKind.IUNKNOWN,
+            WinRTDelegateValueKind.IINSPECTABLE -> disposeComAbi(PlatformAbi.readPointer(resultOut))
+            WinRTDelegateValueKind.HSTRING -> NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(resultOut))
+            WinRTDelegateValueKind.STRUCT -> if (initialized) descriptor.requireReturnStructAdapter().disposeAbi(resultOut)
+            else -> Unit
+        }
+    }
+
     fun writeReturnValue(
         kind: WinRTDelegateValueKind,
         value: Any?,
@@ -253,8 +266,8 @@ internal object WinRTDelegateAbiMarshaller {
         when (kind) {
             WinRTDelegateValueKind.UNIT -> Unit
             WinRTDelegateValueKind.OBJECT -> PlatformAbi.writePointer(resultOut, WinRTObjectMarshaller.fromManaged(value))
-            WinRTDelegateValueKind.IUNKNOWN -> PlatformAbi.writePointer(resultOut, encodeUnknownReference(value))
-            WinRTDelegateValueKind.IINSPECTABLE -> PlatformAbi.writePointer(resultOut, encodeInspectableReference(value))
+            WinRTDelegateValueKind.IUNKNOWN -> PlatformAbi.writePointer(resultOut, ownInterfaceResult(value, IID.IUnknown))
+            WinRTDelegateValueKind.IINSPECTABLE -> PlatformAbi.writePointer(resultOut, ownInterfaceResult(value, IID.IInspectable))
             WinRTDelegateValueKind.BOOLEAN -> PlatformAbi.writeInt8(resultOut, encodeBoolean(value))
             WinRTDelegateValueKind.INT8 -> PlatformAbi.writeInt8(resultOut, encodeInt8(value))
             WinRTDelegateValueKind.UINT8 -> PlatformAbi.writeInt8(resultOut, encodeUInt8(value))
@@ -492,6 +505,17 @@ internal object WinRTDelegateAbiMarshaller {
         return marshaler.abi
     }
 
+    // A low-level raw result has already transferred its reference. Managed
+    // callback values keep their own reference after the receiver closes its copy.
+    private fun ownInterfaceResult(value: Any?, iid: Guid): RawAddress = when (value) {
+        null -> RawAddress.Null
+        is RawAddress -> value
+        is RawComPtr -> value.asRawAddress()
+        is ComObjectReference -> value.acquireOwnedInterfaceAbi(iid)
+        is IWinRTObject -> value.nativeObject.acquireOwnedInterfaceAbi(iid)
+        else -> error("Unsupported outbound ABI interface result: ${value::class.qualifiedName}")
+    }
+
     private fun encodeUnknownReference(abiValue: Any?): RawAddress = when (abiValue) {
         null -> PlatformAbi.nullPointer
         is IUnknownReference -> abiValue.pointer.asRawAddress()
@@ -659,9 +683,9 @@ internal object WinRTDelegateAbiMarshaller {
 
     private fun encodeHStringValue(abiValue: Any?): RawAddress = when (abiValue) {
         null -> PlatformAbi.nullPointer
-        is String -> HString.create(abiValue).handle
-        is HString -> abiValue.handle
-        is ReferencedHString -> abiValue.handle
+        is String -> createOwnedHString(abiValue)
+        is HString -> createOwnedHString(abiValue.toKString())
+        is ReferencedHString -> createOwnedHString(abiValue.toKString())
         is RawAddress -> abiValue
         else -> error("Unsupported outbound ABI HSTRING return value: ${abiValue::class.qualifiedName}")
     }
