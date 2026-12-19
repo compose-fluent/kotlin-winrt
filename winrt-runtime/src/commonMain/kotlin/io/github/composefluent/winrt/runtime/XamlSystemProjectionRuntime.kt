@@ -1837,26 +1837,17 @@ private fun readDataErrorsChangedEventArgs(pointer: RawComPtr): DataErrorsChange
 private fun readNotifyCollectionChangedEventArgs(reference: ComObjectReference): NotifyCollectionChangedEventArgs =
     reference.comPtr.withCallPointer(::readNotifyCollectionChangedEventArgs)
 
+private fun readCollectionChangedItems(pointer: RawComPtr, slot: Int): List<Any?>? =
+    withVtablePointerResult(pointer, slot) { hr, items ->
+        if (hr < 0) throwOwnedInterfaceResultFailure(hr, items, "WinRT call")
+        // FromAbi adopts this vector. No intermediate IUnknown can own the same reference.
+        WinRTBindableVectorProjection.fromAbi(items)?.use { it.toList() }
+    }
+
 private fun readNotifyCollectionChangedEventArgs(pointer: RawComPtr): NotifyCollectionChangedEventArgs {
     val action = NotifyCollectionChangedAction.entries[invokeInt32Getter(pointer, slot = 6)]
-    val newItems =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut ->
-                ComVtableInvoker.invokeArgs(pointer, 7, resultOut)
-            },
-            wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-        )?.use { listReference ->
-            WinRTBindableVectorProjection.fromAbi(listReference.pointer.asRawAddress())?.use { it.toList() }
-        }
-    val oldItems =
-        RawObjectAbiSupport.nullableObjectResult(
-            invoke = { resultOut ->
-                ComVtableInvoker.invokeArgs(pointer, 8, resultOut)
-            },
-            wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-        )?.use { listReference ->
-            WinRTBindableVectorProjection.fromAbi(listReference.pointer.asRawAddress())?.use { it.toList() }
-        }
+    val newItems = readCollectionChangedItems(pointer, slot = 7)
+    val oldItems = readCollectionChangedItems(pointer, slot = 8)
     val newStartingIndex = invokeInt32Getter(pointer, slot = 9)
     val oldStartingIndex = invokeInt32Getter(pointer, slot = 10)
     return NotifyCollectionChangedEventArgs(

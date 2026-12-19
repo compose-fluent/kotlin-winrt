@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -244,6 +245,55 @@ class XamlSystemProjectionRuntimeTest {
         ComWrappersSupport.createCCWForObject(dataErrors).use { reference ->
             val projected = ComWrappersSupport.createRcwForComObject(reference.acquireOwnedPointer().asRawAddress()) as DataErrorsChangedEventArgs
             assertEquals("Field", projected.propertyName)
+        }
+    }
+
+    @Test
+    fun collection_change_consumes_each_owned_vector_once_even_if_the_second_getter_fails() {
+        val vectorId = WinRTBindableInterfaceIds.IBindableVector
+        val id = XamlProjectionConfiguration.select(IID.MUX_INotifyCollectionChangedEventArgs, IID.WUX_INotifyCollectionChangedEventArgs)
+        val name = TypeNameSupport.getNameForType(NotifyCollectionChangedEventArgs::class)
+        val zero = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, 0)
+            KnownHResults.S_OK.value
+        }
+        WinRTInspectableComObject(
+            listOf(bindableVectorDefinition()), defaultInterfaceId = vectorId, managedValue = mutableListOf<Any?>(),
+        ).use { items ->
+            var countAtEntry = -1
+            fun getter(status: HResult) = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                countAtEntry = items.currentReferenceCount()
+                PlatformAbi.writePointer(args.single() as RawAddress, checkNotNull(items.tryCreateDetachedReference(vectorId)))
+                status.value
+            }
+            for (status in listOf(KnownHResults.S_OK, KnownHResults.E_FAIL)) {
+                val baseline = items.currentReferenceCount()
+                // Guard both getters so duplicate releases cannot tear down the fixture.
+                val guard = checkNotNull(items.tryCreateDetachedReference(vectorId))
+                WinRTPlatformApi.addRefRaw(guard)
+                val before = items.currentReferenceCount()
+                val methods = listOf(zero, getter(KnownHResults.S_OK), getter(status), zero, zero)
+                val definition = WinRTInspectableInterfaceDefinition(id, methods)
+                WinRTInspectableComObject(listOf(definition), defaultInterfaceId = id, runtimeClassName = name).use { args ->
+                    args.createPrimaryReference().use { source ->
+                        fun read() = ComWrappersSupport.createRcwForComObject(
+                            source.pointer.asRawAddress(), WinRTTypeHandle(name, id), tryUseCache = false,
+                        ) as NotifyCollectionChangedEventArgs
+                        if (status.isSuccess) {
+                            val value = read()
+                            assertEquals(emptyList(), value.newItems)
+                            assertEquals(emptyList(), value.oldItems)
+                        } else {
+                            assertEquals(status, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+                        }
+                    }
+                }
+                val after = items.currentReferenceCount()
+                repeat(after - baseline) { WinRTPlatformApi.releaseRaw(guard) }
+                // A lost first reference and a leaked second reference could cancel in the final count.
+                assertEquals(before, countAtEntry)
+                assertEquals(before, after)
+            }
         }
     }
 
