@@ -2,6 +2,9 @@
 
 package io.github.composefluent.winrt.runtime
 
+@PublishedApi
+internal actual const val inlineManagedProjectionCalls: Boolean = false
+
 // JVM references always keep detached support. Let the JIT specialize these small
 // calls instead of expanding every ownership branch into each generated ABI method.
 @PublishedApi

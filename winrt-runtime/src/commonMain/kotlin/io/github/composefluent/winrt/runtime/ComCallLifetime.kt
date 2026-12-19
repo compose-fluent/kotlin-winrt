@@ -1,5 +1,9 @@
 package io.github.composefluent.winrt.runtime
 
+// Keep Native's call-site fast paths while JVM callers share the existing runtime methods.
+@PublishedApi
+internal expect val inlineManagedProjectionCalls: Boolean
+
 @PublishedApi
 internal expect fun beginComCall(reference: ComObjectReference)
 

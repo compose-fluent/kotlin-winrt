@@ -17,7 +17,7 @@ sealed class WinRTProjectionMarshaler private constructor(val abi: RawAddress) :
         abi: RawAddress,
         override val managedCallHost: WinRTInspectableComObject,
     ) : WinRTProjectionMarshaler(abi) {
-        override fun close() = managedCallHost.endStaticCallLease(null)
+        override fun close() = managedCallHost.endProjectedCallLease(null)
     }
 
     private class Owned(abi: RawAddress, private val owner: AutoCloseable) : WinRTProjectionMarshaler(abi) {
@@ -87,7 +87,7 @@ sealed class WinRTProjectionMarshaler private constructor(val abi: RawAddress) :
     internal inline fun releaseManagedCall(knownManagedValue: Any?) {
         val host = managedCallHost
             ?: error("WinRT projection marshaler is not a managed call lease.")
-        host.endStaticCallLease(knownManagedValue)
+        host.endProjectedCallLease(knownManagedValue)
     }
 
 }
@@ -189,7 +189,7 @@ public inline fun releaseWinRTProjectionCallMarshaler(
     value: Any?,
 ) {
     val host = marshaler.managedCallHost
-    if (host != null) host.endStaticCallLease(value) else marshaler.close()
+    if (host != null) host.endProjectedCallLease(value) else marshaler.close()
 }
 
 fun acquireBorrowedInterfaceReference(

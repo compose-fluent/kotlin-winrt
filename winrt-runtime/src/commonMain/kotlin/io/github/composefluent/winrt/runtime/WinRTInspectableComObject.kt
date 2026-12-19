@@ -433,7 +433,7 @@ internal class WinRTInspectableComObject private constructor(
         return try {
             WinRTProjectionMarshaler.guardedCallLease(lease, identityVerifiedManagedValue)
         } catch (failure: Throwable) {
-            endStaticCallLease(identityVerifiedManagedValue)
+            endProjectedCallLease(identityVerifiedManagedValue)
             throw failure
         }
     }
@@ -465,7 +465,13 @@ internal class WinRTInspectableComObject private constructor(
     }
 
     @PublishedApi
-    internal inline fun endStaticCallLease(identityVerifiedManagedValue: Any?) {
+    internal inline fun endProjectedCallLease(identityVerifiedManagedValue: Any?) {
+        if (inlineManagedProjectionCalls) state.endBorrowedCall(identityVerifiedManagedValue)
+        else endStaticCallLease(identityVerifiedManagedValue)
+    }
+
+    @PublishedApi
+    internal fun endStaticCallLease(identityVerifiedManagedValue: Any?) {
         state.endBorrowedCall(identityVerifiedManagedValue)
     }
 

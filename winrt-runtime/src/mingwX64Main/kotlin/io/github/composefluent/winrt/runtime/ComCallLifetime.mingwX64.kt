@@ -3,6 +3,9 @@
 package io.github.composefluent.winrt.runtime
 
 @PublishedApi
+internal actual const val inlineManagedProjectionCalls: Boolean = true
+
+@PublishedApi
 internal actual inline fun beginComCall(reference: ComObjectReference) {
     reference.beginCallWithState()
 }
