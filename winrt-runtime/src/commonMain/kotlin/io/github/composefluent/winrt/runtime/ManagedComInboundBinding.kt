@@ -229,15 +229,12 @@ internal expect fun platformCreateInspectableAddRefCallback(): NativeCallbackHan
 internal expect fun platformCreateInspectableReleaseCallback(): NativeCallbackHandle
 
 @PublishedApi
-internal inline fun winRTProjectionInboundManagedValue(thisWord: Long): Any? {
-    if (thisWord == 0L) return null
-    val hot = managedComInboundHotEntry.load()
-    if (hot != null && hot.containsInterfacePointer(thisWord)) return hot.get()
-    return platformWinRTProjectionInboundManagedValue(thisWord)
-}
+internal inline fun winRTProjectionInboundManagedValue(thisWord: Long): Any? =
+    platformWinRTProjectionInboundManagedValue(thisWord)
 
+// Share dispatch across JVM callbacks and keep Native's compact-owner lookup inline.
 @PublishedApi
-internal expect inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any?
+internal expect fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any?
 
 /**
  * Recovers the common inbound binding carried by a managed CCW interface pointer.

@@ -141,7 +141,5 @@ private fun NativeCallbackHandle.withManagedComFastPath(
     }
 
 @PublishedApi
-internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? {
-    val binding = platformWinRTProjectionInboundBinding(thisWord) ?: return null
-    return if (binding.publishHotEntry()) binding.get() else null
-}
+internal actual fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? =
+    winRTProjectionInboundBinding(thisWord)?.get()

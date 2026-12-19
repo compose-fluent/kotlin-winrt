@@ -1,4 +1,5 @@
 @file:OptIn(
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
     kotlin.experimental.ExperimentalNativeApi::class,
@@ -148,6 +149,10 @@ internal external fun nativeOwnerKind(address: Long): Int
 
 @PublishedApi
 internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? {
+    if (thisWord == 0L) return null
+    val hot = managedComInboundHotEntry.load()
+    if (hot != null && hot.containsInterfacePointer(thisWord)) return hot.get()
+
     // Generated methods need the target, not weak/tracker/metadata host state.
     // Full hosts retain the existing published binding and hot-entry behavior.
     val slot = thisWord + managedComInboundBindingSlot * Long.SIZE_BYTES
