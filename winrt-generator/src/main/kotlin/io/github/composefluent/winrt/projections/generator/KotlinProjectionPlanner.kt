@@ -131,12 +131,7 @@ class KotlinProjectionPlanner(
     ): KotlinProjectionDeclarations =
         validator.validate(model).let { normalized ->
             val semanticHelpers = normalized.semanticHelpers()
-            val typesByQualifiedName = normalized.namespaces
-                .flatMap(WinRTNamespace::types)
-                .associateBy(WinRTTypeDefinition::qualifiedName)
-            val interfaceIidsByName = normalized.namespaces
-                .flatMap(WinRTNamespace::types)
-                .associate { it.qualifiedName to it.iid }
+            val typesByQualifiedName = normalized.typesByQualifiedName
             val abiSlotBindingCache = mutableMapOf<String, List<KotlinProjectionAbiSlotBinding>>()
             val abiMemberCountCache = mutableMapOf<String, Int>()
             val plans = normalized.namespaces.flatMap {
@@ -146,15 +141,17 @@ class KotlinProjectionPlanner(
                         (useWinUIXamlTypeRedirects || it.requiresWinUIXamlTypeRedirects()),
                     guidSignatureHelpers = semanticHelpers,
                 )
-                namespacePlanner.planNamespace(
-                    namespace = it,
-                    interfaceIidsByName = interfaceIidsByName,
-                    typesByQualifiedName = typesByQualifiedName,
-                    projectionContext = projectionContext,
-                    semanticHelpers = semanticHelpers,
-                    abiSlotBindingCache = abiSlotBindingCache,
-                    abiMemberCountCache = abiMemberCountCache,
-                )
+                // Validation already normalized the whole model and resolved cross-namespace layouts.
+                it.types.mapNotNull { type ->
+                    namespacePlanner.planType(
+                        type = type,
+                        typesByQualifiedName = typesByQualifiedName,
+                        projectionContext = projectionContext,
+                        semanticHelpers = semanticHelpers,
+                        abiSlotBindingCache = abiSlotBindingCache,
+                        abiMemberCountCache = abiMemberCountCache,
+                    )
+                }
             }
             KotlinProjectionDeclarations(normalized, plans, semanticHelpers)
         }
@@ -198,10 +195,6 @@ class KotlinProjectionPlanner(
     ): KotlinTypeProjectionPlan? =
         KotlinProjectionPlanner(validator, useWinUIXamlTypeRedirects, semanticHelpers).planType(
             type = type,
-            interfaceIidsByName = typesByQualifiedName
-                .asSequence()
-                .mapNotNull { (qualifiedName, definition) -> definition.iid?.let { qualifiedName to it } }
-                .toMap(),
             typesByQualifiedName = typesByQualifiedName,
             projectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
             semanticHelpers = semanticHelpers,
@@ -212,7 +205,7 @@ class KotlinProjectionPlanner(
 
     private fun planType(
         type: WinRTTypeDefinition,
-        interfaceIidsByName: Map<String, Guid?>,
+        interfaceIidsByName: Map<String, Guid?>? = null,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
         projectionContext: WinRTMetadataProjectionContext,
         semanticHelpers: WinRTMetadataSemanticHelpers,
@@ -227,10 +220,15 @@ class KotlinProjectionPlanner(
         if (skipMappedProjectionOutput && shouldSkipMappedProjection(type, semanticHelpers)) {
             return null
         }
-        fun interfaceIidFor(interfaceName: String): Guid? =
-            interfaceIidsByName[interfaceName]
-                ?: interfaceIidsByName[interfaceName.substringBefore('<').removeSuffix("?")]
-                ?: interfaceIidsByName["${type.namespace}.${interfaceName.substringBefore('<').removeSuffix("?")}"]
+        // The standalone planNamespace entry point has an explicit (possibly empty) IID table.
+        fun interfaceIid(name: String): Guid? =
+            if (interfaceIidsByName != null) interfaceIidsByName[name] else typesByQualifiedName[name]?.iid
+
+        fun interfaceIidFor(interfaceName: String): Guid? {
+            interfaceIid(interfaceName)?.let { return it }
+            val name = interfaceName.substringBefore('<').removeSuffix("?")
+            return interfaceIid(name) ?: interfaceIid("${type.namespace}.$name")
+        }
 
         fun interfaceIidFor(typeRef: WinRTTypeRef?): Guid? {
             val normalized = typeRef?.normalized() ?: return null

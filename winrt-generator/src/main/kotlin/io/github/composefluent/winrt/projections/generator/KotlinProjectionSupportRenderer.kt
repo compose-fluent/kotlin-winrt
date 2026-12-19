@@ -26,7 +26,6 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTNamespaceAddition
 import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
@@ -216,7 +215,7 @@ class KotlinProjectionSupportRenderer private constructor(
                         authoringMetadataTypeMappingHelperRequired = context.component && authored.isNotEmpty()))
             }
         }
-        val projectionTypes = model.namespaces.flatMap { it.types }.associateBy { it.qualifiedName }
+        val projectionTypes = model.typesByQualifiedName
         typeRenderer.projectionTypesByQualifiedName = projectionTypes
         supportTypeRenderer.projectionTypesByQualifiedName = projectionTypes
         validateAuthoringMetadataProjectionPlans(inventory, plans)
@@ -830,9 +829,7 @@ class KotlinProjectionSupportRenderer private constructor(
             return emptyList()
         }
         val plansByType = allPlans.associateBy { plan -> plan.type.qualifiedName }
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
         val eventInboundCallSites = eventSourceEntries
             .filter(WinRTEventHelperSubclassDescriptor::usesSharedEventHandlerSource)
             .distinctBy(WinRTEventHelperSubclassDescriptor::eventTypeName)

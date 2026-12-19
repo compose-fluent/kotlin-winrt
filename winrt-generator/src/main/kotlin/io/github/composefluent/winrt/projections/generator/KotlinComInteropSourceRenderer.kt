@@ -10,7 +10,6 @@ import io.github.composefluent.winrt.metadata.WinRTComInteropResultDescriptor
 import io.github.composefluent.winrt.metadata.WinRTComInteropRuntimeClassIidSource
 import io.github.composefluent.winrt.metadata.WinRTMetadataLookupIndex
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.lookupIndex
 
@@ -23,9 +22,7 @@ internal class KotlinComInteropSourceRenderer(
         descriptor: WinRTComInteropAdapterDescriptor,
         model: WinRTMetadataModel,
     ): KotlinProjectionFile {
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
         val metadataLookupIndex = model.lookupIndex()
         val queryIidName = "I_${descriptor.name.toScreamingSnakeCase()}_IID"
         val methods = descriptor.methods.map { method ->
@@ -99,9 +96,7 @@ internal class KotlinComInteropSourceRenderer(
         descriptor: WinRTComInteropAdapterDescriptor,
         model: WinRTMetadataModel,
     ) {
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
         descriptor.methods.forEach { method ->
             modulePlatformAbiCalls.observe(prepareMethodCall(descriptor, method, typesByQualifiedName))
         }

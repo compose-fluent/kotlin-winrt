@@ -638,9 +638,7 @@ class KotlinProjectionGenerator(
         plans: List<KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
     ) {
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
         val plansByType = plans.associateBy { plan -> plan.type.qualifiedName }
         val genericInstantiations = semanticHelpers.genericInstantiationWorklist(projectionContext).pending
         val descriptorsByOwnerAndEvent = planner.eventSourceDescriptors(
@@ -2051,9 +2049,7 @@ class KotlinProjectionGenerator(
         semanticHelpers: WinRTMetadataSemanticHelpers,
     ): Map<String, KotlinTypeProjectionPlan> {
         val plannedTypeNames = plans.mapTo(mutableSetOf()) { it.type.qualifiedName }
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
         return model.namespaces
             .flatMap(WinRTNamespace::types)
             .asSequence()

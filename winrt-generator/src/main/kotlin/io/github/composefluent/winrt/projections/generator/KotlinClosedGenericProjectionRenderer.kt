@@ -11,7 +11,6 @@ import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.asClassName
 import io.github.composefluent.winrt.metadata.WinRTGenericTypeInstantiationDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.ComObjectReference
 import io.github.composefluent.winrt.runtime.IUnknownReference
@@ -155,9 +154,7 @@ private fun closedGenericProjectionHelperInputs(
     supportOwnerIdentity: String?,
 ): Pair<KotlinProjectionRenderer, List<ClosedGenericProjectionHelperInput>> {
     val plansByType = plans.associateBy { plan -> plan.type.qualifiedName }
-    val typesByQualifiedName = model.namespaces
-        .flatMap { namespace -> namespace.types }
-        .associateBy(WinRTTypeDefinition::qualifiedName)
+    val typesByQualifiedName = model.typesByQualifiedName
     val projectedSlotLiterals = plans
         .asSequence()
         .filter { plan -> plan.type.kind == WinRTTypeKind.Interface }
