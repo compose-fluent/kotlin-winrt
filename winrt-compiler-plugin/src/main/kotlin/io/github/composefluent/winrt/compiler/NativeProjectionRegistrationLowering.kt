@@ -33,7 +33,6 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import java.security.MessageDigest
 
 // A registration literal denotes the class itself. The declaration's
 // default type would refer to type parameters outside their owning scope.
@@ -146,8 +145,7 @@ internal fun lowerNativeProjectionRegistrations(
     fun typeNameIndex(builder: DeclarationIrBuilder): IrExpression {
         val holder = typeNameIndex ?: run {
             val identity = "${module.name}|type-names|" + indexEntries.joinToString { it.projectedTypeName }
-            val suffix = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
-                .take(16).joinToString("") { "%02x".format(it) }
+            val suffix = identity.projectionSymbolSuffix(16)
             val holder = context.irFactory.buildClass {
                 name = Name.identifier("WinRTProjectionTypeNames_$suffix")
                 kind = ClassKind.OBJECT
@@ -201,8 +199,7 @@ internal fun lowerNativeProjectionRegistrations(
             // from the same package. Each module still goes through the runtime's ownership
             // validation on first use, so conflicting projections cannot bypass that check.
             val identity = "${module.name}|${entry.kotlinClassName}|${entry.projectedTypeName}"
-            val suffix = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray())
-                .take(16).joinToString("") { "%02x".format(it) }
+            val suffix = identity.projectionSymbolSuffix(16)
             val holder = context.irFactory.buildClass {
                 name = Name.identifier("WinRTProjectionTypeRegistration_$suffix")
                 kind = ClassKind.OBJECT

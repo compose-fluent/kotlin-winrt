@@ -2082,35 +2082,33 @@ fun writeCompilerSupportManifestClass(
     return internalName
 }
 
+internal fun String.projectionSymbolSuffix(bytes: Int): String =
+    MessageDigest.getInstance("SHA-256").digest(toByteArray()).toHexString(0, bytes)
+
 private fun compilerSupportManifestInternalName(
     entries: List<KotlinWinRTCompilerSupportManifestEntry>,
 ): String =
     COMPILER_SUPPORT_MANIFEST_CLASS_INTERNAL_NAME_PREFIX +
-        MessageDigest.getInstance("SHA-256")
-            .digest(
-                entries
-                    .sortedWith(
-                        compareBy(
-                            KotlinWinRTCompilerSupportManifestEntry::owner,
-                            KotlinWinRTCompilerSupportManifestEntry::kind,
-                            KotlinWinRTCompilerSupportManifestEntry::className,
-                            KotlinWinRTCompilerSupportManifestEntry::sourceFile,
-                            KotlinWinRTCompilerSupportManifestEntry::entries,
-                        ),
-                    )
-                    .joinToString(separator = "\n") { entry ->
-                        listOf(
-                            entry.owner,
-                            entry.kind,
-                            entry.className,
-                            entry.sourceFile,
-                            entry.entries.toString(),
-                        ).joinToString("\t")
-                    }
-                    .toByteArray(StandardCharsets.UTF_8),
+        entries
+            .sortedWith(
+                compareBy(
+                    KotlinWinRTCompilerSupportManifestEntry::owner,
+                    KotlinWinRTCompilerSupportManifestEntry::kind,
+                    KotlinWinRTCompilerSupportManifestEntry::className,
+                    KotlinWinRTCompilerSupportManifestEntry::sourceFile,
+                    KotlinWinRTCompilerSupportManifestEntry::entries,
+                ),
             )
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
-            .take(16)
+            .joinToString(separator = "\n") { entry ->
+                listOf(
+                    entry.owner,
+                    entry.kind,
+                    entry.className,
+                    entry.sourceFile,
+                    entry.entries.toString(),
+                ).joinToString("\t")
+            }
+            .projectionSymbolSuffix(8)
 
 private fun deleteStaleCompilerSupportManifestClasses(
     outputDirectory: Path,
@@ -2380,20 +2378,14 @@ fun projectionSupportInitializerHash(
     entries: List<KotlinWinRTProjectionRegistrarEntry>,
     ownerIdentity: String = "",
 ): String =
-    MessageDigest.getInstance("SHA-256")
-        .digest(
-            buildString {
-                append("owner\t")
-                append(ownerIdentity)
-                append('\n')
-                entries
-                    .sortedWith(KotlinWinRTProjectionRegistrarEntry.order)
-                    .joinTo(this, separator = "\n") { it.encode() }
-            }
-                .toByteArray(StandardCharsets.UTF_8),
-        )
-        .joinToString(separator = "") { byte -> "%02x".format(byte) }
-        .take(16)
+    buildString {
+        append("owner\t")
+        append(ownerIdentity)
+        append('\n')
+        entries
+            .sortedWith(KotlinWinRTProjectionRegistrarEntry.order)
+            .joinTo(this, separator = "\n") { it.encode() }
+    }.projectionSymbolSuffix(8)
 
 internal fun projectionRegistrarChunkInternalName(
     initializerInternalName: String,

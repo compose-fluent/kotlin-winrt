@@ -16,6 +16,9 @@ import org.jetbrains.kotlin.ir.symbols.impl.IrFileSymbolImpl
 import org.jetbrains.kotlin.ir.util.NaiveSourceBasedFileEntryImpl
 import org.jetbrains.kotlin.name.FqName
 
+internal fun String.abiSymbolSuffix(bytes: Int): String =
+    MessageDigest.getInstance("SHA-256").digest(toByteArray()).toHexString(0, bytes)
+
 /**
  * CsWinRT keeps marshaling at the caller and calls a physical ABI signature. The JVM handle
  * and Native thunk are Kotlin platform adaptations of that signature, not projected-type state.
@@ -26,10 +29,8 @@ import org.jetbrains.kotlin.name.FqName
 internal class WinRTAbiSupportFiles(private val useExistingFile: Boolean = false) {
     private val files = mutableMapOf<Pair<IrModuleFragment, String>, IrFile>()
 
-    fun identity(source: IrFile, signature: String): String = MessageDigest.getInstance("SHA-256")
-        .digest((source.module.name.asString() + "|" + signature).toByteArray(Charsets.UTF_8))
-        .take(16)
-        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    fun identity(source: IrFile, signature: String): String =
+        (source.module.name.asString() + "|" + signature).abiSymbolSuffix(16)
 
     fun file(source: IrFile, signature: String): IrFile {
         if (useExistingFile) {

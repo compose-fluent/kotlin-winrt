@@ -2512,7 +2512,7 @@ private class SignatureReader(
         fun parsed(type: WinRTTypeRef): ParsedTypeSignature =
             ParsedTypeSignature(
                 type.withSignatureFidelity(
-                    rawSignature = bytes.toHexSignature(),
+                    rawSignature = bytes.toHexString(),
                     requiredModifiers = requiredModifiers,
                     optionalModifiers = optionalModifiers,
                 ),
@@ -2995,9 +2995,6 @@ private fun ByteArray.readCompressedUnsignedInt(offset: Int): Pair<Int, Int> {
         }
     }
 }
-
-private fun ByteArray.toHexSignature(): String =
-    joinToString(separator = "") { byte -> "%02x".format(byte.toInt() and 0xFF) }
 
 private fun ByteArray.readCompressedUnsignedIntOrNull(offset: Int): Pair<Int, Int>? {
     if (offset >= size) {

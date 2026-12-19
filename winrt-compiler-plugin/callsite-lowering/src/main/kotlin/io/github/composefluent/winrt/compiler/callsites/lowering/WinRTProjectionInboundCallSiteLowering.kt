@@ -68,7 +68,6 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import java.security.MessageDigest
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -665,10 +664,8 @@ private fun IrExpression.unboundInboundTarget(
 
 // CsWinRT distinguishes Do_Abi entries by their semantic vtable method. Equal physical
 // carriers do not make Int/UInt overloads (or their managed bodies) interchangeable.
-private fun inboundSignatureId(function: IrSimpleFunction): String = MessageDigest.getInstance("SHA-256")
-    .digest(function.symbol.callSiteSignature().toByteArray(Charsets.UTF_8))
-    .take(16)
-    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+private fun inboundSignatureId(function: IrSimpleFunction): String =
+    function.symbol.callSiteSignature().abiSymbolSuffix(16)
 
 private fun org.jetbrains.kotlin.backend.common.extensions.IrPluginContext.reportInboundMarkerError(detail: String) {
     reportWinRTError("kotlin-winrt inbound entry point $detail.")

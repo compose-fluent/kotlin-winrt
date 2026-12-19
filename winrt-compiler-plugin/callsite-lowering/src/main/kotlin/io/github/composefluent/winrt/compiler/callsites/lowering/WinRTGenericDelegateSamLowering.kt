@@ -67,8 +67,6 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
 
 /**
  * Lowers WinRT delegate SAM values before Kotlin's ordinary SAM lowering.
@@ -508,28 +506,17 @@ private data class WinRTDelegateDescriptorShape(
     val returnKind: DelegateValueKind,
 )
 
-private fun descriptorFieldSuffix(shape: WinRTDelegateDescriptorShape): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest(
-            buildString {
-                append(shape.interfaceId)
-                append('|')
-                append(shape.returnKind.name)
-                append('|')
-                shape.parameterKinds.joinTo(this, separator = ",", transform = DelegateValueKind::name)
-            }.toByteArray(StandardCharsets.UTF_8),
-        )
-    return digest.take(8).joinToString("") { byte -> "%02x".format(byte) }
-}
+private fun descriptorFieldSuffix(shape: WinRTDelegateDescriptorShape): String =
+    buildString {
+        append(shape.interfaceId)
+        append('|')
+        append(shape.returnKind.name)
+        append('|')
+        shape.parameterKinds.joinTo(this, separator = ",", transform = DelegateValueKind::name)
+    }.abiSymbolSuffix(8)
 
-internal fun descriptorFieldFileSuffix(file: IrFile): String {
-    val sourceName = file.fileEntry.name
-        .replace('\\', '/')
-        .substringAfterLast('/')
-    val digest = MessageDigest.getInstance("SHA-256")
-        .digest(sourceName.toByteArray(StandardCharsets.UTF_8))
-    return digest.take(4).joinToString("") { byte -> "%02x".format(byte) }
-}
+internal fun descriptorFieldFileSuffix(file: IrFile): String =
+    file.fileEntry.name.replace('\\', '/').substringAfterLast('/').abiSymbolSuffix(4)
 
 private fun enumValue(
     builder: DeclarationIrBuilder,
