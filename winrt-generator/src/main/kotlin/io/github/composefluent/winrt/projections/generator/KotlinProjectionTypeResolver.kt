@@ -1,111 +1,38 @@
 package io.github.composefluent.winrt.projections.generator
 
-import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerSlotDescriptor
-import io.github.composefluent.winrt.metadata.WinRTCustomMappedMemberOutputDescriptor
-import io.github.composefluent.winrt.metadata.WinRTEventDefinition
-import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
-import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
-import io.github.composefluent.winrt.metadata.isWinRTGuidTypeName
-import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
-import io.github.composefluent.winrt.metadata.isNullableReferenceProjection
-import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
-import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
-import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
-import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
-import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
-import io.github.composefluent.winrt.metadata.WinRTIntegralType
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
-import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventoryBuilder
-import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
-import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
-import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTNamespace
-import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
-import io.github.composefluent.winrt.metadata.WinRTRequiredInterfaceAugmentationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
-import io.github.composefluent.winrt.metadata.WinRTTypeDeclarationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
-import io.github.composefluent.winrt.metadata.WinRTTypeRef
-import io.github.composefluent.winrt.metadata.WinRTTypeKind
-import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
-import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
-import io.github.composefluent.winrt.metadata.requireValidForProjection
-import io.github.composefluent.winrt.metadata.semanticHelpers
-import io.github.composefluent.winrt.runtime.ActivationFactory
-import io.github.composefluent.winrt.runtime.ComObjectReference
-import io.github.composefluent.winrt.runtime.ComVtableInvoker
-import io.github.composefluent.winrt.runtime.Guid
-import io.github.composefluent.winrt.runtime.HResult
-import io.github.composefluent.winrt.runtime.HString
-import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.IWinRTObject
-import io.github.composefluent.winrt.runtime.Marshaler
-import io.github.composefluent.winrt.runtime.PlatformAbi
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
-import io.github.composefluent.winrt.runtime.RawAddress
-import io.github.composefluent.winrt.runtime.NativeNestedStructFieldSpec
-import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
-import io.github.composefluent.winrt.runtime.NativeStructLayout
-import io.github.composefluent.winrt.runtime.NativeStructScalarKind
-import io.github.composefluent.winrt.runtime.WinRTBindableIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorProjection
-import io.github.composefluent.winrt.runtime.WinRTBindableVectorViewProjection
-import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
-import io.github.composefluent.winrt.runtime.WinRTDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTIterableProjection
-import io.github.composefluent.winrt.runtime.WinRTListProjection
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncActionWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressReference
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationWithProgressVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTAsyncOperationVftblSlots
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyDictionaryProjection
-import io.github.composefluent.winrt.runtime.WinRTReadOnlyListProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceArrayProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceProjection
-import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
-import io.github.composefluent.winrt.runtime.WinRTPlatformApi
-import io.github.composefluent.winrt.runtime.WinRTTypeSignature
-import io.github.composefluent.winrt.runtime.WinRTTypeHandle
-import io.github.composefluent.winrt.runtime.WinRTDelegateBridge
-import io.github.composefluent.winrt.runtime.WinRTDelegateDescriptor
-import io.github.composefluent.winrt.runtime.WinRTDelegateReference
-import io.github.composefluent.winrt.runtime.WinRTDelegateValueKind
-import io.github.composefluent.winrt.runtime.WinRTEvent
-import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
-import com.squareup.kotlinpoet.FileSpec
-import com.squareup.kotlinpoet.FunSpec
-import com.squareup.kotlinpoet.KModifier
-import com.squareup.kotlinpoet.ParameterSpec
-import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.ParameterizedTypeName
-import com.squareup.kotlinpoet.PropertySpec
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeName
-import com.squareup.kotlinpoet.TypeSpec
 import com.squareup.kotlinpoet.TypeVariableName
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
-import java.nio.file.Files
-import java.nio.file.Path
-import java.time.Duration
-import java.time.OffsetDateTime
-import kotlin.collections.AbstractList
-import kotlin.collections.AbstractMap
-import kotlin.LazyThreadSafetyMode
-import kotlin.io.path.extension
+import io.github.composefluent.winrt.metadata.WinRTIntegralType
+import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeKind
+import io.github.composefluent.winrt.metadata.WinRTTypeRef
+import io.github.composefluent.winrt.metadata.isNullableReferenceProjection
+import io.github.composefluent.winrt.metadata.isWinRTGuidTypeName
+import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
+import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
+import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 
-internal fun KotlinProjectionRenderer.resolveTypeName(typeName: String): TypeName {
+internal class ResolvedProjectionTypeName(val declaration: TypeName) {
+    var value: TypeName? = null
+    private var nullable: TypeName? = null
+
+    fun asNullable(): TypeName =
+        nullable ?: declaration.withOuterNullability(true).also { nullable = it }
+}
+
+private fun KotlinProjectionRenderer.typeNames(typeName: String): ResolvedProjectionTypeName =
+    resolvedTypeNames.getOrPut(typeName) { ResolvedProjectionTypeName(resolveDeclaration(typeName)) }
+
+internal fun KotlinProjectionRenderer.resolveTypeName(typeName: String): TypeName = typeNames(typeName).declaration
+
+private fun KotlinProjectionRenderer.resolveDeclaration(typeName: String): TypeName {
     val trimmed = typeName.trim()
     if (trimmed == "Any?") {
         return ANY.copy(nullable = true)
@@ -151,7 +78,7 @@ internal fun KotlinProjectionRenderer.resolveTypeName(typeName: String): TypeNam
         RAW_ADDRESS_CLASS_NAME.simpleName,
         "io.github.composefluent.winrt.runtime.RawAddress" -> RAW_ADDRESS_CLASS_NAME
         "RawComPtr",
-        "io.github.composefluent.winrt.runtime.RawComPtr" -> ClassName("io.github.composefluent.winrt.runtime", "RawComPtr")
+        "io.github.composefluent.winrt.runtime.RawComPtr" -> RAW_COM_PTR_CLASS_NAME
         IUNKNOWN_REFERENCE_CLASS_NAME.simpleName,
         "io.github.composefluent.winrt.runtime.IUnknownReference" -> IUNKNOWN_REFERENCE_CLASS_NAME
         IINSPECTABLE_REFERENCE_CLASS_NAME.simpleName,
@@ -162,23 +89,38 @@ internal fun KotlinProjectionRenderer.resolveTypeName(typeName: String): TypeNam
     }.withOuterNullability(nullable)
 }
 
-/** Value positions share CsWinRT's null COM-reference semantics. Declaration
- * positions (base classes, implemented interfaces and factories) use resolveTypeName.
- */
+/** Null COM references are allowed in value positions. Bases and factories use the declaration. */
 internal fun KotlinProjectionRenderer.resolveValueTypeName(typeName: String): TypeName {
-    val projected = resolveTypeName(typeName)
+    val names = typeNames(typeName)
+    names.value?.let { return it }
     val nullable = guidSignatureHelpers?.isNullableReferenceProjection(typeName)
         ?: WinRTTypeRef.fromDisplayName(typeName).isNullableReferenceProjection("", projectionTypesByQualifiedName)
-    return if (nullable) projected.copy(nullable = true) else projected
+    val value = if (nullable) names.asNullable() else names.declaration
+    names.value = value
+    return value
 }
 
 internal fun KotlinProjectionRenderer.resolveValueTypeName(binding: KotlinProjectionAbiTypeBinding): TypeName {
     val type = resolveValueTypeName(binding.typeName)
-    val composed = if (type is ParameterizedTypeName && binding.typeArguments.size == type.typeArguments.size) {
-        type.rawType.parameterizedBy(binding.typeArguments.map(::resolveValueTypeName)).copy(nullable = type.isNullable)
-    } else type
-    return if (binding.referenceNullable) composed.copy(nullable = true) else composed
+    // Substitutions belong to the binding. The same source spelling can have different
+    // nested nullability, so only reuse a parameterized type when its arguments match.
+    if (type is ParameterizedTypeName && binding.typeArguments.size == type.typeArguments.size) {
+        var arguments: MutableList<TypeName>? = null
+        for (index in binding.typeArguments.indices) {
+            val argument = resolveValueTypeName(binding.typeArguments[index])
+            if (argument !== type.typeArguments[index]) {
+                if (arguments == null) arguments = type.typeArguments.toMutableList()
+                arguments[index] = argument
+            }
+        }
+        if (arguments != null) {
+            return type.rawType.parameterizedBy(arguments).withOuterNullability(type.isNullable || binding.referenceNullable)
+        }
     }
+    return if (binding.referenceNullable && !type.isNullable) {
+        resolvedTypeNames.getValue(binding.typeName).asNullable()
+    } else type
+}
 
 internal fun redirectedWinUIXamlAbiTypeName(typeName: String, useWinUIXamlTypeRedirects: Boolean): String {
     if (!useWinUIXamlTypeRedirects) {
@@ -275,7 +217,7 @@ internal fun KotlinTypeProjectionPlan.requiresKotlinDurationAlias(): Boolean =
         }
 
 private fun TypeName.withOuterNullability(nullable: Boolean): TypeName =
-    if (nullable) copy(nullable = true) else this
+    if (nullable && !isNullable) copy(nullable = true) else this
 
 internal fun KotlinProjectionRenderer.resolveIntegralTypeName(type: WinRTIntegralType): TypeName =
     integralAbiDescriptor(type).kotlinTypeName
@@ -283,30 +225,11 @@ internal fun KotlinProjectionRenderer.resolveIntegralTypeName(type: WinRTIntegra
 internal fun KotlinProjectionRenderer.integralLiteral(valueBits: ULong, type: WinRTIntegralType): CodeBlock =
     integralAbiDescriptor(type).literalRenderer(valueBits)
 
-internal fun KotlinProjectionRenderer.splitGenericArguments(arguments: String): List<String> {
-    if (arguments.isBlank()) {
-        return emptyList()
-    }
-    val result = mutableListOf<String>()
-    var depth = 0
-    var start = 0
-    arguments.forEachIndexed { index, character ->
-        when (character) {
-            '<' -> depth += 1
-            '>' -> depth -= 1
-            ',' -> if (depth == 0) {
-                result += arguments.substring(start, index).trim()
-                start = index + 1
-            }
-        }
-    }
-    result += arguments.substring(start).trim()
-    return result.filter(String::isNotEmpty)
-}
+internal fun KotlinProjectionRenderer.projectionClassName(qualifiedName: String?): ClassName =
+    projectionClassNameForQualifiedName(qualifiedName)
 
-internal fun KotlinProjectionRenderer.projectionClassName(qualifiedName: String?): ClassName {
-    return projectionClassNameForQualifiedName(qualifiedName)
-}
+internal fun projectionPackageName(namespace: String): String =
+    namespace.split('.').filter { it.isNotBlank() }.joinToString(".") { it.lowercase() }
 
 internal fun projectionClassNameForQualifiedName(qualifiedName: String?): ClassName {
     require(!qualifiedName.isNullOrBlank()) {
@@ -319,7 +242,5 @@ internal fun projectionClassNameForQualifiedName(qualifiedName: String?): ClassN
     }
     val namespace = trimmed.substring(0, lastDot)
     val simpleName = trimmed.substring(lastDot + 1)
-    val packageName = (ROOT_PACKAGE_SEGMENTS + namespace.split('.').filter { it.isNotBlank() }.map { it.lowercase() })
-        .joinToString(".")
-    return ClassName(packageName, simpleName)
+    return ClassName(projectionPackageName(namespace), simpleName)
 }

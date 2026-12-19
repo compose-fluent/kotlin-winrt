@@ -161,7 +161,6 @@ import kotlin.jvm.JvmField
 import kotlin.jvm.JvmInline
 import kotlin.reflect.KClass
 
-internal val ROOT_PACKAGE_SEGMENTS = emptyList<String>()
 internal val IREFERENCE_GENERIC_INTERFACE_ID = Guid("61C17706-2D65-11E0-9AE8-D48564015472")
 internal val IREFERENCE_ARRAY_GENERIC_INTERFACE_ID = Guid("61C17707-2D65-11E0-9AE8-D48564015472")
 internal val GUID_CLASS_NAME = Guid::class.asClassName()

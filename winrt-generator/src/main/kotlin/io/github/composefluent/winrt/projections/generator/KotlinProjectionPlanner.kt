@@ -256,7 +256,7 @@ class KotlinProjectionPlanner(
             WinRTTypeKind.Delegate -> KotlinProjectionDeclarationKind.Delegate
             WinRTTypeKind.Unknown -> return null
         }
-        val packageName = (ROOT_PACKAGE_SEGMENTS + namespaceSegments(type.namespace)).joinToString(".")
+        val packageName = projectionPackageName(type.namespace)
         val relativePath = packageName.replace('.', '/') + "/${type.name}.kt"
         val composableFactoryBindings = semanticHelpers.getAttributedTypes(type)
             .filter { factory -> factory.composable }
@@ -2052,11 +2052,6 @@ class KotlinProjectionPlanner(
             add(KotlinProjectionSpecializationKind.None)
         }
     }
-
-    private fun namespaceSegments(namespace: String): List<String> =
-        namespace.split('.')
-            .filter { it.isNotBlank() }
-            .map { it.lowercase() }
 }
 
 internal fun KotlinProjectionAbiTypeBinding.describeAbiKind(): String {

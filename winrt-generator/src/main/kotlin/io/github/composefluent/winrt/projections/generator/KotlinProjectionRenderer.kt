@@ -140,7 +140,14 @@ class KotlinProjectionRenderer(
 
     internal var fileIids: KotlinProjectionFileIids? = null
     internal var runtimeClassRegistration: MemberName? = null
+    // Redirects and mapping options belong to this renderer. Value and generic argument
+    // nullability also depend on the current model, including names in declaration positions.
+    internal val resolvedTypeNames = HashMap<String, ResolvedProjectionTypeName>()
     internal var projectionTypesByQualifiedName: Map<String, WinRTTypeDefinition> = emptyMap()
+        set(value) {
+            if (field !== value) resolvedTypeNames.clear()
+            field = value
+        }
     private var cachedRuntimeClassForwardTargetsPlan: KotlinTypeProjectionPlan? = null
     private var cachedRuntimeClassForwardTargets: Map<String, RuntimeClassInterfaceProjectionForwardTarget> = emptyMap()
     private var cachedGuidSignatureTypes: Map<String, WinRTTypeDefinition>? = null
