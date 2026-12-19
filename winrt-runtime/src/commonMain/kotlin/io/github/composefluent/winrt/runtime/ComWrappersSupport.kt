@@ -1939,17 +1939,7 @@ object ComWrappersSupport {
         outerInterfaceId: Guid? = null,
         createInstance: (baseInterface: RawAddress, innerOut: RawAddress, instanceOut: RawAddress) -> Int,
     ): WinRTComposableObjectReference =
-        createComposableCCWForObject(value, outerInterfaceId, null) { baseInterface ->
-            PlatformAbi.confinedScope().use { scope ->
-                val innerOut = PlatformAbi.allocatePointerSlot(scope)
-                val instanceOut = PlatformAbi.allocatePointerSlot(scope)
-                HResult(createInstance(baseInterface, innerOut, instanceOut)).requireSuccess()
-                WinRTComposableFactoryResult(
-                    inner = (PlatformAbi.readPointer(innerOut)).asRawComPtr(),
-                    instance = (PlatformAbi.readPointer(instanceOut)).asRawComPtr(),
-                )
-            }
-        }
+        createComposableCCWForObject(value, outerInterfaceId, null, createInstance)
 
     fun createComposableCCWForObject(
         value: Any,
@@ -2021,14 +2011,17 @@ object ComWrappersSupport {
         val isAggregation = outerInterfaceId != null
         var outerReference: ComObjectReference? = null
         return try {
-            val baseInspectable = host.createReference(IID.IInspectable)
+            // Every augmented CCW layout has a local IInspectable slot. Keep its +1
+            // across the synchronous factory call, then return it on the same thread.
+            val base = host.tryAcquireInspectableReference(value)
+            if (PlatformAbi.isNull(base)) throw WinRTObjectDisposedException("Managed COM host is already closed.")
             val factoryResult = try {
-                createInstance(baseInspectable.pointer.asRawAddress()).also { result ->
+                createInstance(base).also { result ->
                     pendingInner = result.inner.asRawAddress()
                     if (!isAggregation) factoryInstanceToRelease = result.instance.asRawAddress()
                 }
             } finally {
-                baseInspectable.close()
+                host.releaseKnownLocalReference()
             }
             val innerPointer = pendingInner
             if (!PlatformAbi.isNull(innerPointer)) {
@@ -2042,10 +2035,13 @@ object ComWrappersSupport {
                 )
             }
             host.registerExternalPointerAlias(instancePointer)
-            val aggregatesManagedOuter = isAggregation && factoryInstanceUsesManagedOuter(
-                instancePointer, host.borrowCachedInterfacePointer(host.primaryInterfaceId),
-            )
-            if (aggregatesManagedOuter) {
+            val outerPointer = host.borrowCachedInterfacePointer(IID.IUnknown)
+            val instanceIdentity = when {
+                !isAggregation -> 0L
+                instancePointer == outerPointer -> outerPointer.value
+                else -> factoryInstanceIdentity(instancePointer)
+            }
+            if (instanceIdentity == outerPointer.value) {
                 factoryInstanceToRelease = instancePointer
                 require(!PlatformAbi.isNull(innerPointer)) { "Composable aggregation requires a non-null inner pointer." }
                 pendingInner = RawAddress.Null // create consumes the inner even on failure.
@@ -2091,7 +2087,7 @@ object ComWrappersSupport {
             // The page borrows its own CCW; only references crossing the ABI own
             // an AddRef on the outer. A self-owned outer would keep the page alive.
             outerReference = ComObjectReference(ComPtr.create(
-                raw = host.borrowCachedInterfacePointer(host.primaryInterfaceId).asRawComPtr(),
+                raw = outerPointer.asRawComPtr(),
                 interfaceId = host.primaryInterfaceId, ownershipMode = ComOwnershipMode.Borrowed,
                 trackContext = false, nativeObjectLifetime = nativeLifetime,
             ))
@@ -2139,10 +2135,11 @@ object ComWrappersSupport {
             ).also { reference ->
                 val weakOwner = PlatformManagedWeakReference(reference)
                 registeredComposableReferences.getOrPut(value) { AtomicReference(weakOwner) }.store(weakOwner)
-                registerObjectForComInterface(value, innerPointer, retainUnownedReference = false)
-                if (projectedInstancePointer != innerPointer) {
-                    registerObjectForComInterface(value, projectedInstancePointer, retainUnownedReference = false)
+                if (innerPointer != projectedInstancePointer) {
+                    registerObjectForComInterface(value, innerPointer, retainUnownedReference = false)
                 }
+                val identity = if (instanceIdentity != 0L) instanceIdentity else rcwCacheKey(projectedInstancePointer)
+                publishRcw(value, identity, PlatformAbi.pointerKey(projectedInstancePointer))
             }
         } catch (failure: Throwable) {
             constructionFailure = failure
@@ -2169,24 +2166,15 @@ object ComWrappersSupport {
     private fun Throwable?.releaseComposablePart(owner: AutoCloseable?, pending: RawAddress = RawAddress.Null): Throwable? =
         attemptRelease { if (owner == null) disposeComAbi(pending) else owner.close() }
 
-    // Synthetic factories may return a separate IUnknown even with an outer
-    // argument. Only balance a delegating factory reference after identity proves
-    // it belongs to this managed CCW, matching CsWinRT Init's aggregation contract.
-    private fun factoryInstanceUsesManagedOuter(instance: RawAddress, outer: RawAddress): Boolean {
-        val instanceIdentity = WinRTPlatformApi.queryInterfaceRaw(instance, IID.IUnknown)
-        if (instanceIdentity.hResultValue != KnownHResults.S_OK.value || PlatformAbi.isNull(instanceIdentity.pointer)) return false
-        return try {
-            val outerIdentity = WinRTPlatformApi.queryInterfaceRaw(outer, IID.IUnknown)
-            if (outerIdentity.hResultValue != KnownHResults.S_OK.value || PlatformAbi.isNull(outerIdentity.pointer)) return false
-            try {
-                instanceIdentity.pointer == outerIdentity.pointer
-            } finally {
-                WinRTPlatformApi.releaseRaw(outerIdentity.pointer)
-            }
-        } finally {
-            WinRTPlatformApi.releaseRaw(instanceIdentity.pointer)
+    // A synthetic factory can return a separate identity. Only S_OK proves
+    // delegation. Keep the key while the caller still owns the instance.
+    private fun factoryInstanceIdentity(instance: RawAddress): Long =
+        withQueryInterfaceResult(instance, IID.IUnknown) { hr, identity ->
+            if (hr != KnownHResults.S_OK.value || PlatformAbi.isNull(identity)) return 0L
+            val key = PlatformAbi.pointerKey(identity)
+            WinRTPlatformApi.releaseRaw(identity)
+            key
         }
-    }
 
     /** Test-only global reset. Callers must ensure no projected call is using a cached ABI. */
     @OptIn(ExperimentalAtomicApi::class)

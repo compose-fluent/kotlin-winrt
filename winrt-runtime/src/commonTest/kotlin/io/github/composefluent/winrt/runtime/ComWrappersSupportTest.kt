@@ -2562,6 +2562,38 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun composable_factory_borrows_a_nonprimary_inspectable_and_balances_delegation() {
+        val primary = Guid("454a2694-04fb-41b9-bf2b-561bcbe38731")
+        val inspectable = Guid("f237dab9-e0fe-4b89-ac1c-5b40bee30543")
+        val interfaces = listOf(
+            WinRTInspectableInterfaceDefinition(primary, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+            WinRTInspectableInterfaceDefinition(inspectable, emptyList()),
+        )
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ComWrappersSupport.registerStaticCcwDefinition(TestComposableManagedType::class, WinRTCcwDefinition(interfaces, primary))
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = inspectable).use { inner ->
+                var borrowed = RawAddress.Null
+                val page = TestComposableManagedType("delegating")
+                ComWrappersSupport.createComposableCCWForObject(page, primary, inspectable) { base ->
+                    borrowed = base
+                    assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(base))
+                    val owned = inner.acquireReference(IID.IInspectable)
+                    WinRTPlatformApi.addRefRaw(base)
+                    WinRTComposableFactoryResult(owned.asRawComPtr(), base.asRawComPtr())
+                }.use { reference ->
+                    assertNotEquals(reference.outer.pointer.asRawAddress(), borrowed)
+                    assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(borrowed))
+                }
+                assertNull(WinRTInspectableComObject.tryProbeReferenceCount(borrowed))
+                assertEquals(1, inner.currentReferenceCount())
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun composable_ccw_resolves_requested_base_interface_from_inner_after_factory_returns() {
         ComWrappersSupport.clearRegistriesForTests()
         val overrideInterfaceId = Guid("31313131-3131-3131-3131-313131313131")
