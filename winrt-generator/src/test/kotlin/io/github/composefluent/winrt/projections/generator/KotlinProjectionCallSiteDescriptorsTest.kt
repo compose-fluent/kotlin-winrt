@@ -560,6 +560,27 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
+    fun shared_recipes_keep_parameter_direction_and_nested_get_results_observations() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ModulePlatformAbi"))
+        val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
+        val result = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int", guidSignature = "i4")
+        val input = renderer.buildCallSiteRecipe(result)
+        assertTrue(input === renderer.buildCallSiteRecipe(result.copy()))
+        assertFalse(input === renderer.buildCallSiteRecipe(result, category = null))
+
+        val operation = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedAsyncOperation,
+            "Windows.Foundation.IAsyncOperation<Int>",
+            typeArguments = listOf(result),
+        )
+        renderer.buildCallSiteRecipe(operation, category = null)
+        val first = support.observedCallCount
+        assertTrue(first > 0)
+        renderer.buildCallSiteRecipe(operation, category = null)
+        assertEquals(2 * first, support.observedCallCount)
+    }
+
+    @Test
     fun mapped_call_site_abi_identity_recursively_composes_multiple_winmd_type_arguments() {
         val binding = KotlinProjectionAbiTypeBinding(
             kind = KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,

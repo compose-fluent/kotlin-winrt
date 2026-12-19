@@ -273,8 +273,7 @@ class KotlinProjectionGenerator(
             projectedSlotLiterals = projectedSlotLiterals.takeIf { writing },
             durationAliasPackages = durationAliasPackages.takeIf { writing },
         )
-        val projectionRenderer = projectionFileRenderer(
-            plans = plans.takeIf { writing },
+        val renderers = ModuleRenderers(
             modulePlatformAbiCalls = modulePlatformAbiCalls,
             projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwPlans
                 .mapTo(linkedSetOf()) { plan -> plan.type.qualifiedName },
@@ -288,6 +287,7 @@ class KotlinProjectionGenerator(
         val groupedProjectionOutput = writing && (groupProjectionFilesByPackageOnWrite || nativeImplementation) &&
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
         val declarations = projectionPlans.flatMap { plan ->
+            val projectionRenderer = renderers[plan]
             if (groupedProjectionOutput || referenceProjection) projectionRenderer.renderStructured(plan)
             else projectionRenderer.render(plan)
         }
@@ -1877,108 +1877,46 @@ class KotlinProjectionGenerator(
             type.properties.any { !it.isStatic } ||
             type.events.any { !it.isStatic }
 
-    private fun projectionFileRenderer(
-        plans: List<KotlinTypeProjectionPlan>? = null,
-        modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport? = null,
-        projectedInterfaceCcwInputTypeNames: Set<String> = emptySet(),
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int>? = null,
-        durationAliasPackages: Set<String>? = null,
-    ): KotlinProjectionFileRenderer {
-        val effectiveProjectedSlotLiterals = projectedSlotLiterals ?: projectedSlotLiteralMap(plans.orEmpty().filter { plan ->
-            groupProjectionFilesByPackageOnWrite || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
-        })
-        val effectiveDurationAliasPackages = durationAliasPackages ?: plans?.kotlinDurationAliasPackages().orEmpty()
-        return when (generationLayout) {
-            KotlinProjectionGenerationLayout.SingleSourceSet -> object : KotlinProjectionFileRenderer {
-                private fun renderer(plan: KotlinTypeProjectionPlan): KotlinProjectionRenderer =
-                    projectionRendererForLayout(
-                        plans = plans,
-                        currentPlan = plan,
-                        modulePlatformAbiCalls = modulePlatformAbiCalls,
-                        projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwInputTypeNames,
-                        semanticHelpers = semanticHelpers,
-                        projectedSlotLiterals = effectiveProjectedSlotLiterals,
-                        durationAliasPackages = effectiveDurationAliasPackages,
-                    )
+    // A module has at most four naming contexts. Each preparation/output pass owns
+    // its renderers so type resolution can be shared without leaking file-local IIDs
+    // or prepared calls across unrelated compilations.
+    private inner class ModuleRenderers(
+        private val modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
+        private val semanticHelpers: WinRTMetadataSemanticHelpers,
+        private val projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int>,
+        private val durationAliasPackages: Set<String>,
+        private val projectedInterfaceCcwInputTypeNames: Set<String> = emptySet(),
+    ) {
+        private val contexts = HashMap<Pair<Boolean, Boolean>, KotlinProjectionFileRenderer>()
 
-                override fun render(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> =
-                    listOf(renderer(plan).render(plan))
-
-                override fun renderStructured(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> =
-                    listOf(renderer(plan).renderStructured(plan))
-            }
-            KotlinProjectionGenerationLayout.ExpectActualJvm -> object : KotlinProjectionFileRenderer {
-                private fun renderer(plan: KotlinTypeProjectionPlan): KotlinExpectActualProjectionRenderer =
-                    KotlinExpectActualProjectionRenderer(
-                        projectionRendererForLayout(
-                            plans = plans,
-                            currentPlan = plan,
-                            modulePlatformAbiCalls = modulePlatformAbiCalls,
-                            projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwInputTypeNames,
-                            semanticHelpers = semanticHelpers,
-                            projectedSlotLiterals = effectiveProjectedSlotLiterals,
-                            durationAliasPackages = effectiveDurationAliasPackages,
-                        ),
-                    )
-
-                override fun render(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> = renderer(plan).render(plan)
-
-                override fun renderStructured(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> =
-                    renderer(plan).renderStructured(plan)
-            }
-        }
-    }
-
-    private fun projectionRendererForLayout(
-        plans: List<KotlinTypeProjectionPlan>? = null,
-        currentPlan: KotlinTypeProjectionPlan? = null,
-        modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport? = null,
-        projectedInterfaceCcwInputTypeNames: Set<String> = emptySet(),
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int> = emptyMap(),
-        durationAliasPackages: Set<String> = emptySet(),
-    ): KotlinProjectionRenderer =
-        if (emitSupportFiles) {
-            KotlinProjectionRenderer(
-                useInterfaceProjectionArtifacts = true,
-                suppressProjectedMemberSlotConstants = groupProjectionFilesByPackageOnWrite,
-                projectedSlotLiterals = projectedSlotLiterals,
-                useWinUIXamlTypeRedirects = currentPlan?.requiresWinUIXamlTypeRedirects() == true,
-                useKotlinDurationAlias = currentPlan?.packageName?.let(durationAliasPackages::contains) == true,
-                modulePlatformAbiCalls = modulePlatformAbiCalls,
-                supportOwnerIdentity = supportOwnerIdentity,
-                projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwInputTypeNames,
-                guidSignatureHelpers = semanticHelpers,
-                nativeStaticMemberDemand = nativeStaticMemberDemand,
-                nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
-                nativeInstanceMemberDemand = nativeInstanceMemberDemand,
-            ).also { it.runtimeClassRegistration = runtimeClassRegistration }
-        } else {
-            renderer.withModulePlatformAbiCalls(
-                calls = modulePlatformAbiCalls,
-                ownerIdentity = supportOwnerIdentity,
-                useInterfaceProjectionArtifacts =
-                    renderer.useInterfaceProjectionArtifacts ||
+        operator fun get(plan: KotlinTypeProjectionPlan): KotlinProjectionFileRenderer {
+            val redirects = if (emitSupportFiles) plan.requiresWinUIXamlTypeRedirects() else renderer.useWinUIXamlTypeRedirects
+            val durationAlias = if (emitSupportFiles) plan.packageName in durationAliasPackages else renderer.useKotlinDurationAlias
+            return contexts.getOrPut(redirects to durationAlias) {
+                val base = KotlinProjectionRenderer(
+                    useInterfaceProjectionArtifacts = emitSupportFiles || renderer.useInterfaceProjectionArtifacts ||
                         generationLayout == KotlinProjectionGenerationLayout.ExpectActualJvm,
-                guidSignatureHelpers = semanticHelpers,
-            ).let { configured ->
-                KotlinProjectionRenderer(
-                    useInterfaceProjectionArtifacts = configured.useInterfaceProjectionArtifacts,
-                    suppressProjectedMemberSlotConstants = configured.suppressProjectedMemberSlotConstants,
-                    projectedSlotLiterals = configured.projectedSlotLiterals + projectedSlotLiterals,
-                    useWinUIXamlTypeRedirects = configured.useWinUIXamlTypeRedirects,
-                    useKotlinDurationAlias = configured.useKotlinDurationAlias,
-                    modulePlatformAbiCalls = configured.modulePlatformAbiCalls,
-                    supportOwnerIdentity = configured.supportOwnerIdentity,
+                    suppressProjectedMemberSlotConstants =
+                        if (emitSupportFiles) groupProjectionFilesByPackageOnWrite else renderer.suppressProjectedMemberSlotConstants,
+                    projectedSlotLiterals = if (emitSupportFiles) projectedSlotLiterals else renderer.projectedSlotLiterals + projectedSlotLiterals,
+                    useWinUIXamlTypeRedirects = redirects,
+                    useKotlinDurationAlias = durationAlias,
+                    modulePlatformAbiCalls = modulePlatformAbiCalls,
+                    supportOwnerIdentity = supportOwnerIdentity,
                     projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwInputTypeNames,
-                    guidSignatureHelpers = configured.guidSignatureHelpers,
+                    guidSignatureHelpers = semanticHelpers,
                     nativeStaticMemberDemand = nativeStaticMemberDemand,
                     nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
                     nativeInstanceMemberDemand = nativeInstanceMemberDemand,
                 )
+                if (emitSupportFiles) base.runtimeClassRegistration = runtimeClassRegistration
+                when (generationLayout) {
+                    KotlinProjectionGenerationLayout.SingleSourceSet -> SingleSourceRenderer(base)
+                    KotlinProjectionGenerationLayout.ExpectActualJvm -> KotlinExpectActualProjectionRenderer(base)
+                }
             }
         }
+    }
 
     private fun KotlinTypeProjectionPlan.requiresWinUIXamlTypeRedirects(): Boolean = useWinUIXamlTypeRedirects
 
@@ -2084,21 +2022,8 @@ class KotlinProjectionGenerator(
             enabledCalls = emptySet(),
             abiSupportShardCount = abiSupportShardCount,
         )
-        plans.forEach { plan ->
-            val layoutRenderer = projectionRendererForLayout(
-                plans = renderedPlans,
-                currentPlan = plan,
-                modulePlatformAbiCalls = collector,
-                semanticHelpers = semanticHelpers,
-                projectedSlotLiterals = projectedSlotLiterals ?: emptyMap(),
-                durationAliasPackages = durationAliasPackages ?: emptySet(),
-            )
-            when (generationLayout) {
-                KotlinProjectionGenerationLayout.SingleSourceSet -> layoutRenderer.collectCallSites(plan)
-                KotlinProjectionGenerationLayout.ExpectActualJvm ->
-                    KotlinExpectActualProjectionRenderer(layoutRenderer).collectCallSites(plan)
-            }
-        }
+        val renderers = ModuleRenderers(collector, semanticHelpers, projectedSlotLiterals.orEmpty(), durationAliasPackages.orEmpty())
+        plans.forEach { plan -> renderers[plan].collectCallSites(plan) }
         supportRenderer.collectModulePlatformAbiCalls(
             model = model,
             semanticHelpers = semanticHelpers,
@@ -2147,14 +2072,21 @@ class KotlinProjectionGenerator(
     }
 }
 
+private class SingleSourceRenderer(private val base: KotlinProjectionRenderer) : KotlinProjectionFileRenderer {
+    override fun collectCallSites(plan: KotlinTypeProjectionPlan) = base.collectCallSites(plan)
+    override fun render(plan: KotlinTypeProjectionPlan) = listOf(base.render(plan))
+    override fun renderStructured(plan: KotlinTypeProjectionPlan) = listOf(base.renderStructured(plan))
+}
+
 internal interface KotlinProjectionFileRenderer {
+    fun collectCallSites(plan: KotlinTypeProjectionPlan)
     fun render(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile>
 
     /**
      * Builds the same declarations without formatting each source file. Grouping consumes the
      * retained KotlinPoet structures and formats only the final merged files.
      */
-    fun renderStructured(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> = render(plan)
+    fun renderStructured(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile>
 }
 
 internal enum class PackageLayout {

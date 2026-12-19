@@ -22,7 +22,8 @@ import com.squareup.kotlinpoet.UNIT
 internal class KotlinExpectActualProjectionRenderer(
     private val baseRenderer: KotlinProjectionRenderer,
 ) : KotlinProjectionFileRenderer {
-    internal fun collectCallSites(plan: KotlinTypeProjectionPlan) {
+    override fun collectCallSites(plan: KotlinTypeProjectionPlan) {
+        baseRenderer.projectionTypesByQualifiedName = plan.typesByQualifiedName
         when {
             canRenderExpectActualInterfaceSlice(plan) -> collectJvmInterfaceNativeProjectionCallSites(plan)
             canRenderExpectActualRuntimeClassSlice(plan) -> collectJvmActualRuntimeClassCallSites(plan)

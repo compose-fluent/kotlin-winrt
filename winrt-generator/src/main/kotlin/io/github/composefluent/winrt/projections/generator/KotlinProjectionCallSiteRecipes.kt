@@ -16,6 +16,24 @@ internal fun KotlinProjectionRenderer.buildCallSiteRecipe(
     binding: KotlinProjectionAbiTypeBinding,
     category: WinRTMetadataParameterCategory? = WinRTMetadataParameterCategory.In,
 ): KotlinProjectionCallSiteRecipePlan {
+    // File-local factories capture a per-file IID when there is no shared support
+    // module. Only a complete binding in a fixed module context can share a recipe.
+    val recipes = callSiteRecipes ?: return createCallSiteRecipe(binding, category)
+    val key = binding to category
+    recipes[key]?.let { return it }
+    // A nested invocation (e.g. IAsyncOperation.GetResults) contributes to call
+    // sharing counts. Re-evaluate any recipe with this side effect at each use.
+    val support = requireNotNull(modulePlatformAbiCalls)
+    val observed = support.observedCallCount
+    return createCallSiteRecipe(binding, category).also {
+        if (support.observedCallCount == observed) recipes[key] = it
+    }
+}
+
+private fun KotlinProjectionRenderer.createCallSiteRecipe(
+    binding: KotlinProjectionAbiTypeBinding,
+    category: WinRTMetadataParameterCategory?,
+): KotlinProjectionCallSiteRecipePlan {
     require(binding.kind != KotlinProjectionAbiValueKind.GenericParameter) {
         "Closed WinMD call-site shape '${binding.typeName}' still contains a generic parameter."
     }

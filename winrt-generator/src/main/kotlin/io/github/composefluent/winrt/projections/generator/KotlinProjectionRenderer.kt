@@ -143,9 +143,15 @@ class KotlinProjectionRenderer(
     // Redirects and mapping options belong to this renderer. Value and generic argument
     // nullability also depend on the current model, including names in declaration positions.
     internal val resolvedTypeNames = HashMap<String, ResolvedProjectionTypeName>()
+    internal val callSiteRecipes = if (modulePlatformAbiCalls?.sharesTypedInputs == true) {
+        HashMap<Pair<KotlinProjectionAbiTypeBinding, WinRTMetadataParameterCategory?>, KotlinProjectionCallSiteRecipePlan>()
+    } else null
     internal var projectionTypesByQualifiedName: Map<String, WinRTTypeDefinition> = emptyMap()
         set(value) {
-            if (field !== value) resolvedTypeNames.clear()
+            if (field !== value) {
+                resolvedTypeNames.clear()
+                callSiteRecipes?.clear()
+            }
             field = value
         }
     private var cachedRuntimeClassForwardTargetsPlan: KotlinTypeProjectionPlan? = null
