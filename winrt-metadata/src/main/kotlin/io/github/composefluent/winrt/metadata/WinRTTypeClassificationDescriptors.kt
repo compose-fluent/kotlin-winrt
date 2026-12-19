@@ -132,10 +132,10 @@ class WinRTMetadataTypeClassifier private constructor(
 
     companion object {
         fun create(model: WinRTMetadataModel): WinRTMetadataTypeClassifier {
-            val typesByQualifiedName = buildTypesByQualifiedName(model)
+            val normalized = model.normalized()
             return WinRTMetadataTypeClassifier(
-                typesByQualifiedName = typesByQualifiedName,
-                specialTypeResolver = model.specialTypeResolver(),
+                typesByQualifiedName = normalized.typesByQualifiedName,
+                specialTypeResolver = normalized.specialTypeResolver(),
             )
         }
     }

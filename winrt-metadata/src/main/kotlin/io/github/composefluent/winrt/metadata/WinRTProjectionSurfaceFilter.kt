@@ -94,9 +94,7 @@ private fun WinRTMetadataModel.selectProjectionSurface(
         return this
     }
 
-    val typesByQualifiedName = namespaces
-        .flatMap(WinRTNamespace::types)
-        .associateBy(WinRTTypeDefinition::qualifiedName)
+    val byName = typesByQualifiedName
     val includedNames = linkedSetOf<String>()
     namespaces.forEach { namespace ->
         namespace.types.forEach { type ->
@@ -108,9 +106,9 @@ private fun WinRTMetadataModel.selectProjectionSurface(
 
     val pending = ArrayDeque(includedNames)
     while (pending.isNotEmpty()) {
-        val type = typesByQualifiedName[pending.removeFirst()] ?: continue
-        for (referenced in type.referencedProjectionTypeNames(typesByQualifiedName, additionalTypeReferences, uses)) {
-            if (referenced in typesByQualifiedName && !normalizedFilter.isProjectionDependencyExcluded(referenced) &&
+        val type = byName[pending.removeFirst()] ?: continue
+        for (referenced in type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses)) {
+            if (referenced in byName && !normalizedFilter.isProjectionDependencyExcluded(referenced) &&
                 includedNames.add(referenced)) pending += referenced
         }
     }
@@ -130,7 +128,7 @@ fun WinRTMetadataModel.staticFactoryInterfacesWithoutProjectedUses(
     if (types.none { type -> type.activation.staticInterfaceNames.isNotEmpty() ||
             type.activation.factories.any { it.kind == WinRTAttributedFactoryKind.Static } }) return emptySet()
     val uses = StaticFactoryUses()
-    val byName = types.associateBy { it.qualifiedName }
+    val byName = typesByQualifiedName
     for (type in types) type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses)
     return uses.abiOnly(this, projectedRoots)
 }

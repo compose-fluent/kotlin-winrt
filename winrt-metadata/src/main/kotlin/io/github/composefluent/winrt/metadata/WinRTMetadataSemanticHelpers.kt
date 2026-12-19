@@ -557,7 +557,7 @@ data class WinRTMetadataParityAuditEntry(
     val closed: Boolean,
 )
 
-class WinRTMetadataSemanticHelpers(private val model: WinRTMetadataModel) {
+class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
     private val normalizedModel = model.normalized()
     private val typesByQualifiedName = buildTypesByQualifiedName(normalizedModel)
     private val closureResolver = normalizedModel.closureResolver()

@@ -2,9 +2,6 @@ package io.github.composefluent.winrt.metadata
 
 /** Resolves value-type ABI layout after every WinMD source has been merged. */
 internal fun WinRTMetadataModel.withResolvedAbiLayouts(): WinRTMetadataModel {
-    val typesByQualifiedName = namespaces
-        .flatMap(WinRTNamespace::types)
-        .associateBy(WinRTTypeDefinition::qualifiedName)
     val resolver = WinRTAbiLayoutResolver(typesByQualifiedName)
     return copy(
         namespaces = namespaces.map { namespace ->

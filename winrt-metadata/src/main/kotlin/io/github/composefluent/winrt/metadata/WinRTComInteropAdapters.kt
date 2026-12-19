@@ -363,9 +363,7 @@ object WinRTComInteropAdapters {
                 "The declared Windows SDK does not contain Windows.Foundation.UniversalApiContract in Platform.xml; " +
                     "Windows COM interop helpers cannot be selected.",
             )
-        val typesByQualifiedName = model.namespaces
-            .flatMap(WinRTNamespace::types)
-            .associateBy(WinRTTypeDefinition::qualifiedName)
+        val typesByQualifiedName = model.typesByQualifiedName
 
         return candidateAdapters.mapNotNull { adapter ->
             if (universalApiContract < adapter.minimumUniversalApiContract) {

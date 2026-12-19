@@ -898,6 +898,21 @@ data class WinRTMetadataModel(
     @kotlinx.serialization.Transient
     private var normalizedSnapshot: Boolean = false
 
+    @kotlinx.serialization.Transient
+    private val normalizedTypeIndex = lazy { indexTypes() }
+
+    /**
+     * Read-only lookup in namespace and declaration order. The last definition of a qualified
+     * name wins. An immutable normalized snapshot shares one index across readers. Raw models
+     * and data-class copies reflect the current input lists on every access.
+     */
+    val typesByQualifiedName: Map<String, WinRTTypeDefinition>
+        get() = if (normalizedSnapshot) normalizedTypeIndex.value else indexTypes()
+
+    private fun indexTypes(): Map<String, WinRTTypeDefinition> = buildMap(namespaces.sumOf { it.types.size }) {
+        for (namespace in namespaces) for (type in namespace.types) put(type.qualifiedName, type)
+    }
+
     fun normalized(): WinRTMetadataModel =
         if (normalizedSnapshot) this else copy(
             namespaces = namespaces
