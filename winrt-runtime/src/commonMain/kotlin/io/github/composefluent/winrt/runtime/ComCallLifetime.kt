@@ -1,5 +1,11 @@
 package io.github.composefluent.winrt.runtime
 
+@PublishedApi
+internal expect fun beginComCall(reference: ComObjectReference)
+
+@PublishedApi
+internal expect fun pointerForActiveComCall(reference: ComObjectReference): RawComPtr
+
 // Both targets use RawComObjectReferenceSupport's CsWinRT 3 lifetime contract.
 // Native expands the transitions at the ABI call; JVM leaves small helpers for
 // its JIT so projected getters stay below HotSpot's hot-method inlining budget.

@@ -628,9 +628,9 @@ class WinRTCallSiteLoweringContractTest {
         assertTrue(nonNull.contains("PlatformManagedComReferenceCounter.load"), nonNull)
         assertTrue(nonNull.contains("ManagedComHostState.completeBorrowedCallStateTransition"), nonNull)
         assertFalse(nonNull.contains("ManagedComHostState.endBorrowedCall"), nonNull)
-        assertTrue(nonNull.contains("ComCallLifetime_jvmKt.beginComCallJvm"), nonNull)
+        assertTrue(nonNull.contains("ComCallLifetime_jvmKt.beginComCall:"), nonNull)
         assertTrue(nonNull.contains("ComCallLifetime_jvmKt.endComCallJvm"), nonNull)
-        assertTrue(nonNull.contains("ObjectReferenceContext.\"pointerForCurrentContext-"), nonNull)
+        assertTrue(nonNull.contains("ComCallLifetime_jvmKt.pointerForActiveComCall:"), nonNull)
         assertFalse(nonNull.contains("ComObjectReference.beginCall"), nonNull)
         assertFalse(nonNull.contains("ComObjectReference.endCall"), nonNull)
         assertFalse(nonNull.contains("ComPtr.\"getPointer-"), nonNull)
@@ -640,9 +640,9 @@ class WinRTCallSiteLoweringContractTest {
 
         val nullable = bytecode.methodBytecode("consumeNullableRuntimeClass")
         assertTrue(nullable.contains("Metadata.getTYPE_HANDLE"), nullable)
-        assertTrue(nullable.contains("ComCallLifetime_jvmKt.beginComCallJvm"), nullable)
+        assertTrue(nullable.contains("ComCallLifetime_jvmKt.beginComCall:"), nullable)
         assertTrue(nullable.contains("ComCallLifetime_jvmKt.endComCallJvm"), nullable)
-        assertTrue(nullable.contains("ObjectReferenceContext.\"pointerForCurrentContext-"), nullable)
+        assertTrue(nullable.contains("ComCallLifetime_jvmKt.pointerForActiveComCall:"), nullable)
         assertFalse(nullable.contains("ComObjectReference.beginCall"), nullable)
         assertFalse(nullable.contains("ComObjectReference.endCall"), nullable)
         assertFalse(nullable.contains("ComPtr.\"getPointer-"), nullable)
@@ -874,7 +874,7 @@ class WinRTCallSiteLoweringContractTest {
         // CsWinRT 3 AddRefUnsafe/ReleaseUnsafe: both leases are released on normal
         // and exceptional exits. JVM keeps the transitions in small JIT helpers.
         assertEquals(1, method.countOccurrences("java/lang/ref/Reference.reachabilityFence:(Ljava/lang/Object;)V"))
-        assertEquals(2, method.countOccurrences("ComCallLifetime_jvmKt.beginComCallJvm"))
+        assertEquals(2, method.countOccurrences("ComCallLifetime_jvmKt.beginComCall:"))
         assertEquals(4, method.countOccurrences("ComCallLifetime_jvmKt.endComCallJvm"))
         assertTrue(method.indexOf("ComCallLifetime_jvmKt.endComCallJvm") > failureTranslation, method)
         assertFalse(method.contains("ComObjectReference.beginCall"), method)

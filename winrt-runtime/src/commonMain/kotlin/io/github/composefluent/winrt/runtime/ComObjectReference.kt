@@ -91,9 +91,7 @@ open class ComObjectReference internal constructor(
     // These hooks do not change the projected type or native interface ABI.
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
-    internal inline fun beginCall() {
-        beginCallWithState()
-    }
+    internal inline fun beginCall() = beginComCall(this)
 
     // The choice of eager or compact ownership is immutable. Generated native
     // calls keep it across argument conversion, ABI dispatch and release.
@@ -135,8 +133,7 @@ open class ComObjectReference internal constructor(
 
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
-    internal inline fun pointerForActiveCall(): RawComPtr =
-        if (directOwner != null) directOwner.pointerForActiveCall() else (this as WinRTGeneratedDelegateReference).leasedPointer
+    internal inline fun pointerForActiveCall(): RawComPtr = pointerForActiveComCall(this)
 
     val interfaceId: Guid
         get() = if (directOwner != null) directOwner.interfaceId else (this as WinRTGeneratedDelegateReference).primaryTypeHandle.interfaceId

@@ -3,6 +3,16 @@
 package io.github.composefluent.winrt.runtime
 
 @PublishedApi
+internal actual inline fun beginComCall(reference: ComObjectReference) {
+    reference.beginCallWithState()
+}
+
+@PublishedApi
+internal actual inline fun pointerForActiveComCall(reference: ComObjectReference): RawComPtr =
+    if (reference.directOwner != null) reference.directOwner.pointerForActiveCall()
+    else (reference as WinRTGeneratedDelegateReference).leasedPointer
+
+@PublishedApi
 internal actual inline fun beginComCall(support: RawComObjectReferenceSupport) = support.beginCall()
 
 @PublishedApi

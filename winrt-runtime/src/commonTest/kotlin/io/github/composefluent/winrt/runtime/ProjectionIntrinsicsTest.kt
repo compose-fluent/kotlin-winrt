@@ -60,6 +60,37 @@ class ProjectionIntrinsicsTest {
     }
 
     @Test
+    fun a_reentrant_close_releases_the_receiver_after_success_or_failure() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("d521247e-2d94-4bf5-a6b9-9b267956af06")
+        for (status in listOf(KnownHResults.S_OK, KnownHResults.E_INVALIDARG)) {
+            lateinit var receiver: ComObjectReference
+            lateinit var host: WinRTInspectableComObject
+            var duringCall = -1
+            val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                receiver.close()
+                duringCall = host.currentReferenceCount()
+                PlatformAbi.writeInt32(args[0] as RawAddress, 42)
+                status.value
+            }
+            host = WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter))), defaultInterfaceId = iid)
+            host.use {
+                receiver = ComObjectReference(checkNotNull(host.tryCreateDetachedReference(iid)).asRawComPtr(), iid)
+                receiver.use {
+                    val held = host.currentReferenceCount()
+                    if (status == KnownHResults.S_OK) {
+                        assertEquals(42, WinRTProjectionIntrinsic.getInt32(receiver, slot = 6))
+                    } else {
+                        assertFailsWith<WinRTIllegalArgumentException> { WinRTProjectionIntrinsic.getInt32(receiver, slot = 6) }
+                    }
+                    assertEquals(held, duringCall)
+                    assertEquals(held - 1, host.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
     fun no_exception_boolean_clears_reused_result_after_failure() {
         assertScalarGetter(true, { result -> PlatformAbi.writeInt8(result, 1) }) { reference ->
             WinRTProjectionIntrinsic.getNoExceptionBoolean(reference, slot = 6)
