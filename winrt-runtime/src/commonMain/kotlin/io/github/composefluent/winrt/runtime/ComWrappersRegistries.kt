@@ -92,9 +92,16 @@ internal object RcwProjectionFactoryRegistry {
     fun resolveRuntimeClassFactory(
         staticallyDeterminedType: WinRTTypeHandle?,
         runtimeClassName: String?,
+    ): ((IInspectableReference) -> Any)? = resolveRuntimeClassFactory(
+        staticallyDeterminedType, runtimeClassName, staticallyDeterminedType?.let(WinRTTypeRegistry::findByTypeHandle),
+    )
+
+    fun resolveRuntimeClassFactory(
+        staticallyDeterminedType: WinRTTypeHandle?,
+        runtimeClassName: String?,
+        typeId: WinRTTypeId<*>?,
     ): ((IInspectableReference) -> Any)? {
         if (staticallyDeterminedType != null) {
-            val typeId = WinRTTypeRegistry.findByTypeHandle(staticallyDeterminedType)
             if (typeId?.isRuntimeClass == true) {
                 resolveRuntimeClassFactoryForType(typeId.kClass, runtimeClassName)?.let { return it }
             }

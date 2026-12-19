@@ -354,9 +354,26 @@ object ComWrappersSupport {
 
         val inspected = tryQueryComInterface(pointer, IID.IInspectable)
         if (!PlatformAbi.isNull(inspected)) {
-            val name = withProjectionFailureCleanup(inspected) { tryReadRuntimeClassName(inspected) }
+            var typeId: WinRTTypeId<*>? = null
+            val name = withProjectionFailureCleanup(inspected) {
+                val type = staticallyDeterminedType
+                val generation = if (type == null) null else WinRTTypeRegistry.referenceArgumentGeneration
+                val known = type?.let(WinRTTypeRegistry::findByTypeHandle)
+                typeId = known
+                // An interface with the requested IID is independent of the runtime class.
+                if (known != null && !known.isRuntimeClass && !known.isDelegate && known.iid == type.interfaceId) {
+                    null
+                } else {
+                    val actualName = tryReadRuntimeClassName(inspected)
+                    // A reentrant getter can register the requested class or change its aliases.
+                    if (type != null && generation !== WinRTTypeRegistry.referenceArgumentGeneration) {
+                        typeId = WinRTTypeRegistry.findByTypeHandle(type)
+                    }
+                    actualName
+                }
+            }
             return projectOwnedInspectableAfterIdentity(
-                inspected, name, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType,
+                inspected, name, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType, typeId,
             )
         }
         val type = staticallyDeterminedType ?: return null
@@ -410,7 +427,7 @@ object ComWrappersSupport {
                 }
             }
             ownsRawPointer = false
-            return projectOwnedInspectableAfterIdentity(pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache, null)
+            return projectOwnedInspectableAfterIdentity(pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache, null, null)
         } finally {
             if (ownsRawPointer) WinRTPlatformApi.releaseRaw(pointer)
         }
@@ -425,6 +442,7 @@ object ComWrappersSupport {
         directPointerKey: Long,
         tryUseCache: Boolean,
         staticType: WinRTTypeHandle?,
+        typeId: WinRTTypeId<*>?,
     ): Any {
         var ownsRawPointer = true
         val factory: ((IInspectableReference) -> Any)?
@@ -433,7 +451,7 @@ object ComWrappersSupport {
             factory = if (staticType == null) {
                 plan?.factory
             } else {
-                RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticType, runtimeClassName)
+                RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticType, runtimeClassName, typeId)
             }
             // A static fallback's marshaling metadata need not describe the actual class.
             if (factory is GeneratedSealedRuntimeClassFactory &&
