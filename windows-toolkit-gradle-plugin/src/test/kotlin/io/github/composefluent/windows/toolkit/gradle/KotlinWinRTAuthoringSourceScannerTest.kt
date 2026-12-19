@@ -20,6 +20,7 @@ import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import org.gradle.api.GradleException
+import org.gradle.testfixtures.ProjectBuilder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +31,31 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 class KotlinWinRTAuthoringSourceScannerTest {
+    @Test
+    fun empty_compiler_candidates_replace_stale_fragment_details_without_loading_winmd() {
+        val project = ProjectBuilder.builder().build()
+        val root = project.layout.buildDirectory.get().asFile.toPath()
+        val output = root.resolve("details")
+        val stale = Files.createDirectories(output.resolve("sourceSets/main/sample")).resolve("WinRT_Old_TypeDetails.kt")
+        Files.writeString(stale, "class Old")
+        val candidates = Files.createFile(root.resolve("candidates.tsv"))
+        val task = project.tasks.register("emptyDetails", GenerateWinRTCompilerAuthoredTypeDetailsTask::class.java).get()
+        task.compilerCandidates.from(candidates)
+        task.metadataInputs.set(listOf(root.resolve("missing.winmd").toString()))
+        task.includeWindowsSdkExtensions.set(false)
+        task.authoringAssemblyName.set("Sample")
+        task.outputDirectory.set(output.toFile())
+        task.generate()
+
+        val registrar = output.resolve("io/github/composefluent/winrt/projections/support/WinRTAuthoringTypeDetailsRegistrar_Sample.kt")
+        assertFalse(Files.exists(stale))
+        assertTrue(registrar.readText().contains("registerOnce"))
+        Files.delete(candidates)
+        Files.delete(registrar)
+        task.generate()
+        assertTrue(Files.exists(registrar))
+    }
+
     @Test
     fun recreates_generated_file_spelling_after_case_only_type_rename() {
         val output = Files.createTempDirectory("kotlin-winrt-authoring-case-")

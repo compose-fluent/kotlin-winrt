@@ -115,18 +115,25 @@ abstract class GenerateWinRTCompilerAuthoredTypeDetailsTask @Inject constructor(
             .map { it.toPath().toAbsolutePath().normalize() }
             .filterNot(outputRoot::equals)
             .forEach(GradleFileOperations::deleteDirectory)
-        val sourceOwners = sourceCandidates.files.filter { it.isFile }
-            .flatMap { KotlinWinRTAuthoringCandidateFile.read(it.toPath()) }
-            .associate { it.sourceTypeName to it.sourceSetName }
-        val candidates = compilerCandidates.files
+        val irCandidates = compilerCandidates.files
             .singleOrNull()
             ?.takeIf { file -> file.isFile }
             ?.toPath()
             ?.let(KotlinWinRTAuthoringCandidateFile::read)
             .orEmpty()
-            // ABI shapes come exclusively from IR. Gradle's source provenance is
-            // only used to reproduce the same fragment-owned output layout.
-            .map { it.copy(sourceSetName = sourceOwners[it.sourceTypeName]) }
+        // Empty IR still owns a registrar and must remove stale per-type and per-fragment sources.
+        if (irCandidates.isEmpty()) {
+            KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
+                emptyList(), WinRTMetadataModel(emptyList()), outputRoot, authoringAssemblyName.get(),
+            )
+            return
+        }
+        // ABI shapes come exclusively from IR. Gradle's source provenance is
+        // only used to reproduce the same fragment-owned output layout.
+        val sourceOwners = sourceCandidates.files.filter { it.isFile }
+            .flatMap { KotlinWinRTAuthoringCandidateFile.read(it.toPath()) }
+            .associate { it.sourceTypeName to it.sourceSetName }
+        val candidates = irCandidates.map { it.copy(sourceSetName = sourceOwners[it.sourceTypeName]) }
         val dependencies = ProjectionDependencyInputs(dependencyIdentityFiles.files)
         val metadata = ProjectionMetadataSources(
             windowsSdkRegistryRoots.orNull, windowsSdkDeclared.get(), windowsSdkVersion.orNull, includeWindowsSdkExtensions.get(),

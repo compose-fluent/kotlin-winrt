@@ -165,19 +165,21 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         assemblyName: String? = null,
         declarationTransform: (FileSpec) -> FileSpec = { it },
     ) {
-        val typesByName = metadataModel.namespaces
-            .flatMap { namespace -> namespace.types }
-            .associateBy { type -> type.qualifiedName }
-        val semanticHelpers = WinRTMetadataSemanticHelpers(metadataModel)
-        val authoredRuntimeClassNames = candidates.mapTo(mutableSetOf(), KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
         val expectedFiles = linkedSetOf<Path>()
-        candidates.forEach { candidate ->
-            val interfaces = resolveAuthoringInterfaces(candidate, typesByName, semanticHelpers)
-            val ownerRoot = candidate.sourceSetName?.let { outputDirectory.resolve("sourceSets/$it") } ?: outputDirectory
-            val packageDirectory = ownerRoot.resolve(candidate.packageName.replace('.', '/'))
-            packageDirectory.createDirectories()
-            val file = render(candidate, interfaces, typesByName, semanticHelpers, authoredRuntimeClassNames)
-            writeIfChanged(declarationTransform(file), ownerRoot).also(expectedFiles::add)
+        if (candidates.isNotEmpty()) {
+            val typesByName = metadataModel.namespaces
+                .flatMap { namespace -> namespace.types }
+                .associateBy { type -> type.qualifiedName }
+            val semanticHelpers = WinRTMetadataSemanticHelpers(metadataModel)
+            val authoredRuntimeClassNames = candidates.mapTo(mutableSetOf(), KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
+            candidates.forEach { candidate ->
+                val interfaces = resolveAuthoringInterfaces(candidate, typesByName, semanticHelpers)
+                val ownerRoot = candidate.sourceSetName?.let { outputDirectory.resolve("sourceSets/$it") } ?: outputDirectory
+                val packageDirectory = ownerRoot.resolve(candidate.packageName.replace('.', '/'))
+                packageDirectory.createDirectories()
+                val file = render(candidate, interfaces, typesByName, semanticHelpers, authoredRuntimeClassNames)
+                writeIfChanged(declarationTransform(file), ownerRoot).also(expectedFiles::add)
+            }
         }
         val groups = candidates.groupBy { it.sourceSetName }.ifEmpty { mapOf(null to emptyList()) }
         groups.forEach { (owner, ownedCandidates) ->
