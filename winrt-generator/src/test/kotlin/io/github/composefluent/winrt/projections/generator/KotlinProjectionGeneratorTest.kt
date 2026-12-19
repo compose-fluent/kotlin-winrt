@@ -13447,6 +13447,27 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.filterNot(Char::isWhitespace).contains(
             "Projections.registerDefaultInterfaceTypeName(TYPE_NAME,DEFAULT_INTERFACE,\"{11111111-2222-3333-4444-555555555555}\")"
         ))
+
+        fun supportedFiles(reference: Boolean) = KotlinProjectionGenerator(
+            emitSupportFiles = true, supportOwnerIdentity = "sample.jar", referenceProjection = reference,
+        ).generate(model).associate { it.relativePath.substringAfterLast('/') to it.contents }
+        val supported = supportedFiles(false)
+        val helper = "registerRuntimeClass_sample_jar"
+        val widget = supported.getValue("Widget.kt")
+        val anchor = supported.getValue("WinRTProjectionSupportAnchor_sample_jar.kt")
+        assertTrue(widget, widget.indexOf("$helper(") > widget.indexOf("registerRuntimeClassFactory("))
+        assertTrue(widget, widget.filterNot(Char::isWhitespace).contains(
+            "IWidget::class,DEFAULT_INTERFACE,\"{11111111-2222-3333-4444-555555555555}\""
+        ))
+        assertFalse(widget.contains("registerCustomAbiTypeMapping("))
+        assertTrue(anchor, anchor.contains("internal fun $helper("))
+        assertTrue(anchor, anchor.contains("private fun Projections.registerGeneratedRuntimeClass("))
+        assertTrue(anchor, anchor.contains("registerDefaultInterfaceType(type, defaultInterface, handle.interfaceId)"))
+        val reference = supportedFiles(true)
+        val referenceAnchor = reference.getValue("WinRTProjectionSupportAnchor_sample_jar.kt")
+        assertTrue(referenceAnchor.contains("internal fun $helper("))
+        assertFalse(referenceAnchor.contains("registerCustomAbiTypeMapping("))
+        assertFalse(reference.getValue("Widget.kt").contains(helper))
     }
 
     @Test

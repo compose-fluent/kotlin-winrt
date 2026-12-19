@@ -1112,6 +1112,16 @@ private fun composableFactoryCachePropertyName(factory: KotlinProjectionComposab
         suffix = "",
     )
 
+private fun KotlinTypeProjectionPlan.hasRuntimeClassMetadata(): Boolean =
+    declarationKind == KotlinProjectionDeclarationKind.Class &&
+        KotlinProjectionSpecializationKind.StaticClass !in specializationKinds &&
+        KotlinProjectionSpecializationKind.AttributeClass !in specializationKinds
+
+internal fun KotlinTypeProjectionPlan.hasDirectRuntimeClassDefault(): Boolean =
+    hasRuntimeClassMetadata() && type.kind == WinRTTypeKind.RuntimeClass && type.genericParameterCount == 0 &&
+        interfaceIid == null && defaultInterfaceIid != null &&
+        defaultInterfaceName?.let { '<' !in it && typesByQualifiedName[it]?.iid == defaultInterfaceIid } == true
+
 internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
     builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
@@ -1201,12 +1211,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
     val knownSealedMarshaling = plan.type.isSealedType && plan.activationMarshalingType != WinRTObjectReferenceMarshalingType.Unknown
     fun sealedPolicy() = if (knownSealedMarshaling) CodeBlock.of("MARSHALING_TYPE")
         else CodeBlock.of("%T.Unknown", WinRTObjectReferenceMarshalingType::class)
-    if (plan.declarationKind == KotlinProjectionDeclarationKind.Class &&
-        KotlinProjectionSpecializationKind.StaticClass !in plan.specializationKinds &&
-        KotlinProjectionSpecializationKind.AttributeClass !in plan.specializationKinds &&
-        plan.type.genericParameterCount == 0 &&
-        plan.defaultInterfaceIid != null
-    ) {
+    if (plan.hasRuntimeClassMetadata() && plan.type.genericParameterCount == 0 && plan.defaultInterfaceIid != null) {
         builder.addProperty(
             PropertySpec.builder("TYPE_HANDLE", WINRT_TYPE_HANDLE_CLASS_NAME)
                 .initializer("%T(TYPE_NAME, DEFAULT_INTERFACE_IID)", WINRT_TYPE_HANDLE_CLASS_NAME)
@@ -1247,9 +1252,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
             )
         }
     }
-    if (plan.declarationKind == KotlinProjectionDeclarationKind.Class &&
-        KotlinProjectionSpecializationKind.StaticClass !in plan.specializationKinds &&
-        KotlinProjectionSpecializationKind.AttributeClass !in plan.specializationKinds) {
+    if (plan.hasRuntimeClassMetadata()) {
         builder.addInitializerBlock(
             CodeBlock.builder()
                 .add(
@@ -1269,44 +1272,40 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                         )
                     }
                 }
-                .add(
-                    "%T.registerCustomAbiTypeMapping(%T::class, %T::class, TYPE_NAME, isRuntimeClass = true)\n",
-                    PROJECTIONS_CLASS_NAME,
-                    projectedClassName,
-                    projectedClassName,
-                )
                 .apply {
-                    plan.defaultInterfaceName?.let { defaultInterfaceName ->
-                        val defaultInterfaceSignature = plan.typesByQualifiedName[defaultInterfaceName]
-                            ?.iid
+                    val name = plan.defaultInterfaceName
+                    val signature = name?.let {
+                        plan.typesByQualifiedName[it]?.iid
                             ?.let { iid -> CodeBlock.of("%S", WinRTTypeSignature.guid(iid).render()) }
-                            ?: abiTypeSignature(renderAbiTypeBinding(defaultInterfaceName, plan.typesByQualifiedName, plan.type.namespace))
+                            ?: abiTypeSignature(renderAbiTypeBinding(it, plan.typesByQualifiedName, plan.type.namespace))
                                 ?.let { signature -> CodeBlock.of("%L.render()", signature) }
-                        if (defaultInterfaceSignature != null) {
-                            add(
-                                "%T.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE, %L)\n",
-                                PROJECTIONS_CLASS_NAME,
-                                defaultInterfaceSignature,
-                            )
-                        } else {
-                            add(
-                                "%T.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE)\n",
-                                PROJECTIONS_CLASS_NAME,
-                            )
-                        }
                     }
-                    plan.defaultInterfaceName
-                        ?.takeUnless { defaultInterfaceName -> defaultInterfaceName.contains('<') }
-                        ?.let { defaultInterfaceName ->
-                            plan.defaultInterfaceIid?.let {
-                                add(
-                                    "%T.registerDefaultInterfaceType(%T::class, %T::class, DEFAULT_INTERFACE_IID)\n",
-                                    PROJECTIONS_CLASS_NAME,
-                                    projectedClassName,
-                                    resolveTypeName(defaultInterfaceName),
-                                )
-                            }
-                        }
+                    val register = runtimeClassRegistration
+                    if (register != null && plan.hasDirectRuntimeClassDefault()) {
+                        add(
+                            "%M(%T::class, TYPE_HANDLE, %S, %T::class, DEFAULT_INTERFACE, %L)\n",
+                            register, projectedClassName, plan.type.baseTypeName.orEmpty(),
+                            resolveTypeName(requireNotNull(name)), requireNotNull(signature),
+                        )
+                        return@apply
+                    }
+
+                    add(
+                        "%T.registerCustomAbiTypeMapping(%T::class, %T::class, TYPE_NAME, isRuntimeClass = true)\n",
+                        PROJECTIONS_CLASS_NAME, projectedClassName, projectedClassName,
+                    )
+                    if (name == null) return@apply
+                    if (signature != null) {
+                        add("%T.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE, %L)\n", PROJECTIONS_CLASS_NAME, signature)
+                    } else {
+                        add("%T.registerDefaultInterfaceTypeName(TYPE_NAME, DEFAULT_INTERFACE)\n", PROJECTIONS_CLASS_NAME)
+                    }
+                    if ('<' !in name && plan.defaultInterfaceIid != null) {
+                        add(
+                            "%T.registerDefaultInterfaceType(%T::class, %T::class, DEFAULT_INTERFACE_IID)\n",
+                            PROJECTIONS_CLASS_NAME, projectedClassName, resolveTypeName(name),
+                        )
+                    }
                 }
                 .build(),
         )

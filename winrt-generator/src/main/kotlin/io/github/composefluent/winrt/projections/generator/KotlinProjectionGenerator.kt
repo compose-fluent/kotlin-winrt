@@ -146,6 +146,10 @@ class KotlinProjectionGenerator(
     private val modulePlatformAbiCallClassName = winRTModulePlatformAbiCallClassName(supportOwnerIdentity)
     private val eventProjectionHelperFilePrefix = winRTEventProjectionHelperFilePrefix(supportOwnerIdentity)
     private val namespaceAdditionsClassName = winRTNamespaceAdditionsClassName(supportOwnerIdentity)
+    private val runtimeClassRegistration =
+        if (emitSupportFiles && generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet) {
+            supportRenderer.runtimeClassRegistration(supportOwnerIdentity)
+        } else null
 
     init {
         require(emitSupportFiles || projectionContext.sources.isEmpty()) {
@@ -1915,7 +1919,7 @@ class KotlinProjectionGenerator(
                 nativeStaticMemberDemand = nativeStaticMemberDemand,
                 nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
                 nativeInstanceMemberDemand = nativeInstanceMemberDemand,
-            )
+            ).also { it.runtimeClassRegistration = runtimeClassRegistration }
         } else {
             renderer.withModulePlatformAbiCalls(
                 calls = modulePlatformAbiCalls,
@@ -1993,6 +1997,8 @@ class KotlinProjectionGenerator(
                 authoringSupportOnly = authoringSupportOnly,
                 nativeInstanceMemberDemand = nativeInstanceMemberDemand,
                 nativeStaticMemberDemand = nativeStaticMemberDemand,
+                runtimeClassRegistration = runtimeClassRegistration?.simpleName
+                    ?.takeIf { plans.any(KotlinTypeProjectionPlan::hasDirectRuntimeClassDefault) },
             )
         val files = when (generationLayout) {
             KotlinProjectionGenerationLayout.SingleSourceSet -> supportRendererFiles

@@ -139,6 +139,7 @@ class KotlinProjectionRenderer(
         nativeInstanceMemberDemand?.retain(plan.type.qualifiedName, name) != false
 
     internal var fileIids: KotlinProjectionFileIids? = null
+    internal var runtimeClassRegistration: MemberName? = null
     internal var projectionTypesByQualifiedName: Map<String, WinRTTypeDefinition> = emptyMap()
     private var cachedRuntimeClassForwardTargetsPlan: KotlinTypeProjectionPlan? = null
     private var cachedRuntimeClassForwardTargets: Map<String, RuntimeClassInterfaceProjectionForwardTarget> = emptyMap()

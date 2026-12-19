@@ -91,6 +91,7 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FileSpec
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
@@ -200,6 +201,7 @@ class KotlinProjectionSupportRenderer private constructor(
         authoringSupportOnly: Boolean = false,
         nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
         nativeStaticMemberDemand: Set<String>? = null,
+        runtimeClassRegistration: String? = null,
     ): List<KotlinProjectionFile> {
         val inventory = projectionInventory(model, context, excludedSourceAdditionTypeNames).let { inventory ->
             if (authoredRuntimeClassNames.isEmpty()) inventory else {
@@ -282,7 +284,7 @@ class KotlinProjectionSupportRenderer private constructor(
                 ),
             )
             if (registrations != null) {
-                addAll(renderProjectionSupportAnchors(supportOwnerIdentity, registrations.size))
+                addAll(renderProjectionSupportAnchors(supportOwnerIdentity, registrations.size, runtimeClassRegistration))
             }
             addAll(
                 renderDispatcherQueueSynchronizationContextAdditions(
@@ -377,7 +379,16 @@ class KotlinProjectionSupportRenderer private constructor(
             .build()
             .withoutSourceAdditions(excludedSourceAdditionTypeNames)
 
-    private fun renderProjectionSupportAnchors(supportOwnerIdentity: String?, registrationCount: Int): List<KotlinProjectionFile> {
+    internal fun runtimeClassRegistration(owner: String?): MemberName {
+        val suffix = winRTSupportOwnerIdentifierSuffix(owner)?.let { "_$it" }.orEmpty()
+        return MemberName(SUPPORT_PACKAGE, "registerRuntimeClass$suffix")
+    }
+
+    private fun renderProjectionSupportAnchors(
+        supportOwnerIdentity: String?,
+        registrationCount: Int,
+        runtimeClassRegistration: String?,
+    ): List<KotlinProjectionFile> {
         val projectionSupportAnchorShardCount = WinRTProjectionSupportLayout.anchorFileCount(registrationCount) - 1
         val baseFileName = winRTProjectionSupportAnchorFileName(supportOwnerIdentity)
         return (listOf(baseFileName) + (0 until projectionSupportAnchorShardCount).map { index ->
@@ -389,6 +400,7 @@ class KotlinProjectionSupportRenderer private constructor(
                     .addFileComment("Owner-scoped compiler-plugin anchor for generated projection support initializers.")
                     .apply {
                         if (fileName == baseFileName) {
+                            if (runtimeClassRegistration != null) addRuntimeClassRegistration(runtimeClassRegistration)
                             // A source declaration gives Native consumers a serialized KLIB symbol.
                             // Its intrinsic is lowered to the owning module's registration pass.
                             addFunction(
@@ -406,6 +418,36 @@ class KotlinProjectionSupportRenderer private constructor(
                     .build(),
             )
         }
+    }
+
+    private fun FileSpec.Builder.addRuntimeClassRegistration(name: String) {
+        val type = ClassName("kotlin.reflect", "KClass").parameterizedBy(STAR)
+        fun signature(functionName: String) = FunSpec.builder(functionName)
+            .addParameter("type", type)
+            .addParameter("handle", WINRT_TYPE_HANDLE_CLASS_NAME)
+            .addParameter("base", String::class)
+            .addParameter("defaultInterface", type)
+            .addParameter("interfaceName", String::class)
+            .addParameter("signature", String::class)
+
+        // Member resolution uses the compile classpath. Binaries built against the new
+        // runtime keep that dependency, supplied by the matching toolkit version.
+        addFunction(signature(name)
+            .addModifiers(KModifier.INTERNAL)
+            .addAnnotation(AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+                .addMember("%T::class", ClassName(PROJECTIONS_CLASS_NAME.packageName, "InternalWinRTApi")).build())
+            .addStatement("%T.registerGeneratedRuntimeClass(type, handle, base, defaultInterface, interfaceName, signature)", PROJECTIONS_CLASS_NAME)
+            .build())
+        // Older runtimes resolve the same source to this file-private extension.
+        addFunction(signature("registerGeneratedRuntimeClass")
+            .addModifiers(KModifier.PRIVATE)
+            .receiver(PROJECTIONS_CLASS_NAME)
+            .addAnnotation(AnnotationSpec.builder(Suppress::class)
+                .addMember("%S, %S", "EXTENSION_SHADOWED_BY_MEMBER", "UNUSED_PARAMETER").build())
+            .addStatement("registerCustomAbiTypeMapping(type, type, handle.projectedTypeName, true)")
+            .addStatement("registerDefaultInterfaceTypeName(handle.projectedTypeName, interfaceName, signature)")
+            .addStatement("registerDefaultInterfaceType(type, defaultInterface, handle.interfaceId)")
+            .build())
     }
 
     private fun renderDispatcherQueueSynchronizationContextAdditions(plans: List<KotlinTypeProjectionPlan>): List<KotlinProjectionFile> {
