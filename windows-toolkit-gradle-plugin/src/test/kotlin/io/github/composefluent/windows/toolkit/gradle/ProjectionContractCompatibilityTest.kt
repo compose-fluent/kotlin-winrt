@@ -112,6 +112,33 @@ class ProjectionContractCompatibilityTest {
         assertEquals(emptyList<String>(), readProjectionSurfaceIdentity(nestedOnly).currentShapeProjectedTypes())
     }
 
+    @Test fun packaging_and_compilation_use_top_level_records_and_keep_valid_rows_in_order() {
+        val file = currentIdentity("""{"projectionShapeVersion":1,
+            "extension":{"compilerSupportFileRecords":[],"runtimeAssetRecords":[]},
+            "runtimeAssetRecords":[null,{},{"fileName":"\u0041.dll","contentBase64":"YQ=="}],
+            "xamlSchemaRecords":[{"fileName":"Example.winmd","contentBase64":"Yg=="}],
+            "compilerSupportFileRecords":[
+              {"group":"g","fileName":"compiler-support.tsv","content":"kind\tclassName\tsourceFile\tentries\nxaml-type-registrar\tExample.Widget\txaml-type-registrars.tsv\t2\n"},
+              {"group":"g","fileName":"xaml-type-registrars.tsv","content":"className\nExample.\u0042eta\nExample.Alpha\n"},
+              {"fileName":"xaml-type-registrars.tsv","content":"className\nIgnored.MissingGroup\n"}
+            ]}""")
+        val project = ProjectBuilder.builder().withProjectDir(temporary.newFolder()).build()
+        val task = project.tasks.create("mergeSupport", MergeWinRTCompilerSupportTask::class.java)
+        task.dependencyIdentityFiles.from(file)
+        task.outputDirectory.set(project.layout.buildDirectory.dir("merged"))
+        task.merge()
+        assertEquals(listOf("className", "Example.Beta", "Example.Alpha"),
+            task.outputDirectory.file("xaml-type-registrars.tsv").get().asFile.readLines())
+        assertEquals("A.dll", readDependencyRuntimeAssetRecords(file).single().fileName)
+        val (schemas, names) = readDependencyXamlInputs(listOf(file), preview = true)
+        assertEquals("Example.winmd", schemas.single().fileName)
+        assertEquals(listOf("Example.Alpha", "Example.Beta"), names)
+        assertTrue(readDependencyXamlInputs(listOf(file), preview = false).second.isEmpty())
+        file.writeText("{")
+        assertThrows(IllegalStateException::class.java) { task.merge() }
+        assertThrows(IllegalStateException::class.java) { readDependencyXamlInputs(listOf(file), preview = true) }
+    }
+
     @Test fun malformed_ownership_lists_never_silently_drop_dependencies() {
         for (name in listOf("includeNamespaces", "includeTypes", "projectedTypes", "sourceAdditions",
             "excludeNamespaces", "excludeTypes", "internalProjectedTypes")) {

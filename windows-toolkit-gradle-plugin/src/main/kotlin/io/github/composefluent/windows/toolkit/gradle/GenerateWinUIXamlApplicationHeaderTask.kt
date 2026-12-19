@@ -85,7 +85,7 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
         val sourceOutput = sourceOutputDirectory.get().asFile
         fileSystem.delete { it.delete(sourceOutput) }
         sourceOutput.mkdirs()
-        val records = dependencyIdentityFiles.files.flatMap { readDependencyAuthoredMetadataRecords(it, "xamlSchemaRecords") }
+        val (records, registrars) = readDependencyXamlInputs(dependencyIdentityFiles.files, previewHost.get())
         records.groupBy { it.fileName.lowercase() }.forEach { (name, copies) ->
             require(copies.map { it.contentBase64 }.distinct().size == 1) { "Conflicting dependency XAML schema: $name" }
         }
@@ -104,7 +104,7 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
                 add("--xaml-header")
                 if (previewHost.get()) {
                     add("--xaml-preview-host")
-                    dependencyXamlRegistrarNames(dependencyIdentityFiles.files).forEach {
+                    registrars.forEach {
                         add("--xaml-preview-registrar"); add(it)
                     }
                 }

@@ -308,26 +308,16 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
             outputRoot = outputRoot,
             description = "declared runtime asset",
         )
-        writeDependencyRuntimeAssetRecords(
-            records = dependencyIdentityFiles.files.flatMap(::readDependencyRuntimeAssetRecords),
-            outputRoot = outputRoot,
-        )
-        copyOptionalFiles(authoredMetadataFiles.files.map { it.toPath() }, outputRoot)
-        writeDependencyAuthoredMetadataRecords(
-            records = dependencyIdentityFiles.files.flatMap(::readDependencyAuthoredMetadataRecords),
-            outputRoot = outputRoot,
-        )
         val includeJvm = includeJvmAuthoringArtifacts.get()
+        val dependencies = PackageDependencyInputs(dependencyIdentityFiles.files, includeJvm)
+        writeDependencyRuntimeAssetRecords(dependencies.runtimeAssets, outputRoot)
+        copyOptionalFiles(authoredMetadataFiles.files.map { it.toPath() }, outputRoot)
+        writeDependencyAuthoredMetadataRecords(dependencies.authoredMetadata, outputRoot)
         val authoredHostManifests = authoredHostManifestFiles.files
             .filter(java.io.File::isFile)
             .filter { includeJvm || !isJvmAuthoringHostManifest(it) }
         copyOptionalFiles(authoredHostManifests.map { it.toPath() }, outputRoot)
-        val dependencyHostManifests = writeDependencyAuthoredHostManifestRecords(
-            records = dependencyIdentityFiles.files
-                .flatMap(::readAuthoredHostManifestRecords)
-                .filter { includeJvm || !it.targetArtifact.endsWith(".jar", ignoreCase = true) },
-            outputRoot = outputRoot,
-        )
+        val dependencyHostManifests = writeDependencyAuthoredHostManifestRecords(dependencies.hostManifests, outputRoot)
         if (includeJvm) {
             stageAuthoringHostRuntimeConfigs(
                 sources = authoredHostManifests + dependencyHostManifests.map(Path::toFile),
@@ -340,12 +330,7 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
                 .filter { includeJvm || !it.name.endsWith(".jar", ignoreCase = true) },
             outputRoot,
         )
-        writeDependencyAuthoredTargetArtifactRecords(
-            records = dependencyIdentityFiles.files
-                .flatMap(::readDependencyAuthoredTargetArtifactRecords)
-                .filter { includeJvm || !it.fileName.endsWith(".jar", ignoreCase = true) },
-            outputRoot = outputRoot,
-        )
+        writeDependencyAuthoredTargetArtifactRecords(dependencies.targetArtifacts, outputRoot)
         if (includeJvm) {
             authoredHostDllFiles.files
                 .asSequence()
@@ -361,7 +346,7 @@ abstract class StageWindowsPackageRuntimeAssetsTask @Inject constructor(
         winAppRuntimeRoots.forEach { root ->
             stageWinAppRuntimeAssets(root.resolve(winAppRuntimeArchitecture(rid)), outputRoot)
         }
-        val packageSpecs = nugetPackages.get() + dependencyIdentityFiles.files.flatMap(::readNuGetPackages)
+        val packageSpecs = nugetPackages.get() + dependencies.packages
         val identities = packageSpecs
             .map(::parseNuGetPackageIdentity)
             .filterNot { identity ->
@@ -948,18 +933,42 @@ internal fun parseNuGetPackageIdentity(spec: String): WinRTNuGetPackageIdentity 
 internal fun readNuGetPackages(identityFile: java.io.File): List<String> =
     readProjectionIdentityDocument(identityFile).identityStrings("nugetPackages")
 
-internal fun readDependencyRuntimeAssetRecords(identityFile: java.io.File): List<RuntimeAssetRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "runtimeAssetRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
-        .mapNotNull(::readDependencyRuntimeAssetRecord)
+// Retain only package inputs from each document. In particular, the compiler tables
+// and authoring index can be much larger than the files needed by this target.
+private class PackageDependencyInputs(files: Iterable<java.io.File>, includeJvm: Boolean) {
+    val runtimeAssets = mutableListOf<RuntimeAssetRecord>()
+    val authoredMetadata = mutableListOf<AuthoredMetadataRecord>()
+    val hostManifests = mutableListOf<AuthoredHostManifestRecord>()
+    val targetArtifacts = mutableListOf<AuthoredTargetArtifactRecord>()
+    val packages = mutableListOf<String>()
+
+    init {
+        fun selected(name: String) = includeJvm || !name.endsWith(".jar", ignoreCase = true)
+        for (file in files) {
+            val document = readProjectionIdentityDocument(file)
+            packages += document.identityStrings("nugetPackages")
+            document.identityRecords("runtimeAssetRecords").mapNotNullTo(runtimeAssets, ::readDependencyRuntimeAssetRecord)
+            document.identityRecords("authoredMetadataRecords").mapNotNullTo(authoredMetadata, ::readDependencyAuthoredMetadataRecord)
+            document.identityRecords("authoredHostManifestRecords").mapNotNullTo(hostManifests) { record ->
+                readAuthoredHostManifestRecord(record)?.takeIf { selected(it.targetArtifact) }
+            }
+            document.identityRecords("authoredTargetArtifactRecords").mapNotNullTo(targetArtifacts) { record ->
+                readDependencyAuthoredTargetArtifactRecord(record)?.takeIf { selected(it.fileName) }
+            }
+        }
+    }
 }
 
-private fun readDependencyRuntimeAssetRecord(content: String): RuntimeAssetRecord? {
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = readPortableIdentityJsonStringField(content, "contentBase64")?.takeIf(String::isNotBlank) ?: return null
-    return RuntimeAssetRecord(fileName = fileName, contentBase64 = contentBase64)
+private inline fun <T> JsonObject.binaryRecord(create: (String, String) -> T): T? {
+    val fileName = identityString("fileName")?.takeIf(String::isNotBlank) ?: return null
+    val contentBase64 = identityString("contentBase64")?.takeIf(String::isNotBlank) ?: return null
+    return create(fileName, contentBase64)
 }
+
+internal fun readDependencyRuntimeAssetRecords(identityFile: java.io.File): List<RuntimeAssetRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords("runtimeAssetRecords").mapNotNull(::readDependencyRuntimeAssetRecord)
+
+private fun readDependencyRuntimeAssetRecord(record: JsonObject) = record.binaryRecord(::RuntimeAssetRecord)
 
 internal fun writeDependencyRuntimeAssetRecords(
     records: List<RuntimeAssetRecord>,
@@ -979,11 +988,7 @@ internal fun readDependencyAuthoredMetadataRecords(identityFile: java.io.File,
     field: String = "authoredMetadataRecords"): List<AuthoredMetadataRecord> =
     readProjectionIdentityDocument(identityFile).identityRecords(field).mapNotNull(::readDependencyAuthoredMetadataRecord)
 
-internal fun readDependencyAuthoredMetadataRecord(record: JsonObject): AuthoredMetadataRecord? {
-    val fileName = record.identityString("fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = record.identityString("contentBase64")?.takeIf(String::isNotBlank) ?: return null
-    return AuthoredMetadataRecord(fileName = fileName, contentBase64 = contentBase64)
-}
+internal fun readDependencyAuthoredMetadataRecord(record: JsonObject) = record.binaryRecord(::AuthoredMetadataRecord)
 
 internal fun writeDependencyAuthoredMetadataRecords(
     records: List<AuthoredMetadataRecord>,
@@ -1049,18 +1054,11 @@ internal fun authoredHostManifestDeclaresActivatableClasses(manifest: java.io.Fi
     return readAuthoredHostManifestActivatableClasses(manifest).any { it.isNotBlank() }
 }
 
-internal fun readDependencyAuthoredTargetArtifactRecords(identityFile: java.io.File): List<AuthoredTargetArtifactRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "authoredTargetArtifactRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
+internal fun readDependencyAuthoredTargetArtifactRecords(identityFile: java.io.File): List<AuthoredTargetArtifactRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords("authoredTargetArtifactRecords")
         .mapNotNull(::readDependencyAuthoredTargetArtifactRecord)
-}
 
-private fun readDependencyAuthoredTargetArtifactRecord(content: String): AuthoredTargetArtifactRecord? {
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = readPortableIdentityJsonStringField(content, "contentBase64")?.takeIf(String::isNotBlank) ?: return null
-    return AuthoredTargetArtifactRecord(fileName = fileName, contentBase64 = contentBase64)
-}
+private fun readDependencyAuthoredTargetArtifactRecord(record: JsonObject) = record.binaryRecord(::AuthoredTargetArtifactRecord)
 
 internal fun writeDependencyAuthoredTargetArtifactRecords(
     records: List<AuthoredTargetArtifactRecord>,
@@ -1091,75 +1089,6 @@ private fun readJsonStringMap(content: String, name: String): Map<String, String
 
 internal fun readPortableIdentityJsonStringField(content: String, name: String): String? =
     readJsonString(content, name)
-
-internal fun readIdentityJsonObjectArray(content: String): List<String> =
-    readJsonObjectArray(content)
-
-private fun readJsonObjectArray(content: String): List<String> {
-    val objects = mutableListOf<String>()
-    var depth = 0
-    var start = -1
-    var inString = false
-    var escaping = false
-    content.forEachIndexed { index, char ->
-        when {
-            escaping -> escaping = false
-            inString && char == '\\' -> escaping = true
-            char == '"' -> inString = !inString
-            inString -> Unit
-            char == '{' -> {
-                if (depth == 0) {
-                    start = index
-                }
-                depth++
-            }
-            char == '}' -> {
-                depth--
-                if (depth == 0 && start >= 0) {
-                    objects += content.substring(start, index + 1)
-                    start = -1
-                }
-            }
-        }
-    }
-    return objects
-}
-
-internal fun readIdentityJsonArrayContent(content: String, name: String): String? =
-    readJsonArrayContent(content, name)
-
-private fun readJsonArrayContent(content: String, name: String): String? {
-    val field = Regex(""""${Regex.escape(name)}"\s*:""").find(content) ?: return null
-    var index = field.range.last + 1
-    while (index < content.length && content[index].isWhitespace()) {
-        index++
-    }
-    if (index >= content.length || content[index] != '[') {
-        return null
-    }
-    val start = index + 1
-    var depth = 0
-    var inString = false
-    var escaping = false
-    while (index < content.length) {
-        val char = content[index]
-        when {
-            escaping -> escaping = false
-            inString && char == '\\' -> escaping = true
-            char == '"' -> inString = !inString
-            inString -> Unit
-            char == '[' -> depth++
-            char == ']' -> {
-                depth--
-                if (depth == 0) {
-                    return content.substring(start, index)
-                }
-            }
-        }
-        index++
-    }
-    return null
-}
 
 internal fun readJsonStringArrayField(content: String, name: String): List<String> {
     val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)

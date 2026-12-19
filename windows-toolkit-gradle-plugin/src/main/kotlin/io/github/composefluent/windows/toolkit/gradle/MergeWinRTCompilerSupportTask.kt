@@ -2,6 +2,7 @@ package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.xamlKotlinTypeName
 import io.github.composefluent.winrt.runtime.XamlFramework
+import kotlinx.serialization.json.JsonObject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
@@ -61,7 +62,7 @@ abstract class MergeWinRTCompilerSupportTask : DefaultTask() {
     fun merge() {
         // Validate before consuming dependency compiler tables, including when no local
         // projection is emitted. A newer protocol must not be interpreted as today's rows.
-        validateDependencyProjectionIdentityOwnership(dependencyIdentityFiles.files)
+        val dependencyRecords = readValidatedCompilerSupportRecords(dependencyIdentityFiles.files)
         val outputRoot = outputDirectory.get().asFile.toPath()
         Files.createDirectories(outputRoot)
         val previousManifest = outputRoot.resolve("compiler-support.tsv")
@@ -99,7 +100,7 @@ abstract class MergeWinRTCompilerSupportTask : DefaultTask() {
         // Older plugin versions extracted every embedded table here for each merge task.
         val dependencyRoot = temporaryDir.toPath().resolve("dependency-compiler-support")
         GradleFileOperations.deleteDirectory(dependencyRoot)
-        val dependencyFiles = readDependencyCompilerSupportFileRecords(dependencyIdentityFiles.files)
+        val dependencyFiles = dependencyRecords
             .distinctBy { it.group.lowercase() to it.fileName.lowercase() }
             .associate { record ->
                 val group = requirePortableDependencyFileName(record.group, "dependency compiler support")
@@ -291,32 +292,47 @@ private const val COMPILER_SUPPORT_MANIFEST_HEADER_WITH_OWNER: String =
 private val COMPILER_SUPPORT_MANIFEST_HEADERS: Set<String> =
     setOf(COMPILER_SUPPORT_MANIFEST_HEADER, COMPILER_SUPPORT_MANIFEST_HEADER_WITH_OWNER)
 
-private fun readDependencyCompilerSupportFileRecords(identityFiles: Iterable<File>): List<CompilerSupportFileRecord> =
-    identityFiles
-        .filter(File::isFile)
-        .sortedBy { file -> file.absolutePath.lowercase() }
-        .flatMapIndexed { index, identityFile ->
-            readDependencyCompilerSupportFileRecordsFromIdentity(identityFile)
-                .map { record -> record.copy(group = "dependency-$index-${record.group}") }
+private fun readValidatedCompilerSupportRecords(identityFiles: Iterable<File>): List<CompilerSupportFileRecord> {
+    val tables = linkedMapOf<File, List<JsonObject>>()
+    ProjectionDependencyInputs(identityFiles) { file ->
+        readProjectionIdentityDocument(file).also { tables[file] = it.identityRecords("compilerSupportFileRecords") }
+    }.validateOwnership()
+    return tables.entries.filter { it.key.isFile }.sortedBy { it.key.absolutePath.lowercase() }
+        .flatMapIndexed { index, (_, rows) ->
+            rows.mapNotNull { row -> readDependencyCompilerSupportFileRecord(row, "dependency-$index-") }
         }
+}
+
+private fun readDependencyCompilerSupportFileRecord(record: JsonObject, prefix: String = ""): CompilerSupportFileRecord? {
+    val group = record.identityString("group")?.takeIf(String::isNotBlank) ?: return null
+    val fileName = record.identityString("fileName")?.takeIf(String::isNotBlank) ?: return null
+    val content = record.identityString("content") ?: return null
+    return CompilerSupportFileRecord(group = prefix + group, fileName = fileName, content = content)
+}
 
 /** The preview uses the same dependency XAML registrars as generated page loading. */
 internal fun dependencyXamlRegistrarNames(identityFiles: Iterable<File>): List<String> =
-    readDependencyCompilerSupportFileRecords(identityFiles).filter { it.fileName == "xaml-type-registrars.tsv" }
-        .flatMap { it.content.lineSequence().drop(1).filter(String::isNotBlank).toList() }.distinct().sorted().onEach {
-            require(it.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))) { "Invalid dependency XAML registrar: $it" }
+    readDependencyXamlInputs(identityFiles, preview = true).second
+
+internal fun readDependencyXamlInputs(
+    identityFiles: Iterable<File>,
+    preview: Boolean,
+): Pair<List<AuthoredMetadataRecord>, List<String>> {
+    val schemas = mutableListOf<AuthoredMetadataRecord>()
+    val registrars = sortedSetOf<String>()
+    for (file in identityFiles) {
+        val identity = readProjectionIdentityDocument(file)
+        identity.identityRecords("xamlSchemaRecords").mapNotNullTo(schemas, ::readDependencyAuthoredMetadataRecord)
+        if (!preview) continue
+        for (row in identity.identityRecords("compilerSupportFileRecords")) {
+            val record = readDependencyCompilerSupportFileRecord(row) ?: continue
+            if (record.fileName == "xaml-type-registrars.tsv") {
+                record.content.lineSequence().drop(1).filterTo(registrars, String::isNotBlank)
+            }
         }
-
-private fun readDependencyCompilerSupportFileRecordsFromIdentity(identityFile: File): List<CompilerSupportFileRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "compilerSupportFileRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
-        .mapNotNull(::readDependencyCompilerSupportFileRecord)
-}
-
-private fun readDependencyCompilerSupportFileRecord(content: String): CompilerSupportFileRecord? {
-    val group = readPortableIdentityJsonStringField(content, "group")?.takeIf(String::isNotBlank) ?: return null
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val recordContent = readPortableIdentityJsonStringField(content, "content") ?: return null
-    return CompilerSupportFileRecord(group = group, fileName = fileName, content = recordContent)
+    }
+    for (name in registrars) {
+        require(name.matches(Regex("[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+"))) { "Invalid dependency XAML registrar: $name" }
+    }
+    return schemas to registrars.toList()
 }
