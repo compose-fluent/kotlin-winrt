@@ -96,6 +96,12 @@ versions are separate. The toolkit rejects unsupported explicit versions before 
 dependency's type ownership or merging its compiler support; it cannot safely regenerate
 types already defined by an incompatible library.
 
+New projections require runtime ABI 2 for shared call cleanup, type registration and
+dispatcher support. Use matching versions of the toolkit, runtime and runtime contracts
+at compile time and at deployment. The ABI 2 toolkit accepts dependencies built for
+runtime ABI 1 when the projection shape and compiler protocol still match. Replacing
+the runtime with an older binary after compilation can fail during a COM call.
+
 Ownership lists are read from top-level JSON arrays and malformed lists are rejected.
 Identities declare `projectionOwner` (group and archive name) and `projectionOwnerVersion`.
 Custom publication coordinates must keep this owner stable or configure the identity tasks'

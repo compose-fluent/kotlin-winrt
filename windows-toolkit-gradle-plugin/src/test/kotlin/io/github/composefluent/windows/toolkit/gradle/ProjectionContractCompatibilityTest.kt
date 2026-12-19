@@ -83,6 +83,16 @@ class ProjectionContractCompatibilityTest {
         }
     }
 
+    @Test fun runtime_abi_1_dependencies_keep_their_ownership_under_abi_2() {
+        val old = identity("""{
+            "schemaVersion":1,"projectionShapeVersion":$CURRENT_PROJECTION_SHAPE_VERSION,
+            "projectionOwner":"test:legacy","projectionOwnerVersion":"1",
+            "projectionRuntimeAbiVersion":1,"projectionCompilerProtocolVersion":$WINRT_PROJECTION_COMPILER_PROTOCOL_VERSION,
+            "projectedTypes":["Example.Button"]
+        }""")
+        assertEquals(listOf("Example.Button"), readProjectionSurfaceIdentity(old).currentShapeProjectedTypes())
+    }
+
     @Test fun invalid_and_partial_versions_are_not_accepted_as_legacy() {
         for (value in listOf("null", "-1", "0", "1.5", "\"1\"", "{}", "true")) {
             val file = identity("""{"projectionShapeVersion":$value}""")

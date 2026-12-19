@@ -3,8 +3,8 @@ package io.github.composefluent.winrt.runtime
 /**
  * Link contract used by generated projections on both JVM and mingwX64.
  *
- * Like CsWinRT's runtime assembly ABI, this is independent of the SDK and package version.
- * Increment for incompatible changes to symbols or ownership semantics consumed by generated
- * code. Implementation-only fixes do not change it. This does not version Kotlin's own ABI.
+ * This is the minimum runtime surface required by newly compiled projections. ABI 2 adds
+ * shared call lifetime, type registration and dispatcher entry points and retains ABI 1.
+ * SDK, package and Kotlin compiler versions are independent of this contract.
  */
-const val WINRT_PROJECTION_RUNTIME_ABI_VERSION: Int = 1
+const val WINRT_PROJECTION_RUNTIME_ABI_VERSION: Int = 2

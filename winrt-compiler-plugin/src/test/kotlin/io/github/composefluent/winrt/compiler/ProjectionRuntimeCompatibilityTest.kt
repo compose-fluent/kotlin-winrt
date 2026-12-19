@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.compiler
 
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.GuidGenerator
+import io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.PrintStream
@@ -20,8 +21,10 @@ class ProjectionRuntimeCompatibilityTest {
     @get:Rule val temporary = TemporaryFolder()
 
     @Test fun checks_resolved_runtime_binaries_instead_of_embedded_tool_versions() {
-        // InteropGenerator.Emit.CreateInteropReferences: runtime assembly major/minor validation.
-        for ((contracts, implementation) in listOf(1 to 1, 99 to 1, 1 to 99, 1 to null)) {
+        val current = WINRT_PROJECTION_RUNTIME_ABI_VERSION
+        for ((contracts, implementation) in listOf(
+            current to current, 1 to 1, current to 1, 1 to current, 99 to current, current to 99, current to null,
+        )) {
             val root = temporary.newFolder()
             val library = root.resolve("Runtime.kt").apply {
                 writeText("package io.github.composefluent.winrt.runtime\n" +
@@ -39,7 +42,7 @@ class ProjectionRuntimeCompatibilityTest {
                 "-Xplugin=${plugins.joinToString(",")}",
                 "-P", "plugin:io.github.composefluent.winrt.compiler:compilerSupportManifest=${manifest.path}",
                 "-d", root.resolve("consumer").path, source.path))
-            val compatible = contracts == 1 && implementation == 1
+            val compatible = contracts == current && implementation == current
             assertEquals(diagnostics, if (compatible) ExitCode.OK else ExitCode.COMPILATION_ERROR, exit)
             if (!compatible) assertTrue(diagnostics, diagnostics.contains("Incompatible resolved Kotlin/WinRT runtime", ignoreCase = true))
         }
