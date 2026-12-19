@@ -521,11 +521,20 @@ actual object WinRTPlatformApi {
         roGetAgileReference(unknown.asMemorySegment(), interfaceId).toNativePointerResult()
 
     actual fun coGetContextTokenRaw(): NativePointerResult =
-        coGetContextToken().toNativePointerResult()
+        withContextTokenResult(::NativePointerResult)
 
     internal actual inline fun <T> withContextTokenResult(consume: (Int, RawAddress) -> T): T {
-        val result = coGetContextTokenRaw()
-        return consume(result.hResultValue, result.pointer)
+        ensureWindows()
+        val out = acquireNativeScalarScratchFrame()
+        val hr: Int
+        val token: RawAddress
+        try {
+            hr = coGetContextTokenHandle.invokeExact(out.segment) as Int
+            token = RawAddress(out.readInt64())
+        } finally {
+            out.close()
+        }
+        return consume(hr, token)
     }
 
     actual fun coGetObjectContextRaw(interfaceId: Guid): NativePointerResult =
@@ -721,14 +730,8 @@ actual object WinRTPlatformApi {
         }
     }
 
-    internal fun coGetContextToken(): PointerResult {
-        ensureWindows()
-        Arena.ofConfined().use { arena ->
-            val tokenOut = arena.allocate(ValueLayout.ADDRESS)
-            val hr = coGetContextTokenHandle.invokeWithArguments(tokenOut) as Int
-            return PointerResult(HResult(hr), tokenOut.get(ValueLayout.ADDRESS, 0))
-        }
-    }
+    internal fun coGetContextToken(): PointerResult =
+        withContextTokenResult { hr, token -> PointerResult(HResult(hr), MemorySegment.ofAddress(token.value)) }
 
     internal fun coGetObjectContext(interfaceId: Guid): PointerResult =
         withObjectContextResult(interfaceId) { hr, pointer -> PointerResult(HResult(hr), pointer.asMemorySegment()) }

@@ -12,6 +12,30 @@ import kotlin.test.assertTrue
 
 class RuntimeScopeJvmTest {
     @Test
+    fun context_token_preserves_live_scalar_output_across_reentry_and_failure() {
+        if (!PlatformRuntime.isWindows) return
+        runOnFreshPlatformThread {
+            RuntimeScope.initializeSingleThreaded().use {
+                val token = Context.getContextToken()
+                acquireNativeScalarScratchFrame().use { outer ->
+                    PlatformAbi.writeInt64(outer.pointer, -1L)
+                    val failure = IllegalStateException("context consumer")
+                    val thrown = assertFailsWith<IllegalStateException> {
+                        WinRTPlatformApi.withContextTokenResult { hr, current ->
+                            HResult(hr).requireSuccess()
+                            assertEquals(token, current)
+                            assertEquals(token, Context.getContextToken())
+                            throw failure
+                        }
+                    }
+                    assertSame(failure, thrown)
+                    assertEquals(-1L, outer.readInt64())
+                }
+            }
+        }
+    }
+
+    @Test
     fun owned_apartment_shares_its_callback_until_the_last_capture_is_released() {
         if (!PlatformRuntime.isWindows) return
         for (initialize in listOf(
