@@ -85,7 +85,7 @@ actual class OwnedNativeAllocation internal constructor(
 @PublishedApi
 internal actual class NativeScalarScratchFrame internal constructor(
     @PublishedApi internal val segment: MemorySegment,
-    private val release: (NativeScalarScratchFrame) -> Unit,
+    private val owner: NativeScratchFrameStack<NativeScalarScratchFrame>,
 ) : AutoCloseable {
     actual val pointer: RawAddress = segment.asRawAddress()
 
@@ -139,46 +139,17 @@ internal actual class NativeScalarScratchFrame internal constructor(
 
     actual override fun close() {
         if (active) {
-            release(this)
+            owner.release(this)
             active = false
         }
     }
 }
 
-private class JvmNativeScalarScratchFramePool {
-    private val primaryFrame = createFrame()
-    private val nestedFrames = mutableListOf<NativeScalarScratchFrame>()
-    private var depth: Int = 0
+private class JvmNativeScalarScratchFramePool : NativeScratchFrameStack<NativeScalarScratchFrame>("scalar scratch") {
+    fun acquire(clear: Boolean): NativeScalarScratchFrame = acquireFrame { it.acquire(clear) }
 
-    fun acquire(clear: Boolean): NativeScalarScratchFrame {
-        val frame = if (depth == 0) {
-            primaryFrame
-        } else {
-            nestedFrames.getOrNull(depth - 1) ?: createNestedFrame()
-        }
-        frame.acquire(clear)
-        depth += 1
-        return frame
-    }
-
-    private fun createFrame(): NativeScalarScratchFrame =
-        NativeScalarScratchFrame(
-            segment = Arena.ofAuto().allocate(ValueLayout.JAVA_LONG),
-            release = ::release,
-        )
-
-    private fun createNestedFrame(): NativeScalarScratchFrame =
-        createFrame().also(nestedFrames::add)
-
-    private fun release(frame: NativeScalarScratchFrame) {
-        check(
-            depth > 0 &&
-                if (depth == 1) primaryFrame === frame else nestedFrames[depth - 2] === frame,
-        ) {
-            "Native scalar scratch frames must close in reverse acquisition order."
-        }
-        depth -= 1
-    }
+    override fun createFrame(): NativeScalarScratchFrame =
+        NativeScalarScratchFrame(segment = Arena.ofAuto().allocate(ValueLayout.JAVA_LONG), owner = this)
 }
 
 private val nativeScalarScratchFrames = ThreadLocal.withInitial(::JvmNativeScalarScratchFramePool)
@@ -189,7 +160,7 @@ internal actual fun acquireNativeScalarScratchFrame(clear: Boolean): NativeScala
 
 @PublishedApi
 internal actual class NativeStructScratchFrame internal constructor(
-    private val release: (NativeStructScratchFrame) -> Unit,
+    private val owner: NativeScratchFrameStack<NativeStructScratchFrame>,
 ) : AutoCloseable {
     private var arena: Arena = Arena.ofAuto()
 
@@ -246,47 +217,17 @@ internal actual class NativeStructScratchFrame internal constructor(
 
     actual override fun close() {
         if (active) {
-            release(this)
+            owner.release(this)
             active = false
         }
     }
 }
 
-private class JvmNativeStructScratchFramePool {
-    private val primaryFrame = createFrame()
-    private val nestedFrames = mutableListOf<NativeStructScratchFrame>()
-    private var depth: Int = 0
+private class JvmNativeStructScratchFramePool : NativeScratchFrameStack<NativeStructScratchFrame>("struct scratch") {
+    fun acquire(sizeBytes: Long, alignmentBytes: Long, clear: Boolean): NativeStructScratchFrame =
+        acquireFrame { it.acquire(sizeBytes, alignmentBytes, clear) }
 
-    fun acquire(
-        sizeBytes: Long,
-        alignmentBytes: Long,
-        clear: Boolean,
-    ): NativeStructScratchFrame {
-        val frame = if (depth == 0) {
-            primaryFrame
-        } else {
-            nestedFrames.getOrNull(depth - 1) ?: createNestedFrame()
-        }
-        frame.acquire(sizeBytes, alignmentBytes, clear)
-        depth += 1
-        return frame
-    }
-
-    private fun createFrame(): NativeStructScratchFrame =
-        NativeStructScratchFrame(release = ::release)
-
-    private fun createNestedFrame(): NativeStructScratchFrame =
-        createFrame().also(nestedFrames::add)
-
-    private fun release(frame: NativeStructScratchFrame) {
-        check(
-            depth > 0 &&
-                if (depth == 1) primaryFrame === frame else nestedFrames[depth - 2] === frame,
-        ) {
-            "Native struct scratch frames must close in reverse acquisition order."
-        }
-        depth -= 1
-    }
+    override fun createFrame(): NativeStructScratchFrame = NativeStructScratchFrame(owner = this)
 }
 
 private val nativeStructScratchFrames = ThreadLocal.withInitial(::JvmNativeStructScratchFramePool)
@@ -301,7 +242,7 @@ internal actual fun acquireNativeStructScratchFrame(
 
 @PublishedApi
 internal actual class NativeHStringReferenceFrame internal constructor(
-    private val release: (NativeHStringReferenceFrame) -> Unit,
+    private val owner: NativeScratchFrameStack<NativeHStringReferenceFrame>,
 ) : AutoCloseable {
     private var arena: Arena? = null
     private var segment: MemorySegment = MemorySegment.NULL
@@ -358,7 +299,7 @@ internal actual class NativeHStringReferenceFrame internal constructor(
 
     actual override fun close() {
         if (active) {
-            release(this)
+            owner.release(this)
             active = false
         }
     }
@@ -394,49 +335,18 @@ internal actual class NativeHStringReferenceFrame internal constructor(
     }
 }
 
-private class JvmNativeHStringReferenceFramePool {
-    private val primaryFrame = createFrame()
-    private val nestedFrames = mutableListOf<NativeHStringReferenceFrame>()
-    private var depth: Int = 0
-
-    fun acquire(value: String): NativeHStringReferenceFrame {
-        val frame = if (depth == 0) {
-            primaryFrame
-        } else {
-            nestedFrames.getOrNull(depth - 1) ?: createNestedFrame()
-        }
-        frame.acquire(value)
-        depth += 1
-        return frame
-    }
+private class JvmNativeHStringReferenceFramePool : NativeScratchFrameStack<NativeHStringReferenceFrame>("HSTRING reference") {
+    fun acquire(value: String): NativeHStringReferenceFrame = acquireFrame { it.acquire(value) }
 
     fun release(frameAddress: RawAddress) {
-        val frame = when {
-            depth == 1 -> primaryFrame
-            depth > 1 -> nestedFrames[depth - 2]
-            else -> null
-        }
+        val frame = topFrame()
         check(frame != null && frame.transientOut == frameAddress) {
             "Native HSTRING reference frames must close in reverse acquisition order."
         }
         frame.close()
     }
 
-    private fun createFrame(): NativeHStringReferenceFrame =
-        NativeHStringReferenceFrame(release = ::release)
-
-    private fun createNestedFrame(): NativeHStringReferenceFrame =
-        createFrame().also(nestedFrames::add)
-
-    private fun release(frame: NativeHStringReferenceFrame) {
-        check(
-            depth > 0 &&
-                if (depth == 1) primaryFrame === frame else nestedFrames[depth - 2] === frame,
-        ) {
-            "Native HSTRING reference frames must close in reverse acquisition order."
-        }
-        depth -= 1
-    }
+    override fun createFrame(): NativeHStringReferenceFrame = NativeHStringReferenceFrame(owner = this)
 }
 
 private val nativeHStringReferenceFrames = ThreadLocal.withInitial(::JvmNativeHStringReferenceFramePool)
