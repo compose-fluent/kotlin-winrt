@@ -18,9 +18,12 @@ data class KotlinWinRTProjectionRegistrarEntry(
         interfaceIid, guidSignature).joinToString("\t")
 
     companion object {
-        const val LEGACY_HEADER = "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid"
+        private const val IDENTITY_HEADER = "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName"
+        const val LEGACY_HEADER = "$IDENTITY_HEADER\tinterfaceIid"
         const val HEADER = "$LEGACY_HEADER\tguidSignature"
         val headers: Set<String> = setOf(LEGACY_HEADER, HEADER)
+        // Only identity readers may consume the original five-column inventory without IIDs.
+        val identityHeaders: Set<String> = headers + IDENTITY_HEADER
         private val kinds = setOf("Interface", "RuntimeClass", "Enum", "Struct", "Delegate")
         val order = compareBy(KotlinWinRTProjectionRegistrarEntry::kotlinClassName,
             KotlinWinRTProjectionRegistrarEntry::projectedTypeName)
@@ -28,13 +31,14 @@ data class KotlinWinRTProjectionRegistrarEntry(
         fun decode(header: String, line: String): KotlinWinRTProjectionRegistrarEntry? {
             val parts = line.split('\t')
             val size = when (header) {
+                IDENTITY_HEADER -> 5
                 LEGACY_HEADER -> 6
                 HEADER -> 7
                 else -> return null
             }
             if (parts.size != size || parts[0].isBlank() || parts[1].isBlank() || parts[2] !in kinds) return null
             return KotlinWinRTProjectionRegistrarEntry(
-                parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts.getOrNull(6).orEmpty(),
+                parts[0], parts[1], parts[2], parts[3], parts[4], parts.getOrNull(5).orEmpty(), parts.getOrNull(6).orEmpty(),
             )
         }
     }

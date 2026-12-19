@@ -1,5 +1,6 @@
 package io.github.composefluent.windows.toolkit.gradle
 
+import io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry
 import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndex
 import io.github.composefluent.winrt.compiler.authoring.renderAuthoringMetadataIndexRow
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
@@ -258,99 +259,45 @@ private fun effectiveWindowsSdkIdentity(
     )
 }
 
-private val projectionRegistrarHeader = listOf(
-    "kotlinClassName",
-    "projectedTypeName",
-    "kind",
-    "baseTypeName",
-    "metadataClassName",
-    "interfaceIid",
-    "guidSignature",
-)
-
-private val interfaceIidProjectionRegistrarHeader = projectionRegistrarHeader.dropLast(1)
-
-private val legacyProjectionRegistrarHeader = interfaceIidProjectionRegistrarHeader.dropLast(1)
-
-private val supportedProjectionRegistrarHeaders = setOf(
-    projectionRegistrarHeader,
-    interfaceIidProjectionRegistrarHeader,
-    legacyProjectionRegistrarHeader,
-)
-
-private fun readProjectionRegistrarProjectedTypeNames(file: File): List<String> {
-    val lines = file.readLines()
-    val header = lines.firstOrNull()?.split('\t')
-        ?: throw GradleException("Projection registrar '${file.absolutePath}' is missing a header.")
-    if (header !in supportedProjectionRegistrarHeaders) {
-        throw GradleException(
-            "Projection registrar '${file.absolutePath}' has malformed header '${lines.first()}'.",
-        )
-    }
-    return lines.drop(1).mapIndexedNotNull { index, line ->
-        if (line.isBlank()) {
-            return@mapIndexedNotNull null
+private inline fun File.forEachProjectionEntry(accept: (KotlinWinRTProjectionRegistrarEntry, Int) -> Unit) {
+    bufferedReader().use { reader ->
+        val header = reader.readLine()
+            ?: throw GradleException("Projection registrar '$absolutePath' is missing a header.")
+        if (header !in KotlinWinRTProjectionRegistrarEntry.identityHeaders) {
+            throw GradleException("Projection registrar '$absolutePath' has malformed header '$header'.")
         }
-        val rowNumber = index + 2
-        val parts = splitProjectionRegistrarRow(line)
-        if (parts.size != header.size || parts.take(3).any(String::isBlank)) {
-            throw GradleException(
-                "Projection registrar '${file.absolutePath}' has malformed row $rowNumber.",
-            )
+        var number = 1
+        while (true) {
+            val line = reader.readLine() ?: break
+            number++
+            if (line.isBlank()) continue
+            val entry = KotlinWinRTProjectionRegistrarEntry.decode(header, line)
+                ?: throw GradleException("Projection registrar '$absolutePath' has malformed row $number.")
+            accept(entry, number)
         }
-        parts[1]
     }
+}
+
+private fun readProjectionRegistrarProjectedTypeNames(file: File): List<String> = buildList {
+    file.forEachProjectionEntry { entry, _ -> add(entry.projectedTypeName) }
 }
 
 internal fun readProjectionRegistrarInterfaceIids(files: Iterable<File>): Map<String, Guid> {
     val result = linkedMapOf<String, Guid>()
-    files
-        .filter(File::isFile)
-        .forEach { file ->
-            readProjectionRegistrarInterfaceIids(file).forEach { (typeName, iid) ->
-                val previous = result.putIfAbsent(typeName, iid)
-                if (previous != null && previous != iid) {
-                    throw GradleException(
-                        "Projection registrar interface '$typeName' has conflicting IIDs: $previous and $iid.",
-                    )
-                }
-            }
+    for (file in files) {
+        if (!file.isFile) continue
+        file.forEachProjectionEntry { entry, number ->
+            if (entry.kind != "Interface" || entry.interfaceIid.isBlank()) return@forEachProjectionEntry
+            val iid = runCatching { Guid(entry.interfaceIid) }.getOrNull() ?: throw GradleException(
+                "Projection registrar '${file.absolutePath}' has malformed interface IID on row $number.",
+            )
+            val previous = result.putIfAbsent(entry.projectedTypeName, iid)
+            if (previous != null && previous != iid) throw GradleException(
+                "Projection registrar interface '${entry.projectedTypeName}' has conflicting IIDs: $previous and $iid.",
+            )
         }
+    }
     return result
-}
-
-private fun readProjectionRegistrarInterfaceIids(file: File): Map<String, Guid> {
-    val lines = file.readLines()
-    val header = lines.firstOrNull()?.split('\t')
-        ?: throw GradleException("Projection registrar '${file.absolutePath}' is missing a header.")
-    if (header !in supportedProjectionRegistrarHeaders) {
-        throw GradleException(
-            "Projection registrar '${file.absolutePath}' has malformed header '${lines.first()}'.",
-        )
-    }
-    if (header == legacyProjectionRegistrarHeader) {
-        return emptyMap()
-    }
-    return lines.drop(1).mapIndexedNotNull { index, line ->
-        if (line.isBlank()) {
-            return@mapIndexedNotNull null
-        }
-        val rowNumber = index + 2
-        val parts = splitProjectionRegistrarRow(line)
-        if (parts.size != header.size || parts.take(3).any(String::isBlank)) {
-            throw GradleException(
-                "Projection registrar '${file.absolutePath}' has malformed row $rowNumber.",
-            )
-        }
-        if (parts[2] != "Interface" || parts[5].isBlank()) {
-            return@mapIndexedNotNull null
-        }
-        val iid = runCatching { Guid(parts[5]) }.getOrNull()
-            ?: throw GradleException(
-                "Projection registrar '${file.absolutePath}' has malformed interface IID on row $rowNumber.",
-            )
-        parts[1] to iid
-    }.toMap()
 }
 
 private val typeShapeDescriptorHeader = listOf(
@@ -381,7 +328,7 @@ private fun readTypeShapeDescriptorRows(file: File): List<List<String>> {
             return@mapIndexedNotNull null
         }
         val rowNumber = index + 2
-        val parts = splitProjectionRegistrarRow(line)
+        val parts = line.split('\t')
         if (parts.size != typeShapeDescriptorHeader.size || parts.take(2).any(String::isBlank)) {
             throw GradleException(
                 "Type shape descriptor '${file.absolutePath}' has malformed row $rowNumber.",
@@ -389,19 +336,6 @@ private fun readTypeShapeDescriptorRows(file: File): List<List<String>> {
         }
         parts
     }
-}
-
-private fun splitProjectionRegistrarRow(line: String): List<String> {
-    val parts = mutableListOf<String>()
-    var start = 0
-    line.forEachIndexed { index, char ->
-        if (char == '\t') {
-            parts += line.substring(start, index)
-            start = index + 1
-        }
-    }
-    parts += line.substring(start)
-    return parts
 }
 
 internal fun readAuthoringMetadataIndexRows(identityFile: File): List<String> {
