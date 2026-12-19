@@ -1,15 +1,20 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.Volatile
+
 /** The scalar GetResults codec is selected statically. Only adoption needs the closed COM IIDs. */
 @PublishedApi
 internal class TemporaryOperationReader<T : Any>(
-    signature: WinRTTypeSignature,
+    private val signature: WinRTTypeSignature,
     private val scalar: WinRTScalarValueReader<T>,
 ) : (WinRTAsyncOperationReference<T>) -> T {
-    private val ids by lazy {
+    // Do not build a Lazy and capturing initializer per scalar on first synchronous use.
+    // Concurrent first adoptions can compute the same immutable pair independently.
+    @Volatile private var ids: Pair<Guid, Guid>? = null
+
+    private fun computeIds() =
         WinRTAsyncOperationReference.interfaceId(signature) to
             WinRTAsyncOperationReference.completedHandlerInterfaceId(signature)
-    }
 
     fun read(raw: RawComPtr): T =
         scalar.fromBits(readScalarGetterBits(raw.asRawAddress(), WinRTAsyncOperationVftblSlots.GetResults))
@@ -18,7 +23,9 @@ internal class TemporaryOperationReader<T : Any>(
         operation.comPtr.withCallPointer { read(it) }
 
     fun adopt(raw: RawComPtr, mode: WinRTObjectReferenceMarshalingType): WinRTAsyncOperationReference<T> {
-        val (iid, completed) = ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) { ids }
+        val (iid, completed) = ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) {
+            ids ?: computeIds().also { ids = it }
+        }
         val owner = createProjectedResultOwner(raw, iid, mode)
         return ComWrappersSupport.withProjectionFailureCleanup(owner) {
             WinRTAsyncOperationReference(owner, completed, this)

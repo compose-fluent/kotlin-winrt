@@ -1106,6 +1106,40 @@ class WinRTAsyncInteropTest {
     }
 
     @Test
+    fun await_retires_the_handler_after_a_failed_setter_or_status_poll() {
+        PlatformAbi.confinedScope().use { scope ->
+            val failure = WinRTIllegalStateException("setup failed", KnownHResults.E_FAIL)
+            val setter = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started, registrationFailure = failure)
+            val poll = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+            poll.afterRegistration = { it.onStatus = { throw failure } }
+            runBlocking {
+                for (action in listOf(setter, poll)) {
+                    assertEquals(failure, assertFailsWith<WinRTIllegalStateException> { action.await() })
+                    assertTrue(action.completedHandlerClosed())
+                    assertFalse(action.resultsCalled)
+                    assertFalse(action.cancelCalled)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun reentrant_completion_wins_over_a_later_registration_poll_failure() {
+        PlatformAbi.confinedScope().use { scope ->
+            val action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started)
+            action.afterRegistration = { receiver ->
+                receiver.onStatus = {
+                    receiver.complete(WinRTAsyncStatus.Completed)
+                    error("poll failed after completion")
+                }
+            }
+            runBlocking { action.await() }
+            assertTrue(action.resultsCalled)
+            assertTrue(action.completedHandlerClosed())
+        }
+    }
+
+    @Test
     fun await_reads_results_once_when_completion_reenters_the_registration_poll() {
         PlatformAbi.confinedScope().use { scope ->
             var reads = 0
@@ -1170,9 +1204,13 @@ class WinRTAsyncInteropTest {
         var resultsCalled = false
         var cancelCalled = false
         var afterRegistration: (FakeAsyncActionReference) -> Unit = {}
+        var onStatus: () -> Unit = {}
         private var completedHandle: WinRTDelegateHandle? = null
 
-        override fun status(): WinRTAsyncStatus = statusState
+        override fun status(): WinRTAsyncStatus {
+            onStatus()
+            return statusState
+        }
 
         override fun errorCode(): HResult = errorCode
 
