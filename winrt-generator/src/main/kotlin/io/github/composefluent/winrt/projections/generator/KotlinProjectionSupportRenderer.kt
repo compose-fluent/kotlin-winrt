@@ -197,7 +197,7 @@ class KotlinProjectionSupportRenderer private constructor(
         excludedSourceAdditionTypeNames: Set<String>,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
         semanticHelpers: WinRTMetadataSemanticHelpers,
-        authoringSupportOnly: Boolean = false,
+        output: ProjectionOutput = ProjectionOutput.Sources,
         nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
         nativeStaticMemberDemand: Set<String>? = null,
         runtimeClassRegistration: String? = null,
@@ -219,7 +219,7 @@ class KotlinProjectionSupportRenderer private constructor(
         typeRenderer.projectionTypesByQualifiedName = projectionTypes
         supportTypeRenderer.projectionTypesByQualifiedName = projectionTypes
         validateAuthoringMetadataProjectionPlans(inventory, plans)
-        val authoringFiles = listOfNotNull(
+        val authoringFiles = if (output == ProjectionOutput.NativeImplementation) emptyList() else listOfNotNull(
             renderAuthoringMetadataTypeMappingHelper(inventory, authoredRuntimeClassNames),
             renderAuthoringWrapperPlan(inventory, plans, authoredRuntimeClassNames),
             renderAuthoringAbiClassPlan(inventory, plans, semanticHelpers, authoredRuntimeClassNames),
@@ -253,7 +253,7 @@ class KotlinProjectionSupportRenderer private constructor(
                 supportOwnerIdentity,
             ),
         )
-        if (authoringSupportOnly) return authoringFiles
+        if (output == ProjectionOutput.Authoring) return authoringFiles
         val genericInstantiationWorklist = semanticHelpers.genericInstantiationWorklist(context)
         val registrations = if (emitProjectionRegistrar) {
             ProjectionRegistrationPlan(plans, inventory, excludedProjectionTypeNames, typeRenderer)
@@ -275,21 +275,24 @@ class KotlinProjectionSupportRenderer private constructor(
                 renderNamespaceAdditions(inventory, namespaceAdditionsClassName),
                 renderSourceAdditionCompilerInput(inventory),
             ).forEach(::add)
-            addAll(
-                renderSourceAdditionFiles(
-                    model,
-                    inventory,
-                    modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport(),
-                ),
-            )
+            if (output != ProjectionOutput.NativeImplementation) {
+                val names = plans.mapTo(hashSetOf()) { it.type.qualifiedName } - excludedProjectionTypeNames
+                if (output == ProjectionOutput.ReferenceWithRecipe) {
+                    // Business KLIBs cannot rely on implementation-only module helpers.
+                    // Materialize executable overlays once alongside the portable recipe.
+                    val root = NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY
+                    withModulePlatformAbiCalls(null, null).businessOverlays(model, inventory, names).forEach {
+                        add(it.copy(relativePath = "$root/${it.relativePath}"))
+                    }
+                    add(KotlinProjectionFile("$root/${NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER}", "", ""))
+                } else {
+                    addAll(renderSourceAdditionFiles(model, inventory, modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()))
+                    addAll(renderDispatcherQueueSynchronizationContextAdditions(names))
+                }
+            }
             if (registrations != null) {
                 addAll(renderProjectionSupportAnchors(supportOwnerIdentity, registrations.size, runtimeClassRegistration))
             }
-            addAll(
-                renderDispatcherQueueSynchronizationContextAdditions(
-                    plans.filterNot { plan -> plan.type.qualifiedName in excludedProjectionTypeNames },
-                ),
-            )
             addAll(
                 renderClosedGenericProjectionHelpers(
                     planner = planner,
@@ -323,6 +326,7 @@ class KotlinProjectionSupportRenderer private constructor(
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport,
         supportOwnerIdentity: String?,
     ) {
+        // Keep published helper selection independent of which compilation owns the overlay.
         collectSourceAdditionCallSites(
             model = model,
             inventory = projectionInventory(model, context, excludedSourceAdditionTypeNames),
@@ -449,9 +453,8 @@ class KotlinProjectionSupportRenderer private constructor(
             .build())
     }
 
-    private fun renderDispatcherQueueSynchronizationContextAdditions(plans: List<KotlinTypeProjectionPlan>): List<KotlinProjectionFile> {
-        val planNames = plans.mapTo(linkedSetOf()) { it.type.qualifiedName }
-        return listOfNotNull(
+    private fun renderDispatcherQueueSynchronizationContextAdditions(planNames: Set<String>): List<KotlinProjectionFile> =
+        listOfNotNull(
             dispatcherQueueSynchronizationContextAddition(
                 dispatcherQueueTypeName = "Microsoft.UI.Dispatching.DispatcherQueue",
                 dispatcherQueueHandlerTypeName = "Microsoft.UI.Dispatching.DispatcherQueueHandler",
@@ -463,7 +466,6 @@ class KotlinProjectionSupportRenderer private constructor(
                 planNames = planNames,
             ),
         )
-    }
 
     private fun dispatcherQueueSynchronizationContextAddition(
         dispatcherQueueTypeName: String,
@@ -1496,9 +1498,20 @@ class KotlinProjectionSupportRenderer private constructor(
         model: WinRTMetadataModel,
         context: WinRTMetadataProjectionContext,
         excludedSourceAdditionTypeNames: Set<String>,
-    ): List<KotlinProjectionFile> = renderSourceAdditionFiles(
-        model, projectionInventory(model, context, excludedSourceAdditionTypeNames), inlineOnlyModulePlatformAbiCallSupport(),
-    ).filterNot { isProjectionImplementationSourceHeader(it.contents.lineSequence().take(32).toList()) }
+        excludedProjectionTypeNames: Set<String>,
+    ): List<KotlinProjectionFile> = businessOverlays(
+        model, projectionInventory(model, context, excludedSourceAdditionTypeNames),
+        model.typesByQualifiedName.keys - excludedProjectionTypeNames,
+    )
+
+    private fun businessOverlays(
+        model: WinRTMetadataModel,
+        inventory: WinRTMetadataProjectionInventory,
+        names: Set<String>,
+    ): List<KotlinProjectionFile> =
+        renderSourceAdditionFiles(model, inventory, inlineOnlyModulePlatformAbiCallSupport())
+            .filterNot { isProjectionImplementationSourceHeader(it.contents.lineSequence().take(32).toList()) } +
+            renderDispatcherQueueSynchronizationContextAdditions(names)
 
     private fun renderSourceAdditionFiles(
         model: WinRTMetadataModel,

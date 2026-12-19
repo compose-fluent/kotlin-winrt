@@ -16,6 +16,9 @@ internal fun WinRTMetadataModel.selectProjectionDefinitions(names: Set<String>):
  * projection modules consumed by InteropGenerator.Discover/Emit. Module identity is
  * supplied by the Native publication, independently of the selected implementation. */
 object NativeProjectionRecipe {
+    const val BUSINESS_OVERLAYS_DIRECTORY = "kotlin-winrt-business-overlays"
+    const val BUSINESS_OVERLAYS_MARKER = ".complete"
+
     fun write(
         directory: Path,
         model: WinRTMetadataModel,
@@ -120,6 +123,8 @@ object NativeProjectionRecipe {
 
         fun generateBusinessOverlays(output: Path) = KotlinProjectionGenerator(
             emitSupportFiles = true, projectionContext = context,
+            suppressedProjectionTypeNames = if (declarationTypes == null) suppressedTypes + authoredTypes
+                else model.typesByQualifiedName.keys - ownedTypes,
             suppressedSourceAdditionTypeNames = suppressedAdditions,
             resolveSupplementalMetadata = false,
         ).generateBusinessOverlaysTo(model, output)

@@ -20963,6 +20963,38 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
+    fun reference_recipe_shares_executable_business_overlays_and_demand_owns_only_projection_files() {
+        val output = Files.createTempDirectory("dispatcher-overlays")
+        try {
+            val model = dispatcherQueueModel(includeHandler = true)
+            val reference = KotlinProjectionGenerator(emitSupportFiles = true, referenceProjection = true, supportOwnerIdentity = "app")
+            val root = output.resolve("reference")
+            val path = "microsoft/ui/dispatching/DispatcherQueueCoroutineDispatcher.kt"
+            reference.generateReferenceTo(model, root)
+            val overlay = root.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY)
+            val marker = overlay.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER)
+            assertTrue(Files.isRegularFile(marker))
+            assertFalse(Files.exists(root.resolve(path)))
+            val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
+            recipe.generateBusinessOverlays(output.resolve("fallback"))
+            assertEquals(Files.readString(overlay.resolve(path)), Files.readString(output.resolve("fallback").resolve(path)))
+            val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(
+                recipe.ownedTypes, emptySet(), emptySet(), emptySet(), emptySet(),
+            )
+            val implementation = output.resolve("implementation")
+            ProjectionImplementationPlan(listOf(recipe), listOf(usage)).generate(recipe, implementation)
+            assertFalse(Files.exists(implementation.resolve(path)))
+            assertTrue(implementation.toFile().walk().filter { it.extension == "kt" }.all {
+                isProjectionImplementationSourceHeader(it.readLines().take(32))
+            })
+            assertEquals(0, reference.generateReferenceTo(model, root).writtenFiles)
+            reference.generateTo(model, root)
+            assertFalse(Files.exists(marker))
+            assertTrue(Files.isRegularFile(root.resolve(path)))
+        } finally { output.toFile().deleteRecursively() }
+    }
+
+    @Test
     fun generator_skips_dispatcher_queue_coroutine_dispatcher_without_dispatcher_queue_projection() {
         val files = KotlinProjectionGenerator(emitSupportFiles = true)
             .generate(dispatcherQueueHandlerOnlyModel())

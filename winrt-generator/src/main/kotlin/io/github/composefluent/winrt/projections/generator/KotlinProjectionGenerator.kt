@@ -160,12 +160,14 @@ class KotlinProjectionGenerator(
     /** Native SDK overlay compilation must not materialize every projection body. */
     fun generateBusinessOverlaysTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary =
         writeFiles(
-            projectionContents(supportRenderer.renderBusinessOverlayFiles(model, projectionContext, suppressedSourceAdditionTypeNames)),
+            supportRenderer.renderBusinessOverlayFiles(
+                model, projectionContext, suppressedSourceAdditionTypeNames, suppressedProjectionTypeNames,
+            ),
             outputRoot,
         )
 
     fun generate(model: WinRTMetadataModel): List<KotlinProjectionFile> =
-        renderModule(planModule(model, null), Output.InMemory)
+        renderModule(planModule(model, null), ProjectionOutput.InMemory)
 
     /** Authoring exports belong to this component even when dependencies own every SDK projection. */
     fun generateAuthoringSupportTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
@@ -182,7 +184,7 @@ class KotlinProjectionGenerator(
         validateAuthoredCcwBindingContracts(normalizedModel, componentPlans, semanticHelpers)
         validateAuthoringActivationFactorySupportContracts(normalizedModel, componentPlans, semanticHelpers)
         return writeFiles(
-            projectionContents(supportFiles(normalizedModel, plans, semanticHelpers, null, authoringSupportOnly = true)),
+            projectionContents(supportFiles(normalizedModel, plans, semanticHelpers, null, ProjectionOutput.Authoring)),
             outputRoot,
         )
     }
@@ -211,7 +213,9 @@ class KotlinProjectionGenerator(
         outputRoot: Path,
         writeRecipe: Boolean = false,
     ): KotlinProjectionWriteSummary {
-        val result = writeFiles(renderModule(module, Output.Sources), outputRoot)
+        val mode = if (writeRecipe && emitSupportFiles && generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet)
+            ProjectionOutput.ReferenceWithRecipe else ProjectionOutput.Sources
+        val result = writeFiles(renderModule(module, mode), outputRoot)
         if (writeRecipe) NativeProjectionRecipe.writePlanned(outputRoot.resolve("kotlin-winrt-native-recipe"), module.model,
             projectionContext, suppressedProjectionTypeNames, suppressedSourceAdditionTypeNames,
             authoredRuntimeClassNames, requireNotNull(supportOwnerIdentity), module.types)
@@ -238,7 +242,7 @@ class KotlinProjectionGenerator(
     internal fun generateTo(
         declarations: KotlinProjectionDeclarations, outputRoot: Path, implementationTypes: Set<String>?,
     ): KotlinProjectionWriteSummary =
-        writeFiles(renderModule(planModule(declarations, implementationTypes), Output.NativeImplementation), outputRoot)
+        writeFiles(renderModule(planModule(declarations, implementationTypes), ProjectionOutput.NativeImplementation), outputRoot)
 
     private fun planModule(model: WinRTMetadataModel, implementationTypes: Set<String>?): KotlinProjectionModulePlan =
         planModule(declarations(model), implementationTypes)
@@ -251,10 +255,8 @@ class KotlinProjectionGenerator(
         )
     }
 
-    private enum class Output { InMemory, Sources, NativeImplementation }
-
-    private fun renderModule(module: KotlinProjectionModulePlan, output: Output): List<KotlinProjectionFile> {
-        val writing = output != Output.InMemory
+    private fun renderModule(module: KotlinProjectionModulePlan, output: ProjectionOutput): List<KotlinProjectionFile> {
+        val writing = output != ProjectionOutput.InMemory
         val normalizedModel = module.model
         val semanticHelpers = module.helpers
         val plans = module.types
@@ -283,7 +285,7 @@ class KotlinProjectionGenerator(
         )
         // A link-time implementation can share imports and files without changing the
         // producer's slot constants, member selection or physical ABI call inventory.
-        val nativeImplementation = output == Output.NativeImplementation
+        val nativeImplementation = output == ProjectionOutput.NativeImplementation
         val groupedProjectionOutput = writing && (groupProjectionFilesByPackageOnWrite || nativeImplementation) &&
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
         val declarations = projectionPlans.flatMap { plan ->
@@ -312,6 +314,7 @@ class KotlinProjectionGenerator(
         val support = projectedInterfaceCcwFiles + if (emitSupportFiles) {
             supportFiles(
                 model = normalizedModel,
+                output = output,
                 plans = plans,
                 semanticHelpers = semanticHelpers,
                 modulePlatformAbiCalls = modulePlatformAbiCalls,
@@ -1944,7 +1947,7 @@ class KotlinProjectionGenerator(
         plans: List<KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
-        authoringSupportOnly: Boolean = false,
+        output: ProjectionOutput,
     ): List<KotlinProjectionFile> {
         val supportPlans = plans + supportPlansByQualifiedName(model, plans, semanticHelpers).values
         val supportRendererFiles = supportRenderer
@@ -1966,7 +1969,7 @@ class KotlinProjectionGenerator(
                 excludedSourceAdditionTypeNames = suppressedSourceAdditionTypeNames,
                 modulePlatformAbiCalls = modulePlatformAbiCalls,
                 semanticHelpers = semanticHelpers,
-                authoringSupportOnly = authoringSupportOnly,
+                output = output,
                 nativeInstanceMemberDemand = nativeInstanceMemberDemand,
                 nativeStaticMemberDemand = nativeStaticMemberDemand,
                 runtimeClassRegistration = runtimeClassRegistration?.simpleName
@@ -2067,7 +2070,8 @@ class KotlinProjectionGenerator(
             return true
         }
         val relativePath = outputRoot.relativize(this).toString().replace('\\', '/')
-        return relativePath.startsWith("kotlin-winrt-support/") ||
+        return relativePath == "${NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY}/${NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER}" ||
+            relativePath.startsWith("kotlin-winrt-support/") ||
             relativePath.startsWith("commonMain/kotlin/kotlin-winrt-support/")
     }
 }
