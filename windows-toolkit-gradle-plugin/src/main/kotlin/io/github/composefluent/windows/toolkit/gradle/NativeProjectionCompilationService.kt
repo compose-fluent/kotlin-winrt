@@ -131,7 +131,9 @@ abstract class NativeProjectionCompilationService : BuildService<NativeProjectio
 internal fun nativeCompilationFileDigest(file: File): String = PreparedProjectionFileFingerprints.hash(file.toPath())
 
 /** One task's immutable inputs. Discard the snapshot before replacing any generated source. */
-internal class NativeCompilationInputs(private val digest: (File) -> String = ::nativeCompilationFileDigest) {
+internal class NativeCompilationInputs(
+    private val digest: (File) -> String = PreparedProjectionFileFingerprints.Reader()::hash,
+) {
     private val hashes = mutableMapOf<File, String>()
 
     operator fun get(file: File): String = hashes.getOrPut(file) {

@@ -112,25 +112,24 @@ private fun projectionImplementationEntry(name: String): Boolean =
         projectionImplementationPrefixes.any(name::startsWith)
 
 internal fun preparedStaticImplementationFingerprint(roots: Iterable<Path>): String {
+    val reader = PreparedProjectionFileFingerprints.Reader()
     val entries = sortedSetOf<String>()
     fun record(name: String, bytes: ByteArray) {
-        if (projectionImplementationEntry(name)) {
-            entries += name + ":" + java.util.HexFormat.of().formatHex(bytes)
-        }
+        entries += name + ":" + java.util.HexFormat.of().formatHex(bytes)
     }
     roots.map { it.toAbsolutePath().normalize() }.distinct().forEach { root ->
         if (Files.isDirectory(root)) {
             Files.walk(root).use { paths ->
                 paths.filter(Files::isRegularFile).forEach { path ->
                     val name = root.relativize(path).toString().replace('\\', '/')
-                    if (projectionImplementationEntry(name)) record(name, PreparedProjectionFileFingerprints.content(path))
+                    if (projectionImplementationEntry(name)) record(name, reader.content(path))
                 }
             }
         } else {
             JarFile(root.toFile()).use { jar ->
                 jar.entries().asSequence().filter { !it.isDirectory && projectionImplementationEntry(it.name) }
                     .forEach { entry ->
-                        jar.getInputStream(entry).use { record(entry.name, PreparedProjectionFileFingerprints.content(it)) }
+                        jar.getInputStream(entry).use { record(entry.name, reader.content(it)) }
                     }
             }
         }
@@ -142,8 +141,9 @@ internal fun preparedStaticImplementationFingerprint(roots: Iterable<Path>): Str
 }
 
 private fun preparedOutputInventory(root: Path): Map<String, String> = Files.walk(root).use { stream ->
+    val reader = PreparedProjectionFileFingerprints.Reader()
     stream.filter(Files::isRegularFile).sorted().iterator().asSequence().associate { file ->
-        root.relativize(file).toString().replace('\\', '/') to PreparedProjectionFileFingerprints.hash(file)
+        root.relativize(file).toString().replace('\\', '/') to reader.hash(file)
     }
 }
 
@@ -154,8 +154,9 @@ private fun writePreparedStaticManifest(
     path: Path, files: List<Path>, model: WinRTMetadataModel, inventory: Map<String, String>,
 ) {
     val names = model.namespaces.flatMap { namespace -> namespace.types }.map { type -> type.qualifiedName }.sorted()
+    val reader = PreparedProjectionFileFingerprints.Reader()
     val encodedFiles = files.sortedBy(Path::toString).joinToString("\n") { file ->
-        val digestHex = PreparedProjectionFileFingerprints.hash(file)
+        val digestHex = reader.hash(file)
         "file\t${Base64.getUrlEncoder().withoutPadding().encodeToString(file.toString().toByteArray())}\t$digestHex"
     }
     val content = buildString {
@@ -199,9 +200,10 @@ internal fun materializePreparedStaticSources(sourceRoot: Path, generatedRoot: P
 }
 
 internal fun materializePreparedStaticSources(sourceRoot: Path, generatedRoot: Path, inventory: Map<String, String>) {
+    val reader = PreparedProjectionFileFingerprints.Reader()
     inventory.forEach { (relative, hash) ->
         val target = generatedRoot.resolve(relative)
-        if (!Files.isRegularFile(target) || PreparedProjectionFileFingerprints.hash(target) != hash) {
+        if (!Files.isRegularFile(target) || reader.hash(target) != hash) {
             Files.createDirectories(target.parent)
             Files.copy(sourceRoot.resolve(relative), target, StandardCopyOption.REPLACE_EXISTING)
         }
