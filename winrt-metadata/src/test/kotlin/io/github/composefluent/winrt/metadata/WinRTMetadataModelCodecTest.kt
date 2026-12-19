@@ -152,6 +152,24 @@ class WinRTMetadataModelCodecTest {
     }
 
     @Test
+    fun changing_sdk_selection_reuses_only_normalized_namespaces_and_validates_contracts() {
+        val model = WinRTMetadataModel(listOf(WinRTNamespace(" Sample ", emptyList()))).normalized()
+        val contract = WinRTWindowsSdkContract(" Sample.Contract ", " 2.0.0.0 ")
+        val sdk = WinRTWindowsSdkSelection(" 10.0.2.0 ", listOf(contract, contract))
+        val selections = listOf(sdk, WinRTWindowsSdkSelection("10.0.1.0", emptyList()), sdk)
+        val selected = model.withWindowsSdkSelections(selections)
+        assertEquals(model.copy(windowsSdkSelections = selections).normalized(), selected)
+        org.junit.Assert.assertSame(model.namespaces, selected.namespaces)
+        org.junit.Assert.assertSame(selected, selected.normalized())
+        assertEquals(model, selected.withWindowsSdkSelections(emptyList()))
+        val changed = selected.copy(namespaces = listOf(WinRTNamespace(" Other ", emptyList())))
+        assertEquals(changed.normalized(), changed.withWindowsSdkSelections(selected.windowsSdkSelections))
+        assertThrows(IllegalArgumentException::class.java) {
+            model.withWindowsSdkSelections(listOf(sdk.copy(contracts = listOf(contract.copy(name = "")))))
+        }
+    }
+
+    @Test
     fun cache_key_changes_when_same_path_metadata_content_changes() {
         val directory = temporary.root.toPath()
         val input = directory.resolve("sample.winmd")
