@@ -576,6 +576,17 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
+    // Older JVM runtimes and Native still use the expanded cleanup below.
+    private val endProjectedInterfaceCallJvm: IrSimpleFunctionSymbol? by lazy {
+        if (directCallBackend.supportsNativeRecipeThunks) return@lazy null
+        val marshaler = "$WINRT_PROJECTION_MARSHALER_FQ_NAME?"
+        resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "endProjectedInterfaceCallJvm",
+            listOf("kotlin.Any?", marshaler, marshaler, "$WINRT_COM_OBJECT_REFERENCE_FQ_NAME?"),
+            "kotlin.Unit",
+        )
+    }
+
     private val releaseWinRTProjectionCallMarshaler: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
             "releaseWinRTProjectionCallMarshaler",
@@ -4381,7 +4392,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                         +downstream
                     },
                     catches = emptyList(),
-                    finallyExpression = builder.irIfNull(
+                    finallyExpression = endProjectedInterfaceCallJvm?.let { release ->
+                        resolver.topLevelCall(
+                            builder, release,
+                            listOf(builder.irGet(stableValue), builder.irGet(callLease),
+                                builder.irGet(ownedMarshaler), builder.irGet(leasedReference)),
+                        )
+                    } ?: builder.irIfNull(
                         type = pluginContext.irBuiltIns.unitType,
                         subject = builder.irGet(callLease),
                         thenPart = builder.irIfNull(

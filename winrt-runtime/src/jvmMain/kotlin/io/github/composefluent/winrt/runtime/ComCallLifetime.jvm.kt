@@ -31,3 +31,19 @@ internal fun endComCallJvm(reference: ComObjectReference) {
         winRTKeepAlive(reference)
     }
 }
+
+// K2 copies the finally block to every exit. Keep the argument cleanup here once.
+@PublishedApi
+@JvmSynthetic
+internal fun endProjectedInterfaceCallJvm(
+    value: Any?,
+    lease: WinRTProjectionMarshaler?,
+    owned: WinRTProjectionMarshaler?,
+    borrowed: ComObjectReference?,
+) {
+    when {
+        lease != null -> releaseWinRTManagedProjectionCallLease(lease, value as Any)
+        owned != null -> releaseWinRTProjectionCallMarshaler(owned, value)
+        borrowed != null -> borrowed.endCall()
+    }
+}

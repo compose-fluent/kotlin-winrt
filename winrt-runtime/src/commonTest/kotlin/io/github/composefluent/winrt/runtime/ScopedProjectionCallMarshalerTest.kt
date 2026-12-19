@@ -29,6 +29,14 @@ private fun invokeScopedProjectionInput(
     @WinRTProjectionParameter(abiType = "io.github.composefluent.winrt.runtime.ScopedCallProjection") value: ScopedCallProjection?,
 ): Unit = TODO("Lowered to the shared projected-interface input recipe")
 
+@WinRTProjectionCallSite
+private fun invokeScopedProjectionPair(
+    receiver: ComObjectReference,
+    slot: Int,
+    @WinRTProjectionParameter(abiType = "io.github.composefluent.winrt.runtime.ScopedCallProjection") first: ScopedCallProjection,
+    @WinRTProjectionParameter(abiType = "io.github.composefluent.winrt.runtime.ScopedCallProjection") second: ScopedCallProjection,
+): Unit = TODO("Lowered to two nested projected-interface input scopes")
+
 class ScopedProjectionCallMarshalerTest {
     // CsWinRT WindowsRuntimeInterfaceMarshaller<T>.ConvertToUnmanaged keeps native identity
     // and transfers disposal to the caller. Only the compiler-owned call scope can avoid
@@ -173,6 +181,44 @@ class ScopedProjectionCallMarshalerTest {
                     assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(escaped))
                 } finally {
                     if (!PlatformAbi.isNull(escaped)) WinRTPlatformApi.releaseRaw(escaped)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun generated_inputs_closed_in_a_failing_callback_release_in_reverse_order() {
+        val events = mutableListOf<String>()
+        val iid = ScopedCallProjection.TYPE_HANDLE.interfaceId
+        fun reference(name: String): IUnknownReference {
+            val host = WinRTInspectableComObject(
+                listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())),
+                defaultInterfaceId = iid,
+                cleanupAction = { events += name },
+            )
+            return IUnknownReference(host.detachReference(iid).asRawComPtr(), iid)
+        }
+        reference("first").use { first ->
+            reference("second").use { second ->
+                val receiverId = Guid("443b92fd-271d-4b37-8368-36e7cbf35dd7")
+                val signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer)
+                val method = WinRTInspectableMethodDefinition(signature) { _ ->
+                    first.close()
+                    second.close()
+                    events += "callback"
+                    KnownHResults.E_FAIL.value
+                }
+                WinRTInspectableComObject(
+                    listOf(WinRTInspectableInterfaceDefinition(receiverId, listOf(method))),
+                    defaultInterfaceId = receiverId,
+                ).use { host ->
+                    host.createPrimaryReference().use { receiver ->
+                        val failure = assertFailsWith<WinRTRuntimeException> {
+                            invokeScopedProjectionPair(receiver, 6, ScopedCallProjection.wrap(first), ScopedCallProjection.wrap(second))
+                        }
+                        assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                        assertEquals(listOf("callback", "second", "first"), events)
+                    }
                 }
             }
         }
