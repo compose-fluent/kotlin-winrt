@@ -32,7 +32,8 @@ abstract class CompileWinUIXamlTask @Inject constructor(
     abstract val sourceRoots: ConfigurableFileCollection
     // A final pass consumes markup only. Snapshot actual files, not the entire
     // Kotlin roots (which include other targets' generated KSP directories).
-    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    // Each file is a separate root here. Its directory determines MSBuild_Link and the XBF path.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
     val inputXamlFiles get() = objects.fileCollection().from(sourceRoots.elements.map { roots ->
         roots.flatMap { root -> root.asFile.takeIf(File::isDirectory)?.walkTopDown()
             ?.filter { it.isFile && it.extension.equals("xaml", true) }?.toList().orEmpty() }

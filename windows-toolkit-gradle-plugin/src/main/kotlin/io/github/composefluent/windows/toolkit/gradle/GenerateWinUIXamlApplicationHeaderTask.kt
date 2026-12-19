@@ -28,7 +28,8 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
     @get:Internal
     abstract val sourceRoots: ConfigurableFileCollection
 
-    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    // Moving an unchanged declaration can change its source set and its adjacent XAML page.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
     val inputKotlinFiles get() = objects.fileCollection().from(sourceRoots.elements.map { roots ->
         roots.map { it.asFile }.filterNot { isKotlinWindowsToolkitPluginOwnedAuthoringSourceRoot(it.toPath()) }
     }).asFileTree.matching { it.include("**/*.kt") }

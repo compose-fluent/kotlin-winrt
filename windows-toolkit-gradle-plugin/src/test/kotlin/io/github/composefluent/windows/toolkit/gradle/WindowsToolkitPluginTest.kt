@@ -1742,6 +1742,36 @@ class WindowsToolkitPluginTest {
     }
 
     @Test
+    fun authoring_scanner_only_qualifies_kotlin_paths_when_sources_have_owners() {
+        val project = ProjectBuilder.builder().build()
+        val scanner = GenerateWinRTAuthoringCandidatesTask::class.java
+        fun sensitivity(type: Class<*>, getter: String) =
+            type.getMethod(getter).getAnnotation(org.gradle.api.tasks.PathSensitive::class.java).value
+        assertEquals(PathSensitivity.RELATIVE, sensitivity(scanner, "getUnownedKotlinFiles"))
+        assertEquals(PathSensitivity.ABSOLUTE, sensitivity(scanner, "getOwnedKotlinFiles"))
+        assertEquals(PathSensitivity.ABSOLUTE, sensitivity(GenerateWinUIXamlApplicationHeaderTask::class.java, "getInputKotlinFiles"))
+        assertEquals(PathSensitivity.ABSOLUTE, sensitivity(CompileWinUIXamlTask::class.java, "getInputXamlFiles"))
+        val producer = project.tasks.register("writer")
+        val scan = project.tasks.register("scan", scanner).get()
+        val source = project.file("src/shared/sample/Button.kt").apply {
+            parentFile.mkdirs()
+            writeText("package sample\nclass Button")
+        }
+        val shared = project.file("src/shared")
+        val platform = project.file("src/platform")
+        scan.sourceRoots.from(project.files(shared, platform).builtBy(producer))
+        assertEquals(setOf(source), scan.unownedKotlinFiles.files)
+        assertTrue(scan.ownedKotlinFiles.isEmpty)
+        scan.sourceRootOwners.set(mapOf(shared.absolutePath to "winuiMain", platform.absolutePath to "winuiJvmMain"))
+        assertEquals(setOf(source), scan.ownedKotlinFiles.files)
+        assertTrue(scan.unownedKotlinFiles.isEmpty)
+        assertTrue(producer.get() in scan.ownedKotlinFiles.buildDependencies.getDependencies(scan))
+        val moved = platform.resolve("sample/Button.kt").apply { parentFile.mkdirs() }
+        Files.move(source.toPath(), moved.toPath())
+        assertEquals(setOf(moved), scan.ownedKotlinFiles.files)
+    }
+
+    @Test
     fun authoring_scanner_excludes_debug_and_release_application_entry_roots_after_source_override() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-authoring-entry-roots-")
         val project = ProjectBuilder.builder().withProjectDir(projectDir.toFile()).build()

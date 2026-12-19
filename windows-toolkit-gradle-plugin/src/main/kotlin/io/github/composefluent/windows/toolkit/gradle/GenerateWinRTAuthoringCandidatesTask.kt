@@ -5,7 +5,9 @@ import org.gradle.api.provider.Property
 
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.FileCollection
 import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.model.ObjectFactory
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.MapProperty
 import org.gradle.api.tasks.CacheableTask
@@ -52,8 +54,25 @@ abstract class GenerateWinRTAuthoringCandidatesTask @Inject constructor(
     @get:Internal
     abstract val sourceRoots: ConfigurableFileCollection
 
-    @get:InputFiles @get:Optional @get:PathSensitive(PathSensitivity.RELATIVE)
-    val inputKotlinFiles get() = sourceRoots.asFileTree.matching { it.include("**/*.kt") }
+    @get:Internal val inputKotlinFiles get() = kotlinFiles(sourceRoots)
+
+    // Across KMP roots the same relative name can belong to different source sets.
+    // Select roots before walking the files, keeping owner-free projects relocatable.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    val ownedKotlinFiles get() = kotlinFiles(owned = true)
+
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    val unownedKotlinFiles get() = kotlinFiles(owned = false)
+
+    @get:Inject protected abstract val objectFactory: ObjectFactory
+
+    private fun kotlinFiles(owned: Boolean) = kotlinFiles(objectFactory.fileCollection().from(
+        sourceRoots.elements.zip(sourceRootOwners) { roots, owners ->
+            if (owners.isNotEmpty() == owned) roots else emptySet()
+        },
+    ))
+
+    private fun kotlinFiles(roots: FileCollection) = roots.asFileTree.matching { it.include("**/*.kt") }
 
     @get:InputFiles
     @get:Optional
