@@ -213,8 +213,6 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     private val lock = Any()
     private val referenceQueue = ReferenceQueue<K>()
     private var reclamationOwner: WeakReference<WeakKeyStateMap<K, V>>? = null
-    private var reclaiming = false
-    private var finalizerEviction: V? = null
     private val core = WeakKeyStateMapCore<K, V>(
         entryFactory = object : WeakKeyStateEntryFactory<K, V> {
             override fun create(
@@ -227,9 +225,6 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                 return JvmWeakKeyStateEntry(key, value, identityHashCode, queue, reclamationOwner)
             }
         },
-        onValueEvicted = { value ->
-            if (reclaiming) finalizerEviction = value else onValueEvicted(value)
-        },
     )
 
     internal actual fun enableGcReclamation() = synchronized(lock) {
@@ -237,26 +232,28 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     }
 
     internal fun reclaim(entry: WeakKeyStateEntry<K, V>) {
-        // One queue entry can evict at most one value. CLR ComWrappers performs
-        // this identity cleanup internally; our queue must not allocate a list
-        // and backing array for every collected CCW, especially under pressure.
-        val evicted = synchronized(lock) {
-            try {
-                reclaiming = true
-                core.sweep(entry)
-                finalizerEviction
-            } finally {
-                finalizerEviction = null
-                reclaiming = false
+        mutate { core.sweep(entry) }
+    }
+
+    private inline fun <T> mutate(action: () -> T): T {
+        var evicted: WeakKeyStateEntry<K, V>? = null
+        var primary: Throwable? = null
+        try {
+            return synchronized(lock) {
+                try { action() } finally { evicted = core.takeEvictions() }
             }
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            evicted?.releaseEvictedValues(onValueEvicted, primary)
         }
-        evicted?.let(onValueEvicted)
     }
 
     actual operator fun get(key: K): V? {
         val identityHashCode = System.identityHashCode(key)
         core.fastValue(key, identityHashCode)?.let { return it }
-        return synchronized(lock) {
+        return mutate {
             drainClearedKeys()
             core.value(key, identityHashCode)
         }
@@ -268,14 +265,14 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     ): V {
         val identityHashCode = System.identityHashCode(key)
         core.fastValue(key, identityHashCode)?.let { return it }
-        return synchronized(lock) {
+        return mutate {
             drainClearedKeys()
             core.getOrPut(key, identityHashCode, defaultValue)
         }
     }
 
     actual fun remove(key: K): V? =
-        synchronized(lock) {
+        mutate {
             drainClearedKeys()
             val identityHashCode = System.identityHashCode(key)
             core.remove(key, identityHashCode)
@@ -285,14 +282,14 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         key: K,
         value: V,
     ): Boolean =
-        synchronized(lock) {
+        mutate {
             drainClearedKeys()
             val identityHashCode = System.identityHashCode(key)
             core.remove(key, identityHashCode, value) != null
         }
 
     actual fun clear() {
-        synchronized(lock) {
+        mutate {
             core.clear()
             while (referenceQueue.poll() != null) {
                 // Drain stale queue entries so they cannot accumulate across test/runtime resets.

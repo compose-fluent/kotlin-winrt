@@ -346,8 +346,6 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
     private var sweepQueue = ArrayDeque<WeakKeyStateEntry<K, V>>()
     private var gcReclamationEnabled = false
     private var gcCleanupArmed = false
-    private var finalizerEvictions: MutableList<V>? = null
-    private var collectingFinalizerEvictions = false
     private var cooperativeSweepRequest: kotlin.concurrent.atomics.AtomicInt? = null
     @kotlin.concurrent.Volatile
     private var cooperativeSweepRemaining = 0
@@ -369,13 +367,6 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                     }
                 }
         },
-        onValueEvicted = { value ->
-            if (collectingFinalizerEvictions) {
-                (finalizerEvictions ?: mutableListOf<V>().also { finalizerEvictions = it }).add(value)
-            } else {
-                onValueEvicted(value)
-            }
-        },
     )
 
     internal actual fun enableGcReclamation() = lock.withLock {
@@ -395,27 +386,18 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
                 postponeGcCleanup(action)
                 return
             }
-            var evicted: List<V>? = null
-            try {
-                collectingFinalizerEvictions = true
+            val pending = try {
                 val count = minOf(remaining, 128, sweepQueue.size)
                 repeat(count) { sweepOneEntry() }
                 remaining -= count
                 if (sweepQueue.isEmpty()) remaining = 0
+                core.takeEvictions()
             } finally {
-                evicted = finalizerEvictions
-                finalizerEvictions = null
-                collectingFinalizerEvictions = false
                 lock.exit()
             }
-            // Releasing a CCW can enter other runtime locks. Do it outside the
-            // identity map lock and after any explicitly waited collection.
-            val pending = evicted
             if (pending != null) {
-                val release = { releaseEvictedCacheValues(pending, onValueEvicted) }
                 try {
-                    if (!ReferenceTrackerManager.deferFinalizerRelease(release) &&
-                        !WaitedFinalizerReleases.defer(release)) release()
+                    releaseAfterCollection(pending)
                 } catch (failure: Throwable) {
                     action.schedule()
                     throw failure
@@ -438,11 +420,26 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         }
     }
 
+    private inline fun <T> mutate(action: () -> T): T {
+        var evicted: WeakKeyStateEntry<K, V>? = null
+        var primary: Throwable? = null
+        try {
+            return lock.withLock {
+                try { action() } finally { evicted = core.takeEvictions() }
+            }
+        } catch (failure: Throwable) {
+            primary = failure
+            throw failure
+        } finally {
+            evicted?.releaseEvictedValues(onValueEvicted, primary)
+        }
+    }
+
     actual operator fun get(key: K): V? {
         assistGcCleanup()
         val identityHashCode = key.identityHashCode()
         core.fastValue(key, identityHashCode)?.let { return it }
-        return lock.withLock {
+        return mutate {
             // GC-owned identity caches already scan after collection, including
             // bounded cooperation above when the cleaner could not take this lock.
             // A normal lookup must not resolve an unrelated live weak key again.
@@ -458,14 +455,14 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         assistGcCleanup()
         val identityHashCode = key.identityHashCode()
         core.fastValue(key, identityHashCode)?.let { return it }
-        return lock.withLock {
+        return mutate {
             if (!gcReclamationEnabled) sweepOneEntry()
             core.getOrPut(key, identityHashCode, defaultValue)
         }
     }
 
     actual fun remove(key: K): V? =
-        lock.withLock {
+        mutate {
             sweepOneEntry()
             val identityHashCode = key.identityHashCode()
             core.remove(key, identityHashCode)
@@ -475,14 +472,14 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         key: K,
         value: V,
     ): Boolean =
-        lock.withLock {
+        mutate {
             sweepOneEntry()
             val identityHashCode = key.identityHashCode()
             core.remove(key, identityHashCode, value) != null
         }
 
     actual fun clear() {
-        lock.withLock {
+        mutate {
             core.clear()
             sweepQueue.clear()
             cooperativeSweepRequest?.store(0)
@@ -503,23 +500,24 @@ actual class WeakKeyStateMap<K : Any, V : Any> actual constructor(
         val request = cooperativeSweepRequest ?: return
         if (request.load() == 0 && cooperativeSweepRemaining == 0) return
         if (!lock.tryEnter()) return
-        var evicted: List<V>? = null
-        try {
+        val pending = try {
+            if (core.isCreatingValue) return
             if (request.exchange(0) != 0) cooperativeSweepRemaining = sweepQueue.size
-            collectingFinalizerEvictions = true
             val count = minOf(16, cooperativeSweepRemaining, sweepQueue.size)
             repeat(count) { sweepOneEntry() }
             cooperativeSweepRemaining -= count
             if (sweepQueue.isEmpty()) cooperativeSweepRemaining = 0
+            core.takeEvictions()
         } finally {
-            evicted = finalizerEvictions
-            finalizerEvictions = null
-            collectingFinalizerEvictions = false
             lock.exit()
         }
-        // As on the cleaner thread, COM release must happen outside the map lock.
-        val pending = evicted ?: return
-        val release = { releaseEvictedCacheValues(pending, onValueEvicted) }
+        if (pending != null) releaseAfterCollection(pending)
+    }
+
+    private fun releaseAfterCollection(pending: WeakKeyStateEntry<K, V>) {
+        // Never retain the cache itself in a deferred COM release.
+        val callback = onValueEvicted
+        val release = { pending.releaseEvictedValues(callback) }
         if (!ReferenceTrackerManager.deferFinalizerRelease(release) &&
             !WaitedFinalizerReleases.defer(release)) release()
     }

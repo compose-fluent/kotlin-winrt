@@ -133,11 +133,33 @@ internal interface WeakKeyStateEntryFactory<K : Any, V : Any> {
 @OptIn(ExperimentalAtomicApi::class)
 internal class WeakKeyStateMapCore<K : Any, V : Any>(
     private val entryFactory: WeakKeyStateEntryFactory<K, V>,
-    private val onValueEvicted: (V) -> Unit,
 ) {
     private var buckets = weakKeyStateBuckets<K, V>(weakKeyStateInitialCapacity)
     private var entryCount = 0
     private val lastEntry = AtomicReference<WeakKeyStateEntry<K, V>?>(null)
+    private var firstEviction: WeakKeyStateEntry<K, V>? = null
+    private var lastEviction: WeakKeyStateEntry<K, V>? = null
+    private var factoryDepth = 0
+    val isCreatingValue: Boolean get() = factoryDepth != 0
+
+    // Only detached entries use their links for pending releases. This keeps
+    // removal allocation-free and preserves the order of a clear or GC batch.
+    private fun retire(entry: WeakKeyStateEntry<K, V>) {
+        entry.bucketNext = null
+        val tail = lastEviction
+        if (tail == null) firstEviction = entry else tail.bucketNext = entry
+        lastEviction = entry
+    }
+
+    // Called under the table lock. A reentrant factory still owns the outer
+    // lock and must take its nested releases when the factory unwinds.
+    fun takeEvictions(): WeakKeyStateEntry<K, V>? {
+        val first = firstEviction ?: return null
+        if (factoryDepth != 0) return null
+        firstEviction = null
+        lastEviction = null
+        return first
+    }
 
     fun fastValue(
         key: K,
@@ -166,7 +188,8 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
             return entry.value
         }
 
-        val value = defaultValue()
+        factoryDepth++
+        val value = try { defaultValue() } finally { factoryDepth-- }
         ensureInsertCapacity()
         val entry = entryFactory.create(key, value, identityHashCode)
         val bucketIndex = bucketIndex(identityHashCode, buckets.size)
@@ -191,7 +214,6 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
                 (expectedValue == null || entry.value === expectedValue)
             ) {
                 unlink(bucketIndex, previous, entry)
-                onValueEvicted(entry.value)
                 return entry.value
             }
             previous = entry
@@ -211,7 +233,6 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
                     return true
                 }
                 unlink(bucketIndex, previous, candidate)
-                onValueEvicted(candidate.value)
                 return false
             }
             previous = candidate
@@ -226,8 +247,7 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
             var entry = first
             while (entry != null) {
                 val next = entry.bucketNext
-                entry.bucketNext = null
-                onValueEvicted(entry.value)
+                retire(entry)
                 entry = next
             }
             buckets[index] = null
@@ -263,7 +283,7 @@ internal class WeakKeyStateMapCore<K : Any, V : Any>(
         } else {
             previous.bucketNext = next
         }
-        entry.bucketNext = null
+        retire(entry)
         entryCount -= 1
         lastEntry.compareAndSet(entry, null)
         if (entryCount == 0 && buckets.size > weakKeyStateInitialCapacity) {
@@ -348,16 +368,22 @@ expect class WeakKeyStateMap<K : Any, V : Any>(
     fun clear()
 }
 
-internal fun <V> releaseEvictedCacheValues(values: List<V>, release: (V) -> Unit) {
-    var failure: Throwable? = null
-    values.forEach { value ->
+internal fun <K : Any, V : Any> WeakKeyStateEntry<K, V>.releaseEvictedValues(
+    release: (V) -> Unit, primary: Throwable? = null,
+) {
+    var failure = primary
+    var entry: WeakKeyStateEntry<K, V>? = this
+    while (entry != null) {
+        val next = entry.bucketNext
+        entry.bucketNext = null
         try {
-            release(value)
+            release(entry.value)
         } catch (error: Throwable) {
-            failure?.addSuppressed(error) ?: run { failure = error }
+            if (failure == null) failure = error else if (failure !== error) failure.addSuppressed(error)
         }
+        entry = next
     }
-    failure?.let { throw it }
+    if (primary == null && failure != null) throw failure
 }
 
 class SnapshotList<T> {

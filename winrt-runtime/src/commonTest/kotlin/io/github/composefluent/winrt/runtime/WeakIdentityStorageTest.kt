@@ -18,7 +18,6 @@ class WeakIdentityStorageTest {
                 override fun create(key: Any, value: Int, identityHashCode: Int): Entry =
                     Entry(key, value, identityHashCode).also(entries::add)
             },
-            evicted::add,
         )
         val keys = List(4096) { Any() }
         keys.forEachIndexed { index, key -> core.getOrPut(key, index) { index } }
@@ -34,6 +33,7 @@ class WeakIdentityStorageTest {
                 assertFalse(core.sweep(entries[index]))
             }
         }
+        core.takeEvictions()?.releaseEvictedValues(evicted::add)
         assertEquals(4094, evicted.size)
         assertEquals(4094, evicted.toSet().size)
         assertTrue(entries[0].bucketNext === entries[16] || entries[16].bucketNext === entries[0])
@@ -47,6 +47,7 @@ class WeakIdentityStorageTest {
         assertEquals(16, core.remove(keys[16], 16))
         assertEquals(0, core.value(keys[0], 0))
         core.clear()
+        core.takeEvictions()?.releaseEvictedValues(evicted::add)
         assertEquals(8192, evicted.size)
         assertEquals(8192, evicted.toSet().size)
         assertNull(core.fastValue(keys[0], 0))
