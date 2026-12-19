@@ -255,6 +255,7 @@ public inline fun tryAcquireWinRTManagedProjectionCallLease(
     val stateOwner = value as? WinRTManagedProjectionStateOwner
     if (stateOwner != null) {
         stateOwner.winRTManagedProjectionState()?.let { state ->
+            if (inlineManagedProjectionCalls) return state.tryAcquireCallLeaseInline(value, typeHandle.interfaceId)
             return state.tryAcquireCallLease(value, typeHandle.interfaceId)
         }
     }
@@ -271,15 +272,13 @@ public inline fun tryAcquireWinRTManagedProjectionCallLease(
     if (knownManagedValue is WinRTComposableObject) return null
 
     if (managedState != null) {
+        if (inlineManagedProjectionCalls) {
+            return managedState.tryAcquireCallLeaseInline(knownManagedValue, typeHandle.interfaceId)
+        }
         return managedState.tryAcquireCallLease(knownManagedValue, typeHandle.interfaceId)
     }
 
-    if (
-        knownManagedValue is WinRTComposableObject ||
-        (knownManagedValue as? IWinRTObject)?.hasUnwrappableNativeObject == true
-    ) {
-        return null
-    }
+    if ((knownManagedValue as? IWinRTObject)?.hasUnwrappableNativeObject == true) return null
     return ComWrappersSupport.tryAcquireCachedCCWCallLease(knownManagedValue, typeHandle.interfaceId)
 }
 
@@ -319,6 +318,7 @@ public inline fun tryBorrowWinRTManagedProjectionAbi(
     val stateOwner = value as? WinRTManagedProjectionStateOwner
     if (stateOwner != null) {
         stateOwner.winRTManagedProjectionState()?.let { state ->
+            if (inlineManagedProjectionCalls) return state.tryBorrowAbiInline(typeHandle.interfaceId)
             return state.tryBorrowAbi(typeHandle.interfaceId)
         }
     }
@@ -343,6 +343,7 @@ public inline fun tryBorrowWinRTManagedProjectionAbi(
     }
 
     if (managedState != null) {
+        if (inlineManagedProjectionCalls) return managedState.tryBorrowAbiInline(typeHandle.interfaceId)
         return managedState.tryBorrowAbi(typeHandle.interfaceId)
     }
 

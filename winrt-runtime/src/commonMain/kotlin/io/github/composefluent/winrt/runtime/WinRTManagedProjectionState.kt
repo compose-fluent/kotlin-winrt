@@ -32,7 +32,10 @@ class WinRTManagedProjectionState {
     }
 
     @PublishedApi
-    internal inline fun tryBorrowAbi(interfaceId: Guid): RawAddress {
+    internal fun tryBorrowAbi(interfaceId: Guid): RawAddress = tryBorrowAbiInline(interfaceId)
+
+    @PublishedApi
+    internal inline fun tryBorrowAbiInline(interfaceId: Guid): RawAddress {
         val snapshot = binding.load() ?: return RawAddress.Null
         if (
             snapshot.borrowedInterfaceIdLowBits == interfaceId.abiLowBits &&
@@ -49,7 +52,11 @@ class WinRTManagedProjectionState {
     }
 
     @PublishedApi
-    internal inline fun tryAcquireCallLease(
+    internal fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? =
+        tryAcquireCallLeaseInline(knownManagedValue, interfaceId)
+
+    @PublishedApi
+    internal inline fun tryAcquireCallLeaseInline(
         knownManagedValue: Any,
         interfaceId: Guid,
     ): WinRTProjectionMarshaler? {
