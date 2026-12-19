@@ -943,21 +943,8 @@ private class INotifyDataErrorInfoObject(
         get() = invokeBooleanGetter(nativeObject, slot = 6)
 
     override fun getErrors(propertyName: String?): Iterable<Any?>? {
-        val resultPointer =
-            withOptionalHString(propertyName) { propertyNameHandle ->
-                PlatformAbi.confinedScope().use { scope ->
-                    val resultOut = PlatformAbi.allocatePointerSlot(scope)
-                    val hr = nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        9,
-                        propertyNameHandle,
-                        resultOut,
-                    ) }
-                    WinRTPlatformApi.checkSucceededRaw(hr)
-                    PlatformAbi.readPointer(resultOut)
-                }
-            }
-        return WinRTBindableIterableProjection.fromAbi(resultPointer)
+        val result = withWinRTHStringReference(propertyName) { nativeObject.readOwnedInterfaceResult(9, it) }
+        return WinRTBindableIterableProjection.fromAbi(result)
     }
 
     override fun addErrorsChanged(handler: DataErrorsChangedEventHandler) {
@@ -976,18 +963,8 @@ private class IXamlServiceProviderObject(
         get() = serviceProviderTypeHandle()
 
     override fun getService(type: KClass<*>?): Any? =
-        withTypeNameArgument(type) { typePointer ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        6,
-                        typePointer,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.let(WinRTBindableObjectMarshaller::fromOwnedReference)
+        TypeProjection.createInputMarshaler(type).use { typeName ->
+            WinRTBindableObjectMarshaller.fromOwnedAbi(nativeObject.readOwnedInterfaceResult(6, typeName.abi))
         }
 }
 
@@ -1011,17 +988,7 @@ private class ICustomPropertyObject(
 
     override fun getValue(target: Any?): Any? =
         withObjectArgument(target) { targetPointer ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        8,
-                        targetPointer,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.let(WinRTBindableObjectMarshaller::fromOwnedReference)
+            WinRTBindableObjectMarshaller.fromOwnedAbi(nativeObject.readOwnedInterfaceResult(8, targetPointer))
         }
 
     override fun setValue(
@@ -1044,18 +1011,7 @@ private class ICustomPropertyObject(
         index: Any?,
     ): Any? =
         withTwoObjectArguments(target, index) { targetPointer, indexPointer ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        10,
-                        targetPointer,
-                        indexPointer,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.let(WinRTBindableObjectMarshaller::fromOwnedReference)
+            WinRTBindableObjectMarshaller.fromOwnedAbi(nativeObject.readOwnedInterfaceResult(10, targetPointer, indexPointer))
         }
 
     override fun setIndexedValue(
@@ -1083,44 +1039,24 @@ private class ICustomPropertyProviderObject(
         get() = customPropertyProviderTypeHandle()
 
     override fun getCustomProperty(name: String): ICustomProperty? =
-        withOptionalHString(name) { nameHandle ->
-            RawObjectAbiSupport.nullableObjectResult(
-                invoke = { resultOut ->
-                    nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                        leasedPointer,
-                        6,
-                        nameHandle,
-                        resultOut,
-                    ) }
-                },
-                wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-            )?.use { reference ->
-                createCustomPropertyObject(reference.asInspectable())
-            }
+        withWinRTHStringReference(name) { nameHandle ->
+            customProperty(nativeObject.readOwnedInterfaceResult(6, nameHandle))
         }
 
     override fun getIndexedProperty(
         name: String,
         indexParameterType: KClass<*>?,
     ): ICustomProperty? =
-        withOptionalHString(name) { nameHandle ->
-            withTypeNameArgument(indexParameterType) { typePointer ->
-                RawObjectAbiSupport.nullableObjectResult(
-                    invoke = { resultOut ->
-                        nativeObject.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                            leasedPointer,
-                            7,
-                            nameHandle,
-                            typePointer,
-                            resultOut,
-                        ) }
-                    },
-                    wrap = { pointer -> IUnknownReference(pointer.asRawComPtr()) },
-                )?.let { reference ->
-                    reference.use { createCustomPropertyObject(it.asInspectable()) }
-                }
+        withWinRTHStringReference(name) { nameHandle ->
+            TypeProjection.createInputMarshaler(indexParameterType).use { typeName ->
+                customProperty(nativeObject.readOwnedInterfaceResult(7, nameHandle, typeName.abi))
             }
         }
+
+    private fun customProperty(pointer: RawAddress): ICustomProperty? {
+        if (PlatformAbi.isNull(pointer)) return null
+        return winRTAdoptProjectedInterfaceReference(pointer, IID.IUnknown).use { createCustomPropertyObject(it.asInspectable()) }
+    }
 
     override fun getStringRepresentation(): String =
         invokeHStringGetter(nativeObject, slot = 8)
@@ -1817,7 +1753,12 @@ private fun invokeHStringGetter(reference: ComObjectReference, slot: Int): Strin
     reference.comPtr.withCallPointer { invokeHStringGetter(it, slot) }
 
 private fun invokeHStringGetter(pointer: RawComPtr, slot: Int): String =
-    RawAbiResultSupport.hStringResult { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }.use(HString::toKString)
+    withVtablePointerResult(pointer, slot) { hr, handle ->
+        ComWrappersSupport.withProjectionFailureCleanup({ NativeStringMarshaller.disposeAbi(handle) }) {
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        }
+        consumeOwnedHString(handle)
+    }
 
 private fun invokeInt32Getter(pointer: RawComPtr, slot: Int): Int =
     RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(pointer, slot, out) }
@@ -1918,44 +1859,8 @@ private fun writeOptionalHString(
     PlatformAbi.writePointer(destination, HString.create(value).handle)
 }
 
-private fun invokeTypeNameGetter(
-    reference: ComObjectReference,
-    slot: Int,
-): KClass<*>? =
-    PlatformAbi.confinedScope().use { scope ->
-        val buffer = PlatformAbi.allocateBytes(scope, TypeProjection.LAYOUT.sizeBytes)
-        val hr = reference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(leasedPointer, slot, buffer) }
-        WinRTPlatformApi.checkSucceededRaw(hr)
-        try {
-            TypeProjection.fromAbi(buffer)
-        } finally {
-            TypeProjection.disposeAbi(buffer)
-        }
-    }
-
-private inline fun <T> withTypeNameArgument(
-    type: KClass<*>?,
-    block: (RawAddress) -> T,
-): T =
-    PlatformAbi.confinedScope().use { scope ->
-        val buffer = PlatformAbi.allocateBytes(scope, TypeProjection.LAYOUT.sizeBytes)
-        TypeProjection.copyTo(type, buffer)
-        try {
-            block(buffer)
-        } finally {
-            TypeProjection.disposeAbi(buffer)
-        }
-    }
-
-private inline fun <T> withOptionalHString(
-    value: String?,
-    block: (RawAddress) -> T,
-): T {
-    if (value == null) {
-        return block(PlatformAbi.nullPointer)
-    }
-    return HString.create(value).use { block(it.handle) }
-}
+private fun invokeTypeNameGetter(reference: ComObjectReference, slot: Int): KClass<*>? =
+    reference.comPtr.withCallPointer { readOwnedTypeNameForActiveCall(it, slot) }
 
 private inline fun <T> withObjectArgument(
     value: Any?,

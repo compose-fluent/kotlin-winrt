@@ -1,24 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
 internal object RawAbiResultSupport {
-    inline fun <T> objectResult(
-        invoke: (RawAddress) -> Int,
-        wrap: (RawAddress) -> T,
-    ): T =
-        acquireNativeScalarScratchFrame().use { frame ->
-            val hResult = invoke(frame.pointer)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            return wrap(frame.readPointer())
-        }
-
-    inline fun hStringResult(
-        invoke: (RawAddress) -> Int,
-    ): HString =
-        objectResult(
-            invoke = invoke,
-            wrap = { HString.fromHandle(it, owner = true) },
-        )
-
     inline fun int32Result(
         invoke: (RawAddress) -> Int,
     ): Int =

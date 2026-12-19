@@ -1,17 +1,26 @@
 package io.github.composefluent.winrt.runtime
 
-internal object RawObjectAbiSupport {
-    inline fun <T> nullableObjectResult(
-        invoke: (RawAddress) -> Int,
-        wrap: (RawAddress) -> T,
-    ): T? =
-        acquireNativeScalarScratchFrame().use { frame ->
-            val hResult = invoke(frame.pointer)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            val pointer = frame.readPointer()
-            return if (PlatformAbi.isNull(pointer)) null else wrap(pointer)
-        }
+// Unlike an erased collection element, these signatures transfer an interface.
+// Complete HRESULT handling under the receiver lease and project only after it ends.
+internal fun ComObjectReference.readOwnedInterfaceResult(slot: Int, argument: RawAddress): RawAddress =
+    readOwnedAbiResult { receiver ->
+        readOwnedInterfaceOut { out -> ComVtableInvoker.invokeArgs(receiver, slot, argument, out) }
+    }
 
+internal fun ComObjectReference.readOwnedInterfaceResult(slot: Int, first: RawAddress, second: RawAddress): RawAddress =
+    readOwnedAbiResult { receiver ->
+        readOwnedInterfaceOut { out -> ComVtableInvoker.invokeArgs(receiver, slot, first, second, out) }
+    }
+
+private inline fun readOwnedInterfaceOut(invoke: (RawAddress) -> Int): RawAddress =
+    acquireNativeScalarScratchFrame().use { frame ->
+        val hr = invoke(frame.pointer)
+        val result = frame.readPointer()
+        if (hr < 0) throwOwnedInterfaceResultFailure(hr, result, "WinRT call")
+        result
+    }
+
+internal object RawObjectAbiSupport {
     inline fun nullableAbiResult(
         invoke: (RawAddress) -> Int,
     ): RawAddress? =

@@ -298,6 +298,46 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun property_getters_distinguish_null_from_failure_and_reclaim_written_references() {
+        if (!XamlProjectionConfiguration.supportsWinUIOnlyTypes) return
+        val id = IID.ICustomPropertyProvider
+        WinRTInspectableComObject.inspectableBox(Any()).use { result ->
+            fun method(signature: ComMethodSignature) = WinRTInspectableMethodDefinition(signature) { args ->
+                if (NativeStringMarshaller.fromAbi(args.first() as RawAddress) == "missing") {
+                    KnownHResults.S_OK.value
+                } else {
+                    PlatformAbi.writePointer(args.last() as RawAddress, checkNotNull(result.tryCreateDetachedReference(IID.IInspectable)))
+                    KnownHResults.E_FAIL.value
+                }
+            }
+            val methods = listOf(
+                method(ComMethodSignatures.HResult_Ptr_Ptr),
+                method(ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer)),
+            )
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(id, methods)), defaultInterfaceId = id).use { host ->
+                host.createPrimaryReference().use { source ->
+                    val type = WinRTTypeHandle(TypeNameSupport.getNameForType(ICustomPropertyProvider::class), id)
+                    val provider = ComWrappersSupport.createRcwForComObject(
+                        source.pointer.asRawAddress(), type, tryUseCache = false,
+                    ) as ICustomPropertyProvider
+                    (provider as IWinRTObject).nativeObject.use {
+                        val baseline = result.currentReferenceCount()
+                        val observed = listOf(false, true).map { indexed ->
+                            fun read(name: String) = if (indexed) provider.getIndexedProperty(name, Int::class)
+                                else provider.getCustomProperty(name)
+                            assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read("failed") }.hResult)
+                            assertNull(read("missing"))
+                            result.currentReferenceCount()
+                        }
+                        repeat(result.currentReferenceCount() - baseline) { result.releaseManagedReference() }
+                        assertEquals(listOf(baseline, baseline), observed)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun custom_property_provider_and_service_provider_round_trip() {
         val target = TestBindableTarget()
         val serviceProvider = TestServiceProvider()
