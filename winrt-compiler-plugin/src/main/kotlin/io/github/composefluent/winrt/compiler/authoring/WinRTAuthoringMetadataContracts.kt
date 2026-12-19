@@ -247,29 +247,25 @@ private class AuthoringMetadataIndex(
     }
 }
 
-fun writeAuthoringMetadataIndex(
-    model: WinRTMetadataModel,
-    output: Path,
-) {
-    writeAuthoringMetadataIndex(
-        model.namespaces
-            .flatMap { namespace -> namespace.types }
-            .map { type ->
-                IndexedWinRTType(
-                    qualifiedName = type.qualifiedName,
-                    kind = type.kind.name,
-                    overridableInterfaces = type.implementedInterfaces
-                        .filter { implementation -> implementation.isOverridable }
-                        .map { implementation -> implementation.interfaceName }
-                        .distinct()
-                        .sorted(),
-                    baseTypeName = type.baseTypeName.orEmpty(),
-                    iid = type.iid,
-                )
-            },
-        output,
-    )
-}
+fun WinRTMetadataModel.authoringMetadataIndexTypes(): List<IndexedWinRTType> =
+    namespaces
+        .flatMap { namespace -> namespace.types }
+        .map { type ->
+            IndexedWinRTType(
+                qualifiedName = type.qualifiedName,
+                kind = type.kind.name,
+                overridableInterfaces = type.implementedInterfaces
+                    .filter { implementation -> implementation.isOverridable }
+                    .map { implementation -> implementation.interfaceName }
+                    .distinct()
+                    .sorted(),
+                baseTypeName = type.baseTypeName.orEmpty(),
+                iid = type.iid,
+            )
+        }
+
+fun writeAuthoringMetadataIndex(model: WinRTMetadataModel, output: Path) =
+    writeAuthoringMetadataIndex(model.authoringMetadataIndexTypes(), output)
 
 fun writeAuthoringMetadataIndex(
     types: Iterable<IndexedWinRTType>,

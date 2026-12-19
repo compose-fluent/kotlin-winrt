@@ -15,6 +15,33 @@ import org.junit.rules.TemporaryFolder
 class ProjectionContractCompatibilityTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun each_worker_reads_each_dependency_once_and_does_not_retain_it_for_the_next_worker() {
+        val file = currentIdentity("""{"projectionShapeVersion":1,
+            "projectedTypes":["$HIDDEN_QUERY_INTERFACE"], "internalProjectedTypes":["$HIDDEN_QUERY_INTERFACE"],
+            "sourceAdditions":["Example.Extension"], "authoredTypes":["Example.Model"],
+            "authoringMetadataIndexRows":["Example.Model\tRuntimeClass\t\t"],
+            "nugetPackages":["Example@1.0"], "authoredMetadataRecords":[{"fileName":"Example.winmd","contentBase64":"YQ=="}],
+            "authoredHostManifestRecords":[{"assemblyName":"Example","activatableClassTargets":{"Example.Host":"app"}}]}""")
+        var reads = 0
+        val dependencies = ProjectionDependencyInputs(listOf(file, file)) {
+            reads++
+            readProjectionIdentityDocument(it)
+        }
+        file.writeText("invalid")
+        dependencies.validateOwnership()
+        assertEquals(listOf("Example@1.0"), dependencies.nugetPackages)
+        assertEquals("Example.winmd", dependencies.authoredMetadata.single().fileName)
+        assertEquals(setOf("Example.Extension"), dependencies.sourceAdditions)
+        assertEquals(setOf(HIDDEN_QUERY_INTERFACE, "Example.Model"), dependencies.surfaceTypes.toSet())
+        val model = projectionVisibilityModel()
+        assertTrue(dependencies.metadataIndex(model).any { it.qualifiedName == "Example.Model" })
+        val (projected, internal) = dependencies.projectedTypes(model)
+        assertEquals(setOf(HIDDEN_QUERY_INTERFACE, "Example.Model", "Example.Host"), projected)
+        assertEquals(setOf(HIDDEN_QUERY_INTERFACE), internal)
+        assertEquals(1, reads)
+        assertThrows(IllegalStateException::class.java) { ProjectionDependencyInputs(listOf(file)) }
+    }
+
     @Test fun linked_component_payload_does_not_change_the_projection_contract_owner() {
         // CsWinRT's compiled-reference handoff must keep matching the published
         // contract after an implementation binary is added for component hosting.

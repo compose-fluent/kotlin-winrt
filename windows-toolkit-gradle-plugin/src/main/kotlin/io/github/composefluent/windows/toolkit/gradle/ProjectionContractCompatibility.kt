@@ -9,6 +9,18 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.intOrNull
 
+internal fun readProjectionIdentityDocument(file: File): JsonObject =
+    readProjectionIdentityDocument(file.takeIf(File::isFile)?.readText().orEmpty(), file)
+
+internal fun JsonObject.identityString(name: String): String? =
+    (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+internal fun JsonObject.identityStrings(name: String): List<String> =
+    (get(name) as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.takeIf { item -> item.isString }?.content }
+
+internal fun JsonObject.identityRecords(name: String): List<JsonObject> =
+    (get(name) as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
+
 /**
  * CsWinRT checks runtime assembly compatibility before generating interop code. Kotlin also
  * versions its serialized compiler protocol because lowering consumes it across library edges.

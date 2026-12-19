@@ -7,6 +7,7 @@ import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeC
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringCandidateFile
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringMetadataModel
 import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoringTypeDetailsRenderer
+import io.github.composefluent.winrt.compiler.authoring.authoringMetadataIndexTypes
 import io.github.composefluent.winrt.compiler.authoring.authoringTypeDetailsRegistrarName
 import io.github.composefluent.winrt.compiler.authoring.readAuthoringMetadataIndexRows as parseAuthoringMetadataIndexRows
 import io.github.composefluent.winrt.compiler.authoring.writeAuthoringMetadataIndex
@@ -26,6 +27,7 @@ import io.github.composefluent.winrt.metadata.filterProjectionSurface
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
 import io.github.composefluent.winrt.projections.generator.redirectedWinUIXamlProjectionSurfaceTypeReferences
 import io.github.composefluent.winrt.projections.generator.winRTAuthoringHostExportsClassName
+import kotlinx.serialization.json.JsonObject
 import org.gradle.api.model.ObjectFactory
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
@@ -373,7 +375,9 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             clearPreparedStaticSources(generatedRoot)
             Files.deleteIfExists(generatedRoot.resolve("kotlin-winrt-support/projection-input-contract.tsv"))
         }
-        val metadataCache = metadataCache()
+        val dependencies = ProjectionDependencyInputs(parameters.dependencyIdentityFiles.files)
+        dependencies.validateOwnership()
+        val metadataCache = metadataCache(dependencies)
         // The resolved files carry the metadata; the declared SDK source carries the fact that
         // this projection has a Windows SDK and its UniversalApiContract, which select the
         // SDK source additions (WinRT.Interop and the COM interop helpers), as in CsWinRT input preparation. The resolver de-duplicates the files.
@@ -382,30 +386,26 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         val unfilteredModel = metadataCache.load(parameters.metadataModelCacheDirectory.get().asFile.toPath())
         val effectiveIncludeTypes = parameters.includeTypes.get() +
             automaticXamlComponentResourceDictionaryTypes(unfilteredModel, parameters.includeTypes.get().toSet())
-        validateDependencyProjectionIdentityOwnership(parameters.dependencyIdentityFiles.files)
-        val dependencyProjectionSurfaceTypes = dependencyProjectionSurfaceTypeNames(parameters.dependencyIdentityFiles.files)
         val selection = io.github.composefluent.winrt.metadata.WinRTProjectionSurfaceFilter(
             namespaces = parameters.includeNamespaces.get().toSet(),
             types = parameters.includeTypes.get().toSet(),
             excludedNamespaces = parameters.excludeNamespaces.get().toSet(),
             excludedTypes = effectiveExcludeTypes.toSet(),
-        ).withAdditionalTypeRoots(effectiveIncludeTypes + dependencyProjectionSurfaceTypes)
+        ).withAdditionalTypeRoots(effectiveIncludeTypes + dependencies.surfaceTypes)
         val applicationPackagingOnly = parameters.projectModel.get() == "application" &&
             parameters.metadataInputs.get().isEmpty() &&
             parameters.includeNamespaces.get().isEmpty() &&
             parameters.includeTypes.get().isEmpty() &&
             !parameters.generateWindowsSdkProjection.get()
-        val authoringMetadataBaseModel = unfilteredModel.filterProjectionSurface(
-            filter = selection,
-            additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
-        )
+        // Only the preparation task and a standalone scanner need the pre-authoring surface.
+        val initialModel by lazy {
+            unfilteredModel.filterProjectionSurface(selection, ::redirectedWinUIXamlProjectionSurfaceTypeReferences)
+        }
         val authoringMetadataIndex = generatedRoot.resolve("kotlin-winrt-authoring/metadata-index.tsv")
         Files.createDirectories(authoringMetadataIndex.parent)
-        writeAuthoringMetadataIndex(
-            mergedAuthoringMetadataIndexTypes(authoringMetadataBaseModel, parameters.dependencyIdentityFiles.files),
-            authoringMetadataIndex,
-        )
+        fun writeIndex(model: WinRTMetadataModel) = writeAuthoringMetadataIndex(dependencies.metadataIndex(model), authoringMetadataIndex)
         if (parameters.prepareMetadataOnly.get()) {
+            writeIndex(initialModel)
             return
         }
         val authoringCandidates = parameters.authoringCandidatesFile.orNull
@@ -424,6 +424,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 val scannerWorkDirectory = parameters.workDirectory.get().asFile.toPath().resolve("authoring-scanner")
                 Files.createDirectories(scannerWorkDirectory)
                 val candidatesFile = scannerWorkDirectory.resolve("candidates.tsv")
+                writeIndex(initialModel)
                 runAuthoringScanner(
                     sourceRoots = authoringSourceRoots,
                     metadataIndex = authoringMetadataIndex,
@@ -435,19 +436,18 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             generatedRoot.resolve("kotlin-winrt-authoring/authored-candidates.tsv"),
             authoringCandidates,
         )
-        val dependencySourceAdditionTypeNames = dependencySourceAdditionTypeNames(parameters.dependencyIdentityFiles.files)
+        val dependencySourceAdditionTypeNames = dependencies.sourceAdditions
         val exportedAuthoringCandidates = authoringCandidates.filter(KotlinWinRTAuthoredTypeCandidate::isPublic)
         val authoringCandidateMetadataRoots = authoringCandidateMetadataRootNames(authoringCandidates)
         val authoringSelection = selection.withAdditionalTypeRoots(authoringCandidateMetadataRoots)
-        val authoringDetailsBaseModel = unfilteredModel.filterProjectionSurface(
+        val authoringDetailsBaseModel = if (authoringSelection == selection) initialModel else unfilteredModel.filterProjectionSurface(
             filter = authoringSelection,
             additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
         )
         // CsWinRT includes exported types and their metadata dependencies before emitting
         // either projection. Authoring roots must retain bindings as well as TypeDetails.
         val baseModel = if (applicationPackagingOnly) WinRTMetadataModel(emptyList()) else authoringDetailsBaseModel
-        val dependencyProjectionTypeNames = dependencyProjectedTypeNames(baseModel, parameters.dependencyIdentityFiles.files)
-        val model = KotlinWinRTAuthoringMetadataModel.mergeAuthoredRuntimeClasses(baseModel, exportedAuthoringCandidates)
+        val (dependencyProjectionTypeNames, inaccessibleTypes) = dependencies.projectedTypes(baseModel)
         val authoringModel = KotlinWinRTAuthoringMetadataModel.mergeAuthoredRuntimeClasses(
             authoringDetailsBaseModel,
             exportedAuthoringCandidates,
@@ -483,7 +483,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                     ),
                 )
             }
-        val projectionModel = if (parameters.projectModel.get() == "application") baseModel else model
+        val projectionModel = if (parameters.projectModel.get() == "application") baseModel else authoringModel
         val authoredRuntimeClassNames = authoringCandidates
             .mapTo(mutableSetOf()) { candidate -> candidate.sourceTypeName }
             .filterTo(mutableSetOf(), String::isNotBlank)
@@ -499,7 +499,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             // component mode describes the component's own metadata, not its
             // imported controls: enabling it here suppresses their RCW registrar.
             component = parameters.projectModel.get() != "application" && exportedAuthoringCandidates.isNotEmpty(),
-            inaccessibleDependencyTypes = dependencyInternalProjectedTypeNames(baseModel, parameters.dependencyIdentityFiles.files),
+            inaccessibleDependencyTypes = inaccessibleTypes,
         )
         if (parameters.emitProjectionSources.get()) {
             val inputContract = io.github.composefluent.winrt.projections.generator.KotlinProjectionInputContract.create(
@@ -554,10 +554,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         } else if (!parameters.emitProjectionSources.get()) {
             GradleFileOperations.deleteDirectory(generatedRoot.resolve("authoring-support"))
         }
-        writeAuthoringMetadataIndex(
-            mergedAuthoringMetadataIndexTypes(authoringModel, parameters.dependencyIdentityFiles.files),
-            authoringMetadataIndex,
-        )
+        writeIndex(authoringModel)
         KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
             candidates = authoringCandidates,
             metadataModel = authoringModel,
@@ -643,23 +640,22 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         )
     }
 
-    private fun metadataSources(manifestDirectory: Path): List<WinRTMetadataSource> {
+    private fun metadataSources(manifestDirectory: Path, dependencies: ProjectionDependencyInputs): List<WinRTMetadataSource> {
         val registryRoots = parameters.windowsSdkRegistryRoots.orNull
             ?.orNullIfEmpty()
             ?.map(Path::of)
         val explicitSources = parameters.metadataInputs.get()
             .map(WinRTMetadataSource::parse)
             .map { source -> source.withWindowsSdkRegistryRoots(registryRoots) }
-        val packageSpecs = (parameters.nugetPackages.get() + parameters.dependencyIdentityFiles.files.flatMap(::readNuGetPackages))
+        val packageSpecs = (parameters.nugetPackages.get() + dependencies.nugetPackages)
             .distinct()
             .sorted()
         val sdkSource = declaredWindowsSdkSources()
-        val dependencyRecords = parameters.dependencyIdentityFiles.files.flatMap(::readDependencyAuthoredMetadataRecords)
         // Gradle restores the manifest and these extracted files as one task output.
         val dependencyDirectory = manifestDirectory.resolve("dependency-authored-metadata")
         GradleFileOperations.cleanDirectory(dependencyDirectory)
         val dependencyAuthoredMetadataSources = writeDependencyAuthoredMetadataRecords(
-            records = dependencyRecords,
+            records = dependencies.authoredMetadata,
             outputRoot = dependencyDirectory,
         )
             .map(WinRTMetadataSource::path)
@@ -672,7 +668,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
      * manifest is deliberately text based so it can be inspected in build scans and restored
      * by the build cache without retaining compiler objects or a mutable metadata model.
      */
-    private fun metadataCache(): WinRTMetadataCache {
+    private fun metadataCache(dependencies: ProjectionDependencyInputs): WinRTMetadataCache {
         parameters.preparedMetadataManifest.orNull
             ?.asFile
             ?.toPath()
@@ -685,7 +681,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         // exactly this SDK selection without resolving a second metadata graph.
         val manifest = parameters.outputDirectory.get().asFile.toPath()
             .resolve(PREPARED_METADATA_MANIFEST_RELATIVE_PATH).toAbsolutePath().normalize()
-        val cache = WinRTMetadataSourceResolver.resolve(metadataSources(manifest.parent))
+        val cache = WinRTMetadataSourceResolver.resolve(metadataSources(manifest.parent, dependencies))
         writePreparedMetadataCache(manifest, cache)
         return cache
     }
@@ -759,146 +755,113 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
 
 }
 
-internal fun dependencyProjectedTypeNames(
-    model: WinRTMetadataModel,
-    identityFiles: Iterable<File>,
-): Set<String> =
-    identityFiles
-        .flatMap { identityFile ->
-            dependencyProjectedTypeNames(model, readProjectionSurfaceIdentity(identityFile)) +
-                readDependencyAuthoredTypeNames(identityFile) +
-                readAuthoredHostManifestRecords(identityFile)
-                    .flatMap { record -> record.activatableClasses + record.activatableClassTargets.keys }
+/** One immutable dependency snapshot per worker invocation. Discard unneeded binary payloads
+ * after decoding, before loading the WinMD model. No data is shared across builds. */
+internal class ProjectionDependencyInputs(
+    files: Iterable<File>,
+    read: (File) -> JsonObject = ::readProjectionIdentityDocument,
+) {
+    private class Dependency(val file: File, document: JsonObject) {
+        val surface = readProjectionSurfaceIdentity(file, document)
+        val requirements = readProjectionDependencyOwners(file, document)
+        val roots = surface.includeTypes + surface.currentShapeProjectedTypes()
+        val authored = document.identityStrings("authoredTypes")
+        val indexRows = document.identityStrings("authoringMetadataIndexRows")
+        val packages = document.identityStrings("nugetPackages")
+        val metadata = document.identityRecords("authoredMetadataRecords").mapNotNull(::readDependencyAuthoredMetadataRecord)
+        val hostTypes = document.identityRecords("authoredHostManifestRecords").mapNotNull(::readAuthoredHostManifestRecord)
+            .flatMap { it.activatableClasses + it.activatableClassTargets.keys }
+    }
+
+    private val entries = files.distinct().map { Dependency(it, read(it)) }
+    val nugetPackages get() = entries.flatMap { it.packages }
+    val authoredMetadata get() = entries.flatMap { it.metadata }
+    val surfaceTypes get() = entries.flatMap { it.roots + it.authored }.distinct().sorted()
+    val sourceAdditions get() = entries.flatMap { it.surface.sourceAdditions }.toSortedSet()
+    private val importedTypes by lazy {
+        entries.flatMap { parseAuthoringMetadataIndexRows(it.indexRows, "${it.file.absolutePath} authoringMetadataIndexRows").values }
+    }
+
+    fun metadataIndex(model: WinRTMetadataModel) = model.authoringMetadataIndexTypes() + importedTypes
+
+    /** An internal type is inaccessible only if that same dependency actually owns it. */
+    fun projectedTypes(model: WinRTMetadataModel): Pair<Set<String>, Set<String>> {
+        if (entries.isEmpty()) return emptySet<String>() to emptySet()
+        val types = model.namespaces.asSequence().flatMap { it.types }.associateBy(WinRTTypeDefinition::qualifiedName)
+        val projected = sortedSetOf<String>()
+        val inaccessible = sortedSetOf<String>()
+        for (entry in entries) {
+            val owned = hashSetOf<String>()
+            for (name in entry.roots) {
+                var type = types[name]
+                while (type != null && owned.add(type.qualifiedName)) {
+                    type = type.baseTypeName?.let(types::get)
+                }
+            }
+            entry.surface.internalProjectedTypes.orEmpty().filterTo(inaccessible, owned::contains)
+            projected += owned
+            projected += entry.authored
+            projected += entry.hostTypes
         }
-        .toSortedSet()
+        return projected to inaccessible
+    }
 
-internal fun dependencyProjectionSurfaceTypeNames(
-    identityFiles: Iterable<File>,
-): List<String> =
-    identityFiles
-        .flatMap { identityFile ->
-            val identity = readProjectionSurfaceIdentity(identityFile)
-            identity.includeTypes + identity.currentShapeProjectedTypes() + readDependencyAuthoredTypeNames(identityFile)
+    fun validateOwnership() {
+        val typeOwners = linkedMapOf<String, Pair<ProjectionIdentityOwner, File>>()
+        val identities = linkedMapOf<String, Pair<ProjectionIdentityOwner, File>>()
+        entries.sortedBy { it.file.absolutePath }.forEach { dependency ->
+            val identityFile = dependency.file
+            val identity = dependency.surface
+            val owner = identity.owner ?: return@forEach
+            val previousOwner = identities.putIfAbsent(owner.name, owner to identityFile)
+            check(previousOwner == null || previousOwner.first == owner) {
+                "WinRT projection owner '${owner.name}' has conflicting versions or identity contents: " +
+                    "'${previousOwner?.second}' and '$identityFile'. Resolve one producer version."
+            }
+            // A source addition may also collide with a generated projection, so both share
+            // the same namespace of public Kotlin ownership rather than separate registries.
+            (identity.currentShapeProjectedTypes() + identity.sourceAdditions).forEach { typeName ->
+                val previous = typeOwners.putIfAbsent(typeName, owner to identityFile)
+                check(previous == null || previous.first == owner) {
+                    "Projected type '$typeName' is claimed by multiple WinRT projection owners: " +
+                        "'${previous?.first?.name}' (${previous?.second}) and '${owner.name}' ($identityFile)."
+                }
+            }
         }
-        .distinct()
-        .sorted()
-
-internal fun dependencyInternalProjectedTypeNames(
-    model: WinRTMetadataModel,
-    identityFiles: Iterable<File>,
-): Set<String> {
-    return identityFiles.flatMap { file ->
-        val identity = readProjectionSurfaceIdentity(file)
-        val ownedTypes = dependencyProjectedTypeNames(model, identity)
-        identity.internalProjectedTypes.orEmpty().filter { it in ownedTypes }
-    }.toSortedSet()
-}
-
-internal fun dependencySourceAdditionTypeNames(
-    identityFiles: Iterable<File>,
-): Set<String> = identityFiles
-    .also(::validateDependencyProjectionIdentityOwnership)
-    .filter(File::isFile)
-    .flatMap { identityFile -> readProjectionSurfaceIdentity(identityFile).sourceAdditions }
-    .toSortedSet()
-
-internal fun validateDependencyProjectionIdentityOwnership(identityFiles: Iterable<File>) {
-    val files = identityFiles.toList()
-    val typeOwners = linkedMapOf<String, Pair<ProjectionIdentityOwner, File>>()
-    val identities = linkedMapOf<String, Pair<ProjectionIdentityOwner, File>>()
-    files.sortedBy(File::getAbsolutePath).forEach { identityFile ->
-        val identity = readProjectionSurfaceIdentity(identityFile)
-        val owner = identity.owner ?: return@forEach
-        val previousOwner = identities.putIfAbsent(owner.name, owner to identityFile)
-        check(previousOwner == null || previousOwner.first == owner) {
-            "WinRT projection owner '${owner.name}' has conflicting versions or identity contents: " +
-                "'${previousOwner?.second}' and '$identityFile'. Resolve one producer version."
-        }
-        // A source addition may also collide with a generated projection, so both share
-        // the same namespace of public Kotlin ownership rather than separate registries.
-        (identity.currentShapeProjectedTypes() + identity.sourceAdditions).forEach { typeName ->
-            val previous = typeOwners.putIfAbsent(typeName, owner to identityFile)
-            check(previous == null || previous.first == owner) {
-                "Projected type '$typeName' is claimed by multiple WinRT projection owners: " +
-                    "'${previous?.first?.name}' (${previous?.second}) and '${owner.name}' ($identityFile)."
+        val pending = entries.any { it.surface.owner == null }
+        entries.forEach { entry ->
+            val file = entry.file
+            entry.requirements.forEach dependency@{ expected ->
+                val resolved = identities[expected.name]?.first
+                // During graph construction project producers may not have run yet.
+                if (resolved == null && pending) return@dependency
+                check(resolved == expected) {
+                    "WinRT projection '$file' requires owner '${expected.name}' version '${expected.version}' " +
+                        "with identity ${expected.fingerprint}, but resolved ${resolved ?: "no owner"}. " +
+                        "Resolve the producer's projection dependencies or rebuild it against the selected SDK."
+                }
             }
         }
     }
-    files.forEach { file ->
-        readProjectionDependencyOwners(file).forEach dependency@{ expected ->
-            val resolved = identities[expected.name]?.first
-            // During graph construction project producers may not have run yet.
-            if (resolved == null && files.any { !it.isFile }) return@dependency
-            check(resolved == expected) {
-                "WinRT projection '$file' requires owner '${expected.name}' version '${expected.version}' " +
-                    "with identity ${expected.fingerprint}, but resolved ${resolved ?: "no owner"}. " +
-                    "Resolve the producer's projection dependencies or rebuild it against the selected SDK."
-            }
-        }
-    }
 }
 
-internal fun mergedAuthoringMetadataIndexTypes(
-    model: WinRTMetadataModel,
-    identityFiles: Iterable<java.io.File>,
-) = (
-    model.namespaces
-        .flatMap { namespace -> namespace.types }
-        .map { type ->
-            io.github.composefluent.winrt.compiler.authoring.IndexedWinRTType(
-                qualifiedName = type.qualifiedName,
-                kind = type.kind.name,
-                overridableInterfaces = type.implementedInterfaces
-                    .filter { implementation -> implementation.isOverridable }
-                    .map { implementation -> implementation.interfaceName }
-                    .distinct()
-                    .sorted(),
-                baseTypeName = type.baseTypeName.orEmpty(),
-                iid = type.iid,
-            )
-        } +
-        identityFiles
-            .flatMap { identityFile ->
-                readAuthoringMetadataIndexRows(identityFile)
-                    .let { rows ->
-                        parseAuthoringMetadataIndexRows(
-                            rows,
-                            "${identityFile.absolutePath} authoringMetadataIndexRows",
-                        ).values
-                    }
-            }
-    )
-    .distinctBy { type -> type.qualifiedName }
-    .sortedBy { type -> type.qualifiedName }
+internal fun dependencyProjectedTypeNames(model: WinRTMetadataModel, identityFiles: Iterable<File>): Set<String> =
+    ProjectionDependencyInputs(identityFiles).projectedTypes(model).first
 
-private fun dependencyProjectedTypeNames(
-    model: WinRTMetadataModel,
-    identity: ProjectionSurfaceIdentity,
-): List<String> {
-    val typesByName = model.namespaces
-        .flatMap { namespace -> namespace.types }
-        .associateBy(WinRTTypeDefinition::qualifiedName)
-    return (identity.includeTypes + identity.currentShapeProjectedTypes())
-        .distinct()
-        .flatMap { typeName -> dependencyOwnedTypeAndBaseChain(typeName, typesByName) }
-        .distinct()
-}
+internal fun dependencyProjectionSurfaceTypeNames(identityFiles: Iterable<File>): List<String> =
+    ProjectionDependencyInputs(identityFiles).surfaceTypes
 
-private fun dependencyOwnedTypeAndBaseChain(
-    typeName: String,
-    typesByName: Map<String, WinRTTypeDefinition>,
-): List<String> {
-    val result = mutableListOf<String>()
-    var currentName: String? = typeName
-    while (!currentName.isNullOrBlank()) {
-        val current = typesByName[currentName] ?: break
-        if (!result.add(current.qualifiedName)) {
-            break
-        }
-        currentName = current.baseTypeName
-    }
-    return result
-}
+internal fun dependencyInternalProjectedTypeNames(model: WinRTMetadataModel, identityFiles: Iterable<File>): Set<String> =
+    ProjectionDependencyInputs(identityFiles).projectedTypes(model).second
+
+internal fun dependencySourceAdditionTypeNames(identityFiles: Iterable<File>): Set<String> =
+    ProjectionDependencyInputs(identityFiles).apply { validateOwnership() }.sourceAdditions
+
+internal fun validateDependencyProjectionIdentityOwnership(identityFiles: Iterable<File>) =
+    ProjectionDependencyInputs(identityFiles).validateOwnership()
+
+internal fun mergedAuthoringMetadataIndexTypes(model: WinRTMetadataModel, identityFiles: Iterable<File>) =
+    ProjectionDependencyInputs(identityFiles).metadataIndex(model).distinctBy { it.qualifiedName }.sortedBy { it.qualifiedName }
 
 internal fun automaticXamlComponentResourceDictionaryTypes(
     model: WinRTMetadataModel,
@@ -1001,9 +964,10 @@ internal const val CURRENT_PROJECTION_SHAPE_VERSION: Int =
 internal fun ProjectionSurfaceIdentity.currentShapeProjectedTypes(): List<String> =
     projectedTypes.orEmpty().takeIf { projectionShapeVersion == CURRENT_PROJECTION_SHAPE_VERSION }.orEmpty()
 
-internal fun readProjectionSurfaceIdentity(identityFile: java.io.File): ProjectionSurfaceIdentity {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val document = readProjectionIdentityDocument(content, identityFile)
+internal fun readProjectionSurfaceIdentity(identityFile: File): ProjectionSurfaceIdentity =
+    readProjectionSurfaceIdentity(identityFile, readProjectionIdentityDocument(identityFile))
+
+private fun readProjectionSurfaceIdentity(identityFile: File, document: JsonObject): ProjectionSurfaceIdentity {
     val shapeVersion = validateProjectionContractVersions(document, identityFile)
     val owner = readProjectionIdentityOwner(document, identityFile)
     fun names(name: String): List<String>? = projectionIdentityNames(document, name, identityFile)

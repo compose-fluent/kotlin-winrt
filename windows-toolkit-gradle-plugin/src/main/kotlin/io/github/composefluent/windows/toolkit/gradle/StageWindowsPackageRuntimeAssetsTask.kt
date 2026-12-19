@@ -8,6 +8,7 @@ import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.WinUIRuntimeAssetManifests
 import io.github.composefluent.winrt.runtime.XamlFramework
+import kotlinx.serialization.json.JsonObject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.FileCollection
@@ -944,11 +945,8 @@ internal fun parseNuGetPackageIdentity(spec: String): WinRTNuGetPackageIdentity 
     )
 }
 
-internal fun readNuGetPackages(identityFile: java.io.File): List<String> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val match = Regex(""""nugetPackages"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL).find(content) ?: return emptyList()
-    return readJsonStringArray(match.groupValues[1])
-}
+internal fun readNuGetPackages(identityFile: java.io.File): List<String> =
+    readProjectionIdentityDocument(identityFile).identityStrings("nugetPackages")
 
 internal fun readDependencyRuntimeAssetRecords(identityFile: java.io.File): List<RuntimeAssetRecord> {
     val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
@@ -978,16 +976,12 @@ internal fun writeDependencyRuntimeAssetRecords(
         }
 
 internal fun readDependencyAuthoredMetadataRecords(identityFile: java.io.File,
-    field: String = "authoredMetadataRecords"): List<AuthoredMetadataRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, field) ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
-        .mapNotNull(::readDependencyAuthoredMetadataRecord)
-}
+    field: String = "authoredMetadataRecords"): List<AuthoredMetadataRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords(field).mapNotNull(::readDependencyAuthoredMetadataRecord)
 
-private fun readDependencyAuthoredMetadataRecord(content: String): AuthoredMetadataRecord? {
-    val fileName = readPortableIdentityJsonStringField(content, "fileName")?.takeIf(String::isNotBlank) ?: return null
-    val contentBase64 = readPortableIdentityJsonStringField(content, "contentBase64")?.takeIf(String::isNotBlank) ?: return null
+internal fun readDependencyAuthoredMetadataRecord(record: JsonObject): AuthoredMetadataRecord? {
+    val fileName = record.identityString("fileName")?.takeIf(String::isNotBlank) ?: return null
+    val contentBase64 = record.identityString("contentBase64")?.takeIf(String::isNotBlank) ?: return null
     return AuthoredMetadataRecord(fileName = fileName, contentBase64 = contentBase64)
 }
 
@@ -1005,12 +999,9 @@ internal fun writeDependencyAuthoredMetadataRecords(
             output
         }
 
-internal fun readAuthoredHostManifestRecords(identityFile: java.io.File): List<AuthoredHostManifestRecord> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    val arrayContent = readIdentityJsonArrayContent(content, "authoredHostManifestRecords") ?: return emptyList()
-    return readIdentityJsonObjectArray(arrayContent)
+internal fun readAuthoredHostManifestRecords(identityFile: java.io.File): List<AuthoredHostManifestRecord> =
+    readProjectionIdentityDocument(identityFile).identityRecords("authoredHostManifestRecords")
         .mapNotNull(::readAuthoredHostManifestRecord)
-}
 
 private fun AuthoredHostManifestRecord.toHostManifestJson(): String =
     buildString {

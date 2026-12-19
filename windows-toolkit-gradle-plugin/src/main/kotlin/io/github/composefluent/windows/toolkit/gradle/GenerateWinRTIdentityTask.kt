@@ -6,6 +6,8 @@ import io.github.composefluent.winrt.compiler.authoring.renderAuthoringMetadataI
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTMetadataLoader
 import io.github.composefluent.winrt.runtime.Guid
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
@@ -338,10 +340,8 @@ private fun readTypeShapeDescriptorRows(file: File): List<List<String>> {
     }
 }
 
-internal fun readAuthoringMetadataIndexRows(identityFile: File): List<String> {
-    val content = identityFile.takeIf { it.isFile }?.readText().orEmpty()
-    return readIdentityJsonStringArray(content, "authoringMetadataIndexRows")
-}
+internal fun readAuthoringMetadataIndexRows(identityFile: File): List<String> =
+    readProjectionIdentityDocument(identityFile).identityStrings("authoringMetadataIndexRows")
 
 private fun readAuthoringMetadataIndexRows(authoringMetadataIndexFiles: Iterable<File>): List<String> =
     authoringMetadataIndexFiles
@@ -350,39 +350,6 @@ private fun readAuthoringMetadataIndexRows(authoringMetadataIndexFiles: Iterable
         .distinctBy { type -> type.qualifiedName }
         .sortedBy { type -> type.qualifiedName }
         .map(::renderAuthoringMetadataIndexRow)
-
-private fun readIdentityJsonStringArray(content: String, propertyName: String): List<String> {
-    val match = Regex(""""${Regex.escape(propertyName)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeIdentityJsonString() }
-        .toList()
-}
-
-private fun String.decodeIdentityJsonString(): String =
-    buildString {
-        var index = 0
-        while (index < this@decodeIdentityJsonString.length) {
-            val char = this@decodeIdentityJsonString[index++]
-            if (char != '\\' || index >= this@decodeIdentityJsonString.length) {
-                append(char)
-                continue
-            }
-            when (val escaped = this@decodeIdentityJsonString[index++]) {
-                '\\' -> append('\\')
-                '"' -> append('"')
-                'b' -> append('\b')
-                'n' -> append('\n')
-                'r' -> append('\r')
-                't' -> append('\t')
-                else -> {
-                    append('\\')
-                    append(escaped)
-                }
-            }
-        }
-    }
 
 internal fun List<String>.toJsonArray(): String =
     joinToString(prefix = "[", postfix = "]") { it.toJsonString() }
@@ -465,7 +432,7 @@ private fun readAuthoredTypeNames(files: Iterable<File>): List<String> = files.f
 }
 
 internal fun readDependencyAuthoredTypeNames(identityFile: File): List<String> =
-    readIdentityJsonStringArray(identityFile.takeIf(File::isFile)?.readText().orEmpty(), "authoredTypes")
+    readProjectionIdentityDocument(identityFile).identityStrings("authoredTypes")
 
 internal data class RuntimeAssetRecord(
     val fileName: String,
@@ -611,22 +578,28 @@ internal fun readAuthoredHostManifestRecords(files: Iterable<File>): List<Author
         )
 
 internal fun readAuthoredHostManifestRecord(content: String): AuthoredHostManifestRecord? {
-    val assemblyName = readIdentityJsonStringField(content, "assemblyName")?.takeIf(String::isNotBlank)
+    val record = Json.parseToJsonElement(content) as? JsonObject ?: return null
+    return readAuthoredHostManifestRecord(record)
+}
+
+internal fun readAuthoredHostManifestRecord(record: JsonObject): AuthoredHostManifestRecord? {
+    val assemblyName = record.identityString("assemblyName")?.takeIf(String::isNotBlank)
         ?: return null
-    val activatableClasses = readIdentityJsonStringArrayField(content, "activatableClasses")
+    val activatableClasses = record.identityStrings("activatableClasses")
         .filter(String::isNotBlank)
         .distinct()
         .sorted()
-    val activatableClassTargets = readIdentityJsonStringMapField(content, "activatableClassTargets")
-        .filterKeys(String::isNotBlank)
-        .toSortedMap()
+    val targets = record["activatableClassTargets"] as? JsonObject
+    val activatableClassTargets = targets?.keys.orEmpty().filter(String::isNotBlank).mapNotNull { name ->
+        targets?.identityString(name)?.let { name to it }
+    }.toMap().toSortedMap()
     if (activatableClasses.isEmpty() && activatableClassTargets.isEmpty()) {
         return null
     }
     return AuthoredHostManifestRecord(
         assemblyName = assemblyName,
-        hostExportsClass = readIdentityJsonStringField(content, "hostExportsClass")?.takeIf(String::isNotBlank),
-        targetArtifact = readIdentityJsonStringField(content, "targetArtifact").orEmpty(),
+        hostExportsClass = record.identityString("hostExportsClass")?.takeIf(String::isNotBlank),
+        targetArtifact = record.identityString("targetArtifact").orEmpty(),
         activatableClasses = activatableClasses,
         activatableClassTargets = activatableClassTargets,
     )
@@ -659,30 +632,3 @@ private fun Map<String, String>.toJsonObject(): String =
         .joinToString(prefix = "{", postfix = "}") { (key, value) ->
             "${key.toJsonString()}:${value.toJsonString()}"
         }
-
-private fun readIdentityJsonStringField(content: String, name: String): String? =
-    Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .find(content)
-        ?.groupValues
-        ?.get(1)
-        ?.decodeIdentityJsonString()
-
-private fun readIdentityJsonStringArrayField(content: String, name: String): List<String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[(.*?)\]""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyList()
-    return Regex(""""((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .map { it.groupValues[1].decodeIdentityJsonString() }
-        .toList()
-}
-
-private fun readIdentityJsonStringMapField(content: String, name: String): Map<String, String> {
-    val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{(.*?)\}""", RegexOption.DOT_MATCHES_ALL)
-        .find(content) ?: return emptyMap()
-    return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-        .findAll(match.groupValues[1])
-        .associate { matchResult ->
-            matchResult.groupValues[1].decodeIdentityJsonString() to
-                matchResult.groupValues[2].decodeIdentityJsonString()
-        }
-}
