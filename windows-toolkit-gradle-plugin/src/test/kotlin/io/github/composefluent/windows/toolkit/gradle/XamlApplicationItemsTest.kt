@@ -68,6 +68,9 @@ class XamlApplicationItemsTest {
         val sources = mapOf("CustomApplication.xaml" to app)
         val pageInput = xamlCompilerSourceItems(sources, emptyList())
         val appInput = xamlCompilerSourceItems(sources, listOf(app))
+        val cache = WinUIXamlPageCache(compile.pageCacheDirectory.get().asFile.toPath())
+        assertTrue(cache.keys(appInput, sources, emptyMap()) { error("Application cache inputs requested") }.isEmpty())
+        assertTrue(cache.keys(pageInput, emptyMap(), emptyMap()) { error("Empty batch cache inputs requested") }.isEmpty())
         assertNotEquals(WinUIXamlPageCache.context(pageInput, emptyList()),
             WinUIXamlPageCache.context(appInput, emptyList()))
         for ((namespace, framework) in listOf("Windows.UI.Xaml" to ",\"Framework\":\"uwp\"", "Microsoft.UI.Xaml" to "")) {

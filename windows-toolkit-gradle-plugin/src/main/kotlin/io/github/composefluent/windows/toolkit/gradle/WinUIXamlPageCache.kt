@@ -19,8 +19,21 @@ import java.security.MessageDigest
 internal class WinUIXamlPageCache(private val root: Path) {
     data class Page(val result: CompilerOutput, val directory: Path, val files: Map<String, String>)
 
-    fun key(context: String, resource: String, source: File, hash: String): String =
-        textHash(listOf(context, resource, source.absolutePath, hash, fileHash(source.toPath())).joinToString("\u0000"))
+    fun keys(
+        input: JsonObject,
+        sources: Map<String, File>,
+        hashes: Map<String, String>,
+        files: () -> Collection<File>,
+    ): Map<String, String> {
+        // Application resources affect every page, including when an application is added
+        // to a previously isolated batch. Skip walking and hashing the toolchain as well.
+        if (sources.isEmpty() || input.getValue("XamlApplications").jsonArray.isNotEmpty()) return emptyMap()
+        val context = context(input, files())
+        return sources.mapValues { (resource, source) ->
+            val hash = hashes.getValue(resource)
+            textHash(listOf(context, resource, source.absolutePath, hash, fileHash(source.toPath())).joinToString("\u0000"))
+        }
+    }
 
     fun read(key: String, resource: String): Page? = runCatching {
         val directory = root.resolve(key)
