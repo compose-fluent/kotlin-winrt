@@ -100,6 +100,13 @@ class WinRTMetadataModelCodecTest {
 
         assertEquals(model, WinRTMetadataModelCodec.read(path))
         assertEquals("kotlin-winrt-normalized-model-v1", Files.readString(path).substringAfter("\"header\":\"").substringBefore('"'))
+
+        val compact = directory.resolve("portable.json")
+        WinRTMetadataModelCodec.writeCompactAtomic(compact, model)
+        val decoded = WinRTMetadataModelCodec.read(compact)
+        assertEquals(model, decoded)
+        assertEquals(WinRTMetadataModelCodec.fingerprint(model), WinRTMetadataModelCodec.fingerprint(decoded))
+        org.junit.Assert.assertTrue(Files.size(compact) < Files.size(path))
     }
 
     @Test

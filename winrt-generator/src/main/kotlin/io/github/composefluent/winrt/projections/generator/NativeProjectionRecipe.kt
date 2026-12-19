@@ -40,7 +40,7 @@ object NativeProjectionRecipe {
         owner: String,
         declarations: List<KotlinTypeProjectionPlan>,
     ) {
-        WinRTMetadataModelCodec.writeAtomic(directory.resolve("model.json"), model)
+        WinRTMetadataModelCodec.writeCompactAtomic(directory.resolve("model.json"), model)
         val settings = buildJsonObject {
             put("schema", 1)
             put("owner", owner)

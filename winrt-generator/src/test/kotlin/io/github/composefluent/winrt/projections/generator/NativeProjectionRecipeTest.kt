@@ -18,6 +18,7 @@ class NativeProjectionRecipeTest {
                 supportOwnerIdentity = "app").generateReferenceTo(model, root)
             val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
             assertEquals(context, recipe.context)
+            assertEquals(model.normalized(), recipe.model)
             assertEquals(setOf("App.State"), recipe.ownedTypes)
             val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(setOf("App.State"),
                 emptySet(), emptySet(), emptySet(), emptySet())

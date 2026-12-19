@@ -39,6 +39,7 @@ object WinRTMetadataModelCodec {
         encodeDefaults = true
         explicitNulls = true
     }
+    private val compactJson = Json(json) { encodeDefaults = false }
 
     fun read(path: Path): WinRTMetadataModel {
         val document = runCatching {
@@ -56,7 +57,12 @@ object WinRTMetadataModelCodec {
             ?: throw SerializationException("WinRT metadata model cache $path is missing its model payload.")).normalized()
     }
 
-    fun writeAtomic(path: Path, model: WinRTMetadataModel) {
+    fun writeAtomic(path: Path, model: WinRTMetadataModel) = writeAtomic(path, model, json)
+
+    /** Portable recipes can omit default values. Cache files and fingerprints retain their canonical encoding. */
+    fun writeCompactAtomic(path: Path, model: WinRTMetadataModel) = writeAtomic(path, model, compactJson)
+
+    private fun writeAtomic(path: Path, model: WinRTMetadataModel, format: Json) {
         val normalized = model.normalized()
         // The metadata owner corresponds to cswinrt/main.cpp's input cache. Stream the
         // Kotlin persistent representation without an additional JSON tree or full text copy.
@@ -64,7 +70,7 @@ object WinRTMetadataModelCodec {
         Files.createDirectories(path.parent)
         val temporary = path.resolveSibling(".${path.fileName}.tmp-${UUID.randomUUID()}")
         try {
-            Files.newOutputStream(temporary).buffered().use { json.encodeToStream(document, it) }
+            Files.newOutputStream(temporary).buffered().use { format.encodeToStream(document, it) }
             try {
                 replaceFile(temporary, path)
             } catch (denied: AccessDeniedException) {
