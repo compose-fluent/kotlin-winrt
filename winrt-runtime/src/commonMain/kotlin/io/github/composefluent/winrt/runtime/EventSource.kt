@@ -61,7 +61,9 @@ abstract class EventSource<T : Any> private constructor(
         lock.withLock {
             var knownPublisher: EventSourceCache.CacheEntry? = null
             while (true) {
-                val existing = getStateUnsafe { knownPublisher = it } ?: break
+                val existing = getStateUnsafe {
+                    EventSourceCache.getState(objectReference, index) { knownPublisher = it }
+                } ?: break
                 if (!existing.hasComReferences()) {
                     if (!existing.retiring) existing.close()
                     break
@@ -132,7 +134,7 @@ abstract class EventSource<T : Any> private constructor(
 
     private inline fun unsubscribeIf(removeAndCheckEmpty: (EventSourceState<T>) -> Boolean) {
         lock.withLock {
-            val resolvedState = getStateUnsafe() ?: return@withLock
+            val resolvedState = getStateUnsafe { EventSourceCache.getState(objectReference, index) } ?: return@withLock
             if (!removeAndCheckEmpty(resolvedState)) {
                 // getStateUnsafe already cached the state. Equality may have replaced it.
                 return@withLock
@@ -157,12 +159,12 @@ abstract class EventSource<T : Any> private constructor(
     }
 
     @Suppress("UNCHECKED_CAST")
-    private inline fun getStateUnsafe(rememberPublisher: (EventSourceCache.CacheEntry) -> Unit = {}): EventSourceState<T>? {
+    private inline fun getStateUnsafe(lookup: () -> EventSourceState.CacheReference?): EventSourceState<T>? {
         val local = state?.get() as? EventSourceState<T>
         if (local != null && !local.retiring) {
             return local
         }
-        val cached = EventSourceCache.getState(objectReference, index, rememberPublisher)
+        val cached = lookup()
         state = cached
         return (cached?.get() as? EventSourceState<T>)?.takeUnless { it.retiring }
     }

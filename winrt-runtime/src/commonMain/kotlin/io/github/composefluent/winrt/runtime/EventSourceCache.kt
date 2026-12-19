@@ -51,10 +51,15 @@ internal object EventSourceCache {
         retired?.close()
     }
 
+    // Only subscription needs the publisher hint. Share the ordinary lookup
+    // across removal paths without allocating a callback on their cache hits.
+    fun getState(obj: ComObjectReference, index: Int): EventSourceState.CacheReference? =
+        getState(obj, index) {}
+
     inline fun getState(
         obj: ComObjectReference,
         index: Int,
-        rememberPublisher: (CacheEntry) -> Unit = {},
+        rememberPublisher: (CacheEntry) -> Unit,
     ): EventSourceState.CacheReference? {
         val key = PlatformAbi.pointerKey(obj.pointer)
         var stale: CacheEntry? = null

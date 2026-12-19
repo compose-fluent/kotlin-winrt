@@ -326,14 +326,18 @@ abstract class EventSourceState<T : Any> private constructor(
             cacheEntry.phase = CLOSED
             registrations = null
             handlerStorage = null
-            if (cacheCleanupRegistration == null) cacheEntry.removeFromCache() else cacheCleanupRegistration.close()
             eventInvokeHost = null
             handle = eventInvokeHandle
             eventInvokeHandle = null
             shutdownRegistration.also { shutdownRegistration = null }
         }
-        registration?.close()
-        handle?.close()
+        // Detach before the last weak Release can reenter from another thread.
+        // Close the registration and handle in order even when removal fails.
+        handle.use {
+            registration.use {
+                if (cacheCleanupRegistration == null) cacheEntry.removeFromCache() else cacheCleanupRegistration.close()
+            }
+        }
     }
 
     internal class CacheReference(
