@@ -19,18 +19,20 @@ import org.junit.Test
 class CallSiteAbiSharingTest {
     @Test
     fun physical_signatures_share_invocations_across_files_without_sharing_typed_bodies() {
-        // CsWinRT code_writers.h keeps conversions at the caller and invokes a physical ABI.
-        // Kotlin's FFM handle storage must depend on that ABI, not the projected source file.
+        // Files with the same ABI and linkage share one physical call. An incremental compile
+        // of an ordinary caller must never replace the target already linked by an inline body.
         val directory = Files.createTempDirectory("winrt-abi-sharing").toFile()
         try {
-            val sources = listOf("First" to "RawAddress", "Second" to "RawAddress", "Third" to "Long")
-                .map { (name, carrier) ->
+            val published = setOf("First", "Fifth")
+            val sources = listOf("First", "Second", "Third", "Fourth", "Fifth")
+                .map { name ->
+                    val carrier = if (name == "Third") "Long" else "RawAddress"
                     File(directory, "$name.kt").apply {
                         writeText("""
                             package test.${name.lowercase()}
                             import io.github.composefluent.winrt.runtime.*
                             @WinRTAbiCallSite
-                            ${if (name == "First") "inline " else ""}fun invoke$name(receiver: RawComPtr, slot: Int, value: $carrier): Int = TODO("ABI")
+                            ${if (name in published) "inline " else ""}fun invoke$name(receiver: RawComPtr, slot: Int, value: $carrier): Int = TODO("ABI")
                         """.trimIndent())
                     }
                 }
@@ -39,7 +41,7 @@ class CallSiteAbiSharingTest {
             }.distinct().joinToString(File.pathSeparator)
             val pluginPaths = System.getProperty("winrt.test.callsitePluginClasspath")
                 .split(File.pathSeparator).joinToString(",")
-            val ownersByOrder = listOf(sources, sources.reversed()).mapIndexed { index, ordered ->
+            fun compile(index: Int, ordered: List<File>): Map<String, String> {
                 val destination = File(directory, "classes$index")
                 val output = ByteArrayOutputStream()
                 val exit = PrintStream(output).use { stream ->
@@ -55,7 +57,6 @@ class CallSiteAbiSharingTest {
                     ClassNode().apply { ClassReader(it.readBytes()).accept(this, 0) }
                 }.toList()
                 val owners = classes.filter { owner -> owner.fields.any { it.desc == "Ljava/lang/invoke/MethodHandle;" } }
-                assertEquals("Address and Long must remain distinct physical carriers", 2, owners.size)
                 owners.forEach { owner ->
                     assertTrue(owner.name.startsWith("io/github/composefluent/winrt/generated/abi/"))
                     assertEquals(1, owner.fields.count { it.desc == "Ljava/lang/invoke/MethodHandle;" })
@@ -66,30 +67,45 @@ class CallSiteAbiSharingTest {
                     assertEquals("io/github/composefluent/winrt/runtime/WinRTJvmFfmDowncallHandles\$Words", factory.owner)
                 }
                 val calls = classes.flatMap { it.methods }.filter { it.name.startsWith("invoke") }
-                assertEquals(3, calls.size)
-                val physicalCalls = owners.flatMap { it.methods }.filter { it.name.contains("kotlinWinRTAbiInvoke_") }
-                assertEquals(2, physicalCalls.size)
-                physicalCalls.forEach { method ->
+                assertEquals(ordered.size, calls.size)
+                val physicalCalls = owners.associate { owner ->
+                    val method = owner.methods.single { it.name.contains("kotlinWinRTAbiInvoke_") }
                     assertTrue(method.access and Opcodes.ACC_PUBLIC != 0)
                     assertEquals(1, method.instructions.toArray().filterIsInstance<MethodInsnNode>()
                         .count { it.owner == "java/lang/invoke/MethodHandle" && it.name == "invokeExact" })
+                    owner.name to method
                 }
-                val reads = calls.map { method ->
+                val reads = calls.associate { method ->
                     assertEquals(0, method.instructions.toArray().filterIsInstance<MethodInsnNode>()
                         .count { it.owner == "java/lang/invoke/MethodHandle" })
                     val call = method.instructions.toArray().filterIsInstance<MethodInsnNode>()
                         .single { it.name.contains("kotlinWinRTAbiInvoke_") }
-                    val target = physicalCalls.single { it.name == call.name && it.desc == call.desc }
-                    // The first two files share a signature referenced by a public inline body.
-                    val implementationOnly = method.name.startsWith("invokeThird")
+                    val target = physicalCalls.getValue(call.owner)
+                    assertEquals(call.name, target.name)
+                    assertEquals(call.desc, target.desc)
+                    val caller = method.name.removePrefix("invoke").substringBefore('-')
+                    val implementationOnly = caller !in published
                     assertEquals(implementationOnly, target.access and Opcodes.ACC_SYNTHETIC != 0)
-                    assertEquals(implementationOnly, call.name.startsWith("access\$"))
-                    call.owner
+                    if (implementationOnly) {
+                        assertEquals("access\$kotlinWinRTAbiInvoke_", call.name)
+                    } else {
+                        // A consumer compiled before synthetic accessors were introduced links this exact pair.
+                        assertEquals("KotlinWinRTAbi_140e5087830d5b49cb4d2fb5cc8e6cfcKt", call.owner.substringAfterLast('/'))
+                        assertEquals("kotlinWinRTAbiInvoke_f85ee832c845a7706cd1afef6d87a584-a1IvkLU", call.name)
+                    }
+                    caller to call.owner
                 }
-                assertEquals(2, reads.toSet().size)
-                owners.map { it.name }.toSet()
+                assertEquals(ordered.map { it.nameWithoutExtension }.toSet(), reads.keys)
+                assertEquals(physicalCalls.keys, reads.values.toSet())
+                return reads
             }
-            assertEquals("Shared owners must not depend on source traversal order", ownersByOrder[0], ownersByOrder[1])
+            val mixed = compile(0, sources)
+            assertEquals(mixed.getValue("First"), mixed.getValue("Fifth"))
+            assertEquals(mixed.getValue("Second"), mixed.getValue("Fourth"))
+            assertEquals("Inline, ordinary and Long owners must be distinct", 3, mixed.values.toSet().size)
+            assertEquals("Source order", mixed, compile(1, sources.reversed()))
+            val (inlineFiles, ordinaryFiles) = sources.partition { it.nameWithoutExtension in published }
+            assertEquals("Separate incremental rounds", mixed, compile(2, inlineFiles) + compile(3, ordinaryFiles))
         } finally {
             directory.deleteRecursively()
         }

@@ -24,7 +24,8 @@ import org.jetbrains.kotlin.name.Name
  * Marshaling, ownership and projection types stay at the caller.
  */
 internal class WinRTAbiCallFunctions {
-    private val functions = mutableMapOf<Pair<IrFile, String>, IrSimpleFunction>()
+    private val functions = mutableMapOf<IrFile, IrSimpleFunction>()
+    private val accessor = Name.identifier("access\$kotlinWinRTAbiInvoke_")
 
     fun call(
         builder: DeclarationIrBuilder,
@@ -37,19 +38,24 @@ internal class WinRTAbiCallFunctions {
         emit: (DeclarationIrBuilder, IrSimpleFunction, List<IrExpression>) -> IrExpression,
     ): IrExpression {
         val source = requireNotNull(owner.abiContainingFile())
-        val file = supportFiles.file(source, signature)
-        val function = functions.getOrPut(file to signature) {
-            // The bootstrap and full plugins may both process this module.
-            val identity = signature + "|" + file.packageFqName + "|" +
-                file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
-            val name = Name.identifier("kotlinWinRTAbiInvoke_" + supportFiles.identity(source, identity))
-            val accessor = Name.identifier("access\$$name")
-            file.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name == accessor || it.name == name }
+        // Incremental compilation may replace just one caller's output. Its owner must never
+        // overwrite the other linkage kind, even when both use the same physical signature.
+        val published = owner.inInlineBody()
+        val file = supportFiles.file(source, if (published) signature else "access|$signature")
+        val function = functions.getOrPut(file) {
+            // Existing inlined consumers link the original owner and mangled method directly.
+            // A synthetic accessor needs no second hash since its owner identifies the shape.
+            val name = if (published) {
+                val identity = signature + "|" + file.packageFqName + "|" +
+                    file.fileEntry.name.substringAfterLast('/').substringAfterLast('\\')
+                Name.identifier("kotlinWinRTAbiInvoke_" + supportFiles.identity(source, identity))
+            } else accessor
+            file.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name == name }
                 ?: context.irFactory.buildFun {
                     // Cross-package callers need public JVM access to the private handle.
                     // Make the exact invocation itself the accessor, without a forwarding call.
-                    this.name = accessor
-                    origin = IrDeclarationOrigin.SYNTHETIC_ACCESSOR
+                    this.name = name
+                    if (!published) origin = IrDeclarationOrigin.SYNTHETIC_ACCESSOR
                     visibility = DescriptorVisibilities.PUBLIC
                     returnType = resultType
                 }.apply {
@@ -61,12 +67,6 @@ internal class WinRTAbiCallFunctions {
                     }
                     file.declarations += this
                 }
-        }
-        // Previously inlined consumers link the original value-class-mangled name directly.
-        // Promote the shared symbol in place, independent of the order of ordinary and inline callers.
-        if (function.origin == IrDeclarationOrigin.SYNTHETIC_ACCESSOR && owner.inInlineBody()) {
-            function.name = Name.identifier(function.name.asString().removePrefix("access\$"))
-            function.origin = IrDeclarationOrigin.DEFINED
         }
         check(function.returnType == resultType && function.parameters.map { it.type } == callArguments.map { it.type }) {
             "A physical ABI identity must have one canonical Kotlin signature: $signature"

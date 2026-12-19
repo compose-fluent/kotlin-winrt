@@ -351,7 +351,6 @@ private class JvmFfmSymbols private constructor(
 ) {
     private val supportFiles = WinRTAbiSupportFiles()
     private val calls = WinRTAbiCallFunctions()
-    private val exactHandleFields = mutableMapOf<Pair<IrFile, List<WinRTProjectionCallSiteAbiCarrier>>, IrField>()
 
     fun emit(
         builder: DeclarationIrBuilder,
@@ -447,47 +446,36 @@ private class JvmFfmSymbols private constructor(
         ownerFunction: IrSimpleFunction,
         carriers: List<WinRTProjectionCallSiteAbiCarrier>,
     ): IrExpression {
-        val source = ownerFunction.abiContainingFile()
+        val file = ownerFunction.abiContainingFile()
             ?: error("kotlin-winrt could not locate the JVM call site's file owner.")
-        val file = supportFiles.file(source, "jvm-hresult|" + carriers.joinToString("|"))
-        val key = file to carriers.toList()
-        val field = exactHandleFields.getOrPut(key) {
-            val fieldName = Name.identifier(
+        // The shared function and its private handle are created together once per JVM file.
+        val field = pluginContext.irFactory.buildField {
+            startOffset = ownerFunction.startOffset
+            endOffset = ownerFunction.endOffset
+            origin = IrDeclarationOrigin.DEFINED
+            name = Name.identifier(
                 "kotlinWinRTExactHResultHandle_" +
-                    carriers.joinToString("_") { carrier -> carrier.name.lowercase() }.ifEmpty { "no_args" },
+                    carriers.joinToString("_") { it.name.lowercase() }.ifEmpty { "no_args" },
             )
-            file.declarations.filterIsInstance<IrField>().singleOrNull { candidate -> candidate.name == fieldName }
-                ?: pluginContext.irFactory.buildField {
-                    startOffset = ownerFunction.startOffset
-                    endOffset = ownerFunction.endOffset
-                    origin = IrDeclarationOrigin.DEFINED
-                    name = fieldName
-                    visibility = DescriptorVisibilities.PRIVATE
-                    type = createExactHResultHandle.owner.returnType
-                    isFinal = true
-                    isStatic = true
-                }.also { created ->
-                    created.parent = file
-                    val initializerBuilder = DeclarationIrBuilder(
-                        pluginContext,
-                        created.symbol,
-                        ownerFunction.startOffset,
-                        ownerFunction.endOffset,
-                    )
-                    val layouts = carriers.map { carrier ->
-                        requireNotNull(carrierLayouts[carrier]) {
-                            "No exact JVM FFM layout exists for closed carrier $carrier."
-                        }.get(initializerBuilder)
-                    }
-                    created.initializer = pluginContext.irFactory.createExpressionBody(
-                        initializerBuilder.irCall(createExactHResultHandle).apply {
-                            arguments[0] = initializerBuilder.irGetObject(handlesOwner)
-                            arguments[1] = initializerBuilder.irVararg(memoryLayoutType, layouts)
-                        },
-                    )
-                    file.declarations += created
-                }
+            visibility = DescriptorVisibilities.PRIVATE
+            type = createExactHResultHandle.owner.returnType
+            isFinal = true
+            isStatic = true
         }
+        field.parent = file
+        val initializer = DeclarationIrBuilder(pluginContext, field.symbol, ownerFunction.startOffset, ownerFunction.endOffset)
+        val layouts = carriers.map { carrier ->
+            requireNotNull(carrierLayouts[carrier]) {
+                "No exact JVM FFM layout exists for closed carrier $carrier."
+            }.get(initializer)
+        }
+        field.initializer = pluginContext.irFactory.createExpressionBody(
+            initializer.irCall(createExactHResultHandle).apply {
+                arguments[0] = initializer.irGetObject(handlesOwner)
+                arguments[1] = initializer.irVararg(memoryLayoutType, layouts)
+            },
+        )
+        file.declarations += field
         return builder.irGetField(null, field)
     }
 
@@ -541,16 +529,6 @@ private class JvmFfmSymbols private constructor(
     ) {
         fun get(builder: DeclarationIrBuilder): IrExpression =
             field?.let { builder.irGetField(null, it) } ?: builder.irCall(requireNotNull(getter))
-    }
-
-    private class StaticObjectValue(
-        private val owner: IrClassSymbol,
-        private val field: IrField?,
-        private val getter: IrSimpleFunctionSymbol?,
-    ) {
-        fun get(builder: DeclarationIrBuilder): IrExpression =
-            field?.let { builder.irGetField(null, it) }
-                ?: builder.irCall(requireNotNull(getter)).apply { dispatchReceiver = builder.irGetObject(owner) }
     }
 
     companion object {
