@@ -115,13 +115,18 @@ internal object RawObjectAbiSupport {
         }
 }
 
+// Keep the original published signature for projections compiled before the missing-key sentinel.
+@PublishedApi
+internal inline fun <T> projectWinRTLookupResult(hResult: Int, result: RawAddress, project: (RawAddress) -> T): T? =
+    projectWinRTLookupResult(hResult, result, project, null)
+
 // Both packed and out-parameter map lookups distinguish a missing key from a successful null.
 @PublishedApi
 internal inline fun <T> projectWinRTLookupResult(
     hResult: Int,
     result: RawAddress,
     project: (RawAddress) -> T,
-    absent: T? = null,
+    absent: T?,
 ): T? =
     if (hResult == KnownHResults.E_BOUNDS.value) {
         absent

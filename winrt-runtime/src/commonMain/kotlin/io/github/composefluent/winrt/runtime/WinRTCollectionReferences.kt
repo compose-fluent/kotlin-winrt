@@ -78,10 +78,14 @@ internal inline fun <T> projectMapLookupResult(
 ): T? = projectMapLookupResult(status, readResult, project = adapter::projectOwnedAbi)
 
 @PublishedApi
+internal inline fun <T> projectMapLookupResult(status: Long, readResult: () -> RawAddress, project: (RawAddress) -> T): T? =
+    projectMapLookupResult(status, readResult, null, project)
+
+@PublishedApi
 internal inline fun <T> projectMapLookupResult(
     status: Long,
     readResult: () -> RawAddress,
-    absent: T? = null,
+    absent: T?,
     project: (RawAddress) -> T,
 ): T? {
     val hr = status.toInt()
