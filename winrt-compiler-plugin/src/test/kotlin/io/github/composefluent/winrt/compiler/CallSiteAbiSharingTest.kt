@@ -61,6 +61,9 @@ class CallSiteAbiSharingTest {
                     assertEquals(1, owner.fields.count { it.desc == "Ljava/lang/invoke/MethodHandle;" })
                     assertTrue(owner.fields.single().access and Opcodes.ACC_FINAL != 0)
                     assertTrue(owner.fields.single().access and Opcodes.ACC_PRIVATE != 0)
+                    val factory = owner.methods.single { it.name == "<clinit>" }.instructions.toArray()
+                        .filterIsInstance<MethodInsnNode>().single { it.name == "createExactHResultWordHandle" }
+                    assertEquals("io/github/composefluent/winrt/runtime/WinRTJvmFfmDowncallHandles\$Words", factory.owner)
                 }
                 val calls = classes.flatMap { it.methods }.filter { it.name.startsWith("invoke") }
                 assertEquals(3, calls.size)

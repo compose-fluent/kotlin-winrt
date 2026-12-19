@@ -26,6 +26,7 @@ import org.jetbrains.kotlin.ir.builders.irSetField
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
 import org.jetbrains.kotlin.ir.builders.irVararg
+import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
@@ -564,7 +565,11 @@ private class JvmFfmSymbols private constructor(
             val methodHandle = pluginContext.findDirectClass(JAVA_METHOD_HANDLE_CLASS_ID, fromFile) ?: return null
             val valueLayout = pluginContext.findDirectClass(JAVA_VALUE_LAYOUT_CLASS_ID, fromFile) ?: return null
             val addressLayout = pluginContext.findDirectClass(JAVA_ADDRESS_LAYOUT_CLASS_ID, fromFile) ?: return null
-            val handles = pluginContext.findDirectClass(WINRT_JVM_FFM_HANDLES_CLASS_ID, fromFile) ?: return null
+            val segmentHandles = pluginContext.findDirectClass(WINRT_JVM_FFM_HANDLES_CLASS_ID, fromFile) ?: return null
+            // The nested word factory has its own JVM initialization boundary. Older
+            // runtimes expose the same entry on the object that owns the segment handles.
+            val handles = segmentHandles.owner.declarations.filterIsInstance<IrClass>()
+                .singleOrNull { it.name.asString() == "Words" }?.symbol ?: segmentHandles
             val exactHandle = handles.directFunction("createExactHResultWordHandle", listOf("kotlin.Array<out java.lang.foreign.MemoryLayout>"), "java.lang.invoke.MethodHandle") ?: return null
             fun staticLayoutValue(classId: ClassId, owner: IrClassSymbol, name: String): StaticValue? {
                 val property = owner.owner.declarations.filterIsInstance<IrProperty>()

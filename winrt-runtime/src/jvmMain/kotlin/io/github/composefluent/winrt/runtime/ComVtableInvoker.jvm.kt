@@ -12,436 +12,154 @@ import java.lang.invoke.MethodType
 import kotlin.concurrent.atomics.AtomicLong
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 
-@OptIn(ExperimentalAtomicApi::class)
 actual object ComVtableInvoker {
-    private val linker = Linker.nativeLinker()
-    private val lookup = MethodHandles.lookup()
-    private val sharedArena = Arena.global()
-    private val genericDowncallHandles = ConcurrentCacheMap<ComMethodSignature, MethodHandle>()
-    private val callbackEntries = ConcurrentCacheMap<Long, RegisteredCallback>()
-    private val nextCallbackId = AtomicLong(1)
-    private val pointerHandle =
-        linker.downcallHandle(FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS))
-    private val hResultHandle = WinRTJvmFfmDowncallHandles.hResultNoArgs
-    private val hResultPtrHandle = WinRTJvmFfmDowncallHandles.hResultAddress
-    private val hResultInt32Handle = WinRTJvmFfmDowncallHandles.hResultInt32
-    private val hResultInt64Handle = WinRTJvmFfmDowncallHandles.hResultInt64
-    private val hResultPtrPtrHandle = WinRTJvmFfmDowncallHandles.hResultAddressAddress
-    private val hResultInt32PtrHandle = WinRTJvmFfmDowncallHandles.hResultInt32Address
-    private val hResultInt32Int32Handle = WinRTJvmFfmDowncallHandles.hResultInt32Int32
-    private val hResultPtrPtrPtrHandle = WinRTJvmFfmDowncallHandles.hResultAddressAddressAddress
-    private val hResultInt32PtrPtrHandle = WinRTJvmFfmDowncallHandles.hResultInt32AddressAddress
-    private val hResultPtrInt32PtrHandle = WinRTJvmFfmDowncallHandles.hResultAddressInt32Address
-    private val hResultInt32Int32PtrPtrHandle = WinRTJvmFfmDowncallHandles.hResultInt32Int32AddressAddress
-    private val hResultPtrPtrPtrPtrHandle = WinRTJvmFfmDowncallHandles.hResultAddressAddressAddressAddress
-    private val hResultPtrPtrInt32PtrHandle = WinRTJvmFfmDowncallHandles.hResultAddressAddressInt32Address
-    private val hResultPtrPtrPtrInt32PtrHandle = WinRTJvmFfmDowncallHandles.hResultAddressAddressAddressInt32Address
-    private val hResultPtrPtrInt32PtrInt32PtrHandle =
-        WinRTJvmFfmDowncallHandles.hResultAddressAddressInt32AddressInt32Address
-    private val hResultPtrPtrPtrInt32PtrInt32Handle =
-        WinRTJvmFfmDowncallHandles.hResultAddressAddressAddressInt32AddressInt32
+    private object PointerResult {
+        val handle = Linker.nativeLinker().downcallHandle(FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS))
+    }
 
     actual fun invokePointer(
         instance: RawComPtr,
         slot: Int,
     ): RawAddress {
         val instanceSegment = asSegment(instance)
-        return (pointerHandle.invoke(vtableEntry(instanceSegment, slot), instanceSegment) as MemorySegment)
+        return (PointerResult.handle.invoke(vtableEntry(instanceSegment, slot), instanceSegment) as MemorySegment)
             .asRawAddress()
     }
 
-    actual fun invoke(
-        instance: RawComPtr,
-        slot: Int,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultHandle.invoke(vtableEntry(instanceSegment, slot), instanceSegment) as Int
-    }
+    // Fixed HRESULT signatures use the same raw-word calls as generated projections.
+    // Kotlin adapters normalize aliases. Callers retain ownership of borrowed pointers.
+    @WinRTAbiCallSite
+    actual fun invoke(instance: RawComPtr, slot: Int): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawAddress): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    internal actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: NativeScalarScratchFrame): Int =
+        try {
+            invokeArgs(instance, slot, arg0.pointer)
+        } finally {
+            winRTKeepAlive(arg0)
+        }
+
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawComPtr): Int =
+        invokeArgs(instance, slot, arg0.asRawAddress())
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Int): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: UInt): Int =
+        invokeArgs(instance, slot, arg0.toInt())
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Long): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawAddress, arg1: RawAddress): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawComPtr, arg1: RawAddress): Int =
+        invokeArgs(instance, slot, arg0.asRawAddress(), arg1)
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Int, arg1: RawAddress): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Int, arg1: RawComPtr, arg2: RawAddress): Int =
+        invokeArgs(instance, slot, arg0, arg1.asRawAddress(), arg2)
+
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: UInt, arg1: RawAddress): Int =
+        invokeArgs(instance, slot, arg0.toInt(), arg1)
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Int, arg1: Int): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawAddress, arg1: RawAddress, arg2: RawAddress): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Int, arg1: RawAddress, arg2: RawAddress): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawAddress, arg1: Int, arg2: RawAddress): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: UInt, arg1: RawAddress, arg2: RawAddress): Int =
+        invokeArgs(instance, slot, arg0.toInt(), arg1, arg2)
+
+    @WinRTAbiCallSite
+    actual fun invokeArgs(
+        instance: RawComPtr, slot: Int,
+        arg0: Int, arg1: Int, arg2: RawAddress, arg3: RawAddress,
+    ): Int =
+        TODO("Lowered while building winrt-runtime")
 
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrHandle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, asSegment(arg0)) as Int
-    }
-
-    internal actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: NativeScalarScratchFrame,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrHandle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, arg0.segment) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: UInt, arg1: Int, arg2: RawAddress, arg3: RawAddress,
+    ): Int =
+        invokeArgs(instance, slot, arg0.toInt(), arg1, arg2, arg3)
 
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawComPtr,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrHandle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, asSegment(arg0)) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: UInt, arg1: UInt, arg2: RawAddress, arg3: RawAddress,
+    ): Int =
+        invokeArgs(instance, slot, arg0.toInt(), arg1.toInt(), arg2, arg3)
 
+    @WinRTAbiCallSite
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Int,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32Handle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, arg0) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: RawAddress, arg1: RawAddress, arg2: Int, arg3: RawAddress,
+    ): Int =
+        TODO("Lowered while building winrt-runtime")
 
+    @WinRTAbiCallSite
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: UInt,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32Handle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, arg0.toInt()) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: RawAddress, arg1: RawAddress, arg2: RawAddress, arg3: RawAddress,
+    ): Int =
+        TODO("Lowered while building winrt-runtime")
 
+    @WinRTAbiCallSite
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Long,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt64Handle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, arg0) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: RawAddress, arg1: RawAddress, arg2: RawAddress, arg3: Int, arg4: RawAddress,
+    ): Int =
+        TODO("Lowered while building winrt-runtime")
 
+    @WinRTAbiCallSite
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-        ) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: RawAddress, arg1: RawAddress, arg2: Int, arg3: RawAddress, arg4: Int, arg5: RawAddress,
+    ): Int =
+        TODO("Lowered while building winrt-runtime")
 
+    @WinRTAbiCallSite
     actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawComPtr,
-        arg1: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Int,
-        arg1: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32PtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0,
-            asSegment(arg1),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Int,
-        arg1: RawComPtr,
-        arg2: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32PtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0,
-            asSegment(arg1),
-            asSegment(arg2),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: UInt,
-        arg1: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32PtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0.toInt(),
-            asSegment(arg1),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Int,
-        arg1: Int,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32Int32Handle.invoke(vtableEntry(instanceSegment, slot), instanceSegment, arg0, arg1) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-        arg2: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-            asSegment(arg2),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Int,
-        arg1: RawAddress,
-        arg2: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32PtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0,
-            asSegment(arg1),
-            asSegment(arg2),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: Int,
-        arg2: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrInt32PtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            arg1,
-            asSegment(arg2),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: UInt,
-        arg1: RawAddress,
-        arg2: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32PtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0.toInt(),
-            asSegment(arg1),
-            asSegment(arg2),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: Int,
-        arg1: Int,
-        arg2: RawAddress,
-        arg3: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32Int32PtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0,
-            arg1,
-            asSegment(arg2),
-            asSegment(arg3),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: UInt,
-        arg1: Int,
-        arg2: RawAddress,
-        arg3: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32Int32PtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0.toInt(),
-            arg1,
-            asSegment(arg2),
-            asSegment(arg3),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: UInt,
-        arg1: UInt,
-        arg2: RawAddress,
-        arg3: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultInt32Int32PtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            arg0.toInt(),
-            arg1.toInt(),
-            asSegment(arg2),
-            asSegment(arg3),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-        arg2: Int,
-        arg3: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrInt32PtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-            arg2,
-            asSegment(arg3),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-        arg2: RawAddress,
-        arg3: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrPtrPtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-            asSegment(arg2),
-            asSegment(arg3),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-        arg2: RawAddress,
-        arg3: Int,
-        arg4: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrPtrInt32PtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-            asSegment(arg2),
-            arg3,
-            asSegment(arg4),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-        arg2: Int,
-        arg3: RawAddress,
-        arg4: Int,
-        arg5: RawAddress,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrInt32PtrInt32PtrHandle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-            arg2,
-            asSegment(arg3),
-            arg4,
-            asSegment(arg5),
-        ) as Int
-    }
-
-    actual fun invokeArgs(
-        instance: RawComPtr,
-        slot: Int,
-        arg0: RawAddress,
-        arg1: RawAddress,
-        arg2: RawAddress,
-        arg3: Int,
-        arg4: RawAddress,
-        arg5: Int,
-    ): Int {
-        val instanceSegment = asSegment(instance)
-        return hResultPtrPtrPtrInt32PtrInt32Handle.invoke(
-            vtableEntry(instanceSegment, slot),
-            instanceSegment,
-            asSegment(arg0),
-            asSegment(arg1),
-            asSegment(arg2),
-            arg3,
-            asSegment(arg4),
-            arg5,
-        ) as Int
-    }
+        instance: RawComPtr, slot: Int,
+        arg0: RawAddress, arg1: RawAddress, arg2: RawAddress, arg3: Int, arg4: RawAddress, arg5: Int,
+    ): Int =
+        TODO("Lowered while building winrt-runtime")
 
     internal actual fun invokeGeneric(
         instance: RawComPtr,
         slot: Int,
         signature: ComMethodSignature,
         args: LongArray,
-    ): Int = invokeCore(instance, slot, signature, args)
+    ): Int = GenericDowncalls.invoke(instance, slot, signature, args)
 
     internal actual fun createComMethodCallback(
         signature: ComMethodSignature,
         callback: (List<Any?>) -> Int,
     ): NativeCallbackHandle {
         val callbackKinds = signature.callbackParameterKinds()
-        return createCallback(
+        return ComCallbacks.createCallback(
             key = CallbackSignature(signature.resultKind, callbackKinds),
             callback = callback,
         )
@@ -451,7 +169,7 @@ actual object ComVtableInvoker {
         signature: ComMethodSignature,
         callback: ComRawWordCallback,
     ): NativeCallbackHandle =
-        createRawWordCallback(
+        ComCallbacks.createRawWordCallback(
             key = CallbackSignature(
                 resultKind = signature.resultKind,
                 parameterKinds = signature.callbackParameterKinds(),
@@ -463,12 +181,17 @@ actual object ComVtableInvoker {
         parameterKinds: List<ComAbiValueKind>,
         callback: (List<Any?>) -> Int,
     ): NativeCallbackHandle =
-        createCallback(
+        ComCallbacks.createCallback(
             key = CallbackSignature(ComAbiValueKind.Int32, parameterKinds),
             callback = callback,
         )
+}
 
-    private fun invokeCore(
+private object GenericDowncalls {
+    private val linker = Linker.nativeLinker()
+    private val genericDowncallHandles = ConcurrentCacheMap<ComMethodSignature, MethodHandle>()
+
+    fun invoke(
         instance: RawComPtr,
         slot: Int,
         signature: ComMethodSignature,
@@ -528,8 +251,17 @@ actual object ComVtableInvoker {
             }
         }
     }
+}
 
-    private fun createCallback(
+@OptIn(ExperimentalAtomicApi::class)
+private object ComCallbacks {
+    private val linker = Linker.nativeLinker()
+    private val lookup = MethodHandles.lookup()
+    private val sharedArena = Arena.global()
+    private val callbackEntries = ConcurrentCacheMap<Long, RegisteredCallback>()
+    private val nextCallbackId = AtomicLong(1)
+
+    fun createCallback(
         key: CallbackSignature,
         callback: (List<Any?>) -> Int,
     ): NativeCallbackHandle {
@@ -538,11 +270,10 @@ actual object ComVtableInvoker {
         }
 
         val callbackId = nextCallbackId()
-        callbackEntries[callbackId] = RegisteredCallback(key, callback)
 
         val baseHandle =
             lookup.findStatic(
-                ComVtableInvoker::class.java,
+                ComCallbacks::class.java,
                 "invokeCallbackBridge",
                 MethodType.methodType(
                     Int::class.javaPrimitiveType,
@@ -560,13 +291,14 @@ actual object ComVtableInvoker {
                 ),
             )
         val stub = linker.upcallStub(exactHandle, key.asFunctionDescriptor(), sharedArena)
+        callbackEntries[callbackId] = RegisteredCallback(key, callback)
         return NativeCallbackHandle(
             pointer = stub.asRawAddress(),
             onClose = { callbackEntries.remove(callbackId) },
         )
     }
 
-    private fun createRawWordCallback(
+    fun createRawWordCallback(
         key: CallbackSignature,
         callback: ComRawWordCallback,
     ): NativeCallbackHandle {
@@ -580,10 +312,9 @@ actual object ComVtableInvoker {
             "Raw-word callbacks do not materialize by-value struct carriers: ${key.parameterKinds}."
         }
 
-        val callbackArena = Arena.ofShared()
         var target =
             lookup.findStatic(
-                ComVtableInvoker::class.java,
+                ComCallbacks::class.java,
                 "invokeRawWordCallbackDirect",
                 MethodType.methodType(
                     Int::class.javaPrimitiveType,
@@ -612,6 +343,7 @@ actual object ComVtableInvoker {
                 key.parameterKinds.map(::carrierClass),
             ),
         )
+        val callbackArena = Arena.ofShared()
         return try {
             val stub = linker.upcallStub(exactHandle, key.asFunctionDescriptor(), callbackArena)
             NativeCallbackHandle(
@@ -685,7 +417,7 @@ actual object ComVtableInvoker {
 
     private fun rawWordFilter(name: String, carrier: Class<*>): MethodHandle =
         lookup.findStatic(
-            ComVtableInvoker::class.java,
+            ComCallbacks::class.java,
             name,
             MethodType.methodType(Long::class.javaPrimitiveType, carrier),
         )
