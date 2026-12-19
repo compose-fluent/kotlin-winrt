@@ -12,21 +12,11 @@ package io.github.composefluent.winrt.runtime
  */
 internal object ReferenceTrackerManager {
     private val lock = PlatformLock()
-    private val trackers = linkedMapOf<Long, TrackerEntry>()
-    private val targets = mutableSetOf<ManagedComHostState>()
-    // A host request is unconditional. At an asynchronous retirement boundary, also
-    // consider the amount of *new and still outstanding* cross-heap work. Counting
-    // identity registrations here avoids a probe, allocation or lock on ordinary ABI calls.
-    private var remainingGrowthBudget = GRAPH_GROWTH_BUDGET
-    private var lastGraphSize = 0L
-
-    private fun countAddition() {
-        if (remainingGrowthBudget > 0) remainingGrowthBudget--
-    }
+    private val graph = ReferenceTrackerGraph()
 
     // Each registration represents one generation. Two pending owners can have the same COM address.
-    private val disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, RawComObjectReferenceSupport>()
-    private val finalizerReleases = mutableListOf<() -> Unit>()
+    private var disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, RawComObjectReferenceSupport>()
+    private var finalizerReleases = mutableListOf<() -> Unit>()
     internal val isCollecting: Boolean get() = PlatformFinalization.tracking
     private var currentSource: ReferenceTrackerSource? = null
     private var managerPointer: RawComPtr = PlatformAbi.nullComPtr
@@ -36,42 +26,23 @@ internal object ReferenceTrackerManager {
         private set
 
     internal fun registerTarget(target: ManagedComHostState) {
-        lock.withLock { if (targets.add(target)) countAddition() }
+        lock.withLock { graph.register(target) }
     }
 
     internal fun unregisterTarget(target: ManagedComHostState) {
-        lock.withLock { targets -= target }
+        lock.withLock { graph.unregister(target) }
     }
 
     fun attach(registration: ReferenceTrackerRegistration) {
         val trackerPointer = registration.pointer
         ensureManager(trackerPointer)
-        val key = PlatformAbi.pointerKey(trackerPointer.asRawAddress())
-        var connect = false
-        lock.withLock {
-            val entry = trackers.getOrPut(key) {
-                countAddition()
-                TrackerEntry(pointer = trackerPointer, contextTokenKey = currentContextTokenKey())
-            }
-            if (!entry.connected) {
-                entry.connected = true
-                connect = true
-            }
-            entry.registrations.add(registration)
-        }
-        if (!connect) return
+        val entry = lock.withLock { graph.attach(registration, ::currentContextTokenKey) } ?: return
         try {
             invokeTracker(trackerPointer, ReferenceTrackerVftblSlots.ConnectFromTrackerSource)
         } catch (failure: Throwable) {
             // An unpublished wrapper must not strand its registration (or a raw
             // pointer to it) in the next walk. Preserve any reentrant registrations.
-            lock.withLock {
-                val entry = trackers[key]
-                if (entry != null && entry.registrations.remove(registration)) {
-                    if (entry.registrations.isEmpty()) trackers.remove(key)
-                    else entry.connected = false
-                }
-            }
+            lock.withLock { graph.connectFailed(entry, registration) }
             throw failure
         }
     }
@@ -82,15 +53,8 @@ internal object ReferenceTrackerManager {
         owner: RawComObjectReferenceSupport,
         origin: ComReleaseOrigin,
     ): Boolean {
-        val key = PlatformAbi.pointerKey(registration.pointer.asRawAddress())
         val entry = lock.withLock {
-            val entry = trackers[key] ?: return@withLock null
-            if (!entry.registrations.remove(registration)) return@withLock null
-            // A closed wrapper can itself remain reachable. Drop only its edge to
-            // the shared target list; the other interfaces still need the contents.
-            registration.source.get()?.targets = null
-            if (entry.registrations.isNotEmpty()) return@withLock null
-            trackers.remove(key)
+            val entry = graph.detach(registration) ?: return@withLock null
             // Disconnect can synchronously ask the host to complete all pending releases.
             disconnectedReleases[registration] = owner
             entry
@@ -125,7 +89,8 @@ internal object ReferenceTrackerManager {
 
     fun releaseDisconnectedReferenceSources() {
         val releases = lock.withLock {
-            disconnectedReleases.values.toList().also { disconnectedReleases.clear() }
+            if (disconnectedReleases.isEmpty()) return
+            disconnectedReleases.values.also { disconnectedReleases = linkedMapOf() }
         }
         var failure: Throwable? = null
         for (owner in releases) failure = failure.attemptRelease { owner.completeDisconnectedRelease() }
@@ -163,15 +128,9 @@ internal object ReferenceTrackerManager {
 
     internal fun clearForTests() {
         releaseDisconnectedReferenceSources()
+        disconnectSources { true }
         lock.withLock {
-            trackers.values.forEach { entry ->
-                if (entry.connected) {
-                    invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
-                }
-            }
-            trackers.clear()
-            remainingGrowthBudget = GRAPH_GROWTH_BUDGET
-            lastGraphSize = targets.size.toLong()
+            graph.clearForTests()
             if (!PlatformAbi.isNull(managerPointer)) {
                 WinRTPlatformApi.releaseRaw(managerPointer.asRawAddress())
                 managerPointer = PlatformAbi.nullComPtr
@@ -228,19 +187,11 @@ internal object ReferenceTrackerManager {
     internal fun afterContentRetired() = collect(afterRetirement = true)
 
     private fun collect(afterRetirement: Boolean) {
-        var earlyHostRequest = false
-        var extraBudget = 0
+        var walk = ReferenceTrackerSchedule.Walk.Host
+        var completedWalk = false
         val manager = lock.withLock {
             if (isCollecting || PlatformAbi.isNull(managerPointer)) return
-            if (afterRetirement) {
-                if (remainingGrowthBudget != 0 || trackers.isEmpty() || targets.isEmpty()) return
-                val growth = trackers.size.toLong() + targets.size - lastGraphSize
-                if (growth < GRAPH_GROWTH_BUDGET / 2) return
-            }
-            // If XAML is walking this graph well before the fallback is due, give
-            // the host more room to do so again. Never carry unused budget forward.
-            earlyHostRequest = !afterRetirement && remainingGrowthBudget > GRAPH_GROWTH_BUDGET / 2
-            remainingGrowthBudget = GRAPH_GROWTH_BUDGET
+            walk = graph.begin(afterRetirement) ?: return
             PlatformFinalization.tracking = true
             managerPointer
         }
@@ -278,16 +229,13 @@ internal object ReferenceTrackerManager {
                     )
                 }
             }
-            // Only a completed host walk earns this one-time extension.
-            if (earlyHostRequest && !walkFailed) extraBudget = GRAPH_GROWTH_BUDGET / 2
+            completedWalk = !walkFailed
         } finally {
             val releases = lock.withLock {
-                // Disconnect is synchronous but the platform cleaners may not have
-                // removed their registrations yet. Exclude those dead sources.
-                lastGraphSize = targets.size.toLong() + trackers.values.count { it.connected }
-                if (remainingGrowthBudget > 0) remainingGrowthBudget += extraBudget
+                graph.finish(walk, completedWalk)
                 PlatformFinalization.tracking = false
-                finalizerReleases.toList().also { finalizerReleases.clear() }
+                if (finalizerReleases.isEmpty()) emptyList()
+                else finalizerReleases.also { finalizerReleases = mutableListOf() }
             }
             // A failed release must not strand the other references queued by this collection.
             try {
@@ -302,21 +250,25 @@ internal object ReferenceTrackerManager {
 
     private fun setGlobalPegging(enabled: Boolean) {
         isGlobalPeggingEnabled = enabled
-        val snapshot = lock.withLock { targets.toList() }
+        val snapshot = lock.withLock { graph.targetSnapshot() }
         snapshot.forEach { it.updateTrackerRoot() }
     }
 
     private fun walkTrackerSources(): Boolean {
-        val snapshot = lock.withLock { trackers.values.filter(TrackerEntry::connected) }
-        val sources = ArrayList<ReferenceTrackerSource>()
+        val snapshot = lock.withLock { graph.connectedSnapshot() }
+        // Scratch storage belongs to this walk only. The graph retains weak source links,
+        // never the targets discovered by the callback.
+        val scratch = ReferenceTrackerSource()
         findReferenceTargetsCallback.createReference(IID.IFindReferenceTargetsCallback).use { callback ->
             for (entry in snapshot) {
-                lock.withLock { entry.registrations.mapNotNullTo(sources) { it.source.get() } }
-                // FindTrackerTargets describes one identity. Build its graph once,
-                // then publish it to every independently live interface wrapper.
-                val primary = sources.firstOrNull()
-                primary?.targets?.clear()
-                currentSource = primary
+                val claimed = lock.withLock {
+                    if (!graph.isConnected(entry)) return@withLock false
+                    val primary = entry.liveSource()
+                    scratch.targets = primary?.targets?.also { it.clear() }
+                    currentSource = if (primary == null) null else scratch
+                    true
+                }
+                if (!claimed) continue
                 try {
                     if (ComVtableInvoker.invokeArgs(
                             entry.pointer,
@@ -324,10 +276,12 @@ internal object ReferenceTrackerManager {
                             callback.pointer,
                         ) < 0
                     ) return false
-                    for (i in 1 until sources.size) sources[i].targets = primary?.targets
+                    if (currentSource != null) lock.withLock {
+                        if (graph.isConnected(entry)) entry.publish(scratch.targets)
+                    }
                 } finally {
                     currentSource = null
-                    sources.clear()
+                    scratch.targets = null
                 }
             }
         }
@@ -336,7 +290,7 @@ internal object ReferenceTrackerManager {
     }
 
     private fun disconnectCollectedSources() {
-        disconnectSources { entry -> entry.registrations.none { it.source.get() != null } }
+        disconnectSources { entry -> entry.liveSource() == null }
     }
 
     private fun disconnectCurrentThread() {
@@ -346,22 +300,15 @@ internal object ReferenceTrackerManager {
 
     // Disconnect can close this owner, remove a later entry or connect a new owner at
     // the same address. Claim just this generation and never dispatch while iterating the map.
-    private inline fun disconnectSources(matches: (TrackerEntry) -> Boolean) {
-        val snapshot = lock.withLock { trackers.values.toList() }
+    private inline fun disconnectSources(matches: (ReferenceTrackerGraph.Entry) -> Boolean) {
+        val snapshot = lock.withLock { graph.connectedSnapshot() }
         for (entry in snapshot) {
-            val key = PlatformAbi.pointerKey(entry.pointer.asRawAddress())
-            val claimed = lock.withLock {
-                if (trackers[key] !== entry || !entry.connected || !matches(entry)) return@withLock false
-                entry.connected = false
-                true
-            }
+            val claimed = lock.withLock { graph.isConnected(entry) && matches(entry) && graph.claimDisconnect(entry) }
             if (!claimed) continue
             try {
                 invokeTracker(entry.pointer, ReferenceTrackerVftblSlots.DisconnectFromTrackerSource)
             } catch (failure: Throwable) {
-                lock.withLock {
-                    if (trackers[key] === entry) entry.connected = true
-                }
+                lock.withLock { graph.disconnectFailed(entry) }
                 throw failure
             }
         }
@@ -484,17 +431,7 @@ internal object ReferenceTrackerManager {
         methods = emptyList(),
     )
 
-    private class TrackerEntry(
-        val pointer: RawComPtr,
-        val contextTokenKey: Long,
-        var connected: Boolean = false,
-    ) {
-        val registrations = linkedSetOf<ReferenceTrackerRegistration>()
-    }
-
-    // Measured in new tracker identities plus newly tracked targets. Repeated
-    // interfaces of one identity, navigation count and frame rate are irrelevant.
-    internal const val GRAPH_GROWTH_BUDGET = 4096
+    internal const val GRAPH_GROWTH_BUDGET = ReferenceTrackerSchedule.GROWTH_BUDGET
 }
 
 /** How this owner obtained its tracker-source notification for the instance pointer. */
