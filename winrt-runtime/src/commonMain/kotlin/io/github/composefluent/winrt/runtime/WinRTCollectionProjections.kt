@@ -1028,23 +1028,7 @@ object WinRTReadOnlyListProjection {
                             indexOut.writeUInt32(if (index >= 0) index.toUInt() else 0u)
                             KnownHResults.S_OK.value
                         },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(
-                                ComAbiValueKind.Int32,
-                                ComAbiValueKind.Int32,
-                                ComAbiValueKind.Pointer,
-                                ComAbiValueKind.Pointer,
-                            ),
-                        ) { startIndexWord, capacityWord, itemsOutWord, countOutWord, _, _, _ ->
-                            val startIndex = startIndexWord.toUInt()
-                            val capacity = capacityWord.toInt()
-                            val itemsOut = RawAddress(itemsOutWord)
-                            val countOut = RawAddress(countOutWord)
-                            val written = managed.drop(startIndex.toInt()).take(capacity)
-                            itemsOut.writeManagedValues(written, elementAdapter)
-                            countOut.writeUInt32(written.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
+                        vectorGetManyMethod(managed, elementAdapter),
                     ),
                 ),
             ),
@@ -1311,23 +1295,7 @@ object WinRTListProjection {
                             managed.clear()
                             KnownHResults.S_OK.value
                         },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(
-                                ComAbiValueKind.Int32,
-                                ComAbiValueKind.Int32,
-                                ComAbiValueKind.Pointer,
-                                ComAbiValueKind.Pointer,
-                            ),
-                        ) { startIndexWord, capacityWord, itemsOutWord, countOutWord, _, _, _ ->
-                            val startIndex = startIndexWord.toUInt()
-                            val capacity = capacityWord.toInt()
-                            val itemsOut = RawAddress(itemsOutWord)
-                            val countOut = RawAddress(countOutWord)
-                            val written = managed.drop(startIndex.toInt()).take(capacity)
-                            itemsOut.writeManagedValues(written, elementAdapter)
-                            countOut.writeUInt32(written.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
+                        vectorGetManyMethod(managed, elementAdapter),
                         collectionMethod(
                             signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
                         ) { sizeWord, itemsInWord, _, _, _, _, _ ->
@@ -2157,14 +2125,36 @@ private fun RawAddress.writeReturnedPointer(pointer: RawAddress) {
     PlatformAbi.writePointer(this, pointer)
 }
 
+private fun <T> vectorGetManyMethod(values: List<T>, adapter: WinRTReferenceValueAdapter<T>) =
+    collectionMethod(ComMethodSignatures.HResult_Int32_Int32_Ptr_Ptr) { startWord, capacityWord, itemsOut, countOut, _, _, _ ->
+        val start = startWord.toInt()
+        val capacity = capacityWord.toInt()
+        require(start >= 0) { "Requested element count $start is less than zero." }
+        require(capacity >= 0) { "Requested element count $capacity is less than zero." }
+        val count = minOf(capacity, (values.size - start).coerceAtLeast(0))
+        if (count > 0) {
+            // A marshaler can reenter the collection. Capture only this batch before writing any element.
+            val snapshot = ArrayList<T>(count)
+            if (values is RandomAccess) {
+                for (index in start until start + count) snapshot.add(values[index])
+            } else {
+                val cursor = values.listIterator(start)
+                while (snapshot.size < count) snapshot.add(cursor.next())
+            }
+            RawAddress(itemsOut).writeManagedValues(snapshot, adapter)
+        }
+        RawAddress(countOut).writeUInt32(count.toUInt())
+        KnownHResults.S_OK.value
+    }
+
 private fun <T> RawAddress.writeManagedValues(
     values: List<T>,
     adapter: WinRTReferenceValueAdapter<T>,
 ) {
     var writtenCount = 0
     try {
-        values.forEachIndexed { index, value ->
-            writeManagedValue(value, adapter, index)
+        while (writtenCount < values.size) {
+            writeManagedValue(values[writtenCount], adapter, writtenCount)
             writtenCount++
         }
     } catch (error: Throwable) {

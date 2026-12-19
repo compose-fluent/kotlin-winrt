@@ -1273,6 +1273,43 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun vector_get_many_snapshots_only_the_requested_range_before_marshaling() {
+        for (mutable in listOf(false, true)) {
+            val backing = MutableList(1024) { it.toString() }
+            var reads = 0
+            val source = object : MutableList<String> by backing {
+                override fun get(index: Int): String = error("Unexpected indexed read")
+                override fun listIterator(index: Int): MutableListIterator<String> {
+                    val cursor = backing.listIterator(index)
+                    return object : MutableListIterator<String> by cursor {
+                        override fun next(): String = cursor.next().also { reads++ }
+                    }
+                }
+            }
+            val observed = mutableListOf<String>()
+            val adapter = object : WinRTReferenceValueAdapter<String>(
+                "String", WinRTTypeSignature.string(), { error("unused") }, { error("unused") },
+            ) {
+                override val abiValueIsComReference = false
+                override fun createOutputMarshaler(value: String): WinRTObjectMarshaler {
+                    observed += value
+                    if (observed.size == 1) backing.clear()
+                    return WinRTObjectMarshaler(RawAddress.Null)
+                }
+            }
+            if (mutable) {
+                val abi = WinRTListProjection.fromManaged(source, adapter)
+                WinRTVectorReference(abi, vectorInterfaceIdFor(adapter)).use { it.getMany(2u, 3) }
+            } else {
+                val abi = WinRTReadOnlyListProjection.fromManaged(source, adapter)
+                WinRTVectorViewReference(abi, vectorViewInterfaceIdFor(adapter)).use { it.getMany(2u, 3) }
+            }
+            assertEquals(listOf("2", "3", "4"), observed)
+            assertEquals(3, reads)
+        }
+    }
+
+    @Test
     fun collection_get_many_rolls_back_outputs_before_an_element_failure() {
         // CsWinRT Marshalers.cs CopyManagedArray releases each preceding detached ABI output.
         LabelInspectableBox.create("rollback-object").use { box ->
