@@ -2110,6 +2110,11 @@ object ComWrappersSupport {
             pendingProjection = RawAddress.Null
             if (!isAggregation) {
                 if (isReferenceTrackerObject) initializeComposableReference(completedComposedReference)
+                // A QI can return a different tear-off. The factory's original interface
+                // may disappear on Release, even while the composed identity stays alive.
+                if (instancePointer != projectedInstancePointer && instancePointer != innerPointer) {
+                    host.retireExternalPointerAlias(instancePointer)
+                }
                 factoryInstanceToRelease = RawAddress.Null
                 WinRTPlatformApi.releaseRaw(instancePointer)
             }
@@ -2134,13 +2139,14 @@ object ComWrappersSupport {
             ).also { reference ->
                 val weakOwner = PlatformManagedWeakReference(reference)
                 registeredComposableReferences.getOrPut(value) { AtomicReference(weakOwner) }.store(weakOwner)
-                listOf(innerPointer, instancePointer, projectedInstancePointer)
-                    .filterNot(PlatformAbi::isNull).distinct().forEach { pointer ->
-                        registerObjectForComInterface(value, pointer, retainUnownedReference = false)
-                    }
+                registerObjectForComInterface(value, innerPointer, retainUnownedReference = false)
+                if (projectedInstancePointer != innerPointer) {
+                    registerObjectForComInterface(value, projectedInstancePointer, retainUnownedReference = false)
+                }
             }
         } catch (failure: Throwable) {
             constructionFailure = failure
+            failure.attemptRelease { host.clearExternalPointerAliases() }
             failure.releaseComposablePart(composedReference, pendingProjection)
             if (!isAggregation) {
                 failure.releaseComposablePart(null, factoryInstanceToRelease)

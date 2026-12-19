@@ -2498,6 +2498,70 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun composable_instance_tear_off_is_retired_before_its_last_release() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("80891084-5ee1-4c7b-92cf-efa84a20b753")
+        val interfaces = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList()))
+        val value = TestComposableManagedType("tear-off")
+        ComWrappersSupport.clearRegistriesForTests()
+        val replacement = Any()
+        val nextHost = WinRTInspectableComObject.inspectableBox(replacement)
+        try {
+            ComWrappersSupport.registerCcwFactory(TestComposableManagedType::class) {
+                WinRTCcwDefinition(interfaceDefinitions = interfaces, defaultInterfaceId = iid)
+            }
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = iid).use { target ->
+                PlatformAbi.confinedScope().use { scope ->
+                    val source = PlatformAbi.allocatePointerSlot(scope)
+                    val table = PlatformAbi.allocatePointerArray(scope, 3)
+                    PlatformAbi.writePointer(source, table)
+                    val p = ComAbiValueKind.Pointer
+                    var references = 1
+                    var staleQueries = 0
+                    var visibleDuringQuery = false
+                    var visibleDuringRelease = false
+                    ComAbiInteropBridge.createRawInt32Callback(listOf(p, p, p)) { args ->
+                        val id = PlatformAbi.readGuid(args[1] as RawAddress)
+                        if (references == 0) staleQueries++
+                        if (id == iid) visibleDuringQuery = WinRTInspectableComObject.findManagedValue(source) === value
+                        PlatformAbi.writePointer(args[2] as RawAddress, target.acquireReference(id))
+                        KnownHResults.S_OK.value
+                    }.use { query ->
+                        ComAbiInteropBridge.createRawInt32Callback(listOf(p)) { ++references }.use { add ->
+                            ComAbiInteropBridge.createRawInt32Callback(listOf(p)) {
+                                visibleDuringRelease = WinRTInspectableComObject.findManagedValue(source) != null
+                                if (--references == 0) nextHost.registerExternalPointerAlias(source)
+                                references
+                            }.use { release ->
+                                PlatformAbi.writePointerAt(table, 0, query.pointer)
+                                PlatformAbi.writePointerAt(table, 1, add.pointer)
+                                PlatformAbi.writePointerAt(table, 2, release.pointer)
+                                ComWrappersSupport.createComposableCCWForObject(value, null, iid) { _ ->
+                                    WinRTComposableFactoryResult(PlatformAbi.nullComPtr, source.asRawComPtr())
+                                }.use { composed ->
+                                    value.composableReference = composed
+                                    assertEquals(0, references)
+                                    assertEquals(0, staleQueries)
+                                    assertTrue(visibleDuringQuery)
+                                    assertFalse(visibleDuringRelease)
+                                    val address = composed.instance.pointer.asRawAddress()
+                                    assertSame(value, ComWrappersSupport.findObject<TestComposableManagedType>(address))
+                                }
+                                // Closing the previous host must not erase a reentrant claimant of this address.
+                                assertSame(replacement, WinRTInspectableComObject.findManagedValue(source))
+                            }
+                        }
+                    }
+                }
+                assertEquals(1, target.currentReferenceCount())
+            }
+        } finally {
+            nextHost.close()
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun composable_ccw_resolves_requested_base_interface_from_inner_after_factory_returns() {
         ComWrappersSupport.clearRegistriesForTests()
         val overrideInterfaceId = Guid("31313131-3131-3131-3131-313131313131")

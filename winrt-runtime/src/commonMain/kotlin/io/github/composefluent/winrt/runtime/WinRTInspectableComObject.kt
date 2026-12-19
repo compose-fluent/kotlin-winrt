@@ -507,8 +507,30 @@ internal class WinRTInspectableComObject private constructor(
         if (!aliases.add(key)) {
             return
         }
-        externalAliasRegistry[key] = this
+        if (externalAliasRegistry.putIfAbsent(key, this) != null) {
+            aliases.remove(key)
+            return
+        }
         incrementExternalPointerAliasCount()
+    }
+
+    internal fun retireExternalPointerAlias(pointer: RawAddress) {
+        val key = PlatformAbi.pointerKey(pointer)
+        if (externalInterfaceState.value?.pointerAliases?.remove(key) == true) removeExternalAlias(key)
+    }
+
+    internal fun clearExternalPointerAliases() {
+        val aliases = externalInterfaceState.value?.pointerAliases ?: return
+        aliases.forEach(::removeExternalAlias)
+        aliases.clear()
+    }
+
+    private fun removeExternalAlias(key: Long) {
+        try {
+            externalAliasRegistry.compute(key) { _, current -> if (current === this) null else current }
+        } finally {
+            decrementExternalPointerAliasCount()
+        }
     }
 
     internal fun setQueryInterfaceForwardTarget(reference: ComObjectReference?, weak: Boolean = false) {
@@ -974,16 +996,7 @@ internal class WinRTInspectableComObject private constructor(
         // again; a reentrant publisher must never wait for this cleanup to return.
         if (state != null && stateAction == null) clearGeneratedDelegateCache(managedValue)
         val external = externalInterfaceState.value
-        external?.pointerAliases?.forEach { key ->
-            try {
-                if (externalAliasRegistry[key]?.host === this) {
-                    externalAliasRegistry.remove(key)
-                }
-            } finally {
-                decrementExternalPointerAliasCount()
-            }
-        }
-        external?.pointerAliases?.clear()
+        clearExternalPointerAliases()
         // Final COM/tracker release has already closed inbound publication. The
         // binding is removed below and the storage is returned to its allocator; clearing
         // each private binding slot first cannot make a released COM pointer valid.
