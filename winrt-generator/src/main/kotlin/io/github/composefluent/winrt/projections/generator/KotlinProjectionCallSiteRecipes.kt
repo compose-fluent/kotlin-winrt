@@ -19,10 +19,7 @@ internal fun KotlinProjectionRenderer.buildCallSiteRecipe(
     require(binding.kind != KotlinProjectionAbiValueKind.GenericParameter) {
         "Closed WinMD call-site shape '${binding.typeName}' still contains a generic parameter."
     }
-    val recipe = buildStorageRecipe(binding).copy(
-        nullable = isNullableProjectedType(binding),
-        typeSignature = callSiteTypeSignature(binding),
-    )
+    val recipe = buildStorageRecipe(binding)
     val childInputValueAdapters = if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
         val elementBinding = binding.typeArguments.singleOrNull()
             ?: error("Closed WinMD array '${binding.typeName}' has no element binding.")
@@ -426,7 +423,6 @@ internal fun KotlinProjectionRenderer.isDirectMetadataProjection(
 private fun KotlinProjectionRenderer.buildStorageRecipe(
     binding: KotlinProjectionAbiTypeBinding,
 ): WinRTProjectionCallSiteRecipe {
-    val typeSignature = callSiteTypeSignature(binding)
     customObjectAbi(binding)?.let { customAbi ->
         val child = comReferenceRecipe(
             binding = binding,
@@ -464,7 +460,7 @@ private fun KotlinProjectionRenderer.buildStorageRecipe(
             abiCarriers = listOf(WinRTProjectionCallSiteAbiCarrier.ADDRESS),
             valueCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
             nullable = isNullableProjectedType(binding),
-            typeSignature = typeSignature,
+            typeSignature = callSiteTypeSignature(binding),
         )
         KotlinProjectionAbiValueKind.Boolean -> valueRecipe(
             binding,
@@ -525,7 +521,7 @@ private fun KotlinProjectionRenderer.buildStorageRecipe(
             nullable = isNullableProjectedType(binding),
             sizeBytes = 16,
             alignmentBytes = binding.abiAlignment?.takeIf { it > 0 } ?: 4,
-            typeSignature = typeSignature,
+            typeSignature = callSiteTypeSignature(binding),
         )
         KotlinProjectionAbiValueKind.Enum -> enumRecipe(binding)
         KotlinProjectionAbiValueKind.Struct -> structRecipe(binding)
@@ -1237,18 +1233,22 @@ private fun WinRTIntegralType.callSiteValueTransform(): WinRTProjectionCallSiteV
     }
 
 private fun KotlinProjectionRenderer.callSiteTypeSignature(binding: KotlinProjectionAbiTypeBinding): String =
-    binding.canonicalCallSiteTypeSignature(resolveValueTypeName(binding).toString())
+    binding.fixedTypeSignature() ?: binding.detailedTypeSignature(resolveValueTypeName(binding).toString())
 
 private fun KotlinProjectionRenderer.isNullableProjectedType(binding: KotlinProjectionAbiTypeBinding): Boolean =
     resolveValueTypeName(binding).isNullable
 
-internal fun KotlinProjectionAbiTypeBinding.canonicalCallSiteTypeSignature(
-    projectedTypeName: String = typeName.removeSuffix("?") + if (isNullableAbiTypeName) "?" else "",
-): String {
-    if (hasKnownInspectableOutputInterface()) {
-        return "InspectableReference(${closedCallSiteAbiTypeName()}|default-interface)"
-    }
-    if (kind in CANONICAL_RECIPE_SIGNATURE_KINDS) return kind.name
+internal fun KotlinProjectionAbiTypeBinding.canonicalCallSiteTypeSignature(): String =
+    fixedTypeSignature() ?: detailedTypeSignature(typeName.removeSuffix("?") + if (isNullableAbiTypeName) "?" else "")
+
+// Resolve KotlinPoet names only for shapes whose canonical identity actually uses them.
+private fun KotlinProjectionAbiTypeBinding.fixedTypeSignature(): String? = when {
+    hasKnownInspectableOutputInterface() -> "InspectableReference(${closedCallSiteAbiTypeName()}|default-interface)"
+    kind in CANONICAL_RECIPE_SIGNATURE_KINDS -> kind.name
+    else -> null
+}
+
+private fun KotlinProjectionAbiTypeBinding.detailedTypeSignature(projectedTypeName: String): String {
     return buildString {
         append(kind.name)
         append('(')
