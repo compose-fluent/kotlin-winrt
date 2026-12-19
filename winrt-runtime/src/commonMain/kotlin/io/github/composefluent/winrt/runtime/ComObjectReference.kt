@@ -565,8 +565,14 @@ internal inline fun ComObjectReference.readQueriedOwnedInterfaceGetter(
 
 // An ABI error must be captured before a reentrant final Release can replace it.
 // On success the caller acquires the out pointer only after the receiver lease ends.
-internal inline fun ComObjectReference.readOwnedAbiResult(crossinline read: (RawComPtr) -> RawAddress): RawAddress {
-    val state = beginCallWithState()
+internal inline fun ComObjectReference.readOwnedAbiResult(crossinline read: (RawComPtr) -> RawAddress): RawAddress =
+    readReservedOwnedAbiResult(beginCallWithState(), read)
+
+// Takes over the call lease even when pointer resolution or the ABI read fails.
+internal inline fun ComObjectReference.readReservedOwnedAbiResult(
+    state: RawComObjectReferenceSupport?,
+    crossinline read: (RawComPtr) -> RawAddress,
+): RawAddress {
     val owned = try {
         read(pointerForCallState(state))
     } catch (failure: Throwable) {

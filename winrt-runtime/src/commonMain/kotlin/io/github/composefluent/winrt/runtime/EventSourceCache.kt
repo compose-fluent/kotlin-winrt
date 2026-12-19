@@ -71,18 +71,26 @@ internal object EventSourceCache {
         return state
     }
 
-    // Resolve and Release can reenter from COM while the registry lock is held.
-    // Only retire the entry that was examined; release its weak owner outside the lock.
-    private inline fun <T> withPublisher(key: Long, action: (CacheEntry?, Boolean) -> T): T =
-        lock.withLock {
-            var entry: CacheEntry
-            var alive: Boolean
-            do {
-                entry = caches[key] ?: return@withLock action(null, false)
-                alive = entry.isTargetAlive()
-            } while (caches[key] !== entry)
-            action(entry, alive)
+    // Reserve the existing COM call under the cache lock. Resolve, context
+    // transitions and Release may wait for a concurrent removal or replace the
+    // entire registration. Only commit a result against the exact entry probed.
+    private inline fun <T> withPublisher(key: Long, action: (CacheEntry?, Boolean) -> T): T {
+        while (true) {
+            val entry: CacheEntry
+            val lease: RawComObjectReferenceSupport?
+            lock.enter()
+            try {
+                entry = caches[key] ?: return action(null, false)
+                lease = entry.beginResolve()
+            } finally {
+                lock.exit()
+            }
+            val alive = entry.isTargetAlive(lease)
+            lock.withLock {
+                if (caches[key] === entry) return action(entry, alive)
+            }
         }
+    }
 
     // Check identity and apartment on the same entry before resolving its weak
     // reference. A missing target allows fallback to the original wrapper. A
@@ -92,11 +100,21 @@ internal object EventSourceCache {
         state: EventSourceState.CacheReference,
         interfaceId: Guid,
         onForeignApartment: () -> Nothing,
-    ): ComObjectReference? = lock.withLock {
-        val entry = caches[objectPointerKey] ?: return null
-        if (entry.identity !== state.publisherIdentity) return null
-        if (!entry.isTargetCallableInCurrentContext) onForeignApartment()
-        entry.resolveTarget(interfaceId)
+    ): ComObjectReference? {
+        val entry: CacheEntry
+        val lease: RawComObjectReferenceSupport?
+        lock.enter()
+        try {
+            entry = caches[objectPointerKey] ?: return null
+            if (entry.identity !== state.publisherIdentity) return null
+            if (!entry.isTargetCallableInCurrentContext) onForeignApartment()
+            lease = entry.beginResolve()
+        } finally {
+            lock.exit()
+        }
+        // The lease belongs to the original weak interface even if its address
+        // is republished. The caller claims the old token only if still active.
+        return entry.resolveTarget(interfaceId, lease)
     }
 
     fun remove(
@@ -213,10 +231,12 @@ internal object EventSourceCache {
         val isTargetCallableInCurrentContext: Boolean
             get() = target.isCallableInCurrentContext
 
-        fun isTargetAlive(): Boolean = target.isTargetAlive()
+        fun beginResolve(): RawComObjectReferenceSupport? = target.beginResolveCall()
 
-        fun resolveTarget(interfaceId: Guid): ComObjectReference? =
-            runCatching { target.resolve(interfaceId) }.getOrNull()
+        fun isTargetAlive(lease: RawComObjectReferenceSupport?): Boolean = target.isTargetAlive(lease)
+
+        fun resolveTarget(interfaceId: Guid, lease: RawComObjectReferenceSupport?): ComObjectReference? =
+            runCatching { target.resolve(interfaceId, lease) }.getOrNull()
 
         override fun close() {
             target.close()

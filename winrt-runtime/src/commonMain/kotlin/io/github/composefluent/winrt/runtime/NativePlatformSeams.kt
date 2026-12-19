@@ -427,8 +427,19 @@ internal expect inline fun <T> withResolvedInterfaceResult(
     consume: (Int, RawAddress) -> T,
 ): T
 
+// Only the managed call count is acquired here. Resolve and any apartment
+// transitions begin after the caller has released its identity table lock.
+internal fun ComObjectReference.beginResolveCall(): RawComObjectReferenceSupport? = beginCallWithState()
+
 internal fun ComObjectReference.resolveOwnedInterface(iid: Guid, operation: String): RawAddress =
-    readOwnedAbiResult { instance ->
+    resolveReservedOwnedInterface(iid, operation, beginResolveCall())
+
+internal fun ComObjectReference.resolveReservedOwnedInterface(
+    iid: Guid,
+    operation: String,
+    lease: RawComObjectReferenceSupport?,
+): RawAddress =
+    readReservedOwnedAbiResult(lease) { instance ->
         withResolvedInterfaceResult(instance, iid) { hr, pointer ->
             if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, operation)
             pointer
