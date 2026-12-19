@@ -250,11 +250,17 @@ class KotlinWinRTAuthoringScannerCliTest {
         index.writeText("Windows.Foundation.IStringable\tInterface\t\n")
         val output = root.resolve("KotlinXaml.winmd")
 
-        KotlinWinRTAuthoringScannerCli.main(arrayOf("--xaml-header", "--metadata-index", index.toString(),
-            "--source-root", root.toString(), "--output", output.toString()))
+        val args = arrayOf("--xaml-header", "--metadata-index", index.toString(),
+            "--source-root", root.toString(), "--output", output.toString())
+        KotlinWinRTAuthoringScannerCli.main(args)
 
         val types = WinRTMetadataLoader.load(output).namespaces.flatMap { it.types }.map { it.qualifiedName }
         assertEquals(listOf("sample.Model"), types)
+
+        // Even a file without a named declaration binds adjacent markup to its expected class.
+        root.resolve("Dictionary.kt").writeText("package sample\nval value = object {}")
+        val failure = runCatching { KotlinWinRTAuthoringScannerCli.main(args) }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("requires one top-level Kotlin class sample.Dictionary"))
     }
 
     @Test
