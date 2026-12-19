@@ -2,6 +2,7 @@ package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
+import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
 import io.github.composefluent.winrt.metadata.WinRTPortableExecutableInterfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
@@ -73,16 +74,20 @@ class WinRTBuildCacheTest {
     @Test fun prepared_metadata_resolves_owned_files_after_the_output_moves() {
         val output = temporary.newFolder("prepared").toPath()
         val owned = Files.createDirectories(output.resolve("dependency-authored-metadata")).resolve("Base.winmd")
-        Files.createFile(owned)
-        val external = temporary.newFile("sdk.winmd").toPath()
+        Files.writeString(owned, "authored")
+        val external = Files.writeString(temporary.newFolder("z-sdk").toPath().resolve("Base.winmd"), "external")
         val manifest = "resolved-sources.tsv"
-        writePreparedMetadataCache(output.resolve(manifest), WinRTMetadataCache(listOf(owned, external)))
+        val selections = listOf("10.0.9.0", "10.0.10.0").map { WinRTWindowsSdkSelection(it, emptyList()) }
+        val inputs = WinRTMetadataCache(listOf(external, owned), windowsSdkSelections = selections)
+        val key = WinRTMetadataModelCodec.cacheKey(inputs.files)
+        writePreparedMetadataCache(output.resolve(manifest), inputs)
 
         val restored = Files.move(output, output.resolveSibling("restored"))
-        val records = readPreparedMetadataCache(restored.resolve(manifest)).resolvedFiles
-        val expected = setOf(restored.resolve(output.relativize(owned)), external)
-        assertEquals(expected, records.map { it.file }.toSet())
-        assertTrue(records.all { it.sourceDescription == it.file.toString() })
+        val cache = readPreparedMetadataCache(restored.resolve(manifest))
+        assertEquals(listOf(external, restored.resolve(output.relativize(owned))), cache.files)
+        assertEquals(key, WinRTMetadataModelCodec.cacheKey(cache.files))
+        assertEquals(selections, cache.windowsSdkSelections)
+        assertTrue(cache.resolvedFiles.all { it.sourceDescription == it.file.toString() })
     }
 
     private fun entry(store: Path, id: Int): Path {
