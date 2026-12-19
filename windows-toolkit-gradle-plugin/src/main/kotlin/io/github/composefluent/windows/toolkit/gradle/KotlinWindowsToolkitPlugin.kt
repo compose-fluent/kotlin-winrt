@@ -3431,6 +3431,19 @@ private fun winRTProjectionExternalLibraryDependencies(
     }
 }
 
+/** Resolve only the configured directories on first use. File membership remains live across generation. */
+private class ProjectionSourceRoots(project: Project, vararg directories: Provider<Directory>) {
+    private val roots = project.objects.listProperty(Path::class.java).apply {
+        set(project.provider { directories.map { it.get().asFile.toPath().toAbsolutePath().normalize() } })
+        finalizeValueOnRead()
+    }
+
+    operator fun contains(file: File): Boolean {
+        val path = file.toPath().toAbsolutePath().normalize()
+        return roots.get().any(path::startsWith)
+    }
+}
+
 /** Native registration and declarations belong to one KLIB, as projection assemblies do in CsWinRT. */
 @OptIn(org.jetbrains.kotlin.gradle.InternalKotlinGradlePluginApi::class)
 private fun configureStandaloneWinRTNativeProjectionCompilation(
@@ -3449,6 +3462,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
     val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
     val localGenerationRequired = project.provider { kotlinWinRTLocalGenerationRequired(project).get() }
     val referenceSupportSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/reference/compiler-support")
+    val ideImport = projectionIdeImport(project)
     val nativeBusinessOverlays = project.tasks.register("generateWinRTNativeBusinessOverlays", GenerateWinRTSdkOverlaysTask::class.java) {
         it.group = "kotlin-winrt"
         it.description = "Generates Native business overlays from the public projection recipe."
@@ -3461,7 +3475,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             // During IDE import winuiMain owns the reference declarations. Assigning
             // the same roots to isolated compilations lets the IDE move SDK symbols
             // into a module the shared business source set cannot depend on.
-            this.kotlin.setSrcDirs(if (projectionIdeImport(project).get()) emptyList<Any>()
+            this.kotlin.setSrcDirs(if (ideImport.get()) emptyList<Any>()
                 else listOf(generatedSources, supportSources))
             this.kotlin.include { element -> element.isDirectory || isGeneratedWinRTProjectionSource(element.file) }
         }
@@ -3470,7 +3484,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
         val projection = target.compilations.create("winRTProjection")
         val projectionReference = target.compilations.create("winRTProjectionReference")
         val sharedReferenceSources = kotlin.sourceSets.maybeCreate("winRTProjectionReferenceMain").apply {
-            this.kotlin.setSrcDirs(if (projectionIdeImport(project).get()) emptyList<Any>() else listOf(
+            this.kotlin.setSrcDirs(if (ideImport.get()) emptyList<Any>() else listOf(
                 referenceSources, referenceSupportSources,
             ))
             this.kotlin.include { element -> element.isDirectory || isGeneratedWinRTProjectionSource(element.file) }
@@ -3491,7 +3505,6 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
         }
         projection.compileTaskProvider.configure { task ->
             task.useProjectionSourceRoots(generatedSources, supportSources)
-            val ideImport = projectionIdeImport(project)
             task.inputs.property("projectionIdeImport", ideImport)
             task.doFirst {
                 check(!ideImport.get()) { "WinRT implementation compilation cannot run in IDE import mode; run the build without idea.sync.active." }
@@ -3531,7 +3544,8 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             // Every compiler consumes dependency contracts, including projection producers.
             // Otherwise a layered SDK reference pulls the lower SDK's implementation build.
             // Only nativeDemandConfiguration selects recipes for implementation generation.
-            if (!projectionIdeImport(project).get()) target.compilations.forEach { compilation ->
+            val syncing = ideImport.get()
+            if (!syncing) target.compilations.forEach { compilation ->
                 project.configurations.getByName(compilation.compileDependencyConfigurationName)
                     .attributes.attribute(WINRT_NATIVE_PROJECTION_ARTIFACT, "reference")
             }
@@ -3539,13 +3553,14 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             // Selecting our build-only header variant during sync loses that mapping
             // and drops the dependency project's source modules from IDE resolution.
             val hasProjection = kotlinWinRTLocalGenerationRequired(project).get() && generateTask.get().emitProjectionSources.get()
+            val prebuilt = project.plugins.hasPlugin("winrt.prebuilt-projection")
+            val businessCompilations = target.compilations.filter { it != projection && it != projectionReference }
             // IDE fragments retain reference declarations. Build-only input replacement
             // must not hide those declarations from KGP's imported compilation model.
-            if (!project.plugins.hasPlugin("winrt.prebuilt-projection") && !projectionIdeImport(project).get()) {
-                val replacedRoots = listOf(generatedSources, supportSources, referenceSources,
+            if (!prebuilt && !syncing) {
+                val replacedRoots = ProjectionSourceRoots(project, generatedSources, supportSources, referenceSources,
                     referenceSupportSources, authoringSources, referenceAuthoringSources)
-                    .map { it.get().asFile.toPath().toAbsolutePath().normalize() }
-                target.compilations.filter { it != projection && it != projectionReference }.forEach { business ->
+                businessCompilations.forEach { business ->
                     business.compileTaskProvider.configure { task ->
                         val fragmentAdditions = linkedMapOf<String, org.gradle.api.file.ConfigurableFileCollection>()
                         // KGP also snapshots empty common fragments exposing the JVM
@@ -3553,17 +3568,11 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                         // directory inputs. Order the producers if a mixed/publication
                         // graph requests them, without adding a Native dependency on them.
                         task.mustRunAfter(generateTask, project.tasks.named("mergeWinRTCompilerSupport"))
-                        task.exclude { element ->
-                            val path = element.file.toPath().toAbsolutePath().normalize()
-                            replacedRoots.any(path::startsWith)
-                        }
+                        task.exclude { it.file in replacedRoots }
                         // commonSources is also an input independently of K2 fragments.
                         // Do not invalidate Native when JVM regenerates SDK implementation files.
                         val originalCommonSources = project.files(task.commonSources.from.toList())
-                        task.commonSources.setFrom(originalCommonSources.filter { source ->
-                            val path = source.toPath().toAbsolutePath().normalize()
-                            replacedRoots.none(path::startsWith)
-                        })
+                        task.commonSources.setFrom(originalCommonSources.filter { it !in replacedRoots })
                         // Keep target-only TypeDetails in their original source-set slice.
                         business.allKotlinSourceSets.map { it.name }.forEach { sourceSetName ->
                             val details = nativeAuthoringTask.flatMap {
@@ -3591,27 +3600,18 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                         // K2 uses fragment ownership rather than just -Xcommon-sources.
                         // Copy each task's fragment, preserving its refines/dependency graph.
                         task.multiplatformStructure.fragments.set(task.multiplatformStructure.fragments.get().map { fragment ->
-                            fragment.copy(sources = project.files(fragment.sources.filter { source ->
-                                val path = source.toPath().toAbsolutePath().normalize()
-                                replacedRoots.none(path::startsWith)
-                            }, fragmentAdditions[fragment.fragmentName]))
+                            fragment.copy(sources = project.files(fragment.sources.filter { it !in replacedRoots },
+                                fragmentAdditions[fragment.fragmentName]))
                         })
                     }
                 }
             }
-            if (hasProjection && project.plugins.hasPlugin("winrt.prebuilt-projection")) {
+            if (hasProjection && prebuilt) {
                 val overlays = project.tasks.named("generateWinRTSdkBusinessOverlays", GenerateWinRTSdkOverlaysTask::class.java)
-                val originalSources = generatedSources.get().asFile.toPath().toAbsolutePath().normalize()
-                val originalSupport = supportSources.get().asFile.toPath().toAbsolutePath().normalize()
-                val contractSources = referenceSources.get().asFile.toPath().toAbsolutePath().normalize()
-                val contractSupport = referenceSupportSources.get().asFile.toPath().toAbsolutePath().normalize()
-                target.compilations.filter { it != projection && it != projectionReference }.forEach { compilation ->
+                val replacedRoots = ProjectionSourceRoots(project, generatedSources, supportSources, referenceSources, referenceSupportSources)
+                businessCompilations.forEach { compilation ->
                     compilation.compileTaskProvider.configure { task ->
-                        task.exclude { element ->
-                            val path = element.file.toPath().toAbsolutePath().normalize()
-                            path.startsWith(originalSources) || path.startsWith(originalSupport) ||
-                                path.startsWith(contractSources) || path.startsWith(contractSupport)
-                        }
+                        task.exclude { it.file in replacedRoots }
                         task.source(overlays.flatMap { it.outputDirectory })
                     }
                 }
@@ -3670,13 +3670,10 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                 }
             }
             if (!hasProjection) {
+                // Metadata-only models/resources still publish demand inputs without a projection KLIB.
                 configureNativeDemandVariant(project, target, projectionReference, false)
                 return@afterEvaluate
             }
-            // Metadata-only model/resource libraries have no projection KLIB.
-            // Keep their authoring/XAML pipeline, but do not publish or depend on
-            // the nonexistent output of the NO-SOURCE projection compilation.
-            if (!generateTask.get().emitProjectionSources.get()) return@afterEvaluate
             project.configurations.getByName(projection.defaultSourceSet.implementationConfigurationName)
                 .withDependencies { dependencies ->
                     val seen = linkedSetOf<String>()
@@ -3712,11 +3709,9 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                     task.mustRunAfter(projection.compileTaskProvider, projectionReference.compileTaskProvider)
                 }
             }
-            target.compilations.filter { it != projection && it != projectionReference }.forEach { business ->
-                // KGP interprets associated compilations as test/friend modules in IDE
-                // models. Import uses declarations in winuiMain, so keep build-only
-                // friendship and reference artifacts out of that model.
-                if (projectionIdeImport(project).get()) return@forEach
+            // Import uses declarations in winuiMain. Keep build-only friendship and
+            // reference artifacts out of the IDE's test/friend module graph.
+            if (!syncing) businessCompilations.forEach { business ->
                 // Business overlays retain access to internal helpers from their own projection
                 // module. Friendship is one-way; the projection never sees business declarations.
                 business.associateWith(projectionReference)
@@ -3728,14 +3723,6 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                     // dependency with builtBy makes IDE import compile during sync; the
                     // associated compilation already exposes projection sources to the IDE.
                     task.libraries.from(compiledReference)
-                    task.exclude { element ->
-                        val path = element.file.toPath().toAbsolutePath().normalize()
-                        (path.startsWith(generatedSources.get().asFile.toPath().toAbsolutePath().normalize()) ||
-                            path.startsWith(referenceSources.get().asFile.toPath().toAbsolutePath().normalize()) ||
-                            path.startsWith(referenceSupportSources.get().asFile.toPath().toAbsolutePath().normalize()) ||
-                            path.startsWith(supportSources.get().asFile.toPath().toAbsolutePath().normalize())) &&
-                            isGeneratedWinRTProjectionSource(element.file)
-                    }
                 }
             }
             // Publish the official ABI header, like CsWinRT reference assemblies.
