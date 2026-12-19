@@ -157,60 +157,8 @@ class KotlinProjectionGenerator(
     fun generateBusinessOverlaysTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary =
         writeFiles(supportRenderer.renderBusinessOverlayFiles(model, projectionContext, suppressedSourceAdditionTypeNames), outputRoot)
 
-    fun generate(model: WinRTMetadataModel): List<KotlinProjectionFile> {
-        val normalizedModel = completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences()
-        val plans = planner.plan(normalizedModel, projectionContext)
-        val semanticHelpers = normalizedModel.semanticHelpers()
-        validateGeneratorContracts(normalizedModel, plans, semanticHelpers)
-        val renderedPlans = plans.filterNot { plan ->
-            plan.type.qualifiedName in authoredProjectedTypeNames(normalizedModel) ||
-                plan.shouldSkipRuntimeOwnedMappedProjectionOutput()
-        }
-        val projectedInterfaceCcwPlans = plans.projectedInterfaceCcwInputPlans().filter {
-            nativeInstanceMemberDemand?.ccwInputTypes?.contains(it.type.qualifiedName) != false
-        }
-        val modulePlatformAbiCalls = modulePlatformAbiCallSupport(
-            model = normalizedModel,
-            plans = renderedPlans,
-            semanticHelpers = semanticHelpers,
-        )
-        val projectionRenderer = projectionFileRenderer(
-            modulePlatformAbiCalls = modulePlatformAbiCalls,
-            projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwPlans
-                .mapTo(linkedSetOf()) { plan -> plan.type.qualifiedName },
-            semanticHelpers = semanticHelpers,
-            projectedSlotLiterals = projectedSlotLiteralMap(plans.filter { plan ->
-                plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
-            }),
-        )
-        val projectionFiles = renderedPlans.flatMap {
-            if (referenceProjection) projectionRenderer.renderStructured(it) else projectionRenderer.render(it)
-        }
-        val projectedInterfaceCcwFiles = listOfNotNull(
-            supportRenderer
-                .withModulePlatformAbiCalls(modulePlatformAbiCalls, supportOwnerIdentity)
-                .renderProjectedInterfaceCcwFactories(
-                    projectedInterfaceCcwPlans,
-                    semanticHelpers,
-                    supportOwnerIdentity,
-                ),
-        )
-        if (!emitSupportFiles) {
-            val closedGenericFiles = closedGenericProjectionFiles(
-                model = normalizedModel,
-                plans = plans,
-                semanticHelpers = semanticHelpers,
-                modulePlatformAbiCalls = modulePlatformAbiCalls,
-            )
-            return referenceFiles(projectionFiles + projectedInterfaceCcwFiles + closedGenericFiles + modulePlatformAbiCalls.orEmptyFiles())
-        }
-        return referenceFiles(projectionFiles + projectedInterfaceCcwFiles + supportFiles(
-            model = normalizedModel,
-            plans = plans,
-            semanticHelpers = semanticHelpers,
-            modulePlatformAbiCalls = modulePlatformAbiCalls,
-        ))
-    }
+    fun generate(model: WinRTMetadataModel): List<KotlinProjectionFile> =
+        referenceFiles(renderModule(planModule(model, null), writing = false))
 
     /** Authoring exports belong to this component even when dependencies own every SDK projection. */
     fun generateAuthoringSupportTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
@@ -238,50 +186,41 @@ class KotlinProjectionGenerator(
         model: WinRTMetadataModel,
         outputRoot: Path,
         implementationTypes: Set<String>?,
-    ): KotlinProjectionWriteSummary {
-        // Even a discarded member can contribute a delegate signature, inherited ABI slot
-        // or overload name. Resolve and validate those against the complete contract first.
+    ): KotlinProjectionWriteSummary =
+        writeFiles(renderModule(planModule(model, implementationTypes), writing = true), outputRoot)
+
+    private fun planModule(model: WinRTMetadataModel, implementationTypes: Set<String>?): KotlinProjectionModulePlan {
         val contracts = completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences()
-        val contractPlans = planner.plan(contracts, projectionContext)
-        val contractHelpers = contracts.semanticHelpers()
-        validateGeneratorContracts(contracts, contractPlans, contractHelpers)
-        val normalizedModel = implementationTypes?.let(contracts::selectProjectionDefinitions) ?: contracts
-        // Closed generic helpers are implementation code too. Discover them from the
-        // same signatures that contributed edges to the implementation graph.
-        val semanticHelpers = if (implementationTypes == null || nativeInstanceMemberDemand == null) contractHelpers
-            else nativeInstanceMemberDemand.dependencies(normalizedModel, nativeAbiOnlyInterfaces).semanticHelpers()
-        val plans = if (implementationTypes == null) contractPlans else contractPlans.filter {
-            it.type.qualifiedName in implementationTypes
-        }
-        val authoredTypeNames = authoredProjectedTypeNames(normalizedModel)
-        // File grouping changes only the output container. Keep the projected attributes on the
-        // planned declarations so a layout choice cannot change the public projection surface.
-        val renderedPlans = plans
-        val projectionPlans = renderedPlans.filterNot { plan ->
-            plan.type.qualifiedName in authoredTypeNames ||
-                plan.shouldSkipRuntimeOwnedMappedProjectionOutput()
-        }
-        val projectedSlotLiterals = projectedSlotLiteralMap(renderedPlans.filter { plan ->
-            groupProjectionFilesByPackageOnWrite || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
+        val declarations = planner.plan(contracts, projectionContext)
+        val helpers = contracts.semanticHelpers()
+        validateGeneratorContracts(contracts, declarations, helpers)
+        return KotlinProjectionModulePlan(
+            contracts, declarations, helpers, implementationTypes, nativeInstanceMemberDemand,
+            nativeAbiOnlyInterfaces, ::authoredProjectedTypeNames,
+        )
+    }
+
+    private fun renderModule(module: KotlinProjectionModulePlan, writing: Boolean): List<KotlinProjectionFile> {
+        val normalizedModel = module.model
+        val semanticHelpers = module.helpers
+        val plans = module.types
+        val projectionPlans = module.emitted
+        val projectedInterfaceCcwPlans = module.inbound
+        // Grouping changes the file layout only. In-memory callers have no shared source container.
+        val projectedSlotLiterals = projectedSlotLiteralMap(plans.filter { plan ->
+            (writing && groupProjectionFilesByPackageOnWrite) || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
         })
-        val durationAliasPackages = if (emitSupportFiles) {
-            renderedPlans.kotlinDurationAliasPackages()
-        } else {
-            emptySet()
-        }
-        val projectedInterfaceCcwPlans = plans.projectedInterfaceCcwInputPlans().filter {
-            nativeInstanceMemberDemand?.ccwInputTypes?.contains(it.type.qualifiedName) != false
-        }
+        val durationAliasPackages = if (writing && emitSupportFiles) plans.kotlinDurationAliasPackages() else emptySet()
         val modulePlatformAbiCalls = modulePlatformAbiCallSupport(
             model = normalizedModel,
             plans = projectionPlans,
             semanticHelpers = semanticHelpers,
-            renderedPlans = renderedPlans,
-            projectedSlotLiterals = projectedSlotLiterals,
-            durationAliasPackages = durationAliasPackages,
+            renderedPlans = if (writing) plans else projectionPlans,
+            projectedSlotLiterals = projectedSlotLiterals.takeIf { writing },
+            durationAliasPackages = durationAliasPackages.takeIf { writing },
         )
         val projectionRenderer = projectionFileRenderer(
-            plans = renderedPlans,
+            plans = plans.takeIf { writing },
             modulePlatformAbiCalls = modulePlatformAbiCalls,
             projectedInterfaceCcwInputTypeNames = projectedInterfaceCcwPlans
                 .mapTo(linkedSetOf()) { plan -> plan.type.qualifiedName },
@@ -289,7 +228,7 @@ class KotlinProjectionGenerator(
             projectedSlotLiterals = projectedSlotLiterals,
             durationAliasPackages = durationAliasPackages,
         )
-        val groupedProjectionOutput = groupProjectionFilesByPackageOnWrite &&
+        val groupedProjectionOutput = writing && groupProjectionFilesByPackageOnWrite &&
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
         val projectionFiles = projectionPlans
             .flatMap { plan ->
@@ -331,7 +270,7 @@ class KotlinProjectionGenerator(
             )
             closedGenericFiles + modulePlatformAbiCalls.orEmptyFiles()
         }
-        return writeFiles(files, outputRoot)
+        return files
     }
 
     private fun closedGenericProjectionFiles(
@@ -1874,10 +1813,6 @@ class KotlinProjectionGenerator(
             instanceMemberBindings.isNotEmpty() ||
             implementedInterfaceBindings.any { it.qualifiedName == defaultInterfaceName }
     }
-
-    private fun KotlinTypeProjectionPlan.shouldSkipRuntimeOwnedMappedProjectionOutput(): Boolean =
-        type.kind == WinRTTypeKind.Delegate &&
-            mappedTypeByAbiName(type.qualifiedName)?.runtimeOwnedPublicDeclaration == true
 
     private fun KotlinTypeProjectionPlan.hasInstanceProjectionSurface(): Boolean =
         type.methods.any { !it.isStatic } ||

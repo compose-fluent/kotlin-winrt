@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.KModifier
 import com.squareup.kotlinpoet.TypeSpec
+import io.github.composefluent.winrt.compiler.ProjectionMemberId as Member
 import io.github.composefluent.winrt.metadata.*
 
 /** Local implementation slicing, never a published contract transformation.
@@ -78,6 +79,7 @@ class NativeInstanceMemberDemand private constructor(
         fun create(model: WinRTMetadataModel, members: Set<String>, exposedTypes: Set<String>,
             constructionTypes: Set<String>? = null, staticMembers: Set<String>? = null,
             abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand {
+            val memberIds = members.map(Member::decode)
             val plans = KotlinProjectionPlanner().plan(model)
             val byName = plans.associateBy { it.type.qualifiedName }
             // Null is the complete-contract/legacy caller mode. Only a complete v4
@@ -89,11 +91,9 @@ class NativeInstanceMemberDemand private constructor(
                     if (!result.add(canonical)) return
                     byName[canonical]?.type?.baseTypeName?.let(::keep)
                 }
-                (roots + exposedTypes + members.filter { it.substringAfter('\t') == "*" }
-                    .map { it.substringBefore('\t') }).forEach(::keep)
+                (roots + exposedTypes + memberIds.filter { it.name == "*" }.map { it.owner }).forEach(::keep)
                 result
             }
-            data class Member(val owner: String, val name: String)
             val edges = mutableMapOf<Member, MutableSet<Member>>()
             fun connect(left: Member, right: Member) {
                 edges.getOrPut(left) { mutableSetOf() } += right
@@ -186,10 +186,8 @@ class NativeInstanceMemberDemand private constructor(
                     .forEach { retained += Member(owner, it) }
             }
             val fullTypes = exposedTypes.toMutableSet()
-            members.forEach { edge ->
-                val owner = edge.substringBefore('\t')
-                val name = edge.substringAfter('\t')
-                if (name == "*") fullTypes += owner else retained += Member(owner, name)
+            memberIds.forEach { edge ->
+                if (edge.name == "*") fullTypes += edge.owner else retained += edge
             }
             // The existing generator owns callback and mapped/generic obligations.
             // Preserve their complete member sets rather than duplicating ABI categories.

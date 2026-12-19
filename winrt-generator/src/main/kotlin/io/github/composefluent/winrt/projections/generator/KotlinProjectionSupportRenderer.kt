@@ -254,20 +254,20 @@ class KotlinProjectionSupportRenderer private constructor(
         )
         if (authoringSupportOnly) return authoringFiles
         val genericInstantiationWorklist = semanticHelpers.genericInstantiationWorklist(context)
-        val registrarPlans = registrarProjectionPlans(plans, inventory, excludedProjectionTypeNames)
+        val registrations = if (emitProjectionRegistrar) {
+            ProjectionRegistrationPlan(plans, inventory, excludedProjectionTypeNames, typeRenderer)
+        } else null
         return buildList {
             addAll(authoringFiles)
             listOfNotNull(
                 renderTypeShapeDescriptorCompilerInput(
                     plans.filterNot { plan -> plan.type.qualifiedName in excludedProjectionTypeNames },
                 ),
-                renderProjectionRegistrarCompilerInput(registrarPlans).takeIf { emitProjectionRegistrar },
+                registrations?.compilerInput(),
                 renderCompilerSupportManifest(
                     model,
                     plans,
-                    inventory,
-                    excludedProjectionTypeNames,
-                    emitProjectionRegistrar,
+                    registrations?.size ?: 0,
                     supportOwnerIdentity,
                 ),
                 renderWinUIXamlComponentResourceInput(model, plans),
@@ -281,8 +281,8 @@ class KotlinProjectionSupportRenderer private constructor(
                     modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport(),
                 ),
             )
-            if (emitProjectionRegistrar) {
-                addAll(renderProjectionSupportAnchors(supportOwnerIdentity, registrarPlans.size))
+            if (registrations != null) {
+                addAll(renderProjectionSupportAnchors(supportOwnerIdentity, registrations.size))
             }
             addAll(
                 renderDispatcherQueueSynchronizationContextAdditions(
@@ -568,22 +568,6 @@ class KotlinProjectionSupportRenderer private constructor(
         }
     }
 
-    private fun registrarProjectionPlans(
-        plans: List<KotlinTypeProjectionPlan>,
-        inventory: WinRTMetadataProjectionInventory,
-        excludedProjectionTypeNames: Set<String>,
-    ): List<KotlinTypeProjectionPlan> {
-        val authoredTypes = inventory.authoredMetadataTypeMappings
-            .mapTo(excludedProjectionTypeNames.toMutableSet()) { it.projectedTypeName }
-        return plans
-            .asSequence()
-            .filterNot { it.type.qualifiedName in authoredTypes }
-            .filterNot { it.type.kind == WinRTTypeKind.Unknown }
-            .sortedBy { it.type.qualifiedName }
-            .toList()
-    }
-
-
     private fun renderTypeShapeDescriptorCompilerInput(plans: List<KotlinTypeProjectionPlan>): KotlinProjectionFile? {
         val rows = buildList {
             add("projectedTypeName\tkey\tvalue")
@@ -722,16 +706,9 @@ class KotlinProjectionSupportRenderer private constructor(
     private fun renderCompilerSupportManifest(
         model: WinRTMetadataModel,
         plans: List<KotlinTypeProjectionPlan>,
-        inventory: WinRTMetadataProjectionInventory,
-        excludedProjectionTypeNames: Set<String>,
-        emitProjectionRegistrar: Boolean,
+        registrarEntries: Int,
         supportOwnerIdentity: String?,
     ): KotlinProjectionFile? {
-        val registrarEntries = if (emitProjectionRegistrar) {
-            registrarProjectionPlans(plans, inventory, excludedProjectionTypeNames).size
-        } else {
-            0
-        }
         val xamlComponentResourceEntries = winUIXamlComponentResourceDictionaryRuntimeClassNames(model, plans).size
         val rows = listOfNotNull(
             compilerSupportManifestRow(
@@ -775,38 +752,6 @@ class KotlinProjectionSupportRenderer private constructor(
         } else {
             listOf(kind, className, sourceFile, entries.toString(), owner).joinToString("\t")
         }
-
-    private fun renderProjectionRegistrarCompilerInput(
-        registrationPlans: List<KotlinTypeProjectionPlan>,
-    ): KotlinProjectionFile? {
-        if (registrationPlans.isEmpty()) {
-            return null
-        }
-        val rows = registrationPlans.joinToString(
-            separator = "\n",
-            postfix = "\n",
-            prefix = "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid\tguidSignature\n",
-        ) { plan ->
-            val projectedClassName = projectionClassNameForQualifiedName(plan.type.qualifiedName)
-            listOf(
-                projectedClassName.canonicalName,
-                plan.type.qualifiedName,
-                plan.type.kind.name,
-                plan.type.baseTypeName.orEmpty(),
-                projectedClassName
-                    .takeIf { plan.hasGeneratedProjectionMetadataRegistration() }
-                    ?.let { "${it.canonicalName}.Metadata" }
-                    .orEmpty(),
-                plan.interfaceIid?.toString().orEmpty(),
-                plan.guidSignatureDescriptor?.signatureFragment.orEmpty(),
-            ).joinToString("\t")
-        }
-        return KotlinProjectionFile(
-            relativePath = "kotlin-winrt-support/projection-registrar.tsv",
-            packageName = "",
-            contents = rows,
-        )
-    }
 
     private fun supportEntryClassName(
         baseName: String,
@@ -4485,21 +4430,6 @@ ${invocation.toString().prependIndent("                        ")}
         FileSpec.builder(SUPPORT_PACKAGE, fileName)
             .addGeneratedProjectionSuppressions()
             .addFileComment("Deterministic generator handoff for reference %L writer parity.", fileName)
-
-    private fun KotlinTypeProjectionPlan.hasGeneratedProjectionMetadataRegistration(): Boolean =
-        when (declarationKind) {
-            KotlinProjectionDeclarationKind.Class ->
-                KotlinProjectionSpecializationKind.StaticClass !in specializationKinds &&
-                    KotlinProjectionSpecializationKind.AttributeClass !in specializationKinds
-            KotlinProjectionDeclarationKind.Enum -> type.enumUnderlyingType != null
-            KotlinProjectionDeclarationKind.Struct -> typeRenderer.renderStructMetadataCompanion(this) != null
-            KotlinProjectionDeclarationKind.Delegate ->
-                type.genericParameterCount == 0 &&
-                    mappedTypeByAbiName(type.qualifiedName)?.runtimeOwnedPublicDeclaration != true &&
-                    delegateInvokeShape?.isSupportedProjectedDelegateShape() == true
-            KotlinProjectionDeclarationKind.Interface ->
-                type.genericParameterCount == 0 && typeRenderer.canRenderInterfaceWrapper(this)
-        }
 
     private fun dataClass(
         className: String,

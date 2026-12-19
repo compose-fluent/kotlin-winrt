@@ -1,0 +1,41 @@
+package io.github.composefluent.winrt.projections.generator
+
+import io.github.composefluent.winrt.compiler.ProjectionUsage
+import io.github.composefluent.winrt.metadata.staticFactoryInterfacesWithoutProjectedUses
+import java.nio.file.Path
+
+/**
+ * One application-wide demand graph. Each producer still renders its own declarations, so an
+ * overlay in a dependent SDK cannot alter the ABI of its dependencies. Build tools supply the
+ * producer order and storage only. All decisions about ABI and reachability live here.
+ */
+class ProjectionImplementationPlan(
+    recipes: List<NativeProjectionRecipe.Recipe>,
+    inputs: List<ProjectionUsage>,
+) {
+    private val usage = ProjectionUsage.merge(inputs)
+    private val contracts = NativeProjectionRecipe.closure(recipes, usage.types)
+    private val abiOnly = contracts.staticFactoryInterfacesWithoutProjectedUses(
+        usage.types, ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
+    )
+    private val demand = NativeInstanceMemberDemand.create(contracts, usage.instanceMembers,
+        usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly)
+    private val implementation = NativeProjectionRecipe.implementationClosure(contracts, usage.types, demand, abiOnly)
+    private val names = implementation.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
+
+    fun selectedTypes(recipe: NativeProjectionRecipe.Recipe): Set<String> = recipe.ownedTypes.intersect(names)
+
+    fun generate(recipe: NativeProjectionRecipe.Recipe, output: Path): KotlinProjectionWriteSummary =
+        recipe.generateImplementation(contracts, names, output, usage.staticMembers, abiOnly, demand)
+
+    fun statistics(): Map<String, Int> = linkedMapOf(
+        "roots" to usage.types.size,
+        "closure" to names.size,
+        "contract-types" to contracts.namespaces.sumOf { it.types.size },
+        "static-member-roots" to usage.staticMembers.size,
+        "abi-only-static-interfaces" to abiOnly.size,
+        "instance-member-roots" to usage.instanceMembers.size,
+        "exposed-type-roots" to usage.exposedTypes.size,
+        "omitted-instance-owner-members" to demand.omittedMembers.values.sumOf { it.size },
+    )
+}
