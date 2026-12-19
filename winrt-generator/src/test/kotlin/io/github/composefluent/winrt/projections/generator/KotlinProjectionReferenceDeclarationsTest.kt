@@ -7,6 +7,26 @@ import org.junit.Test
 import java.nio.file.Files
 
 class KotlinProjectionReferenceDeclarationsTest {
+    @Test fun repeated_reference_bodies_share_one_private_stub_unless_a_member_shadows_it() {
+        fun file(count: Int, shadow: Boolean = false): FileSpec {
+            val type = TypeSpec.classBuilder("Api")
+            repeat(count) { n ->
+                type.addFunction(FunSpec.builder("entry$n").returns(INT).addStatement("return 42").build())
+            }
+            if (shadow) type.addFunction(FunSpec.builder("__winrtStub").returns(INT).addStatement("return 7").build())
+            return FileSpec.builder("probe", "Api").addType(type.build()).build()
+        }
+        val reference = file(4).referenceDeclarations()
+        val text = reference.toString()
+        assertEquals(1, text.split("WinRT reference projection").size - 1)
+        assertTrue(text, "private fun __winrtStub()" in text)
+        assertEquals(text, reference.referenceDeclarations().toString())
+        assertFalse("__winrtStub" in file(1).referenceDeclarations().toString())
+        val shadow = file(4, shadow = true).referenceDeclarations().toString()
+        assertFalse(shadow, "private fun __winrtStub()" in shadow)
+        assertEquals(5, shadow.split("WinRT reference projection").size - 1)
+    }
+
     @Test fun constructor_promotion_preserves_keyword_parameter_initializers() {
         val type = TypeSpec.classBuilder("Entry").addModifiers(KModifier.DATA)
             .primaryConstructor(FunSpec.constructorBuilder().addParameter("value", INT).build())
