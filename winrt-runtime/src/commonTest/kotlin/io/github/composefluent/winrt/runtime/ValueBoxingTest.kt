@@ -17,6 +17,32 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 class ValueBoxingTest {
+    @Test
+    fun built_in_boxing_resolves_one_codec_per_descriptor_on_demand() {
+        val descriptors = BuiltInValueTypes.descriptors
+        val before = descriptors.map { it.builtInAdapter }
+        for (type in PropertyType.entries) ValueBoxingInterop.fixedPropertyScalarReader(type)
+        for (descriptor in descriptors) {
+            assertSame(descriptor, BuiltInValueTypes.byClass[descriptor.projectedClass])
+            assertSame(descriptor, BuiltInValueTypes.byNullableIid[requireNotNull(descriptor.nullableInterfaceId)])
+            assertSame(descriptor, BuiltInValueTypes.byArrayIid[requireNotNull(descriptor.referenceArrayInterfaceId)])
+            descriptor.propertyType?.let { assertSame(descriptor, BuiltInValueTypes.scalarProperty(it)) }
+            descriptor.propertyTypeArray?.let { assertSame(descriptor, BuiltInValueTypes.arrayProperty(it)) }
+        }
+        for ((index, descriptor) in descriptors.withIndex()) {
+            assertSame(before[index], descriptor.builtInAdapter)
+            val adapter = assertNotNull(ValueBoxingInterop.adapterForReferenceInterface(requireNotNull(descriptor.nullableInterfaceId)))
+            assertSame(descriptor, adapter.descriptor)
+            assertSame(adapter, descriptor.builtInAdapter)
+            assertSame(adapter, ValueBoxingInterop.adapterForReferenceArrayInterface(requireNotNull(descriptor.referenceArrayInterfaceId)))
+            descriptor.propertyType?.let {
+                assertSame(adapter, ValueBoxingInterop.adapterForPropertyType(it))
+                assertSame(adapter.queriedScalarReader, ValueBoxingInterop.fixedPropertyScalarReader(it))
+            }
+            descriptor.propertyTypeArray?.let { assertSame(adapter, ValueBoxingInterop.adapterForPropertyTypeArray(it)) }
+        }
+    }
+
     @OptIn(ExperimentalUnsignedTypes::class)
     @Test
     fun primitive_property_and_reference_arrays_preserve_their_exact_abi_values() {
@@ -221,7 +247,7 @@ class ValueBoxingTest {
         // ownership from the earlier elements when a later conversion fails.
         val released = mutableListOf<Int>()
         val adapter = directValueAdapter(
-            Int::class, null, null, null, null, NativeAbiLayout.INT32,
+            WinRTValueTypeMetadata(Int::class, null, null, null, null), NativeAbiLayout.INT32,
             exactUnbox = { it as Int },
             propertyValueCoerce = { (it as String).toInt() },
             readOwnedValue = { PlatformAbi.readInt32(it) },
@@ -1393,7 +1419,7 @@ class ValueBoxingTest {
         val value = 2.seconds
         var shadowCalls = 0
         val shadow = directValueAdapter(
-            kotlin.time.Duration::class, iid, null, null, null, NativeAbiLayout.INT64,
+            WinRTValueTypeMetadata(kotlin.time.Duration::class, iid, null, null, null), NativeAbiLayout.INT64,
             exactUnbox = { it as kotlin.time.Duration },
             readOwnedValue = { TimeSpanProjection.fromAbi(PlatformAbi.readInt64(it)) },
             writeTransferredValue = { _, out ->
@@ -1449,7 +1475,7 @@ class ValueBoxingTest {
                     assertEquals(KnownHResults.S_OK.value, get())
                     assertEquals(2, PlatformAbi.readInt32(out))
                     val writer = directValueAdapter(
-                        TestPriority::class, iid, null, null, null, NativeAbiLayout.INT32,
+                        WinRTValueTypeMetadata(TestPriority::class, iid, null, null, null), NativeAbiLayout.INT32,
                         exactUnbox = { it as TestPriority },
                         readOwnedValue = { TestPriority.High },
                         writeTransferredValue = { v, p -> PlatformAbi.writeInt32(p, v.abiValue + 100) },

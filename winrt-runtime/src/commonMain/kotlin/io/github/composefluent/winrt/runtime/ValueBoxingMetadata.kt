@@ -23,8 +23,11 @@ internal data class WinRTValueTypeMetadata(
      */
     val projectedTypeName: String? = null,
     // A generated immutable struct with no padding or owned fields can snapshot its ABI value.
-    val packedStructWriter: WinRTValueAdapter<*>? = null,
+    val isPackedStruct: Boolean = false,
 ) {
+    // Populated only for built-ins, once a caller needs the type's ABI codec.
+    @kotlin.concurrent.Volatile
+    internal var builtInAdapter: WinRTValueAdapter<*>? = null
     // CsWinRT 3 WindowsRuntimeMarshallingInfo retains exact per-type facts.
     // Classify lazily to avoid initializing the intrinsic registry while its
     // metadata is being built. Concurrent initializers compute the same result.
@@ -71,8 +74,9 @@ internal fun <K : Any, V : Any> ConcurrentCacheMap<K, V>.replaceBoxingIndex(
     if (newKey != null) this[newKey] = replacement
 }
 
-internal object ValueBoxingMetadata {
-    private val objectMetadata =
+// Metadata lookup never initializes ABI codecs or the replaceable registration tables.
+internal object BuiltInValueTypes {
+    val objectMetadata =
         WinRTValueTypeMetadata(
             projectedClass = Any::class,
             nullableInterfaceId = IID.NullableObject,
@@ -81,7 +85,7 @@ internal object ValueBoxingMetadata {
             propertyTypeArray = PropertyType.InspectableArray,
         )
 
-    private val exceptionMetadata =
+    val exceptionMetadata =
         WinRTValueTypeMetadata(
             projectedClass = Exception::class,
             nullableInterfaceId = IID.NullableException,
@@ -90,16 +94,7 @@ internal object ValueBoxingMetadata {
             propertyTypeArray = null,
         )
 
-    private val dynamicDescriptorsByClass = ConcurrentCacheMap<KClass<*>, WinRTValueTypeMetadata>()
-    private val dynamicDescriptorsByProjectedName = ConcurrentCacheMap<String, WinRTValueTypeMetadata>()
-    private val dynamicDescriptorsByNullableInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
-    private val dynamicDescriptorsByReferenceArrayInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
-
-    @kotlin.concurrent.Volatile
-    internal var referenceArgumentGeneration: Any = Any()
-        private set
-
-    private val builtInDescriptors =
+    val descriptors =
         listOf(
             WinRTValueTypeMetadata(Byte::class, IID.NullableSByte, IID.IReferenceArrayOfSByte, null, null),
             WinRTValueTypeMetadata(UByte::class, IID.NullableByte, IID.IReferenceArrayOfByte, PropertyType.UInt8, PropertyType.UInt8Array, isNumericScalar = true),
@@ -122,15 +117,35 @@ internal object ValueBoxingMetadata {
             objectMetadata,
         )
 
-    private val builtInDescriptorsByClass = builtInDescriptors.associateBy(WinRTValueTypeMetadata::projectedClass)
-    private val builtInDescriptorsByNullableInterfaceId =
-        builtInDescriptors.mapNotNull { descriptor ->
-            descriptor.nullableInterfaceId?.let { interfaceId -> interfaceId to descriptor }
-        }.toMap()
-    private val builtInDescriptorsByReferenceArrayInterfaceId =
-        builtInDescriptors.mapNotNull { descriptor ->
-            descriptor.referenceArrayInterfaceId?.let { interfaceId -> interfaceId to descriptor }
-        }.toMap()
+    val byClass = descriptors.associateBy(WinRTValueTypeMetadata::projectedClass)
+    val byNullableIid = descriptors.associateBy { checkNotNull(it.nullableInterfaceId) }
+    val byArrayIid = descriptors.associateBy { checkNotNull(it.referenceArrayInterfaceId) }
+
+    private object Properties {
+        val scalar = arrayOfNulls<WinRTValueTypeMetadata>(PropertyType.entries.size)
+        val array = arrayOfNulls<WinRTValueTypeMetadata>(PropertyType.entries.size)
+
+        init {
+            for (descriptor in descriptors) {
+                descriptor.propertyType?.let { scalar[it.ordinal] = descriptor }
+                descriptor.propertyTypeArray?.let { array[it.ordinal] = descriptor }
+            }
+        }
+    }
+
+    fun scalarProperty(type: PropertyType): WinRTValueTypeMetadata? = Properties.scalar[type.ordinal]
+    fun arrayProperty(type: PropertyType): WinRTValueTypeMetadata? = Properties.array[type.ordinal]
+}
+
+internal object ValueBoxingMetadata {
+    private val dynamicDescriptorsByClass = ConcurrentCacheMap<KClass<*>, WinRTValueTypeMetadata>()
+    private val dynamicDescriptorsByProjectedName = ConcurrentCacheMap<String, WinRTValueTypeMetadata>()
+    private val dynamicDescriptorsByNullableInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
+    private val dynamicDescriptorsByReferenceArrayInterfaceId = ConcurrentCacheMap<Guid, WinRTValueTypeMetadata>()
+
+    @kotlin.concurrent.Volatile
+    internal var referenceArgumentGeneration: Any = Any()
+        private set
 
     fun registerDescriptor(descriptor: WinRTValueTypeMetadata) {
         val previous = dynamicDescriptorsByClass[descriptor.projectedClass]
@@ -260,11 +275,11 @@ internal object ValueBoxingMetadata {
 
     fun descriptorForPropertyType(propertyType: PropertyType): WinRTValueTypeMetadata? =
         dynamicDescriptorsByClass.values.firstOrNull { it.propertyType == propertyType }
-            ?: builtInDescriptors.firstOrNull { it.propertyType == propertyType }
+            ?: BuiltInValueTypes.scalarProperty(propertyType)
 
     fun descriptorForPropertyTypeArray(propertyType: PropertyType): WinRTValueTypeMetadata? =
         dynamicDescriptorsByClass.values.firstOrNull { it.propertyTypeArray == propertyType }
-            ?: builtInDescriptors.firstOrNull { it.propertyTypeArray == propertyType }
+            ?: BuiltInValueTypes.arrayProperty(propertyType)
 
     fun propertyTypeForReferenceArrayInterface(interfaceId: Guid): PropertyType? =
         descriptorForReferenceArrayInterface(interfaceId)?.propertyTypeArray
@@ -297,16 +312,16 @@ internal object ValueBoxingMetadata {
         }
     }
 
-    fun inspectableArrayMetadata(): WinRTValueTypeMetadata = objectMetadata
+    fun inspectableArrayMetadata(): WinRTValueTypeMetadata = BuiltInValueTypes.objectMetadata
 
     fun descriptorForClass(type: KClass<*>): WinRTValueTypeMetadata? {
         dynamicDescriptorsByClass[type]?.let { return it }
-        builtInDescriptorsByClass[type]?.let { return it }
+        BuiltInValueTypes.byClass[type]?.let { return it }
         projectionTypeDirectory?.let { directory ->
             directory.ensureClass(type)
             dynamicDescriptorsByClass[type]?.let { return it }
         }
-        return if (isAssignableFrom(Exception::class, type)) exceptionMetadata else null
+        return if (isAssignableFrom(Exception::class, type)) BuiltInValueTypes.exceptionMetadata else null
     }
 
     /**
@@ -319,7 +334,7 @@ internal object ValueBoxingMetadata {
             ?: TypeNameSupport.findKClassByNameCached(projectedTypeName)?.let(::descriptorForClass)
 
     fun referenceTypeDescriptors(): List<WinRTValueTypeMetadata> =
-        builtInDescriptors + dynamicDescriptorsByClass.values
+        BuiltInValueTypes.descriptors + dynamicDescriptorsByClass.values
 
     fun clearDynamicDescriptorsForTests() {
         dynamicDescriptorsByClass.clear()
@@ -383,8 +398,8 @@ internal object ValueBoxingMetadata {
         // implementations. Use a value check so both Kotlin targets normalize
         // KClass implementations without depending on JVM reflection.
         when (value) {
-            is KClass<*> -> builtInDescriptorsByClass[KClass::class]
-            is Exception -> exceptionMetadata
+            is KClass<*> -> BuiltInValueTypes.byClass[KClass::class]
+            is Exception -> BuiltInValueTypes.exceptionMetadata
             else -> descriptorForClass(type ?: value::class)
         }
 
@@ -403,27 +418,27 @@ internal object ValueBoxingMetadata {
         value: Array<*>,
         declaredElementType: KClass<*>? = null,
     ): WinRTValueTypeMetadata {
-        declaredElementType?.let { return descriptorForClass(it) ?: objectMetadata }
+        declaredElementType?.let { return descriptorForClass(it) ?: BuiltInValueTypes.objectMetadata }
         var inferredDescriptor: WinRTValueTypeMetadata? = null
         value.forEach { element ->
             if (element == null) {
                 return@forEach
             }
-            val descriptor = descriptorForValue(element) ?: return objectMetadata
+            val descriptor = descriptorForValue(element) ?: return BuiltInValueTypes.objectMetadata
             if (inferredDescriptor != null && inferredDescriptor != descriptor) {
-                return objectMetadata
+                return BuiltInValueTypes.objectMetadata
             }
             inferredDescriptor = descriptor
         }
-        return inferredDescriptor ?: objectMetadata
+        return inferredDescriptor ?: BuiltInValueTypes.objectMetadata
     }
 
     private fun descriptorForReferenceArrayInterface(interfaceId: Guid): WinRTValueTypeMetadata? =
-        builtInDescriptorsByReferenceArrayInterfaceId[interfaceId]
+        BuiltInValueTypes.byArrayIid[interfaceId]
             ?: dynamicDescriptorsByReferenceArrayInterfaceId[interfaceId]
 
     private fun descriptorForReferenceInterface(interfaceId: Guid): WinRTValueTypeMetadata? =
-        builtInDescriptorsByNullableInterfaceId[interfaceId]
+        BuiltInValueTypes.byNullableIid[interfaceId]
             ?: dynamicDescriptorsByNullableInterfaceId[interfaceId]
 
     private fun isSupportedArrayValue(

@@ -122,6 +122,11 @@ internal object WinRTScalarReaders {
     val char16 = int16Reader { it.toInt().toChar() }
 }
 
+private object TimeScalarReaders {
+    val dateTime = int64Reader(project = DateTimeProjection::fromAbi)
+    val timeSpan = int64Reader(project = TimeSpanProjection::fromAbi)
+}
+
 internal fun interface WinRTValueDisposer {
     fun dispose(source: RawAddress)
 }
@@ -167,14 +172,9 @@ private inline fun <reified A : Any> packedArrayWriter(
 }
 
 internal class WinRTValueAdapter<T : Any>(
-    val projectedClass: KClass<*>,
-    val nullableInterfaceId: Guid?,
-    val referenceArrayInterfaceId: Guid?,
-    val propertyType: PropertyType?,
-    val propertyTypeArray: PropertyType?,
+    val descriptor: WinRTValueTypeMetadata,
     val abiLayout: NativeAbiLayout,
     val abiKind: ComAbiValueKind = ComAbiValueKind.Struct(abiLayout),
-    val isNumericScalar: Boolean = false,
     private val writeExact: WinRTValueWriter<Any>,
     private val writeCoerced: WinRTValueWriter<Any>,
     private val readOwnedValue: WinRTValueReader<T>,
@@ -182,6 +182,12 @@ internal class WinRTValueAdapter<T : Any>(
     val packedArrayWriter: WinRTPackedArrayWriter? = null,
     val argumentWordWriter: WinRTArgumentWordWriter<Any>? = null,
 ) {
+    val projectedClass: KClass<*> get() = descriptor.projectedClass
+    val nullableInterfaceId: Guid? get() = descriptor.nullableInterfaceId
+    val referenceArrayInterfaceId: Guid? get() = descriptor.referenceArrayInterfaceId
+    val propertyType: PropertyType? get() = descriptor.propertyType
+    val propertyTypeArray: PropertyType? get() = descriptor.propertyTypeArray
+    val isNumericScalar: Boolean get() = descriptor.isNumericScalar
     val collectionCalls by lazy { CollectionArgumentCalls(abiKind) }
 
     fun tryWritePackedArray(value: Any, countOut: RawAddress, dataOut: RawAddress): Boolean =
@@ -267,56 +273,25 @@ internal class WinRTValueAdapter<T : Any>(
 }
 
 internal inline fun <T : Any> directValueAdapter(
-    projectedClass: KClass<*>,
-    nullableInterfaceId: Guid?,
-    referenceArrayInterfaceId: Guid?,
-    propertyType: PropertyType?,
-    propertyTypeArray: PropertyType?,
+    descriptor: WinRTValueTypeMetadata,
     abiLayout: NativeAbiLayout,
     abiKind: ComAbiValueKind = ComAbiValueKind.Struct(abiLayout),
-    isNumericScalar: Boolean = false,
     crossinline exactUnbox: (Any) -> T,
     readOwnedValue: WinRTValueReader<T>,
     crossinline writeTransferredValue: (T, RawAddress) -> Unit,
     disposeTransferredValue: WinRTValueDisposer? = null,
     packedArrayWriter: WinRTPackedArrayWriter? = null,
     argumentWordWriter: WinRTArgumentWordWriter<T>? = null,
-): WinRTValueAdapter<T> = directValueAdapter(
-    projectedClass, nullableInterfaceId, referenceArrayInterfaceId, propertyType, propertyTypeArray,
-    abiLayout, abiKind, isNumericScalar, exactUnbox, exactUnbox, readOwnedValue, writeTransferredValue,
-    disposeTransferredValue, packedArrayWriter, argumentWordWriter,
-)
-
-internal inline fun <T : Any> directValueAdapter(
-    projectedClass: KClass<*>,
-    nullableInterfaceId: Guid?,
-    referenceArrayInterfaceId: Guid?,
-    propertyType: PropertyType?,
-    propertyTypeArray: PropertyType?,
-    abiLayout: NativeAbiLayout,
-    abiKind: ComAbiValueKind = ComAbiValueKind.Struct(abiLayout),
-    isNumericScalar: Boolean = false,
-    crossinline exactUnbox: (Any) -> T,
-    crossinline propertyValueCoerce: (Any) -> T,
-    readOwnedValue: WinRTValueReader<T>,
-    crossinline writeTransferredValue: (T, RawAddress) -> Unit,
-    disposeTransferredValue: WinRTValueDisposer? = null,
-    packedArrayWriter: WinRTPackedArrayWriter? = null,
-    argumentWordWriter: WinRTArgumentWordWriter<T>? = null,
-): WinRTValueAdapter<T> =
-    WinRTValueAdapter(
-        projectedClass = projectedClass,
-        nullableInterfaceId = nullableInterfaceId,
-        referenceArrayInterfaceId = referenceArrayInterfaceId,
-        propertyType = propertyType,
-        propertyTypeArray = propertyTypeArray,
+    coercedWriter: WinRTValueWriter<Any>? = null,
+): WinRTValueAdapter<T> {
+    // Keep the concrete value between cast and ABI store to avoid reboxing on Native.
+    val exact = WinRTValueWriter<Any> { value, destination -> writeTransferredValue(exactUnbox(value), destination) }
+    return WinRTValueAdapter(
+        descriptor = descriptor,
         abiLayout = abiLayout,
         abiKind = abiKind,
-        isNumericScalar = isNumericScalar,
-        // Keep the concrete value between the cast and the ABI store. Returning it
-        // through Function1<Any, T> first would rebox an already boxed scalar on Native.
-        writeExact = { value, destination -> writeTransferredValue(exactUnbox(value), destination) },
-        writeCoerced = { value, destination -> writeTransferredValue(propertyValueCoerce(value), destination) },
+        writeExact = exact,
+        writeCoerced = coercedWriter ?: exact,
         readOwnedValue = readOwnedValue,
         disposeTransferredValue = disposeTransferredValue,
         packedArrayWriter = packedArrayWriter,
@@ -324,13 +299,27 @@ internal inline fun <T : Any> directValueAdapter(
             WinRTArgumentWordWriter { value -> writer.encode(exactUnbox(value)) }
         },
     )
+}
+
+internal inline fun <T : Any> directValueAdapter(
+    descriptor: WinRTValueTypeMetadata,
+    abiLayout: NativeAbiLayout,
+    abiKind: ComAbiValueKind = ComAbiValueKind.Struct(abiLayout),
+    crossinline exactUnbox: (Any) -> T,
+    crossinline propertyValueCoerce: (Any) -> T,
+    readOwnedValue: WinRTValueReader<T>,
+    crossinline writeTransferredValue: (T, RawAddress) -> Unit,
+    disposeTransferredValue: WinRTValueDisposer? = null,
+    packedArrayWriter: WinRTPackedArrayWriter? = null,
+    argumentWordWriter: WinRTArgumentWordWriter<T>? = null,
+): WinRTValueAdapter<T> = directValueAdapter(
+    descriptor, abiLayout, abiKind, exactUnbox, readOwnedValue, writeTransferredValue,
+    disposeTransferredValue, packedArrayWriter, argumentWordWriter,
+    coercedWriter = WinRTValueWriter { value, destination -> writeTransferredValue(propertyValueCoerce(value), destination) },
+)
 
 internal fun <T : Any> pointerValueAdapter(
-    projectedClass: KClass<*>,
-    nullableInterfaceId: Guid?,
-    referenceArrayInterfaceId: Guid?,
-    propertyType: PropertyType?,
-    propertyTypeArray: PropertyType?,
+    descriptor: WinRTValueTypeMetadata,
     exactUnbox: (Any) -> T,
     propertyValueCoerce: (Any) -> T = exactUnbox,
     createPointer: (T) -> RawAddress,
@@ -338,11 +327,7 @@ internal fun <T : Any> pointerValueAdapter(
     disposeOwnedPointer: (RawAddress) -> Unit,
 ): WinRTValueAdapter<T> =
     directValueAdapter(
-        projectedClass = projectedClass,
-        nullableInterfaceId = nullableInterfaceId,
-        referenceArrayInterfaceId = referenceArrayInterfaceId,
-        propertyType = propertyType,
-        propertyTypeArray = propertyTypeArray,
+        descriptor = descriptor,
         abiLayout = NativeAbiLayout.ADDRESS,
         abiKind = ComAbiValueKind.Pointer,
         exactUnbox = exactUnbox,
@@ -362,64 +347,13 @@ internal fun <T : Any> pointerValueAdapter(
 // ---------------------------------------------------------------------------
 
 internal object ValueBoxingInterop {
-    private val stringAdapter =
-        pointerValueAdapter(
-            projectedClass = String::class,
-            nullableInterfaceId = IID.NullableString,
-            referenceArrayInterfaceId = IID.IReferenceArrayOfString,
-            propertyType = PropertyType.String,
-            propertyTypeArray = PropertyType.StringArray,
-            exactUnbox = { it as String },
-            propertyValueCoerce = ::coerceString,
-            createPointer = ::createOwnedHString,
-            readOwnedPointer = { pointer -> NativeStringMarshaller.fromAbi(pointer) },
-            disposeOwnedPointer = { pointer -> NativeStringMarshaller.disposeAbi(pointer) },
-        )
-
-    private val objectAdapter =
-        pointerValueAdapter(
-            projectedClass = Any::class,
-            nullableInterfaceId = IID.NullableObject,
-            referenceArrayInterfaceId = IID.IReferenceArrayOfObject,
-            propertyType = null,
-            propertyTypeArray = PropertyType.InspectableArray,
-            exactUnbox = { it },
-            createPointer = { value -> ComWrappersSupport.acquireOwnedCcwForObject(value, IID.IInspectable) },
-            readOwnedPointer = ::unboxInspectablePointer,
-            disposeOwnedPointer = ::disposeComAbi,
-        )
-
-    private val classAdapter =
-        directValueAdapter<KClass<*>>(
-            projectedClass = KClass::class,
-            nullableInterfaceId = IID.NullableType,
-            referenceArrayInterfaceId = IID.IReferenceArrayOfType,
-            propertyType = null,
-            propertyTypeArray = null,
-            abiLayout = NativeAbiLayout.TYPE_NAME,
-            exactUnbox = { it as KClass<*> },
-            readOwnedValue = { source ->
-                TypeProjection.fromAbi(source)
-                    ?: throw WinRTInvalidCastException("Expected non-null projected KClass value.", HResult(TYPE_E_TYPEMISMATCH))
-            },
-            writeTransferredValue = TypeProjection::copyTo,
-            disposeTransferredValue = TypeProjection::disposeAbi,
-        )
-
-    private val exceptionAdapter =
-        directValueAdapter(
-            projectedClass = Exception::class,
-            nullableInterfaceId = IID.NullableException,
-            referenceArrayInterfaceId = IID.IReferenceArrayOfException,
-            propertyType = null,
-            propertyTypeArray = null,
-            abiLayout = NativeAbiLayout.INT32,
-            abiKind = ComAbiValueKind.Int32,
-            exactUnbox = { it as Exception },
-            argumentWordWriter = { ExceptionProjection.toAbi(it).toLong() },
-            readOwnedValue = int32Reader(project = ExceptionProjection::fromAbi),
-            writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, ExceptionProjection.toAbi(value)) },
-        )
+    // Build outside the registration lock. A competing first access may construct
+    // the same pure codec, but all consumers get the single published instance.
+    private fun WinRTValueTypeMetadata.codec(): WinRTValueAdapter<*> {
+        builtInAdapter?.let { return it }
+        val candidate = createBuiltInAdapter(this)
+        return writerLock.withLock { builtInAdapter ?: candidate.also { builtInAdapter = it } }
+    }
 
     // Only registration needs the previous class owner. Access under writerLock.
     private val dynamicAdaptersByClass = mutableMapOf<KClass<*>, WinRTValueAdapter<*>>()
@@ -433,7 +367,7 @@ internal object ValueBoxingInterop {
     private val referenceWriters = mutableMapOf<Guid, ReferenceWriter>()
 
     private fun referenceWriter(interfaceId: Guid): ReferenceWriter? {
-        if (builtInAdaptersByNullableIid.containsKey(interfaceId)) return null
+        if (BuiltInValueTypes.byNullableIid.containsKey(interfaceId)) return null
         return writerLock.withLock {
             val adapter = dynamicAdaptersByNullableIid[interfaceId] ?: return@withLock null
             referenceWriters.getOrPut(interfaceId) { ReferenceWriter(adapter) }
@@ -444,14 +378,10 @@ internal object ValueBoxingInterop {
     private val dynamicAdaptersByPropertyType = ConcurrentCacheMap<PropertyType, WinRTValueAdapter<*>>()
     private val dynamicAdaptersByPropertyTypeArray = ConcurrentCacheMap<PropertyType, WinRTValueAdapter<*>>()
 
-    private val builtInAdapters: List<WinRTValueAdapter<*>> =
-        listOf<WinRTValueAdapter<*>>(
-            directValueAdapter(
-                projectedClass = Byte::class,
-                nullableInterfaceId = IID.NullableSByte,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfSByte,
-                propertyType = null,
-                propertyTypeArray = null,
+    private fun createBuiltInAdapter(descriptor: WinRTValueTypeMetadata): WinRTValueAdapter<*> =
+        when (descriptor.projectedClass) {
+            Byte::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT8,
                 abiKind = ComAbiValueKind.Int8,
                 exactUnbox = { it as Byte },
@@ -459,16 +389,11 @@ internal object ValueBoxingInterop {
                 readOwnedValue = WinRTScalarReaders.int8,
                 packedArrayWriter = packedArrayWriter<ByteArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt8(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = UByte::class,
-                nullableInterfaceId = IID.NullableByte,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfByte,
-                propertyType = PropertyType.UInt8,
-                propertyTypeArray = PropertyType.UInt8Array,
+            )
+            UByte::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT8,
                 abiKind = ComAbiValueKind.Int8,
-                isNumericScalar = true,
                 exactUnbox = { it as UByte },
                 argumentWordWriter = { ComAbiWord.int8(it.toByte()) },
                 propertyValueCoerce = ::coerceUByte,
@@ -476,32 +401,22 @@ internal object ValueBoxingInterop {
                 packedArrayWriter = packedArrayWriter<UByteArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asByteArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt8(destination, value.toByte()) },
-            ),
-            directValueAdapter(
-                projectedClass = Short::class,
-                nullableInterfaceId = IID.NullableShort,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfInt16,
-                propertyType = PropertyType.Int16,
-                propertyTypeArray = PropertyType.Int16Array,
+            )
+            Short::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT16,
                 abiKind = ComAbiValueKind.Int16,
-                isNumericScalar = true,
                 exactUnbox = { it as Short },
                 argumentWordWriter = ComAbiWord::int16,
                 propertyValueCoerce = ::coerceShort,
                 readOwnedValue = WinRTScalarReaders.int16,
                 packedArrayWriter = packedArrayWriter<ShortArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt16(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = UShort::class,
-                nullableInterfaceId = IID.NullableUShort,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfUInt16,
-                propertyType = PropertyType.UInt16,
-                propertyTypeArray = PropertyType.UInt16Array,
+            )
+            UShort::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT16,
                 abiKind = ComAbiValueKind.Int16,
-                isNumericScalar = true,
                 exactUnbox = { it as UShort },
                 argumentWordWriter = { ComAbiWord.int16(it.toShort()) },
                 propertyValueCoerce = ::coerceUShort,
@@ -509,32 +424,22 @@ internal object ValueBoxingInterop {
                 packedArrayWriter = packedArrayWriter<UShortArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asShortArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt16(destination, value.toShort()) },
-            ),
-            directValueAdapter(
-                projectedClass = Int::class,
-                nullableInterfaceId = IID.NullableInt,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfInt32,
-                propertyType = PropertyType.Int32,
-                propertyTypeArray = PropertyType.Int32Array,
+            )
+            Int::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT32,
                 abiKind = ComAbiValueKind.Int32,
-                isNumericScalar = true,
                 exactUnbox = { it as Int },
                 argumentWordWriter = ComAbiWord::int32,
                 propertyValueCoerce = ::coerceInt,
                 readOwnedValue = WinRTScalarReaders.int32,
                 packedArrayWriter = packedArrayWriter<IntArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = UInt::class,
-                nullableInterfaceId = IID.NullableUInt,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfUInt32,
-                propertyType = PropertyType.UInt32,
-                propertyTypeArray = PropertyType.UInt32Array,
+            )
+            UInt::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT32,
                 abiKind = ComAbiValueKind.Int32,
-                isNumericScalar = true,
                 exactUnbox = { it as UInt },
                 argumentWordWriter = ComAbiWord::uint32,
                 propertyValueCoerce = ::coerceUInt,
@@ -542,32 +447,22 @@ internal object ValueBoxingInterop {
                 packedArrayWriter = packedArrayWriter<UIntArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asIntArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, value.toInt()) },
-            ),
-            directValueAdapter(
-                projectedClass = Long::class,
-                nullableInterfaceId = IID.NullableLong,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfInt64,
-                propertyType = PropertyType.Int64,
-                propertyTypeArray = PropertyType.Int64Array,
+            )
+            Long::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT64,
                 abiKind = ComAbiValueKind.Int64,
-                isNumericScalar = true,
                 exactUnbox = { it as Long },
                 argumentWordWriter = ComAbiWord::int64,
                 propertyValueCoerce = ::coerceLong,
                 readOwnedValue = WinRTScalarReaders.int64,
                 packedArrayWriter = packedArrayWriter<LongArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = ULong::class,
-                nullableInterfaceId = IID.NullableULong,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfUInt64,
-                propertyType = PropertyType.UInt64,
-                propertyTypeArray = PropertyType.UInt64Array,
+            )
+            ULong::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT64,
                 abiKind = ComAbiValueKind.Int64,
-                isNumericScalar = true,
                 exactUnbox = { it as ULong },
                 argumentWordWriter = { it.toLong() },
                 propertyValueCoerce = ::coerceULong,
@@ -575,45 +470,31 @@ internal object ValueBoxingInterop {
                 packedArrayWriter = packedArrayWriter<ULongArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asLongArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, value.toLong()) },
-            ),
-            directValueAdapter(
-                projectedClass = Float::class,
-                nullableInterfaceId = IID.NullableFloat,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfSingle,
-                propertyType = PropertyType.Single,
-                propertyTypeArray = PropertyType.SingleArray,
+            )
+            Float::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.FLOAT32,
                 abiKind = ComAbiValueKind.Float,
-                isNumericScalar = true,
                 exactUnbox = { it as Float },
                 argumentWordWriter = ComAbiWord::float,
                 propertyValueCoerce = ::coerceFloat,
                 readOwnedValue = WinRTScalarReaders.float32,
                 packedArrayWriter = packedArrayWriter<FloatArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeFloat(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = Double::class,
-                nullableInterfaceId = IID.NullableDouble,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfDouble,
-                propertyType = PropertyType.Double,
-                propertyTypeArray = PropertyType.DoubleArray,
+            )
+            Double::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.FLOAT64,
                 abiKind = ComAbiValueKind.Double,
-                isNumericScalar = true,
                 exactUnbox = { it as Double },
                 argumentWordWriter = ComAbiWord::double,
                 propertyValueCoerce = ::coerceDouble,
                 readOwnedValue = WinRTScalarReaders.float64,
                 packedArrayWriter = packedArrayWriter<DoubleArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeDouble(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = Char::class,
-                nullableInterfaceId = IID.NullableChar,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfChar,
-                propertyType = PropertyType.Char16,
-                propertyTypeArray = PropertyType.Char16Array,
+            )
+            Char::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.CHAR16,
                 abiKind = ComAbiValueKind.Int16,
                 exactUnbox = { it as Char },
@@ -622,13 +503,9 @@ internal object ValueBoxingInterop {
                 readOwnedValue = WinRTScalarReaders.char16,
                 packedArrayWriter = packedArrayWriter<CharArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeChar16(destination, value) },
-            ),
-            directValueAdapter(
-                projectedClass = Boolean::class,
-                nullableInterfaceId = IID.NullableBool,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfBoolean,
-                propertyType = PropertyType.Boolean,
-                propertyTypeArray = PropertyType.BooleanArray,
+            )
+            Boolean::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT8,
                 abiKind = ComAbiValueKind.Int8,
                 exactUnbox = { it as Boolean },
@@ -637,64 +514,73 @@ internal object ValueBoxingInterop {
                 readOwnedValue = WinRTScalarReaders.boolean,
                 packedArrayWriter = packedArrayWriter<BooleanArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt8(destination, if (value) 1 else 0) },
-            ),
-            stringAdapter,
-            directValueAdapter(
-                projectedClass = Guid::class,
-                nullableInterfaceId = IID.NullableGuid,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfGuid,
-                propertyType = PropertyType.Guid,
-                propertyTypeArray = PropertyType.GuidArray,
+            )
+            Guid::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.GUID,
                 exactUnbox = { it as Guid },
                 propertyValueCoerce = ::coerceGuid,
                 readOwnedValue = GuidMarshaller::readFrom,
                 writeTransferredValue = GuidMarshaller::copyTo,
-            ),
-            directValueAdapter(
-                projectedClass = kotlin.time.Instant::class,
-                nullableInterfaceId = IID.NullableDateTimeOffset,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfDateTimeOffset,
-                propertyType = PropertyType.DateTime,
-                propertyTypeArray = PropertyType.DateTimeArray,
+            )
+            kotlin.time.Instant::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT64,
                 abiKind = ComAbiValueKind.Int64,
                 exactUnbox = { it as kotlin.time.Instant },
                 argumentWordWriter = DateTimeProjection::toAbi,
-                readOwnedValue = int64Reader(project = DateTimeProjection::fromAbi),
+                readOwnedValue = TimeScalarReaders.dateTime,
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, DateTimeProjection.toAbi(value)) },
-            ),
-            directValueAdapter(
-                projectedClass = kotlin.time.Duration::class,
-                nullableInterfaceId = IID.NullableTimeSpan,
-                referenceArrayInterfaceId = IID.IReferenceArrayOfTimeSpan,
-                propertyType = PropertyType.TimeSpan,
-                propertyTypeArray = PropertyType.TimeSpanArray,
+            )
+            kotlin.time.Duration::class -> directValueAdapter(
+                descriptor = descriptor,
                 abiLayout = NativeAbiLayout.INT64,
                 abiKind = ComAbiValueKind.Int64,
                 exactUnbox = { it as kotlin.time.Duration },
                 argumentWordWriter = TimeSpanProjection::toAbi,
-                readOwnedValue = int64Reader(project = TimeSpanProjection::fromAbi),
+                readOwnedValue = TimeScalarReaders.timeSpan,
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, TimeSpanProjection.toAbi(value)) },
-            ),
-            classAdapter,
-            exceptionAdapter,
-            objectAdapter,
-        )
-
-    private val builtInAdaptersByNullableIid =
-        builtInAdapters.mapNotNull { adapter -> adapter.nullableInterfaceId?.let { it to adapter } }.toMap()
-    private val builtInAdaptersByReferenceArrayIid =
-        builtInAdapters.mapNotNull { adapter -> adapter.referenceArrayInterfaceId?.let { it to adapter } }.toMap()
-    private fun indexPropertyAdapters(type: (WinRTValueAdapter<*>) -> PropertyType?): Array<WinRTValueAdapter<*>?> =
-        arrayOfNulls<WinRTValueAdapter<*>>(PropertyType.entries.size).also { slots ->
-            for (adapter in builtInAdapters) type(adapter)?.let { slots[it.ordinal] = adapter }
+            )
+            String::class -> pointerValueAdapter(
+                descriptor = descriptor,
+                exactUnbox = { it as String },
+                propertyValueCoerce = ::coerceString,
+                createPointer = ::createOwnedHString,
+                readOwnedPointer = { pointer -> NativeStringMarshaller.fromAbi(pointer) },
+                disposeOwnedPointer = { pointer -> NativeStringMarshaller.disposeAbi(pointer) },
+            )
+            Any::class -> pointerValueAdapter(
+                descriptor = descriptor,
+                exactUnbox = { it },
+                createPointer = { value -> ComWrappersSupport.acquireOwnedCcwForObject(value, IID.IInspectable) },
+                readOwnedPointer = ::unboxInspectablePointer,
+                disposeOwnedPointer = ::disposeComAbi,
+            )
+            KClass::class -> directValueAdapter<KClass<*>>(
+                descriptor = descriptor,
+                abiLayout = NativeAbiLayout.TYPE_NAME,
+                exactUnbox = { it as KClass<*> },
+                readOwnedValue = { source ->
+                    TypeProjection.fromAbi(source)
+                        ?: throw WinRTInvalidCastException("Expected non-null projected KClass value.", HResult(TYPE_E_TYPEMISMATCH))
+                },
+                writeTransferredValue = TypeProjection::copyTo,
+                disposeTransferredValue = TypeProjection::disposeAbi,
+            )
+            Exception::class -> directValueAdapter(
+                descriptor = descriptor,
+                abiLayout = NativeAbiLayout.INT32,
+                abiKind = ComAbiValueKind.Int32,
+                exactUnbox = { it as Exception },
+                argumentWordWriter = { ExceptionProjection.toAbi(it).toLong() },
+                readOwnedValue = int32Reader(project = ExceptionProjection::fromAbi),
+                writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, ExceptionProjection.toAbi(value)) },
+            )
+            else -> error("No built-in value adapter for ${descriptor.projectedClass}")
         }
 
-    private val builtInAdaptersByPropertyType = indexPropertyAdapters { it.propertyType }
-    private val builtInAdaptersByPropertyTypeArray = indexPropertyAdapters { it.propertyTypeArray }
-
-    internal fun registerAdapter(adapter: WinRTValueAdapter<*>, metadata: WinRTValueTypeMetadata? = null) {
+    internal fun registerAdapter(adapter: WinRTValueAdapter<*>, registerMetadata: Boolean = false) {
+        val registry = if (registerMetadata) ValueBoxingMetadata else null
         writerLock.withLock {
             val previous = dynamicAdaptersByClass.put(adapter.projectedClass, adapter)
             previous?.nullableInterfaceId?.let { id ->
@@ -715,7 +601,7 @@ internal object ValueBoxingInterop {
             )
             // Serialize publication of both sets of indexes. No adapter or COM
             // callback is invoked under this lock.
-            if (metadata != null) ValueBoxingMetadata.registerDescriptor(metadata)
+            registry?.registerDescriptor(adapter.descriptor)
         }
     }
 
@@ -736,23 +622,19 @@ internal object ValueBoxingInterop {
         val adapter = adapterForReferenceInterface(interfaceId) ?: return null
         if (adapter.projectedClass != metadata.projectedClass) return null
         return adapter.takeIf {
-            it === metadata.packedStructWriter || (it.isNumericScalar && it.queriedScalarReader != null)
+            (metadata.isPackedStruct && it.descriptor === metadata) || (it.isNumericScalar && it.queriedScalarReader != null)
         }
     }
 
     internal fun adapterForReferenceInterface(interfaceId: Guid): WinRTValueAdapter<*>? =
-        builtInAdaptersByNullableIid[interfaceId] ?: dynamicAdaptersByNullableIid[interfaceId]
+        BuiltInValueTypes.byNullableIid[interfaceId]?.codec() ?: dynamicAdaptersByNullableIid[interfaceId]
 
     /** The same typed ABI descriptor serves nullable values and generic collection elements. */
     internal fun requireValueAdapter(type: KClass<*>): WinRTValueAdapter<*> {
         Projections.isTypeWindowsRuntimeType(type)
         ValueBoxingMetadata.enumMetadataForClass(type)?.let { descriptor ->
             return adapterForReferenceInterface(descriptor.nullableInterfaceId) ?: directValueAdapter(
-                projectedClass = type,
-                nullableInterfaceId = descriptor.nullableInterfaceId,
-                referenceArrayInterfaceId = null,
-                propertyType = null,
-                propertyTypeArray = null,
+                descriptor = WinRTValueTypeMetadata(type, descriptor.nullableInterfaceId, null, null, null),
                 abiLayout = NativeAbiLayout.INT32,
                 abiKind = ComAbiValueKind.Int32,
                 exactUnbox = { it },
@@ -761,7 +643,7 @@ internal object ValueBoxingInterop {
                 writeTransferredValue = { value, destination ->
                     PlatformAbi.writeInt32(destination, descriptor.toAbiBits(value))
                 },
-            ).also(::registerAdapter)
+            ).also { registerAdapter(it) }
         }
         val descriptor = requireNotNull(ValueBoxingMetadata.descriptorForClass(type)) {
             "Unregistered WinRT value type: $type"
@@ -772,25 +654,43 @@ internal object ValueBoxingInterop {
     }
 
     internal fun adapterForReferenceArrayInterface(interfaceId: Guid): WinRTValueAdapter<*>? =
-        builtInAdaptersByReferenceArrayIid[interfaceId] ?: dynamicAdaptersByReferenceArrayIid[interfaceId]
+        BuiltInValueTypes.byArrayIid[interfaceId]?.codec() ?: dynamicAdaptersByReferenceArrayIid[interfaceId]
 
     // A standalone IPropertyValue box can use the same inline ABI word as IReference<T>.
     // Only the immutable built-in scalar with its exact Kotlin carrier uses that storage.
     internal fun exactNumericPropertyWriter(propertyType: PropertyType, value: Any): WinRTValueAdapter<*>? =
-        builtInAdaptersByPropertyType[propertyType.ordinal]?.takeIf {
-            it.isNumericScalar && it.queriedScalarReader != null && it.projectedClass == value::class
-        }
+        BuiltInValueTypes.scalarProperty(propertyType)?.takeIf {
+            it.isNumericScalar && it.projectedClass == value::class
+        }?.codec()?.takeIf { it.queriedScalarReader != null }
 
-    internal fun fixedPropertyScalarReader(type: PropertyType): WinRTScalarValueReader<*>? =
-        builtInAdaptersByPropertyType[type.ordinal]?.queriedScalarReader
+    // Native prepares its fixed getter table in one pass. It only needs readers,
+    // never the full writer, marshaling or packed-array facilities of each type.
+    internal fun fixedPropertyScalarReader(type: PropertyType): WinRTScalarValueReader<*>? = when (type) {
+        PropertyType.UInt8 -> WinRTScalarReaders.uint8
+        PropertyType.Int16 -> WinRTScalarReaders.int16
+        PropertyType.UInt16 -> WinRTScalarReaders.uint16
+        PropertyType.Int32 -> WinRTScalarReaders.int32
+        PropertyType.UInt32 -> WinRTScalarReaders.uint32
+        PropertyType.Int64 -> WinRTScalarReaders.int64
+        PropertyType.UInt64 -> WinRTScalarReaders.uint64
+        PropertyType.Single -> WinRTScalarReaders.float32
+        PropertyType.Double -> WinRTScalarReaders.float64
+        PropertyType.Char16 -> WinRTScalarReaders.char16
+        PropertyType.Boolean -> WinRTScalarReaders.boolean
+        PropertyType.DateTime -> TimeScalarReaders.dateTime
+        PropertyType.TimeSpan -> TimeScalarReaders.timeSpan
+        else -> null
+    }
 
     internal fun adapterForPropertyType(propertyType: PropertyType): WinRTValueAdapter<*>? =
-        builtInAdaptersByPropertyType[propertyType.ordinal] ?: dynamicAdaptersByPropertyType[propertyType]
+        BuiltInValueTypes.scalarProperty(propertyType)?.codec() ?: dynamicAdaptersByPropertyType[propertyType]
 
     internal fun adapterForPropertyTypeArray(propertyType: PropertyType): WinRTValueAdapter<*>? =
-        builtInAdaptersByPropertyTypeArray[propertyType.ordinal] ?: dynamicAdaptersByPropertyTypeArray[propertyType]
+        BuiltInValueTypes.arrayProperty(propertyType)?.codec() ?: dynamicAdaptersByPropertyTypeArray[propertyType]
 
-    internal fun inspectableArrayAdapter(): WinRTValueAdapter<Any> = objectAdapter
+    @Suppress("UNCHECKED_CAST")
+    internal fun inspectableArrayAdapter(): WinRTValueAdapter<Any> =
+        BuiltInValueTypes.objectMetadata.codec() as WinRTValueAdapter<Any>
 
     internal fun writePropertyValue(expectedType: PropertyType, value: Any, destination: RawAddress) {
         val enumDescriptor = ValueBoxingMetadata.enumMetadataForClass(value::class)
@@ -811,7 +711,7 @@ internal object ValueBoxingInterop {
     ) {
         val adapter =
             when (expectedType) {
-                PropertyType.InspectableArray -> objectAdapter
+                PropertyType.InspectableArray -> inspectableArrayAdapter()
                 else -> adapterForPropertyTypeArray(expectedType)
             }
         if (adapter?.tryWritePackedArray(value, countOut, dataOut) == true) return

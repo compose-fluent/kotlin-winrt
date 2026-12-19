@@ -52,12 +52,17 @@ object WinRTValueBoxingRegistration {
             known?.referenceArrayInterfaceId ?: ParameterizedInterfaceId.createFromSignature(
                 "pinterface({${IREFERENCE_ARRAY_GENERIC_INTERFACE.lowercase()}};$signature)",
             )
-        val valueAdapter = directValueAdapter(
+        val metadata = WinRTValueTypeMetadata(
             projectedClass = type,
             nullableInterfaceId = nullableInterfaceId,
             referenceArrayInterfaceId = referenceArrayInterfaceId,
             propertyType = known?.propertyType,
             propertyTypeArray = known?.propertyTypeArray,
+            projectedTypeName = projectedTypeName,
+            isPackedStruct = packed,
+        )
+        val valueAdapter = directValueAdapter(
+            descriptor = metadata,
             abiLayout = adapter.layout.abiLayout,
             exactUnbox = { value ->
                 if (!type.isInstance(value)) {
@@ -73,16 +78,7 @@ object WinRTValueBoxingRegistration {
             writeTransferredValue = adapter::write,
             disposeTransferredValue = adapter::disposeAbi,
         )
-        val metadata = WinRTValueTypeMetadata(
-            projectedClass = type,
-            nullableInterfaceId = nullableInterfaceId,
-            referenceArrayInterfaceId = referenceArrayInterfaceId,
-            propertyType = known?.propertyType,
-            propertyTypeArray = known?.propertyTypeArray,
-            projectedTypeName = projectedTypeName,
-            packedStructWriter = if (packed) valueAdapter else null,
-        )
-        ValueBoxingInterop.registerAdapter(valueAdapter, metadata)
+        ValueBoxingInterop.registerAdapter(valueAdapter, registerMetadata = true)
         Projections.registerCustomAbiTypeMapping(
             publicType = type,
             helperType = type,
