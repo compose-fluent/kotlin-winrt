@@ -2503,6 +2503,43 @@ class WindowsToolkitPluginTest {
     }
 
     @Test
+    fun identity_tasks_follow_the_configured_output_and_ignore_stale_artifact_versions() {
+        val project = ProjectBuilder.builder().build()
+        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val build = project.layout.buildDirectory.get().asFile.toPath()
+        fun host(path: Path, target: String): Path {
+            Files.createDirectories(path.parent)
+            return Files.writeString(path,
+                """{"assemblyName":"Widget","targetArtifact":"$target","activatableClasses":["Demo.Widget"]}""")
+        }
+        val manual = host(build.resolve("manual.host.json"), "manual.jar")
+        host(build.resolve("generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-authoring/old.host.json"), "old.jar")
+        for ((name, generator) in listOf(
+            "generateWinRTIdentity" to "generateWinRTProjections",
+            "prepareWinRTIdentity" to "generateWinRTReferenceProjections",
+        )) {
+            val task = project.tasks.named(name, GenerateWinRTIdentityTask::class.java).get()
+            task.authoredHostManifestFiles.from(manual)
+            val producer = project.tasks.named(generator, GenerateWinRTProjectionsTask::class.java).get()
+            val root = build.resolve("custom/$generator")
+            producer.outputDirectory.set(root.toFile())
+            producer.authoringAssemblyName.set("Widget")
+            producer.authoringTargetArtifactName.set("Widget.dll")
+            producer.additionalAuthoringTargetArtifactNames.set(listOf("Widget.dll", "widget-1.0.jar", ""))
+            val directory = root.resolve("kotlin-winrt-authoring")
+            host(directory.resolve("Widget.host.json"), "Widget.dll")
+            host(directory.resolve("Widget-widget_1_0_jar.host.json"), "widget-1.0.jar")
+            host(directory.resolve("Widget-widget_0_9_jar.host.json"), "widget-0.9.jar")
+
+            task.generate()
+            assertEquals(directory.resolve("Widget.winmd").toFile(), task.authoredMetadataFiles.singleFile)
+            assertEquals(root.resolve("kotlin-winrt-support/projection-registrar.tsv").toFile(), task.projectionRegistrarFiles.singleFile)
+            assertEquals(setOf("Widget.dll", "widget-1.0.jar", "manual.jar"),
+                readAuthoredHostManifestRecords(task.outputFile.get().asFile).map { it.targetArtifact }.toSet())
+        }
+    }
+
+    @Test
     fun identity_task_omits_local_metadata_input_paths_from_published_identity() {
         val project = ProjectBuilder.builder().build()
         val localWinmd = project.layout.buildDirectory.file("metadata/ProducerOnly.winmd").get().asFile.toPath()

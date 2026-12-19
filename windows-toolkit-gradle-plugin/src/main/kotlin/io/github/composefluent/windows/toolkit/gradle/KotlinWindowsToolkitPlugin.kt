@@ -244,39 +244,6 @@ private fun configureWinRTLibraryModel(
             task.metadataInputs.set(extension.metadataInputs)
             task.includeNamespaces.set(extension.includeNamespaces)
             task.includeTypes.set(extension.includeTypes)
-            task.projectionRegistrarFiles.from(
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-support/projection-registrar.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-support/projection-registrar.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-support/projection-registrar.tsv",
-                ),
-            )
-            task.typeShapeDescriptorFiles.from(
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-support/type-shape-descriptors.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-support/type-shape-descriptors.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-support/type-shape-descriptors.tsv",
-                ),
-            )
-            task.sourceAdditionManifestFiles.from(
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-support/source-additions.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-support/source-additions.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-support/source-additions.tsv",
-                ),
-            )
             task.excludeNamespaces.set(extension.excludeNamespaces)
             task.excludeTypes.set(extension.excludeTypes)
             task.additionExcludeNamespaces.set(extension.additionExcludeNamespaces)
@@ -290,67 +257,32 @@ private fun configureWinRTLibraryModel(
             )
             task.runtimeAssets.set(extension.runtimeAssets)
             task.runtimeAssetFiles.from(extension.runtimeAssets)
-            task.authoringMetadataIndexFiles.from(
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-authoring/metadata-index.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-authoring/metadata-index.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-authoring/metadata-index.tsv",
-                ),
+
+            val projection = project.tasks.named(
+                if (name == "prepareWinRTIdentity" || project.plugins.hasPlugin("winrt.prebuilt-projection"))
+                    "generateWinRTReferenceProjections" else "generateWinRTProjections",
+                GenerateWinRTProjectionsTask::class.java,
             )
-            task.authoredMetadataFiles.from(
-                project.layout.buildDirectory.file("generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-authoring/${project.name}.winmd"),
-                project.layout.buildDirectory.file("generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-authoring/${project.name}.winmd"),
-                project.layout.buildDirectory.file("generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-authoring/${project.name}.winmd"),
-            )
-            task.authoredHostManifestFiles.from(
-                project.layout.buildDirectory.file("generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-authoring/${project.name}.host.json"),
-                project.layout.buildDirectory.file("generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-authoring/${project.name}.host.json"),
-                project.layout.buildDirectory.file("generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-authoring/${project.name}.host.json"),
-                project.fileTree(project.layout.buildDirectory.dir("generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-authoring")) { spec ->
-                    spec.include("*.host.json")
-                },
-                project.fileTree(project.layout.buildDirectory.dir("generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-authoring")) { spec ->
-                    spec.include("*.host.json")
-                },
-                project.fileTree(project.layout.buildDirectory.dir("generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-authoring")) { spec ->
-                    spec.include("*.host.json")
-                },
-            )
-            task.compilerSupportManifestFiles.from(
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/jvmMain/kotlin/kotlin-winrt-support/compiler-support.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/winuiMain/kotlin/kotlin-winrt-support/compiler-support.tsv",
-                ),
-                project.layout.buildDirectory.file(
-                    "generated/kotlin-winrt/src/commonMain/kotlin/kotlin-winrt-support/compiler-support.tsv",
-                ),
-            )
-            if (name == "prepareWinRTIdentity" || project.plugins.hasPlugin("winrt.prebuilt-projection")) {
-                val root = project.layout.buildDirectory.dir("generated/kotlin-winrt/reference/src")
-                val assemblyName = project.name
-                task.projectionRegistrarFiles.setFrom(root.map { it.file("kotlin-winrt-support/projection-registrar.tsv") })
-                task.typeShapeDescriptorFiles.setFrom(root.map { it.file("kotlin-winrt-support/type-shape-descriptors.tsv") })
-                task.sourceAdditionManifestFiles.setFrom(root.map { it.file("kotlin-winrt-support/source-additions.tsv") })
-                task.authoringMetadataIndexFiles.setFrom(root.map { it.file("kotlin-winrt-authoring/metadata-index.tsv") })
-                task.authoredMetadataFiles.setFrom(root.map { it.file("kotlin-winrt-authoring/$assemblyName.winmd") })
-                task.authoredHostManifestFiles.setFrom(project.fileTree(root.map { it.dir("kotlin-winrt-authoring") }) {
-                    it.include("*.host.json")
-                })
-                task.compilerSupportManifestFiles.setFrom(root.map { it.file("kotlin-winrt-support/compiler-support.tsv") })
-                task.generationInputContractFiles.from(root.map { it.file("kotlin-winrt-support/projection-input-contract.tsv") })
-                task.dependsOn("generateWinRTReferenceProjections")
-            } else {
-                task.generationInputContractFiles.from(project.fileTree(project.layout.buildDirectory.dir("generated/kotlin-winrt/src")) {
-                    it.include("**/kotlin-winrt-support/projection-input-contract.tsv")
-                })
-                task.dependsOn("generateWinRTProjections")
-            }
+            // A different source set, assembly name or JAR version may still exist under build/.
+            // Only the selected producer defines this publication. Explicit user inputs remain additive.
+            fun output(relative: String) = projection.flatMap { it.outputDirectory.file(relative) }
+            task.projectionRegistrarFiles.from(output("kotlin-winrt-support/projection-registrar.tsv"))
+            task.typeShapeDescriptorFiles.from(output("kotlin-winrt-support/type-shape-descriptors.tsv"))
+            task.sourceAdditionManifestFiles.from(output("kotlin-winrt-support/source-additions.tsv"))
+            task.compilerSupportManifestFiles.from(output("kotlin-winrt-support/compiler-support.tsv"))
+            task.generationInputContractFiles.from(output("kotlin-winrt-support/projection-input-contract.tsv"))
+            task.authoringMetadataIndexFiles.from(output("kotlin-winrt-authoring/metadata-index.tsv"))
+            task.authoredMetadataFiles.from(projection.map { producer ->
+                producer.outputDirectory.get().file("kotlin-winrt-authoring/${producer.authoringAssemblyName.get()}.winmd")
+            })
+            task.authoredHostManifestFiles.from(projection.map { producer ->
+                val root = producer.outputDirectory.get().dir("kotlin-winrt-authoring")
+                authoringHostManifestNames(
+                    producer.authoringAssemblyName.get(), producer.authoringTargetArtifactName.get(),
+                    producer.additionalAuthoringTargetArtifactNames.get(),
+                ).values.map(root::file)
+            })
+            task.dependsOn(projection)
         },
     )
 

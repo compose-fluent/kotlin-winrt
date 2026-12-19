@@ -310,6 +310,21 @@ abstract class GenerateWinRTProjectionsTask : DefaultTask() {
     }
 }
 
+internal fun authoringHostManifestNames(
+    assemblyName: String,
+    primary: String,
+    additional: List<String>,
+): Map<String, String> = buildMap {
+    put(primary, "$assemblyName.host.json")
+    for (target in additional) {
+        if (target.isBlank() || target == primary) continue
+        val suffix = target.trim().map { if (it.isLetterOrDigit()) it else '_' }.joinToString("")
+            .trim('_').replace(Regex("_+"), "_")
+            .let { if (it.firstOrNull()?.isDigit() == true) "_$it" else it }
+        put(target, "$assemblyName-$suffix.host.json")
+    }
+}
+
 internal interface GenerateWinRTProjectionsWorkParameters : WorkParameters {
     val xamlFramework: Property<io.github.composefluent.winrt.runtime.XamlFramework>
     val outputDirectory: DirectoryProperty
@@ -457,33 +472,24 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             candidates = exportedAuthoringCandidates,
             outputFile = generatedRoot.resolve("kotlin-winrt-authoring/authored-metadata.tsv"),
         )
+        val assembly = parameters.authoringAssemblyName.get()
+        val authoringRoot = generatedRoot.resolve("kotlin-winrt-authoring")
         KotlinWinRTAuthoringMetadataModel.writeWinmd(
-            assemblyName = parameters.authoringAssemblyName.get(),
+            assemblyName = assembly,
             candidates = exportedAuthoringCandidates,
-            outputFile = generatedRoot.resolve("kotlin-winrt-authoring/${parameters.authoringAssemblyName.get()}.winmd"),
+            outputFile = authoringRoot.resolve("$assembly.winmd"),
         )
-        KotlinWinRTAuthoringMetadataModel.writeHostManifest(
-            assemblyName = parameters.authoringAssemblyName.get(),
-            targetArtifactName = parameters.authoringTargetArtifactName.get(),
-            hostExportsClassName = winRTAuthoringHostExportsClassName(parameters.authoringTargetArtifactName.get()).canonicalName,
-            candidates = exportedAuthoringCandidates,
-            outputFile = generatedRoot.resolve("kotlin-winrt-authoring/${parameters.authoringAssemblyName.get()}.host.json"),
-        )
-        parameters.additionalAuthoringTargetArtifactNames.get()
-            .filter(String::isNotBlank)
-            .filterNot { targetArtifactName -> targetArtifactName == parameters.authoringTargetArtifactName.get() }
-            .distinct()
-            .forEach { targetArtifactName ->
-                KotlinWinRTAuthoringMetadataModel.writeHostManifest(
-                    assemblyName = parameters.authoringAssemblyName.get(),
-                    targetArtifactName = targetArtifactName,
-                    hostExportsClassName = winRTAuthoringHostExportsClassName(targetArtifactName).canonicalName,
-                    candidates = exportedAuthoringCandidates,
-                    outputFile = generatedRoot.resolve(
-                        "kotlin-winrt-authoring/${parameters.authoringAssemblyName.get()}-${targetArtifactName.toKotlinSupportIdentifierSuffix()}.host.json",
-                    ),
-                )
-            }
+        authoringHostManifestNames(
+            assembly, parameters.authoringTargetArtifactName.get(), parameters.additionalAuthoringTargetArtifactNames.get(),
+        ).forEach { (artifact, fileName) ->
+            KotlinWinRTAuthoringMetadataModel.writeHostManifest(
+                assemblyName = assembly,
+                targetArtifactName = artifact,
+                hostExportsClassName = winRTAuthoringHostExportsClassName(artifact).canonicalName,
+                candidates = exportedAuthoringCandidates,
+                outputFile = authoringRoot.resolve(fileName),
+            )
+        }
         val projectionModel = if (parameters.projectModel.get() == "application") baseModel else authoringModel
         val authoredRuntimeClassNames = authoringCandidates
             .mapTo(mutableSetOf()) { candidate -> candidate.sourceTypeName }
@@ -614,17 +620,6 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 .joinToString(separator = "\n", postfix = "\n"),
         )
     }
-
-    private fun String.toKotlinSupportIdentifierSuffix(): String =
-        buildString {
-            this@toKotlinSupportIdentifierSuffix.trim().forEach { char ->
-                append(if (char.isLetterOrDigit()) char else '_')
-            }
-        }.trim('_')
-            .replace(Regex("_+"), "_")
-            .let { suffix ->
-                if (suffix.firstOrNull()?.isDigit() == true) "_$suffix" else suffix
-            }
 
     /**
      * Resolve external metadata once and hand the stable file list to downstream work. The
