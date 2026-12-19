@@ -62,6 +62,7 @@ class WinRTCollectionValueAbiTest {
             override fun read(source: RawAddress) = TextRecord(NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(source)))
             override fun write(value: TextRecord, destination: RawAddress) {
                 PlatformAbi.writePointer(destination, NativeStringMarshaller.getAbi(NativeStringMarshaller.fromManaged(value.text)))
+                if (value.text == "partial") error("failed after writing an owned field")
             }
             override fun disposeAbi(source: RawAddress) {
                 disposed++
@@ -93,6 +94,14 @@ class WinRTCollectionValueAbiTest {
             assertTrue(map.hasElementKey(item, adapter))
         }
         assertEquals(6, disposed)
+        PlatformAbi.confinedScope().use { scope ->
+            val data = PlatformAbi.allocatePointerArray(scope, 2)
+            assertFailsWith<IllegalStateException> {
+                marshaler.copyManagedArray(arrayOf(TextRecord("first"), TextRecord("partial")), data)
+            }
+            assertEquals(8, disposed)
+            repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
+        }
     }
 
     @Test

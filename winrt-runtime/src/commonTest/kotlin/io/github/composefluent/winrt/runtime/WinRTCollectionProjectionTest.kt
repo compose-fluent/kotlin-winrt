@@ -1298,6 +1298,35 @@ class WinRTCollectionProjectionTest {
             }
         }
     }
+
+    @Test
+    fun get_many_clears_transferred_handles_when_the_second_carrier_fails_to_close() {
+        val released = mutableListOf<String>()
+        val adapter = object : WinRTReferenceValueAdapter<String>(
+            "String", WinRTTypeSignature.string(), { error("unused") }, { error("unused") },
+        ) {
+            override val abiValueIsComReference = false
+            override fun createOutputMarshaler(value: String): WinRTObjectMarshaler {
+                val handle = NativeStringMarshaller.getAbi(NativeStringMarshaller.fromManaged(value))
+                return WinRTObjectMarshaler(handle) { if (value == "second") error("carrier close") }
+            }
+            override fun disposeAbi(pointer: RawAddress) {
+                released += NativeStringMarshaller.fromAbi(pointer)
+                NativeStringMarshaller.disposeAbi(pointer)
+            }
+        }
+        val abi = WinRTReadOnlyListProjection.fromManaged(listOf("first", "second"), adapter)
+        WinRTVectorViewReference(abi, vectorViewInterfaceIdFor(adapter)).use { view ->
+            PlatformAbi.confinedScope().use { scope ->
+                val data = PlatformAbi.allocatePointerArray(scope, 2)
+                val count = PlatformAbi.allocateInt32Slot(scope)
+                assertTrue(ComVtableInvoker.invokeArgs(view.pointer, 9, 0u, 2, data, count) < 0)
+                assertEquals(listOf("second", "first"), released)
+                repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
+            }
+        }
+    }
+
     @Test
     fun object_dictionary_ccw_distinguishes_null_values_from_missing_keys() {
         val allocated = mutableListOf<AutoCloseable>()

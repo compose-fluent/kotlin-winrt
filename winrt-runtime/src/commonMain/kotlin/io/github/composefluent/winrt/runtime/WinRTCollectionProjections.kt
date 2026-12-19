@@ -2168,16 +2168,7 @@ private fun <T> RawAddress.writeManagedValues(
             writtenCount++
         }
     } catch (error: Throwable) {
-        // CsWinRT MarshalInterfaceHelper<T>.CopyManagedArray releases prior owned outputs.
-        // The scalar writer already rolled back the current element before propagating.
-        repeat(writtenCount) { index ->
-            try {
-                adapter.disposeElement(adapter.elementAt(this, index))
-            } catch (cleanupError: Throwable) {
-                error.addSuppressed(cleanupError)
-            }
-        }
-        throw error
+        adapter.rollbackElements(this, writtenCount, error)
     }
 }
 

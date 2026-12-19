@@ -23,6 +23,25 @@ internal fun WinRTReferenceValueAdapter<*>.disposeElement(source: RawAddress) {
     if (value != null) value.disposeValue(source) else disposeAbi(PlatformAbi.readPointer(source))
 }
 
+// The scalar writer owns the failing element. Only the completed prefix was published.
+internal fun WinRTReferenceValueAdapter<*>.rollbackElements(data: RawAddress, written: Int, failure: Throwable): Nothing {
+    repeat(written) { index ->
+        failure.attemptRelease {
+            val slot = elementAt(data, index)
+            val value = valueAbi
+            if (value != null) {
+                failure.attemptRelease { value.disposeValue(slot) }
+                PlatformAbi.zeroBytes(slot, value.abiLayout.byteSize)
+            } else {
+                val abi = PlatformAbi.readPointer(slot)
+                PlatformAbi.writePointer(slot, PlatformAbi.nullPointer)
+                disposeAbi(abi)
+            }
+        }
+    }
+    throw failure
+}
+
 internal fun <T> WinRTReferenceValueAdapter<T>.writeElement(value: T, destination: RawAddress) {
     val nativeValue = valueAbi
     if (nativeValue != null) {
@@ -30,18 +49,18 @@ internal fun <T> WinRTReferenceValueAdapter<T>.writeElement(value: T, destinatio
         try {
             nativeValue.writeValue(requireNotNull(value), destination)
         } catch (error: Throwable) {
-            try { nativeValue.disposeValue(destination) } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
-            PlatformAbi.zeroBytes(destination, nativeValue.abiLayout.byteSize)
-            throw error
+            rollbackElements(destination, 1, error)
         }
         return
     }
     val marshaler = createOutputMarshaler(value)
     val abi = marshaler.abi
     try {
-        marshaler.use { PlatformAbi.writePointer(destination, abi) }
+        // The detached result outlives its transfer carrier. Publish only after close succeeds.
+        marshaler.close()
+        PlatformAbi.writePointer(destination, abi)
     } catch (error: Throwable) {
-        try { disposeAbi(abi) } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+        error.attemptRelease { disposeAbi(abi) }
         throw error
     }
 }
@@ -378,11 +397,7 @@ internal fun <T> valueElementMarshaler(adapter: WinRTReferenceValueAdapter<T>): 
             try {
                 values?.forEachIndexed { index, item -> write(item, adapter.elementAt(destination, index)); written++ }
             } catch (error: Throwable) {
-                repeat(written) { index ->
-                    try { adapter.disposeElement(adapter.elementAt(destination, index)) }
-                    catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
-                }
-                throw error
+                adapter.rollbackElements(destination, written, error)
             }
         },
         disposeMarshalerArrayImpl = { it?.close() },
