@@ -348,9 +348,6 @@ class KotlinWinRTIrGenerationExtension(
         val compilerSupportEntries = readCompilerSupportManifest()
         val projectionRegistrarEntries = readProjectionRegistrarEntries(compilerSupportEntries)
         val nativeTarget = pluginContext.platform?.componentPlatforms?.any { it.platformName == "Native" } == true
-        val nativeUses = if (!typeIndexOutputPath.isNullOrBlank() && nativeTarget)
-            NativeProjectionUseCollector(projectionRegistrarEntries) else null
-        val nativeNameBasedTypes = nativeUses?.collectNameBasedTypes(moduleFragment).orEmpty()
         // CsWinRT Authoring/WinRT.SourceGenerator/Generator.Generate checks diagnostics
         // before emitting support. Validate before rewriting constructors/intrinsics. Invalid
         // authored types have no generated registrar; lowering them first hides the
@@ -379,11 +376,26 @@ class KotlinWinRTIrGenerationExtension(
             validateAuthoredType(klass, authoredType, pluginContext.afterK2, winRTTypes, reportError)
         }
         if (invalidAuthoring) return
+        val collector = ProjectionUseCollector(projectionRegistrarEntries)
+        val usagePath = typeIndexOutputPath?.takeIf(String::isNotBlank)?.let {
+            Path.of(it).resolveSibling(if (nativeTarget) "native-projection-uses.tsv" else "projection-uses.tsv")
+        }
+        // Generated SDK declarations are not JVM application roots. Keep generated XAML callbacks,
+        // overlays and authored declarations: their calls are executable business uses.
+        val userFiles = if (nativeTarget) null else moduleFragment.files.filterNot(collector::isProjectionFile).toSet()
+        val includeFile: (IrFile) -> Boolean = { userFiles == null || it in userFiles }
+        val nameBasedTypes = if (usagePath != null) collector.collectNameBasedTypes(moduleFragment, includeFile) else emptySet()
         lowerWinRTProjectionCallSites(
             moduleFragment = moduleFragment,
             pluginContext = pluginContext,
             guidSignaturesByKotlinClass = guidSignaturesForLowering(projectionRegistrarEntries),
         )
+        if (nativeTarget) lowerProjectionSupportIntrinsicCalls(moduleFragment, pluginContext, initialize = null)
+        // Record demand before emitting registration literals and initializer dispatch tables.
+        val discovery = if (usagePath != null || !nativeTarget && !userFiles.isNullOrEmpty()) {
+            collector.discover(moduleFragment, nameBasedTypes, trackLookups = !nativeTarget, includeFile = includeFile)
+        } else null
+        if (usagePath != null) writeStringIfChanged(usagePath, requireNotNull(discovery).usage.encode(nativeTarget))
         val projectionSupportOwnerIdentity = projectionSupportOwnerArtifactName
             ?.takeIf(String::isNotBlank)
             ?: compilerSupportEntries
@@ -401,10 +413,13 @@ class KotlinWinRTIrGenerationExtension(
             "external" -> false
             else -> error("Unsupported kotlin-winrt projectionSupportMode '$projectionSupportMode'.")
         }
+        val jvmRegistration = if (!nativeTarget && emitProjectionSupport && moduleFragment.files.isNotEmpty()) {
+            JvmProjectionRegistration.create(pluginContext, moduleFragment.files.first(), projectionRegistrarEntries)
+        } else null
         if (emitProjectionSupport) {
             writeCompilerSupportClasses(
                 compilerSupportEntries, projectionRegistrarEntries, projectionSupportOwnerIdentity,
-                moduleFragment, pluginContext,
+                moduleFragment, pluginContext, jvmRegistration,
             )
         } else {
             clearEmbeddedProjectionSupport(
@@ -424,30 +439,17 @@ class KotlinWinRTIrGenerationExtension(
             return
         }
         if (nativeTarget) {
-            // Native registrations belong to reachable use sites, never a full SDK module root.
-            lowerProjectionSupportIntrinsicCalls(moduleFragment, pluginContext, initialize = null)
-            // CsWinRT 3 Discover scans business assemblies, not the SDK contract. Publish
-            // semantic uses beside this compilation; the link variant carries this file.
-            // Harvest before injecting registration literals: those are implementation
-            // bookkeeping, not user name-based activation that should retain every member.
-            typeIndexOutputPath?.takeIf(String::isNotBlank)?.let { index ->
-                val output = Path.of(index).resolveSibling("native-projection-uses.tsv")
-                Files.createDirectories(output.parent)
-                val collector = requireNotNull(nativeUses)
-                val (instanceMembers, exposedTypes) = collector.collectInstanceMembers(moduleFragment, nativeNameBasedTypes)
-                Files.writeString(output, (listOf("kotlin-winrt-native-uses-v4") +
-                    collector.collect(moduleFragment, includeDeclarations = true)
-                        .map { "T\t${it.projectedTypeName}" }.distinct().sorted() +
-                    collector.collectStaticMembers(moduleFragment, nativeNameBasedTypes).sorted().map { "M\t$it" } +
-                    instanceMembers.sorted().map { "I\t$it" } + exposedTypes.sorted().map { "E\t$it" } +
-                    collector.collectConstructionTypes(moduleFragment).sorted().map { "C\t$it" })
-                    .joinToString("\n", postfix = "\n"))
-            }
-            lowerNativeProjectionRegistrations(moduleFragment, pluginContext, projectionRegistrarEntries)
+            lowerNativeProjectionRegistrations(moduleFragment, pluginContext, projectionRegistrarEntries,
+                collector, discovery?.entries)
             initializeNativeProjectionMetadata(moduleFragment, pluginContext, projectionRegistrarEntries)
         } else {
             val projectionSupportInitialize = if (emitProjectionSupport) {
-                addProjectionSupportInitializerFunction(
+                jvmRegistration?.emitIr(
+                    pluginContext,
+                    moduleFragment.projectionSupportAnchorFiles(projectionSupportOwnerIdentity)
+                        .ifEmpty { listOf(moduleFragment.files.first()) },
+                    projectionSupportInitializerHash(projectionRegistrarEntries, projectionSupportOwnerIdentity),
+                ) ?: addProjectionSupportInitializerFunction(
                     moduleFragment = moduleFragment,
                     pluginContext = pluginContext,
                     entries = projectionRegistrarEntries,
@@ -465,6 +467,7 @@ class KotlinWinRTIrGenerationExtension(
                 moduleFragment = moduleFragment,
                 pluginContext = pluginContext,
                 initialize = projectionSupportInitialize,
+                lookups = discovery?.lookups.orEmpty(),
             )
         }
         lowerAuthoringSupportIntrinsicCalls(
@@ -578,24 +581,30 @@ class KotlinWinRTIrGenerationExtension(
         projectionSupportOwnerIdentity: String,
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
+        jvmRegistration: JvmProjectionRegistration?,
     ) {
         val outputDirectory = compilerSupportClassOutputDirectoryPath?.takeIf(String::isNotBlank)?.let(Path::of) ?: return
         Files.deleteIfExists(outputDirectory.resolve(STALE_EVENT_PROJECTION_REGISTRY_CLASS_PATH))
         writeCompilerSupportManifestClass(entries, outputDirectory)
-        val classInternalNames = resolveProjectionRegistrarClasses(projectionRegistrarEntries) { name ->
-            pluginContext.findClassSymbol(ClassId.topLevel(FqName(name)), moduleFragment.files.firstOrNull())
-        }.associate { (entry, symbol) ->
-            val classId = requireNotNull(symbol.owner.classId)
-            val jvmClassId = org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
-                .mapKotlinToJava(classId.asSingleFqName().toUnsafe()) ?: classId
-            entry.kotlinClassName to org.jetbrains.kotlin.resolve.jvm.JvmClassName.byClassId(jvmClassId).internalName
+        if (jvmRegistration != null) {
+            jvmRegistration.writeClasses(outputDirectory,
+                projectionSupportInitializerInternalName(projectionRegistrarEntries, projectionSupportOwnerIdentity))
+        } else {
+            val classInternalNames = resolveProjectionRegistrarClasses(projectionRegistrarEntries) { name ->
+                pluginContext.findClassSymbol(ClassId.topLevel(FqName(name)), moduleFragment.files.firstOrNull())
+            }.associate { (entry, symbol) ->
+                val classId = requireNotNull(symbol.owner.classId)
+                val jvmClassId = org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
+                    .mapKotlinToJava(classId.asSingleFqName().toUnsafe()) ?: classId
+                entry.kotlinClassName to org.jetbrains.kotlin.resolve.jvm.JvmClassName.byClassId(jvmClassId).internalName
+            }
+            writeProjectionSupportInitializerClass(
+                entries = projectionRegistrarEntries,
+                outputDirectory = outputDirectory,
+                ownerIdentity = projectionSupportOwnerIdentity,
+                classInternalNames = classInternalNames,
+            )
         }
-        writeProjectionSupportInitializerClass(
-            entries = projectionRegistrarEntries,
-            outputDirectory = outputDirectory,
-            ownerIdentity = projectionSupportOwnerIdentity,
-            classInternalNames = classInternalNames,
-        )
         compilerSupportReferenceOutputDirectoryPath?.takeIf(String::isNotBlank)?.let { referencePath ->
             writeProjectionSupportInitializerReferenceClass(projectionRegistrarEntries, Path.of(referencePath), projectionSupportOwnerIdentity)
         }
@@ -1416,11 +1425,20 @@ class KotlinWinRTIrGenerationExtension(
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
         initialize: IrSimpleFunctionSymbol?,
+        lookups: Set<IrCall> = emptySet(),
     ) {
         moduleFragment.transformChildrenVoid(
             object : IrElementTransformerVoidWithContext() {
                 override fun visitCall(expression: IrCall): IrExpression {
                     val call = super.visitCall(expression) as IrCall
+                    if (initialize != null && call in lookups) {
+                        val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
+                        val builder = DeclarationIrBuilder(pluginContext, scope, call.startOffset, call.endOffset)
+                        return builder.irBlock(resultType = call.type) {
+                            +builder.irCall(initialize)
+                            +call
+                        }
+                    }
                     if (!call.isProjectionSupportEnsureInitializedCall()) {
                         return call
                     }
@@ -2029,7 +2047,7 @@ private const val STALE_EVENT_PROJECTION_REGISTRY_CLASS_PATH: String =
 
 private const val PROJECTION_REGISTRAR_CHUNK_SIZE: Int = WinRTProjectionSupportLayout.REGISTRAR_CHUNK_SIZE
 
-private fun writeBytesIfChanged(target: Path, bytes: ByteArray) {
+internal fun writeBytesIfChanged(target: Path, bytes: ByteArray) {
     if (Files.isRegularFile(target) && Files.readAllBytes(target).contentEquals(bytes)) {
         return
     }
@@ -2125,16 +2143,6 @@ private fun deleteStaleCompilerSupportManifestClasses(
     }
 }
 
-data class KotlinWinRTProjectionRegistrarEntry(
-    val kotlinClassName: String,
-    val projectedTypeName: String,
-    val kind: String,
-    val baseTypeName: String,
-    val metadataClassName: String,
-    val interfaceIid: String,
-    val guidSignature: String = "",
-)
-
 data class KotlinWinRTAuthoringTypeDetailsRegistrarEntry(
     val className: String,
 )
@@ -2144,7 +2152,7 @@ fun <T : Any> resolveProjectionRegistrarClasses(
     resolve: (String) -> T?,
 ): List<Pair<KotlinWinRTProjectionRegistrarEntry, T>> =
     entries
-        .sortedWith(compareBy(KotlinWinRTProjectionRegistrarEntry::kotlinClassName, KotlinWinRTProjectionRegistrarEntry::projectedTypeName))
+        .sortedWith(KotlinWinRTProjectionRegistrarEntry.order)
         .map { entry ->
             val projectedClass = resolve(entry.kotlinClassName)
             require(projectedClass != null) {
@@ -2169,8 +2177,8 @@ fun readProjectionRegistrarEntries(path: Path): List<KotlinWinRTProjectionRegist
     val entries = readRequiredTsvRows(
         path = path,
         description = "projection registrar input",
-        expectedHeader = PROJECTION_REGISTRAR_HEADERS,
-        parse = ::parseProjectionRegistrarLine,
+        expectedHeader = KotlinWinRTProjectionRegistrarEntry.headers,
+        parse = KotlinWinRTProjectionRegistrarEntry.Companion::decode,
     )
     val duplicate = entries
         .groupBy { entry -> entry.kotlinClassName to entry.projectedTypeName }
@@ -2182,44 +2190,6 @@ fun readProjectionRegistrarEntries(path: Path): List<KotlinWinRTProjectionRegist
     }
     return entries
 }
-
-private const val LEGACY_PROJECTION_REGISTRAR_HEADER: String =
-    "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid"
-
-private const val PROJECTION_REGISTRAR_HEADER: String =
-    "$LEGACY_PROJECTION_REGISTRAR_HEADER\tguidSignature"
-
-private val PROJECTION_REGISTRAR_HEADERS: Set<String> =
-    setOf(LEGACY_PROJECTION_REGISTRAR_HEADER, PROJECTION_REGISTRAR_HEADER)
-
-private fun parseProjectionRegistrarLine(
-    header: String,
-    line: String,
-): KotlinWinRTProjectionRegistrarEntry? {
-    val parts = line.split('\t')
-    val expectedColumns = if (header == LEGACY_PROJECTION_REGISTRAR_HEADER) 6 else 7
-    if (parts.size != expectedColumns) {
-        return null
-    }
-    if (parts[0].isBlank() || parts[1].isBlank() || parts[2].isBlank()) {
-        return null
-    }
-    if (parts[2] !in PROJECTION_REGISTRAR_KINDS) {
-        return null
-    }
-    return KotlinWinRTProjectionRegistrarEntry(
-        kotlinClassName = parts[0],
-        projectedTypeName = parts[1],
-        kind = parts[2],
-        baseTypeName = parts[3],
-        metadataClassName = parts[4],
-        interfaceIid = parts[5],
-        guidSignature = parts.getOrNull(6).orEmpty(),
-    )
-}
-
-private val PROJECTION_REGISTRAR_KINDS: Set<String> =
-    setOf("Interface", "RuntimeClass", "Enum", "Struct", "Delegate")
 
 fun readAuthoringTypeDetailsRegistrarEntries(path: Path): List<KotlinWinRTAuthoringTypeDetailsRegistrarEntry> {
     val entries = readRequiredTsvRows(
@@ -2378,22 +2348,23 @@ fun writeProjectionSupportInitializerClass(
 fun deleteStaleProjectionSupportInitializerClasses(
     outputDirectory: Path,
     currentInternalName: String?,
-) {
+) = retainProjectionSupportClasses(outputDirectory, setOfNotNull(currentInternalName))
+
+internal fun retainProjectionSupportClasses(outputDirectory: Path, currentNames: Set<String>) {
     val supportDirectory = outputDirectory.resolve(PROJECTION_SUPPORT_INITIALIZER_INTERNAL_NAME_PREFIX)
         .parent
         ?: return
     if (!Files.isDirectory(supportDirectory)) {
         return
     }
-    val currentRelativePath = currentInternalName?.let { "$it.class" }
+    val retained = currentNames.mapTo(hashSetOf()) { "$it.class" }
     Files.list(supportDirectory).use { stream ->
         stream
             .filter(Files::isRegularFile)
             .filter { path -> path.fileName.toString().startsWith(PROJECTION_SUPPORT_INITIALIZER_CLASS_NAME_PREFIX) }
             .filter { path -> path.fileName.toString().endsWith(".class") }
             .filter { path ->
-                currentRelativePath == null ||
-                    outputDirectory.relativize(path).toString().replace('\\', '/') != currentRelativePath
+                outputDirectory.relativize(path).toString().replace('\\', '/') !in retained
             }
             .forEach(Files::deleteIfExists)
     }
@@ -2418,25 +2389,15 @@ fun projectionSupportInitializerHash(
                 append(ownerIdentity)
                 append('\n')
                 entries
-                    .sortedWith(compareBy(KotlinWinRTProjectionRegistrarEntry::kotlinClassName, KotlinWinRTProjectionRegistrarEntry::projectedTypeName))
-                    .joinTo(this, separator = "\n") { entry ->
-                        listOf(
-                            entry.kotlinClassName,
-                            entry.projectedTypeName,
-                            entry.kind,
-                            entry.baseTypeName,
-                            entry.metadataClassName,
-                            entry.interfaceIid,
-                            entry.guidSignature,
-                        ).joinToString("\t")
-                    }
+                    .sortedWith(KotlinWinRTProjectionRegistrarEntry.order)
+                    .joinTo(this, separator = "\n") { it.encode() }
             }
                 .toByteArray(StandardCharsets.UTF_8),
         )
         .joinToString(separator = "") { byte -> "%02x".format(byte) }
         .take(16)
 
-private fun projectionRegistrarChunkInternalName(
+internal fun projectionRegistrarChunkInternalName(
     initializerInternalName: String,
     index: Int,
 ): String =
@@ -2673,7 +2634,7 @@ private fun ClassWriter.addIntConstantField(name: String, value: Int) {
     ).visitEnd()
 }
 
-private fun ClassWriter.addDefaultConstructor() {
+internal fun ClassWriter.addDefaultConstructor() {
     val method = visitMethod(Opcodes.ACC_PRIVATE, "<init>", "()V", null, null)
     method.visitCode()
     method.visitVarInsn(Opcodes.ALOAD, 0)

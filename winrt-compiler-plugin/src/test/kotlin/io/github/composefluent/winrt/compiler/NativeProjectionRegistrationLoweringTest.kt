@@ -258,14 +258,14 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 } + listOf("ReceiverContract", "ParameterContract").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "Interface", "", "", "")
                 }
-                check("Demand.StaticOnly\tunused" in NativeProjectionUseCollector(entries).collectStaticMembers(moduleFragment))
-                val demand = NativeProjectionUseCollector(entries).collect(moduleFragment, includeDeclarations = true)
-                    .map { it.projectedTypeName }.toSet()
+                val collector = ProjectionUseCollector(entries)
+                val nameBasedTypes = collector.collectNameBasedTypes(moduleFragment)
+                val initial = collector.discover(moduleFragment, nameBasedTypes).usage
+                check("Demand.StaticOnly\tunused" in initial.staticMembers)
+                val demand = initial.types
                 check(demand.containsAll(listOf("Demand.SignatureOnly", "Demand.StaticOnly", "Demand.GenericOnly", "Demand.Base"))) {
                     "Semantic demand omitted signature, companion, generic or base uses: $demand"
                 }
-                val collector = NativeProjectionUseCollector(entries)
-                val nameBasedTypes = collector.collectNameBasedTypes(moduleFragment)
                 // CsWinRT Discover runs before Emit. Simulate the ABI identity constant
                 // introduced by Kotlin call-site lowering after discovery, while retaining
                 // actual typed member edges from the resulting executable bodies.
@@ -274,7 +274,8 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 (caller.body as IrBlockBody).statements.add(0,
                     DeclarationIrBuilder(pluginContext, caller.symbol).irString("Demand.Used"))
                 check("Demand.Used" in collector.collectNameBasedTypes(moduleFragment))
-                val members = collector.collectStaticMembers(moduleFragment, nameBasedTypes)
+                val usage = collector.discover(moduleFragment, nameBasedTypes).usage
+                val members = usage.staticMembers
                 check("Demand.Used\t*" !in members) { "Lowering metadata must not become name-based demand: $members" }
                 check("Demand.StaticOnly\tanswer" in members) { "Static member demand missing: $members" }
                 check("Demand.StaticOnly\tsetting" in members && "Demand.StaticOnly\treferencedOnly" in members) {
@@ -286,7 +287,8 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                     "Typed metadata labels must not root every static member: $members"
                 }
                 check("Demand.NamedOnly\t*" in members) { "Ordinary name-based uses must stay conservative: $members" }
-                val (instances, exposed) = collector.collectInstanceMembers(moduleFragment, nameBasedTypes)
+                val instances = usage.instanceMembers
+                val exposed = usage.exposedTypes
                 check("Demand.Used\t*" !in instances) { "Lowering metadata must not root the instance surface: $instances" }
                 check(instances.containsAll(listOf("Demand.Instance\tread", "Demand.Instance\tvalue"))) { "$instances" }
                 check("Demand.Instance\tunusedInstance" !in instances) { "Unused declarations are not calls: $instances" }
@@ -295,7 +297,7 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 }
                 check("Demand.NamedOnly\t*" in instances) { "Ordinary dynamic names must retain their instance surface: $instances" }
                 check(exposed.containsAll(listOf("Demand.Instance", "Demand.InstanceBase"))) { "Inbound inheritance missing: $exposed" }
-                val constructed = NativeProjectionUseCollector(entries).collectConstructionTypes(moduleFragment)
+                val constructed = usage.constructionTypes
                 check("Demand.Used" in constructed && "Demand.InstanceBase" in constructed) { "$constructed" }
                 check("Demand.StaticOnly" in constructed && "Demand.NamedOnly" in constructed) { "Constructor/factory references missing: $constructed" }
                 check("Demand.GenericOnly" in constructed) { "Factory object references must retain factories: $constructed" }

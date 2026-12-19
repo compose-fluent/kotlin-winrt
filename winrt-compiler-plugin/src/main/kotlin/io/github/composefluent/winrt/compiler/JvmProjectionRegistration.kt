@@ -1,0 +1,173 @@
+package io.github.composefluent.winrt.compiler
+
+import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
+import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
+import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.ir.builders.*
+import org.jetbrains.kotlin.ir.builders.declarations.*
+import org.jetbrains.kotlin.ir.declarations.*
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
+import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionExpressionImpl
+import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
+import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
+import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
+import org.jetbrains.kotlin.ir.types.starProjectedType
+import org.jetbrains.kotlin.ir.util.classId
+import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
+import org.jetbrains.kotlin.name.*
+import org.jetbrains.kotlin.resolve.jvm.JvmClassName
+
+/** Kotlin IR and the standalone JVM initializer must agree on both row order and dispatch. */
+internal class JvmProjectionRow(
+    val projectedClass: IrClassSymbol,
+    val metadata: IrClassSymbol?,
+    val internalName: String,
+    entry: KotlinWinRTProjectionRegistrarEntry,
+) {
+    val record = listOf(internalName.replace('/', '.'), entry.projectedTypeName, entry.kind,
+        entry.baseTypeName, entry.interfaceIid).joinToString("\t") { field ->
+        require(field.none { it == '\t' || it == '\r' || it == '\n' })
+        field
+    }
+}
+
+internal class JvmProjectionBlock(val rows: List<JvmProjectionRow>) {
+    val index = rows.joinToString("\n") { it.record }
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+internal class JvmProjectionRegistration private constructor(
+    val blocks: List<JvmProjectionBlock>,
+    private val blockFactory: IrSimpleFunctionSymbol,
+    private val moduleFactory: IrSimpleFunctionSymbol,
+    private val install: IrSimpleFunctionSymbol,
+) {
+    companion object {
+        fun create(
+            context: IrPluginContext,
+            file: IrFile,
+            entries: List<KotlinWinRTProjectionRegistrarEntry>,
+        ): JvmProjectionRegistration? {
+            if (entries.isEmpty()) return null
+            fun runtime(name: String) = context.findFunctionSymbols(
+                CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier(name)), file,
+            ).singleOrNull()
+            // Older runtimes expose only the original five-argument registration API.
+            val install = runtime("registerGeneratedProjectionTypeIndexModule") ?: return null
+            val blockFactory = requireNotNull(runtime("generatedProjectionBlock"))
+            val moduleFactory = requireNotNull(runtime("generatedProjectionModule"))
+            val resolved = resolveProjectionRegistrarClasses(entries) { name ->
+                context.findClassSymbol(ClassId.topLevel(FqName(name)), file)
+            }
+            val blocks = mutableListOf<JvmProjectionBlock>()
+            var rows = mutableListOf<JvmProjectionRow>()
+            var length = 0
+            for ((entry, klass) in resolved) {
+                val id = requireNotNull(klass.owner.classId)
+                val javaId = JavaToKotlinClassMap.mapKotlinToJava(id.asSingleFqName().toUnsafe()) ?: id
+                val metadata = entry.metadataClassName.takeIf(String::isNotBlank)?.let { name ->
+                    requireCompilerSupportPrerequisite("projection registrar", "metadata object $name for ${entry.projectedTypeName}",
+                        klass.owner.declarations.filterIsInstance<IrClass>()
+                            .singleOrNull { it.fqNameWhenAvailable?.asString() == name }?.symbol)
+                }
+                val row = JvmProjectionRow(klass, metadata, JvmClassName.byClassId(javaId).internalName, entry)
+                // A JVM constant is limited to 65535 modified UTF-8 bytes (at most three per Char).
+                require(row.record.length <= 65535 / 3) { "Oversized projection entry for ${entry.projectedTypeName}" }
+                if (rows.size == WinRTProjectionSupportLayout.REGISTRAR_CHUNK_SIZE ||
+                    length + row.record.length > 65535 / 3) {
+                    blocks += JvmProjectionBlock(rows)
+                    rows = mutableListOf()
+                    length = 0
+                }
+                rows += row
+                length += row.record.length + 1
+            }
+            if (rows.isNotEmpty()) blocks += JvmProjectionBlock(rows)
+            return JvmProjectionRegistration(blocks, blockFactory, moduleFactory, install)
+        }
+    }
+
+    fun emitIr(context: IrPluginContext, anchors: List<IrFile>, hash: String): IrSimpleFunctionSymbol {
+        val blockType = blockFactory.owner.returnType
+        val factories = blocks.mapIndexed { index, block ->
+            val file = anchors[index % anchors.size]
+            val factory = context.irFactory.buildFun {
+                name = Name.identifier("kotlinWinRTProjectionBlock_${hash}_${index.toString().padStart(3, '0')}")
+                returnType = blockType
+                visibility = DescriptorVisibilities.INTERNAL
+                modality = Modality.FINAL
+            }.apply { parent = file }
+            val resolver = resolver(context, factory, block)
+            factory.body = DeclarationIrBuilder(context, factory.symbol).irBlockBody {
+                +irReturn(irCall(blockFactory).apply {
+                    arguments[0] = irString(block.index)
+                    arguments[1] = resolver
+                })
+            }
+            file.declarations += factory
+            factory
+        }
+        val file = anchors.first()
+        val module = context.irFactory.buildField {
+            name = Name.identifier("kotlinWinRTProjectionModule_$hash")
+            type = moduleFactory.owner.returnType
+            visibility = DescriptorVisibilities.PRIVATE
+            isFinal = true
+            isStatic = true
+        }.apply {
+            parent = file
+            val builder = DeclarationIrBuilder(context, symbol)
+            initializer = context.irFactory.createExpressionBody(startOffset, endOffset, builder.irCall(moduleFactory).apply {
+                arguments[0] = builder.irVararg(blockType, factories.map { builder.irCall(it.symbol) })
+            })
+        }
+        // A file without a dedicated anchor may already have top-level property initializers.
+        file.declarations.add(0, module)
+        val function = context.irFactory.buildFun {
+            name = Name.identifier("kotlinWinRTProjectionSupportInitialize_$hash")
+            returnType = context.irBuiltIns.unitType
+            visibility = DescriptorVisibilities.INTERNAL
+            modality = Modality.FINAL
+        }.apply { parent = file }
+        function.body = DeclarationIrBuilder(context, function.symbol).irBlockBody {
+            +irCall(install).apply { arguments[0] = irGetField(null, module) }
+        }
+        file.declarations += function
+        return function.symbol
+    }
+
+    private fun resolver(context: IrPluginContext, owner: IrSimpleFunction, block: JvmProjectionBlock): IrFunctionExpressionImpl {
+        val result = context.irBuiltIns.kClassClass.starProjectedType
+        val function = context.irFactory.buildFun {
+            name = SpecialNames.ANONYMOUS
+            visibility = DescriptorVisibilities.LOCAL
+            returnType = result
+            origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+        }.apply { parent = owner }
+        val slot = function.addValueParameter("slot", context.irBuiltIns.intType)
+        val initialize = function.addValueParameter("initialize", context.irBuiltIns.booleanType)
+        function.body = DeclarationIrBuilder(context, function.symbol).irBlockBody {
+            +irReturn(irWhen(result, mutableListOf()).apply {
+                block.rows.forEachIndexed { index, row ->
+                    val literal = irBlock(resultType = result) {
+                        row.metadata?.let { metadata ->
+                            +irIfThen(context.irBuiltIns.unitType, irGet(initialize), irBlock {
+                                +irGetObject(metadata)
+                                +irUnit()
+                            })
+                        }
+                        +irImplicitCast(context.projectionClassLiteral(row.projectedClass), result)
+                    }
+                    // Only the runtime's ordinal for a row of this very block reaches the lambda.
+                    branches += if (index == block.rows.lastIndex) irElseBranch(literal)
+                    else irBranch(irEquals(irGet(slot), irInt(index)), literal)
+                }
+            })
+        }
+        return IrFunctionExpressionImpl(owner.startOffset, owner.endOffset, blockFactory.owner.parameters[1].type,
+            function, IrStatementOrigin.LAMBDA)
+    }
+}
