@@ -135,11 +135,14 @@ object NativeProjectionRecipe {
         }
     }
 
+    internal fun combinedModel(recipes: List<Recipe>, roots: Set<String>): WinRTMetadataModel =
+        if (roots.isEmpty()) WinRTMetadataModel(emptyList())
+        else WinRTMetadataModel(recipes.flatMap { it.model.namespaces }).normalized()
+
     /** Empty demand means empty implementation, unlike an empty user selection filter. */
     fun closure(recipes: List<Recipe>, roots: Set<String>): WinRTMetadataModel {
         if (roots.isEmpty()) return WinRTMetadataModel(emptyList())
-        val model = WinRTMetadataModel(recipes.flatMap { it.model.namespaces }).normalized()
-        return model.filterProjectionSurface(types = roots,
+        return combinedModel(recipes, roots).filterProjectionSurface(types = roots,
             additionalTypeReferences = ::redirectedWinUIXamlProjectionSurfaceTypeReferences)
     }
 

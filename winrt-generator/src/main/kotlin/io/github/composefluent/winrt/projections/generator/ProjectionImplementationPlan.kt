@@ -1,7 +1,7 @@
 package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.compiler.ProjectionUsage
-import io.github.composefluent.winrt.metadata.staticFactoryInterfacesWithoutProjectedUses
+import io.github.composefluent.winrt.metadata.projectionClosureForUsage
 import java.nio.file.Path
 
 /**
@@ -14,10 +14,11 @@ class ProjectionImplementationPlan(
     inputs: List<ProjectionUsage>,
 ) {
     private val usage = ProjectionUsage.merge(inputs)
-    private val contracts = NativeProjectionRecipe.closure(recipes, usage.types)
-    private val abiOnly = contracts.staticFactoryInterfacesWithoutProjectedUses(
+    private val closure = NativeProjectionRecipe.combinedModel(recipes, usage.types).projectionClosureForUsage(
         usage.types, ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
     )
+    private val contracts = closure.contracts
+    private val abiOnly = closure.abiOnlyStaticInterfaces
     private val demand = NativeInstanceMemberDemand.create(contracts, usage.instanceMembers,
         usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly)
     private val implementation = NativeProjectionRecipe.implementationClosure(contracts, usage.types, demand, abiOnly)

@@ -60,9 +60,32 @@ fun WinRTMetadataModel.filterProjectionSurface(filter: WinRTProjectionSurfaceFil
 fun WinRTMetadataModel.filterProjectionSurface(
     filter: WinRTProjectionSurfaceFilter,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
+): WinRTMetadataModel = selectProjectionSurface(filter, additionalTypeReferences, null)
+
+/** The original definitions remain intact. These interfaces are needed only for raw factory calls. */
+data class WinRTProjectionClosure(
+    val contracts: WinRTMetadataModel,
+    val abiOnlyStaticInterfaces: Set<String>,
+)
+
+/** Unlike an empty user filter, an empty set of application roots needs no implementation. */
+fun WinRTMetadataModel.projectionClosureForUsage(
+    roots: Set<String>,
+    additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
+): WinRTProjectionClosure {
+    if (roots.isEmpty()) return WinRTProjectionClosure(WinRTMetadataModel(emptyList()), emptySet())
+    val uses = StaticFactoryUses()
+    val contracts = selectProjectionSurface(WinRTProjectionSurfaceFilter(types = roots), additionalTypeReferences, uses)
+    return WinRTProjectionClosure(contracts, uses.abiOnly(contracts, roots))
+}
+
+private fun WinRTMetadataModel.selectProjectionSurface(
+    filter: WinRTProjectionSurfaceFilter,
+    additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
+    uses: StaticFactoryUses?,
 ): WinRTMetadataModel {
     val normalizedFilter = filter.normalized()
-    if (
+    if (uses == null &&
         normalizedFilter.namespaces.isEmpty() &&
         normalizedFilter.types.isEmpty() &&
         normalizedFilter.excludedNamespaces.isEmpty() &&
@@ -86,14 +109,10 @@ fun WinRTMetadataModel.filterProjectionSurface(
     val pending = ArrayDeque(includedNames)
     while (pending.isNotEmpty()) {
         val type = typesByQualifiedName[pending.removeFirst()] ?: continue
-        type.referencedProjectionTypeNames(typesByQualifiedName, additionalTypeReferences)
-            .filter(typesByQualifiedName::containsKey)
-            .filterNot(normalizedFilter::isProjectionDependencyExcluded)
-            .forEach { referenced ->
-                if (includedNames.add(referenced)) {
-                    pending += referenced
-                }
-            }
+        for (referenced in type.referencedProjectionTypeNames(typesByQualifiedName, additionalTypeReferences, uses)) {
+            if (referenced in typesByQualifiedName && !normalizedFilter.isProjectionDependencyExcluded(referenced) &&
+                includedNames.add(referenced)) pending += referenced
+        }
     }
 
     return WinRTMetadataModel(
@@ -113,27 +132,28 @@ fun WinRTMetadataModel.staticFactoryInterfacesWithoutProjectedUses(
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
 ): Set<String> {
     val types = namespaces.flatMap { it.types }
-    val staticNames = types.flatMap { type ->
-        type.activation.staticInterfaceNames + type.activation.factories
-            .filter { it.kind == WinRTAttributedFactoryKind.Static }.map { it.interfaceName }
-    }.toSet()
-    val candidates = types.filter { it.qualifiedName in staticNames && it.isExclusiveTo &&
-        it.kind == WinRTTypeKind.Interface && it.genericParameterCount == 0 }
-        .map { it.qualifiedName }.toSet() - projectedRoots
-    if (candidates.isEmpty()) return emptySet()
-    val ordinaryTypes = types.map { type ->
-        type.copy(activation = type.activation.copy(staticInterfaceNames = emptyList(),
-            factories = type.activation.factories.filterNot { it.kind == WinRTAttributedFactoryKind.Static }),
-            customAttributes = type.customAttributes.filterNot { it.typeName == "Windows.Foundation.Metadata.StaticAttribute" })
+    if (types.none { type -> type.activation.staticInterfaceNames.isNotEmpty() ||
+            type.activation.factories.any { it.kind == WinRTAttributedFactoryKind.Static } }) return emptySet()
+    val uses = StaticFactoryUses()
+    val byName = types.associateBy { it.qualifiedName }
+    for (type in types) type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses)
+    return uses.abiOnly(this, projectedRoots)
+}
+
+private class StaticFactoryUses {
+    val ordinary = hashSetOf<String>()
+    val factories = hashSetOf<String>()
+
+    fun abiOnly(model: WinRTMetadataModel, roots: Set<String>): Set<String> {
+        if (factories.isEmpty()) return emptySet()
+        return buildSet {
+            for (namespace in model.namespaces) for (type in namespace.types) {
+                if (type.kind != WinRTTypeKind.Interface || !type.isExclusiveTo || type.genericParameterCount != 0) continue
+                val name = type.qualifiedName
+                if (name in factories && name !in roots && name !in ordinary) add(name)
+            }
+        }
     }
-    val ordinaryTypesByName = ordinaryTypes.associateBy { it.qualifiedName }
-    // Include signatures declared on static interfaces too: the runtime class may
-    // expose those members only through the factory metadata, without duplicate
-    // method rows. A static method returning its own interface still needs a wrapper.
-    val ordinaryUses = ordinaryTypes.flatMap {
-        it.referencedProjectionTypeNames(ordinaryTypesByName, additionalTypeReferences)
-    }.toSet()
-    return candidates - ordinaryUses
 }
 
 private fun WinRTTypeDefinition.isProjectionFilterRootIncluded(filter: WinRTProjectionSurfaceFilter): Boolean {
@@ -153,6 +173,7 @@ private fun WinRTProjectionSurfaceFilter.isProjectionDependencyExcluded(qualifie
 private fun WinRTTypeDefinition.referencedProjectionTypeNames(
     typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
+    uses: StaticFactoryUses?,
 ): Set<String> = buildSet {
     fun addTypeRefWithAdditionalReferences(type: WinRTTypeRef) {
         addTypeRef(type)
@@ -169,7 +190,7 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
     genericParameters.forEach { parameter ->
         parameter.constraintTypes.forEach(::addTypeRefWithAdditionalReferences)
     }
-    customAttributes.forEach(::addCustomAttributeRefs)
+    for (attribute in customAttributes) if (attribute.typeName != STATIC_ATTRIBUTE) addCustomAttributeRefs(attribute)
     fields.forEach { field ->
         addTypeRefWithAdditionalReferences(field.type)
         addTypeNameWithAdditionalReferences(field.typeName)
@@ -193,10 +214,26 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
     }
     forwardedProjectionDependencyTypeNames(typesByQualifiedName).forEach(::add)
     activation.activatableFactoryInterface?.let(::addTypeRefWithAdditionalReferences)
-    activation.staticInterfaces.forEach(::addTypeRefWithAdditionalReferences)
     activation.composableFactoryInterface?.let(::addTypeRefWithAdditionalReferences)
-    activation.factories.forEach { addTypeRefWithAdditionalReferences(it.interfaceType) }
+    for (factory in activation.factories) if (factory.kind != WinRTAttributedFactoryKind.Static) {
+        addTypeRefWithAdditionalReferences(factory.interfaceType)
+    }
+
+    // Take ordinary edges first, including signatures on a factory that return its own interface.
+    // Static attributes and activation edges contribute to closure without demanding a wrapper.
+    uses?.ordinary?.addAll(this)
+    for (attribute in customAttributes) if (attribute.typeName == STATIC_ATTRIBUTE) addCustomAttributeRefs(attribute)
+    for (name in activation.staticInterfaceNames) {
+        uses?.factories?.add(name)
+        addTypeNameWithAdditionalReferences(name)
+    }
+    for (factory in activation.factories) if (factory.kind == WinRTAttributedFactoryKind.Static) {
+        uses?.factories?.add(factory.interfaceName)
+        addTypeRefWithAdditionalReferences(factory.interfaceType)
+    }
 }
+
+private const val STATIC_ATTRIBUTE = "Windows.Foundation.Metadata.StaticAttribute"
 
 private fun MutableSet<String>.addCustomAttributeRefs(attribute: WinRTCustomAttributeDefinition) {
     addTypeRef(WinRTTypeRef.fromDisplayName(attribute.typeName))
