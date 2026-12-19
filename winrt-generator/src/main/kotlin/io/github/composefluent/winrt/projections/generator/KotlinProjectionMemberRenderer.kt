@@ -432,15 +432,12 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
         .addMethodGenericParameters(method, objectShape)
         .addModifiers(modifiers)
         .apply {
-            if (callPlan.returnBinding.kind == KotlinProjectionAbiValueKind.MappedAsyncAction &&
-                callPlan.parameterSlots.isEmpty() && !callPlan.suppressHResultCheck &&
-                method.genericParameterCount == 0 && method.genericParameters.isEmpty() &&
-                plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
-                usesPrimaryReceiver && binding.ownerInterfaceQualifiedName == binding.slotInterfaceQualifiedName &&
-                binding.slot != null && binding.slot >= 6) {
-                addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod::class)
-                    .addMember("slot = %L", binding.slot).build())
-            }
+            ownedResultMarker(plan, binding, callPlan.returnBinding, getter = false,
+                primaryReceiver = usesPrimaryReceiver,
+                parameterless = callPlan.parameterSlots.isEmpty() && method.genericParameterCount == 0 &&
+                    method.genericParameters.isEmpty(),
+                checked = !callPlan.suppressHResultCheck,
+            )?.let { addAnnotation(it) }
             directPlan?.let {
                 addAnnotation(it.callSiteAnnotationSpec().toBuilder()
                     .addMember("sourceGenerated = true")
@@ -688,24 +685,10 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
                 .addMember("iid = %S, slot = %L", iid.value, getterBinding.slot).build())
         }
     }
-    if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
-        plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
-        getterBinding.parameterBindings.isEmpty() &&
-        !getterBinding.suppressHResultCheck && getterBinding.ownerInterfaceQualifiedName == getterBinding.slotInterfaceQualifiedName &&
-        getterBinding.slot != null && getterBinding.slot >= 6) {
-        val binding = getterBinding.returnBinding
-        if (binding.kind == KotlinProjectionAbiValueKind.Delegate) {
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter::class)
-                .addMember("slot = %L", getterBinding.slot)
-                .build())
-        }
-        vectorSizeReaderProvider(binding)?.let { provider ->
-            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter::class)
-                .addMember("slot = %L, view = %L, readerProvider = %S", getterBinding.slot,
-                    binding.kind == KotlinProjectionAbiValueKind.MappedVectorView, provider)
-                .build())
-        }
-    }
+    ownedResultMarker(plan, getterBinding, getterBinding.returnBinding, getter = true,
+        primaryReceiver = plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface",
+        parameterless = getterBinding.parameterBindings.isEmpty(), checked = !getterBinding.suppressHResultCheck,
+    )?.let { getter.addAnnotation(it) }
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
         .addModifiers(runtimeClassMemberModifiers(plan, getterBinding))

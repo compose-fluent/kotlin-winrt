@@ -2,6 +2,8 @@
 
 package io.github.composefluent.winrt.compiler.callsites.lowering
 
+import io.github.composefluent.winrt.compiler.callsites.OwnedProjectionResult
+import io.github.composefluent.winrt.compiler.callsites.OwnedProjectionResult.Use
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.descriptors.Modality
@@ -13,6 +15,7 @@ import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSymbol
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isNullable
@@ -23,6 +26,8 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
 private val delegateGetter = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter")
+private val vectorGetter = FqName("io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter")
+private val actionResultMethod = FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod")
 private val delegateType = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateType")
 private val readDelegateNull = CallableId(delegateGetter.parent(), Name.identifier("isTemporaryDelegateResultNull"))
 
@@ -42,10 +47,53 @@ internal fun IrCall.finalGetterReceiver(): IrExpression? {
     return finalProjectionReceiver()
 }
 
-internal fun IrCall.temporaryDelegateSlot(): Int? {
-    val annotation = symbol.owner.getAnnotation(delegateGetter) ?: return null
-    val slot = (annotation.arguments.singleOrNull() as? IrConst)?.value as? Int ?: return null
-    return slot.takeIf { it >= 6 }
+internal class ProjectionConsumption(
+    val result: OwnedProjectionResult,
+    val receiver: IrExpression,
+) {
+    val slot: Int get() = result.slot
+}
+
+/** Cache declaration facts per compilation. Use sites and their IR nodes are never cached. */
+internal class ProjectionConsumptionPlanner(private val native: Boolean) {
+    private val producers = mutableMapOf<IrSimpleFunctionSymbol, OwnedProjectionResult?>()
+
+    fun plan(call: IrCall, use: Use): ProjectionConsumption? {
+        if (!call.type.isNullable()) return null
+        val symbol = call.symbol
+        if (symbol.owner.annotations.isEmpty()) return null
+        val result = if (symbol in producers) producers[symbol] else readProducer(symbol).also { producers[symbol] = it }
+        if (result == null || !result.supports(use, native)) return null
+        val receiver = when (result) {
+            is OwnedProjectionResult.Action -> call.finalProjectionReceiver()
+            is OwnedProjectionResult.Vector, is OwnedProjectionResult.Delegate -> call.finalGetterReceiver()
+        } ?: return null
+        if (!native && call.type.classOrNull?.owner?.getAnnotation(delegateType) == null) return null
+        return ProjectionConsumption(result, receiver)
+    }
+
+    private fun readProducer(symbol: IrSimpleFunctionSymbol): OwnedProjectionResult? {
+        val body = symbol.owner
+        if (body.isSuspend || body.typeParameters.isNotEmpty()) return null
+        val delegate = body.getAnnotation(delegateGetter)
+        val vector = body.getAnnotation(vectorGetter)
+        val action = body.getAnnotation(actionResultMethod)
+        if (delegate != null) {
+            if (vector != null || action != null) return null
+            val slot = (delegate.arguments.singleOrNull() as? IrConst)?.value as? Int
+            return OwnedProjectionResult.Delegate(OwnedProjectionResult.checkedSlot(slot) ?: return null)
+        }
+        if (vector != null) {
+            if (action != null || vector.arguments.size != 3) return null
+            val slot = (vector.arguments[0] as? IrConst)?.value as? Int
+            val view = (vector.arguments[1] as? IrConst)?.value as? Boolean ?: return null
+            val provider = (vector.arguments[2] as? IrConst)?.value as? String ?: return null
+            if ('.' !in provider) return null
+            return OwnedProjectionResult.Vector(OwnedProjectionResult.checkedSlot(slot) ?: return null, view, provider)
+        }
+        val slot = (action?.arguments?.singleOrNull() as? IrConst)?.value as? Int
+        return OwnedProjectionResult.Action(OwnedProjectionResult.checkedSlot(slot) ?: return null)
+    }
 }
 
 /** Match only Kotlin's built-in equality and identity comparisons with a literal null. */
@@ -60,23 +108,18 @@ internal fun IrCall.operandComparedToNull(plugin: IrPluginContext): IrExpression
     }
 }
 
-/** JVM only consumes a direct comparison of a declared WinRT delegate. */
-internal fun IrCall.directDelegateComparedToNull(plugin: IrPluginContext): IrCall? {
-    val getter = operandComparedToNull(plugin) as? IrCall ?: return null
-    if (getter.type.classOrNull?.owner?.getAnnotation(delegateType) == null) return null
-    return getter
-}
-
 /** The backend supplies a helper that consumes the getter's one owned result, including on failure. */
 internal fun IrCall.lowerDelegateNullTest(
+    planner: ProjectionConsumptionPlanner,
+    use: Use,
     plugin: IrPluginContext,
     file: IrFile,
     scope: IrSymbol?,
 ): IrExpression? {
     // A non-null getter can throw for S_OK and a null pointer. Keep that check observable.
-    if (scope == null || !type.isNullable()) return null
-    val slot = temporaryDelegateSlot() ?: return null
-    val receiver = finalGetterReceiver() ?: return null
+    if (scope == null) return null
+    val plan = planner.plan(this, use) ?: return null
+    val receiver = plan.receiver
     val helper = plugin.finderForSource(file).findFunctions(readDelegateNull).singleOrNull() ?: return null
     val parameters = helper.owner.parameters
     if (parameters.size != 2 || parameters.any { it.kind != IrParameterKind.Regular } ||
@@ -87,6 +130,6 @@ internal fun IrCall.lowerDelegateNullTest(
     val builder = DeclarationIrBuilder(plugin, scope, startOffset, endOffset)
     return builder.irCall(helper).apply {
         arguments[0] = receiver
-        arguments[1] = builder.irInt(slot)
+        arguments[1] = builder.irInt(plan.slot)
     }
 }

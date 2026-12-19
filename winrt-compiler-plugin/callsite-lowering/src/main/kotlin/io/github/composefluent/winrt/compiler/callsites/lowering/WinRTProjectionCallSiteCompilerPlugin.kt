@@ -2,6 +2,7 @@
 
 package io.github.composefluent.winrt.compiler.callsites.lowering
 
+import io.github.composefluent.winrt.compiler.callsites.OwnedProjectionResult.Use
 import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_CALL_SITE_ANNOTATION_FQ_NAME
 import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_PARAMETER_ANNOTATION_FQ_NAME
 import io.github.composefluent.winrt.compiler.callsites.WINRT_ENUM_CONSTANT_ANNOTATION_FQ_NAME
@@ -292,14 +293,14 @@ private fun lowerWinRTProjectionReads(
     moduleFragment: IrModuleFragment,
     pluginContext: IrPluginContext,
 ) {
-    val jvm = pluginContext.platform?.isJvm() == true
+    val consumption = if (pluginContext.platform?.isJvm() == true) ProjectionConsumptionPlanner(native = false) else null
     moduleFragment.transformChildrenVoid(
         object : IrElementTransformerVoidWithContext() {
             override fun visitCall(expression: IrCall): IrExpression {
                 val call = super.visitCall(expression) as IrCall
-                if (jvm) {
-                    call.directDelegateComparedToNull(pluginContext)
-                        ?.lowerDelegateNullTest(pluginContext, currentFile, currentScope?.scope?.scopeOwnerSymbol)
+                if (consumption != null) {
+                    (call.operandComparedToNull(pluginContext) as? IrCall)
+                        ?.lowerDelegateNullTest(consumption, Use.CompareNull, pluginContext, currentFile, currentScope?.scope?.scopeOwnerSymbol)
                         ?.let { return it }
                 }
                 val annotations = call.symbol.owner.annotations.filter(::isWinRTEnumConstantAnnotation)
