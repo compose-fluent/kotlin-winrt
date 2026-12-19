@@ -165,7 +165,7 @@ class KotlinProjectionGenerator(
         )
 
     fun generate(model: WinRTMetadataModel): List<KotlinProjectionFile> =
-        renderModule(planModule(model, null), writing = false)
+        renderModule(planModule(model, null), Output.InMemory)
 
     /** Authoring exports belong to this component even when dependencies own every SDK projection. */
     fun generateAuthoringSupportTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
@@ -211,7 +211,7 @@ class KotlinProjectionGenerator(
         outputRoot: Path,
         writeRecipe: Boolean = false,
     ): KotlinProjectionWriteSummary {
-        val result = writeFiles(renderModule(module, writing = true), outputRoot)
+        val result = writeFiles(renderModule(module, Output.Sources), outputRoot)
         if (writeRecipe) NativeProjectionRecipe.writePlanned(outputRoot.resolve("kotlin-winrt-native-recipe"), module.model,
             projectionContext, suppressedProjectionTypeNames, suppressedSourceAdditionTypeNames,
             authoredRuntimeClassNames, requireNotNull(supportOwnerIdentity), module.types)
@@ -238,7 +238,7 @@ class KotlinProjectionGenerator(
     internal fun generateTo(
         declarations: KotlinProjectionDeclarations, outputRoot: Path, implementationTypes: Set<String>?,
     ): KotlinProjectionWriteSummary =
-        writeModule(planModule(declarations, implementationTypes), outputRoot)
+        writeFiles(renderModule(planModule(declarations, implementationTypes), Output.NativeImplementation), outputRoot)
 
     private fun planModule(model: WinRTMetadataModel, implementationTypes: Set<String>?): KotlinProjectionModulePlan =
         planModule(declarations(model), implementationTypes)
@@ -251,7 +251,10 @@ class KotlinProjectionGenerator(
         )
     }
 
-    private fun renderModule(module: KotlinProjectionModulePlan, writing: Boolean): List<KotlinProjectionFile> {
+    private enum class Output { InMemory, Sources, NativeImplementation }
+
+    private fun renderModule(module: KotlinProjectionModulePlan, output: Output): List<KotlinProjectionFile> {
+        val writing = output != Output.InMemory
         val normalizedModel = module.model
         val semanticHelpers = module.helpers
         val plans = module.types
@@ -279,14 +282,21 @@ class KotlinProjectionGenerator(
             projectedSlotLiterals = projectedSlotLiterals,
             durationAliasPackages = durationAliasPackages,
         )
-        val groupedProjectionOutput = writing && groupProjectionFilesByPackageOnWrite &&
+        // A link-time implementation can share imports and files without changing the
+        // producer's slot constants, member selection or physical ABI call inventory.
+        val nativeImplementation = output == Output.NativeImplementation
+        val groupedProjectionOutput = writing && (groupProjectionFilesByPackageOnWrite || nativeImplementation) &&
             generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet
         val declarations = projectionPlans.flatMap { plan ->
             if (groupedProjectionOutput || referenceProjection) projectionRenderer.renderStructured(plan)
             else projectionRenderer.render(plan)
         }
         val projectionFiles = when {
-            groupedProjectionOutput -> declarations.groupByPackage(referenceProjection)
+            groupedProjectionOutput -> declarations.groupByPackage(when {
+                nativeImplementation -> PackageLayout.NativeImplementation
+                referenceProjection -> PackageLayout.Reference
+                else -> PackageLayout.Implementation
+            })
             referenceProjection -> projectionContents(declarations, writing)
             else -> declarations
         }
@@ -2151,21 +2161,29 @@ internal interface KotlinProjectionFileRenderer {
     fun renderStructured(plan: KotlinTypeProjectionPlan): List<KotlinProjectionFile> = render(plan)
 }
 
+internal enum class PackageLayout {
+    Implementation, Reference, NativeImplementation
+}
+
 internal fun List<KotlinProjectionFile>.groupByPackage(
-    referenceProjection: Boolean = false,
+    layout: PackageLayout = PackageLayout.Implementation,
 ): List<KotlinProjectionFile> =
     groupBy(KotlinProjectionFile::packageName)
         .toSortedMap()
         .flatMap { (packageName, files) ->
+            if (layout == PackageLayout.NativeImplementation && files.size == 1) return@flatMap files
             // groupBy preserves encounter order for every subsequent hash partition.
             val structuredFiles = files.sortedBy(KotlinProjectionFile::relativePath).map(::KotlinPoetGeneratedFile)
             val declaredNames = buildSet {
                 for (file in structuredFiles) file.file.collectDeclaredNames(this)
             }
-            structuredFiles.renderStablePackageShards(packageName, declaredNames, referenceProjection)
+            structuredFiles.renderStablePackageShards(packageName, declaredNames, layout)
         }
 
 private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
+// Native link inputs have no published JVM file facades. Split large packages before
+// formatting a series of oversized parent shards that would immediately be discarded.
+private const val MAX_NATIVE_SHARD_SOURCES = 24
 
 /** Binary metadata and Native-only helpers must not change the JVM owner of existing adapters. */
 internal object OmitFromFacadeSize
@@ -2203,13 +2221,16 @@ private fun TypeSpec.forFacadeSizing(): TypeSpec = toBuilder().apply {
 private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     packageName: String,
     packageDeclaredNames: Set<String>,
-    referenceProjection: Boolean,
+    layout: PackageLayout,
     bits: Int = 0,
     suffix: String = "",
 ): List<KotlinProjectionFile> {
     if (isEmpty()) return emptyList()
     val fileName = packageName.replace('.', '_') + suffix
-    if (fitsInStableShard(packageDeclaredNames)) {
+    if ((layout != PackageLayout.NativeImplementation || size <= MAX_NATIVE_SHARD_SOURCES) &&
+        fitsInStableShard(packageDeclaredNames)
+    ) {
+        val referenceProjection = layout == PackageLayout.Reference
         val merged = FileSpec.builder(packageName, fileName)
             .apply { first().file.comment.takeUnless { it.isEmpty() }?.let { addFileComment("%L", it) } }
             .addAnnotations(flatMap { it.file.annotations }.distinct())
@@ -2244,12 +2265,12 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
         }
         return groupBy { it.bitAt(splitBit) }
             .toSortedMap().flatMap { (bit, files) ->
-                files.renderStablePackageShards(packageName, packageDeclaredNames, referenceProjection, splitBit + 1, "${splitSuffix}_$bit")
+                files.renderStablePackageShards(packageName, packageDeclaredNames, layout, splitBit + 1, "${splitSuffix}_$bit")
             }
     }
     // Full hash collisions remain deterministic without relying on process/history state.
     return flatMapIndexed { index, file ->
-        listOf(file).renderStablePackageShards(packageName, packageDeclaredNames, referenceProjection, bits, "${suffix}_$index")
+        listOf(file).renderStablePackageShards(packageName, packageDeclaredNames, layout, bits, "${suffix}_$index")
     }
 }
 

@@ -28,6 +28,31 @@ class NativeProjectionRecipeTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun bundled_native_implementation_preserves_slot_constants_and_endpoint_order() {
+        val contract = WinRTTypeDefinition("App", "IReader", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555571"), methods = listOf(
+                WinRTMethodDefinition("Skip", "Int32", methodRowId = 1),
+                WinRTMethodDefinition("Read", "Int32", methodRowId = 2),
+            ))
+        val state = WinRTTypeDefinition("App", "State", WinRTTypeKind.Enum, enumUnderlyingType = WinRTIntegralType.Int32)
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(state, contract)))).normalized()
+        val recipe = NativeProjectionRecipe.Recipe(model, WinRTMetadataProjectionContext(emptyList(), publicEnums = true),
+            emptySet(), emptySet(), emptySet(), "app", 1)
+        val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(setOf("App.State", "App.IReader"),
+            emptySet(), setOf("App.IReader\tread"), emptySet(), emptySet())
+        val plan = ProjectionImplementationPlan(listOf(recipe), listOf(usage))
+        val root = Files.createTempDirectory("winrt-native-pack")
+        try {
+            plan.generate(recipe, root)
+            val body = root.resolve("app").toFile().listFiles()!!.single { it.extension == "kt" }.readText()
+            assertTrue(body, "class State" in body)
+            assertTrue(body, "fun read(" in body)
+            assertTrue(body, "READ_SLOT: Int = 7" in body)
+            assertFalse(body, "fun skip(" in body)
+            assertEquals(0, plan.generate(recipe, root).writtenFiles)
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun implementation_walk_ignores_only_proven_unused_members_and_keeps_the_original_slots() {
         fun state(name: String) = WinRTTypeDefinition("Shared", name, WinRTTypeKind.Enum,
             enumUnderlyingType = WinRTIntegralType.Int32)

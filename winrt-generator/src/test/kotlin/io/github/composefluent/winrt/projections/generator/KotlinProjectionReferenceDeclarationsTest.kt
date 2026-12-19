@@ -43,7 +43,7 @@ class KotlinProjectionReferenceDeclarationsTest {
                 .addModifiers(KModifier.INTERNAL, KModifier.INLINE).addStatement("body()").build()),
         )
         val implementation = files.groupByPackage()
-        val reference = files.reversed().groupByPackage(referenceProjection = true)
+        val reference = files.reversed().groupByPackage(PackageLayout.Reference)
         assertEquals(2, implementation.size)
         assertEquals(implementation.map { it.relativePath }, reference.map { it.relativePath })
         assertEquals(implementation.single { "adapter()" in it.contents }, reference.single { "adapter()" in it.contents })
