@@ -2950,26 +2950,16 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             val ownedOutputs = allocatedOwnedOutputs.mapIndexed { index, output ->
                 OwnedOutputState(
                     output = output,
-                    transferred = irTemporary(
+                    claimed = irTemporary(
                         builder.irBoolean(false),
-                        nameHint = "outputTransferred$index",
-                        isMutable = true,
-                        origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
-                    ),
-                    cleanupClaimed = irTemporary(
-                        builder.irBoolean(false),
-                        nameHint = "outputCleanupClaimed$index",
+                        nameHint = "outputClaimed$index",
                         isMutable = true,
                         origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
                     ),
                 )
             }
-            val primaryFailure = irTemporary(
-                builder.irNull(pluginContext.irBuiltIns.throwableType.makeNullable()),
-                nameHint = "primaryFailure",
-                isMutable = true,
-                origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
-            )
+            // Every normal exit commits its outputs in assignOutput, decodeResult or
+            // assembleCallerOutputs. Only a failure can leave an unclaimed ABI slot.
             +builder.irTry(
                 type = function.returnType,
                 tryResult = emitInvocationBody(
@@ -2987,7 +2977,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 catches = listOf(
                     catchThrowable(builder, function, pluginContext, "callFailure") { error ->
                         builder.irBlock(resultType = function.returnType) {
-                            +builder.irSet(primaryFailure.symbol, builder.irGet(error))
+                            +(emitOwnedOutputCleanup(builder, function, ownedOutputs, error, pluginContext) ?: return null)
                             +IrThrowImpl(
                                 builder.startOffset,
                                 builder.endOffset,
@@ -2997,13 +2987,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                         }
                     }
                 ),
-                finallyExpression = emitOwnedOutputCleanup(
-                    builder,
-                    function,
-                    ownedOutputs,
-                    primaryFailure,
-                    pluginContext,
-                ) ?: return null,
+                finallyExpression = null,
             )
         }
     }
@@ -3182,8 +3166,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     private fun WinRTProjectionCallSiteSlot.isSingleConsumingOwnedProjection(
         descriptor: WinRTProjectionCallSiteDescriptor,
     ): Boolean =
-        descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK &&
-            ownership == WinRTProjectionCallSiteOwnership.OWNED &&
+        descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK && consumesOwnedProjection()
+
+    private fun WinRTProjectionCallSiteSlot.consumesOwnedProjection(): Boolean =
+        ownership == WinRTProjectionCallSiteOwnership.OWNED &&
             recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&
             recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE &&
             recipe.callables?.fromAbiConsumesOwnedReference == true
@@ -3242,89 +3228,17 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ownedOutputs: List<OwnedOutputState>,
         primaryFailure: IrVariable,
         pluginContext: IrPluginContext,
-    ): IrExpression? = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
-        val throwableType = pluginContext.irBuiltIns.throwableType
-        val nullableThrowableType = throwableType.makeNullable()
-        val addSuppressed = resolver.topLevelFunction(FqName("kotlin"), "addSuppressed", listOf("kotlin.Throwable"), "kotlin.Unit", "kotlin.Throwable")
-            ?: resolver.function(FqName("kotlin.Throwable"), "addSuppressed", listOf("kotlin.Throwable"), "kotlin.Unit")
-            ?: return null
-        val cleanupFailure = irTemporary(
-            builder.irNull(nullableThrowableType),
-            nameHint = "cleanupFailure",
-            isMutable = true,
-            origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
-        )
-        ownedOutputs.asReversed().forEachIndexed { index, output ->
-            val cleanup = cleanupOwnedRecipe(
-                builder,
-                function,
-                output.output.slot.recipe,
-                output.output.storage,
-                pluginContext,
-            ) ?: return null
-            +builder.irIfThenElse(
-                type = pluginContext.irBuiltIns.unitType,
-                condition = builder.irIfThenElse(
-                    type = pluginContext.irBuiltIns.booleanType,
-                    condition = builder.irNotEquals(builder.irGet(output.transferred), builder.irBoolean(true)),
-                    thenPart = builder.irNotEquals(builder.irGet(output.cleanupClaimed), builder.irBoolean(true)),
-                    elsePart = builder.irBoolean(false),
-                ),
-                thenPart = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
-                    +builder.irSet(output.cleanupClaimed.symbol, builder.irBoolean(true))
-                    +builder.irTry(
-                        type = pluginContext.irBuiltIns.unitType,
-                        tryResult = cleanup,
-                        catches = listOf(
-                            catchThrowable(builder, function, pluginContext, "cleanupFailure$index") { error ->
-                                builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
-                                    +builder.irIfThenElse(
-                                        type = pluginContext.irBuiltIns.unitType,
-                                        condition = builder.irNotEquals(
-                                            builder.irGet(cleanupFailure),
-                                            builder.irNull(nullableThrowableType),
-                                        ),
-                                        thenPart = resolver.memberCall(
-                                            builder,
-                                            addSuppressed,
-                                            builder.irAs(builder.irGet(cleanupFailure), throwableType),
-                                            listOf(builder.irGet(error)),
-                                        ),
-                                        elsePart = builder.irSet(cleanupFailure.symbol, builder.irGet(error)),
-                                    )
-                                    +builder.irUnit()
-                                }
-                            },
-                        ),
-                        finallyExpression = null,
-                    )
-                    +builder.irUnit()
-                },
-                elsePart = builder.irUnit(),
+    ): IrExpression? {
+        val actions = ownedOutputs.asReversed().map { (output, claimed) ->
+            val cleanup = cleanupOwnedRecipe(builder, function, output.slot.recipe, output.storage, pluginContext)
+                ?: return null
+            builder.irIfThen(
+                pluginContext.irBuiltIns.unitType,
+                builder.irNotEquals(builder.irGet(claimed), builder.irBoolean(true)),
+                cleanup,
             )
         }
-        +builder.irIfThenElse(
-            type = pluginContext.irBuiltIns.unitType,
-            condition = builder.irNotEquals(builder.irGet(cleanupFailure), builder.irNull(nullableThrowableType)),
-            thenPart = builder.irIfThenElse(
-                type = pluginContext.irBuiltIns.unitType,
-                condition = builder.irNotEquals(builder.irGet(primaryFailure), builder.irNull(nullableThrowableType)),
-                thenPart = resolver.memberCall(
-                    builder,
-                    addSuppressed,
-                    builder.irAs(builder.irGet(primaryFailure), throwableType),
-                    listOf(builder.irAs(builder.irGet(cleanupFailure), throwableType)),
-                ),
-                elsePart = IrThrowImpl(
-                    builder.startOffset,
-                    builder.endOffset,
-                    pluginContext.irBuiltIns.nothingType,
-                    builder.irAs(builder.irGet(cleanupFailure), throwableType),
-                ),
-            ),
-            elsePart = builder.irUnit(),
-        )
-        +builder.irUnit()
+        return emitCleanupSequence(builder, function, actions, pluginContext, "ownedOutput", primaryFailure)
     }
 
     private fun emitCleanupSequence(
@@ -3333,13 +3247,18 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         actions: List<IrExpression>,
         pluginContext: IrPluginContext,
         namePrefix: String,
+        primaryFailure: IrVariable? = null,
     ): IrExpression? = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
         val throwableType = pluginContext.irBuiltIns.throwableType
         val nullableThrowableType = throwableType.makeNullable()
         val addSuppressed = resolver.topLevelFunction(FqName("kotlin"), "addSuppressed", listOf("kotlin.Throwable"), "kotlin.Unit", "kotlin.Throwable")
             ?: resolver.function(FqName("kotlin.Throwable"), "addSuppressed", listOf("kotlin.Throwable"), "kotlin.Unit")
             ?: return null
-        val cleanupFailure = irTemporary(
+        fun suppress(primary: IrExpression, secondary: IrExpression) =
+            resolver.memberCall(builder, addSuppressed, primary, listOf(secondary))
+
+        // Multiple cleanup failures remain grouped under the first one, even if the call failed.
+        val cleanupFailure = if (actions.size == 1 && primaryFailure != null) null else irTemporary(
             builder.irNull(nullableThrowableType),
             nameHint = "${namePrefix}Failure",
             isMutable = true,
@@ -3351,46 +3270,37 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 tryResult = action,
                 catches = listOf(
                     catchThrowable(builder, function, pluginContext, "${namePrefix}Error$index") { error ->
-                        builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
-                            +builder.irIfThenElse(
+                        when {
+                            cleanupFailure == null -> suppress(builder.irGet(requireNotNull(primaryFailure)), builder.irGet(error))
+                            index == 0 -> builder.irSet(cleanupFailure.symbol, builder.irGet(error))
+                            else -> builder.irIfThenElse(
                                 type = pluginContext.irBuiltIns.unitType,
-                                condition = builder.irNotEquals(
-                                    builder.irGet(cleanupFailure),
-                                    builder.irNull(nullableThrowableType),
-                                ),
-                                thenPart = resolver.memberCall(
-                                    builder,
-                                    addSuppressed,
-                                    builder.irAs(builder.irGet(cleanupFailure), throwableType),
-                                    listOf(builder.irGet(error)),
-                                ),
+                                condition = builder.irNotEquals(builder.irGet(cleanupFailure), builder.irNull(nullableThrowableType)),
+                                thenPart = suppress(builder.irAs(builder.irGet(cleanupFailure), throwableType), builder.irGet(error)),
                                 elsePart = builder.irSet(cleanupFailure.symbol, builder.irGet(error)),
                             )
-                            +builder.irUnit()
                         }
                     },
                 ),
                 finallyExpression = null,
             )
         }
-        +builder.irIfThenElse(
-            type = pluginContext.irBuiltIns.unitType,
-            condition = builder.irNotEquals(
-                builder.irGet(cleanupFailure),
-                builder.irNull(nullableThrowableType),
-            ),
-            thenPart = IrThrowImpl(
-                builder.startOffset,
-                builder.endOffset,
-                pluginContext.irBuiltIns.nothingType,
-                builder.irAs(builder.irGet(cleanupFailure), throwableType),
-            ),
-            elsePart = builder.irUnit(),
-        )
+        if (cleanupFailure != null) {
+            val failure = builder.irAs(builder.irGet(cleanupFailure), throwableType)
+            +builder.irIfThen(
+                type = pluginContext.irBuiltIns.unitType,
+                condition = builder.irNotEquals(builder.irGet(cleanupFailure), builder.irNull(nullableThrowableType)),
+                thenPart = if (primaryFailure != null) {
+                    suppress(builder.irGet(primaryFailure), failure)
+                } else {
+                    IrThrowImpl(builder.startOffset, builder.endOffset, pluginContext.irBuiltIns.nothingType, failure)
+                },
+            )
+        }
         +builder.irUnit()
     }
 
-    private fun catchThrowable(
+    private inline fun catchThrowable(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
         pluginContext: IrPluginContext,
@@ -3449,13 +3359,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             +builder.irUnit()
         }
     }
-
-    private fun cleanupOwnedOutput(
-        builder: DeclarationIrBuilder,
-        function: IrSimpleFunction,
-        output: PreparedOutput,
-        pluginContext: IrPluginContext,
-    ): IrExpression? = cleanupOwnedRecipe(builder, function, output.slot.recipe, output.storage, pluginContext)
 
     private fun cleanupOwnedRecipe(
         builder: DeclarationIrBuilder,
@@ -3577,12 +3480,11 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         storage: OutputStorage,
         ownedOutputs: List<OwnedOutputState>,
     ): IrExpression {
-        val output = ownedOutputs.singleOrNull { it.output.storage === storage }
-        return if (output != null && slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&
-            slot.recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE &&
-            slot.recipe.callables?.fromAbiConsumesOwnedReference == true
-        ) builder.irSet(output.transferred.symbol, builder.irBoolean(true)) else builder.irUnit()
+        if (!slot.consumesOwnedProjection()) return builder.irUnit()
+        val output = ownedOutputs.singleOrNull { it.output.storage === storage } ?: return builder.irUnit()
+        return builder.irSet(output.claimed.symbol, builder.irBoolean(true))
     }
+
     private fun completeOwnedOutput(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
@@ -3591,16 +3493,16 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ownedOutputs: List<OwnedOutputState>,
         pluginContext: IrPluginContext,
     ): IrExpression? {
+        if (slot.consumesOwnedProjection()) return builder.irUnit()
         val ownedOutput = ownedOutputs.singleOrNull { output -> output.output.storage === storage }
             ?: return builder.irUnit()
         return builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
+            +builder.irSet(ownedOutput.claimed.symbol, builder.irBoolean(true))
             if (slot.recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY ||
                 slot.recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.STRUCT
             ) {
-                +builder.irSet(ownedOutput.cleanupClaimed.symbol, builder.irBoolean(true))
                 +(cleanupOwnedRecipe(builder, function, slot.recipe, storage, pluginContext) ?: return null)
             }
-            +builder.irSet(ownedOutput.transferred.symbol, builder.irBoolean(true))
             +builder.irUnit()
         }
     }
@@ -4655,8 +4557,8 @@ private data class PreparedCallerOutput(
 
 private data class OwnedOutputState(
     val output: PreparedStorage,
-    val transferred: IrVariable,
-    val cleanupClaimed: IrVariable,
+    // Set before consuming a reference or disposing aggregate storage, even if that operation throws.
+    val claimed: IrVariable,
 )
 
 private data class OutputStorage(
