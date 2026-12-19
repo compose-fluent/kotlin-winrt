@@ -445,13 +445,19 @@ class KotlinWinRTIrGenerationExtension(
             "external" -> false
             else -> error("Unsupported kotlin-winrt projectionSupportMode '$projectionSupportMode'.")
         }
-        val jvmRegistration = if (!nativeTarget && emitProjectionSupport && moduleFragment.files.isNotEmpty()) {
+        val jvmInitializer = if (!nativeTarget && emitProjectionSupport && moduleFragment.files.isNotEmpty()) {
             JvmProjectionRegistration.create(pluginContext, moduleFragment.files.first(), projectionRegistrarEntries)
+                ?.emitIr(
+                    pluginContext,
+                    moduleFragment.projectionSupportAnchorFiles(projectionSupportOwnerIdentity)
+                        .ifEmpty { listOf(moduleFragment.files.first()) },
+                    projectionSupportInitializerHash(projectionRegistrarEntries, projectionSupportOwnerIdentity),
+                )
         } else null
         if (emitProjectionSupport) {
             writeCompilerSupportClasses(
                 compilerSupportEntries, projectionRegistrarEntries, projectionSupportOwnerIdentity,
-                moduleFragment, pluginContext, jvmRegistration,
+                moduleFragment, pluginContext, jvmInitializer,
             )
         } else {
             clearEmbeddedProjectionSupport(
@@ -477,12 +483,7 @@ class KotlinWinRTIrGenerationExtension(
             initializeNativeProjectionMetadata(moduleFragment, pluginContext, projectionRegistrarEntries)
         } else {
             val projectionSupportInitialize = if (emitProjectionSupport) {
-                jvmRegistration?.emitIr(
-                    pluginContext,
-                    moduleFragment.projectionSupportAnchorFiles(projectionSupportOwnerIdentity)
-                        .ifEmpty { listOf(moduleFragment.files.first()) },
-                    projectionSupportInitializerHash(projectionRegistrarEntries, projectionSupportOwnerIdentity),
-                ) ?: addProjectionSupportInitializerFunction(
+                jvmInitializer ?: addProjectionSupportInitializerFunction(
                     moduleFragment = moduleFragment,
                     pluginContext = pluginContext,
                     entries = projectionRegistrarEntries,
@@ -626,14 +627,19 @@ class KotlinWinRTIrGenerationExtension(
         projectionSupportOwnerIdentity: String,
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
-        jvmRegistration: JvmProjectionRegistration?,
+        jvmInitializer: IrSimpleFunctionSymbol?,
     ) {
         val outputDirectory = compilerSupportClassOutputDirectoryPath?.takeIf(String::isNotBlank)?.let(Path::of) ?: return
         Files.deleteIfExists(outputDirectory.resolve(STALE_EVENT_PROJECTION_REGISTRY_CLASS_PATH))
         writeCompilerSupportManifestClass(entries, outputDirectory)
-        if (jvmRegistration != null) {
-            jvmRegistration.writeClasses(outputDirectory,
-                projectionSupportInitializerInternalName(projectionRegistrarEntries, projectionSupportOwnerIdentity))
+        if (jvmInitializer != null) {
+            // The published entry and the projection itself share one table and resolver.
+            val entry = projectionSupportInitializerInternalName(projectionRegistrarEntries, projectionSupportOwnerIdentity)
+            writeProjectionSupportEntryClass(outputDirectory, entry) {
+                visitMethodInsn(Opcodes.INVOKESTATIC, jvmInitializer.projectionFacadeInternalName(),
+                    jvmInitializer.owner.name.asString(), "()V", false)
+                visitInsn(Opcodes.RETURN)
+            }
         } else {
             val classInternalNames = resolveProjectionRegistrarClasses(projectionRegistrarEntries) { name ->
                 pluginContext.findClassSymbol(ClassId.topLevel(FqName(name)), moduleFragment.files.firstOrNull())
@@ -2288,6 +2294,18 @@ fun writeProjectionSupportInitializerReferenceClass(
         return null
     }
     val internalName = projectionSupportInitializerInternalName(entries, ownerIdentity)
+    writeProjectionSupportEntryClass(outputDirectory, internalName) {
+        visitInsn(Opcodes.ACONST_NULL)
+        visitInsn(Opcodes.ATHROW)
+    }
+    return internalName
+}
+
+private fun writeProjectionSupportEntryClass(
+    outputDirectory: Path,
+    internalName: String,
+    initialize: org.jetbrains.org.objectweb.asm.MethodVisitor.() -> Unit,
+) {
     deleteStaleProjectionSupportInitializerClasses(outputDirectory, internalName)
     val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
     writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC or Opcodes.ACC_FINAL or Opcodes.ACC_SUPER,
@@ -2295,14 +2313,12 @@ fun writeProjectionSupportInitializerReferenceClass(
     writer.addDefaultConstructor()
     writer.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, "initialize", "()V", null, null).apply {
         visitCode()
-        visitInsn(Opcodes.ACONST_NULL)
-        visitInsn(Opcodes.ATHROW)
+        initialize()
         visitMaxs(0, 0)
         visitEnd()
     }
     writer.visitEnd()
     writeBytesIfChanged(outputDirectory.resolve("$internalName.class"), writer.toByteArray())
-    return internalName
 }
 
 fun writeProjectionSupportInitializerClass(

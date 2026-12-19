@@ -4,6 +4,7 @@ import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLa
 import io.github.composefluent.winrt.runtime.JvmProjectionIndex
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.backend.jvm.lower.getFileClassInfo
 import org.jetbrains.kotlin.builtins.jvm.JavaToKotlinClassMap
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
@@ -21,11 +22,15 @@ import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.name.*
 import org.jetbrains.kotlin.resolve.jvm.JvmClassName
 
-/** Kotlin IR and the standalone JVM initializer must agree on both row order and dispatch. */
-internal class JvmProjectionRow(
+/** Call the public facade even when the file is a package-private multifile part. */
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+internal fun IrSimpleFunctionSymbol.projectionFacadeInternalName(): String =
+    (owner.parent as IrFile).getFileClassInfo().facadeClassFqName.asString().replace('.', '/')
+
+private class JvmProjectionRow(
     val projectedClass: IrClassSymbol,
     val metadata: IrClassSymbol?,
-    val internalName: String,
+    internalName: String,
     entry: KotlinWinRTProjectionRegistrarEntry,
 ) {
     val record = listOf(internalName.replace('/', '.'), entry.projectedTypeName, entry.kind,
@@ -35,22 +40,17 @@ internal class JvmProjectionRow(
     }
 }
 
-internal class JvmProjectionBlock(val rows: List<JvmProjectionRow>) {
+private class JvmProjectionBlock(val rows: List<JvmProjectionRow>) {
     val index = rows.joinToString("\n") { it.record }
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal class JvmProjectionRegistration private constructor(
-    val blocks: List<JvmProjectionBlock>,
+    private val blocks: List<JvmProjectionBlock>,
     private val blockFactory: IrSimpleFunctionSymbol,
     private val moduleFactory: IrSimpleFunctionSymbol,
     private val install: IrSimpleFunctionSymbol,
 ) {
-    // The same constants and resolver ordinals back both embedded and published producers.
-    val tables = JvmProjectionIndex.encode(blocks.map { it.index })
-    val constants = listOf(blocks.map { it.index }, tables.names.segments.asList(),
-        tables.classes.segments.asList(), tables.interfaces.segments.asList())
-
     companion object {
         fun create(
             context: IrPluginContext,
@@ -140,6 +140,10 @@ internal class JvmProjectionRegistration private constructor(
                 }
             })
         }
+        val records = blocks.map { it.index }
+        val tables = JvmProjectionIndex.encode(records)
+        val constants = listOf(records, tables.names.segments.asList(),
+            tables.classes.segments.asList(), tables.interfaces.segments.asList())
         create.body = DeclarationIrBuilder(context, create.symbol).irBlockBody {
             +irReturn(irCall(moduleFactory).apply {
                 constants.forEachIndexed { i, values ->

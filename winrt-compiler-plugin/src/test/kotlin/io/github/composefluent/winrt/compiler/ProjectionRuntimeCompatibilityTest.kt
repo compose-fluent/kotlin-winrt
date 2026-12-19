@@ -99,6 +99,14 @@ class ProjectionRuntimeCompatibilityTest {
                 "indexedconsumer.First\tIndexedConsumer.First\tInterface\t\tindexedconsumer.First.Metadata\t$iid\n" +
                 "indexedconsumer.Late\tIndexedConsumer.Late\tInterface\t\tindexedconsumer.Late.Metadata\t\n")
         }
+        val anchor = root.resolve("WinRTProjectionSupportAnchor.kt").apply {
+            writeText("""
+                @file:JvmName("ProjectionFacade")
+                @file:JvmMultifileClass
+                package indexedconsumer
+                fun anchor() = io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic.ensureInitialized()
+            """.trimIndent())
+        }
         val manifest = root.resolve("compiler-support.tsv").apply {
             writeText("kind\tclassName\tsourceFile\tentries\n" +
                 "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\t${input.name}\t2\n")
@@ -114,7 +122,7 @@ class ProjectionRuntimeCompatibilityTest {
         val (exit, diagnostics) = compile(listOf("-classpath", classpath, "-Xplugin=${plugins.joinToString(",")}",
             "-P", "${option}compilerSupportManifest=${manifest.path}",
             "-P", "${option}compilerSupportClassOutputDirectory=${support.path}",
-            "-d", output.path, source.path), target = Runtime.version().feature().toString())
+            "-d", output.path, source.path, anchor.path), target = Runtime.version().feature().toString())
         assertEquals(diagnostics, ExitCode.OK, exit)
         val owner = ClassNode().apply { ClassReader(output.resolve("indexedconsumer/ConsumerKt.class").readBytes()).accept(this, 0) }
         for (name in listOf("lookup", "cast", "reference")) {
@@ -122,6 +130,12 @@ class ProjectionRuntimeCompatibilityTest {
             assertTrue(name, calls.any { it.name.startsWith("kotlinWinRTProjectionSupportInitialize_") })
         }
         val entry = projectionSupportInitializerInternalName(readProjectionRegistrarEntries(input.toPath()))
+        val bridge = ClassNode().apply { ClassReader(support.resolve("$entry.class").readBytes()).accept(this, 0) }
+        val forward = bridge.methods.single { it.name == "initialize" }.instructions.toArray()
+            .filterIsInstance<MethodInsnNode>().single()
+        assertEquals("indexedconsumer/ProjectionFacade", forward.owner)
+        assertTrue(forward.name.startsWith("kotlinWinRTProjectionSupportInitialize_"))
+        assertTrue(support.walk().none { it.name.contains("_Chunk") })
         java.net.URLClassLoader(arrayOf(output.toURI().toURL(), support.toURI().toURL()), javaClass.classLoader).use { loader ->
             val consumer = loader.loadClass("indexedconsumer.ConsumerKt")
             assertEquals(0, consumer.getMethod("getHits").invoke(null))
