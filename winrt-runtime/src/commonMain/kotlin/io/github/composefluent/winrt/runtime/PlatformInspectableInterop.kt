@@ -3,9 +3,6 @@ package io.github.composefluent.winrt.runtime
 internal fun platformCreateInspectableReference(value: Any): ComObjectReference =
     ComWrappersSupport.createCCWForObject(value, IID.IInspectable)
 
-internal fun platformTryProjectBindableInspectable(pointer: RawAddress): Any? =
-    tryProjectBorrowedInspectableValue(pointer)
-
 internal fun platformEnsureInspectableProjectionInteropRegistered() {
     ensureProjectionMappingsRegistered()
     WinRTBuiltInProjectionRuntimeHooks.ensureRegistered()

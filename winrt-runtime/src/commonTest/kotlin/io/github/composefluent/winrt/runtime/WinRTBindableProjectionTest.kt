@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.test.assertSame
 import microsoft.ui.xaml.interop.NotifyCollectionChangedAction
@@ -154,6 +155,7 @@ class WinRTBindableProjectionTest {
             ),
             runtimeClassName = "test.RuntimeClass",
         )
+        val baseline = host.currentReferenceCount()
         val inspectablePointer = host.createReference(Guid("D8D45091-15A2-46A3-9177-84FAD8A5DE8A")).use { reference ->
             reference.asInspectable().use { inspectable ->
                 inspectable.acquireOwnedPointer()
@@ -162,10 +164,41 @@ class WinRTBindableProjectionTest {
 
         val projected = WinRTBindableObjectMarshaller.fromOwnedAbi(inspectablePointer.asRawAddress())
         assertTrue(projected is IWinRTObject)
+        assertEquals(IID.IInspectable, projected.nativeObject.interfaceId)
         val runtimeClassName = projected.nativeObject.asInspectable().use { it.getRuntimeClassName() }
         assertEquals("test.RuntimeClass", runtimeClassName)
-        (projected as? AutoCloseable)?.close()
+        (projected as AutoCloseable).close()
+        projected.close()
+        assertEquals(baseline, host.currentReferenceCount())
         host.releaseManagedReference()
+    }
+
+    @Test
+    fun bindable_unboxing_failure_releases_owned_inputs_and_leaves_borrowed_inputs_live() {
+        val definition = WinRTInspectableInterfaceDefinition(
+            interfaceId = IID.NullableInt,
+            methods = listOf(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) {
+                KnownHResults.E_FAIL.value
+            }),
+        )
+        WinRTInspectableComObject(
+            listOf(definition), defaultInterfaceId = IID.NullableInt,
+            runtimeClassName = "Windows.Foundation.IReference`1<Int32>",
+        ).use { host ->
+            val pointer = host.borrowCachedInterfacePointer(IID.IInspectable)
+            val baseline = host.currentReferenceCount()
+            fun checkFailure(read: () -> Any?) {
+                assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+                assertEquals(baseline, host.currentReferenceCount())
+            }
+            checkFailure { WinRTBindableObjectMarshaller.fromBorrowedAbi(pointer) }
+            WinRTPlatformApi.addRefRaw(pointer)
+            checkFailure { WinRTBindableObjectMarshaller.fromOwnedAbi(pointer) }
+            WinRTPlatformApi.addRefRaw(pointer)
+            checkFailure {
+                WinRTBindableObjectMarshaller.fromOwnedReference(IUnknownReference(pointer.asRawComPtr(), IID.IInspectable))
+            }
+        }
     }
 
     @Test

@@ -221,10 +221,9 @@ internal fun acquireBorrowedInterfaceReference(
 
 fun acquireBorrowedInspectableReference(pointer: RawAddress): IInspectableReference? {
     if (PlatformAbi.isNull(pointer)) return null
-    return IUnknownReference(
-        pointer.asRawComPtr(),
-        preventReleaseOnDispose = true,
-    ).tryAsInspectable()
+    val result = tryQueryOwnedInterface(pointer, IID.IInspectable)
+    if (PlatformAbi.isNull(result)) return null
+    return createReferenceForOwnedInterfaceResult(result, IID.IInspectable, createReference = ::InspectableReference)
 }
 
 public inline fun winRTManagedProjectionMarshalerOrNull(

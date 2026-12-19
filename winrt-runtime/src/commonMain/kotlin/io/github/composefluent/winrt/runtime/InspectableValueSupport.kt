@@ -143,24 +143,10 @@ internal fun tryProjectInspectableValue(
 }
 
 internal fun tryProjectBorrowedInspectableValue(pointer: RawAddress): Any? {
-    if (PlatformAbi.isNull(pointer)) {
+    val inspectable = try {
+        acquireBorrowedInspectableReference(pointer)
+    } catch (_: Throwable) {
         return null
     }
-    val borrowed = IUnknownReference(pointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true)
-    val inspectable =
-        try {
-            borrowed.asInspectable()
-        } catch (_: Throwable) {
-            borrowed.close()
-            return null
-        }
-    return try {
-        tryProjectInspectableValue(inspectable)
-    } finally {
-        try {
-            inspectable.close()
-        } finally {
-            borrowed.close()
-        }
-    }
+    return inspectable?.use { tryProjectInspectableValue(it) }
 }
