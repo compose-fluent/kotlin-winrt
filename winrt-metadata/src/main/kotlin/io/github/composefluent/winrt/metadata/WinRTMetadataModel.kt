@@ -917,7 +917,20 @@ data class WinRTMetadataModel(
                 }
                 .sortedBy(WinRTNamespace::name),
             windowsSdkSelections = windowsSdkSelections.normalizedSelections(),
-        ).withResolvedAbiLayouts().also { it.normalizedSnapshot = true }
+        ).resolveNormalizedLayouts()
+
+    internal fun selectProjectionTypes(includedNames: Set<String>): WinRTMetadataModel {
+        val subset = WinRTMetadataModel(namespaces.mapNotNull { namespace ->
+            val selected = namespace.types.filter { it.qualifiedName in includedNames }
+            if (selected.isEmpty()) null else WinRTNamespace(namespace.name, selected)
+        })
+        // Removing entire types preserves normalized signatures and order, but may change
+        // which definition an unqualified field type resolves to. Recompute ABI layouts.
+        return if (normalizedSnapshot) subset.resolveNormalizedLayouts() else subset.normalized()
+    }
+
+    private fun resolveNormalizedLayouts(): WinRTMetadataModel =
+        withResolvedAbiLayouts().also { it.normalizedSnapshot = true }
 
     /** SDK contract selection changes projection policy, while layouts depend only on the merged namespaces. */
     internal fun withWindowsSdkSelections(selections: List<WinRTWindowsSdkSelection>): WinRTMetadataModel {

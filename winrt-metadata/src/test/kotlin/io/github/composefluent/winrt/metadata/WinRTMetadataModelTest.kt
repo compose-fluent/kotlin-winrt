@@ -2729,6 +2729,35 @@ class WinRTMetadataModelTest {
     }
 
     @Test
+    fun projection_surface_filter_reuses_normalized_signatures_but_resolves_layouts_after_exclusions() {
+        fun token(namespace: String, primitive: String) = WinRTTypeDefinition(namespace, "Token", WinRTTypeKind.Struct,
+            fields = listOf(WinRTFieldDefinition("Value", primitive)))
+        val packet = WinRTTypeDefinition("App", "Packet", WinRTTypeKind.Struct,
+            fields = listOf(WinRTFieldDefinition("Member", "Token")))
+        val base = WinRTTypeDefinition("Other", "Base", WinRTTypeKind.RuntimeClass)
+        val child = WinRTTypeDefinition("App", "Child", WinRTTypeKind.RuntimeClass, baseTypeName = base.qualifiedName)
+        val model = WinRTMetadataModel(listOf(
+            WinRTNamespace("", listOf(token("", "Int64"))),
+            WinRTNamespace("App", listOf(token("App", "Int32"), packet, child)),
+            WinRTNamespace("Other", listOf(base)),
+        ), listOf(WinRTWindowsSdkSelection("10.0.1.0", emptyList()))).normalized()
+        val filter = WinRTProjectionSurfaceFilter(namespaces = setOf("App"), excludedTypes = setOf("Token", "Other.Base"))
+        fun WinRTMetadataModel.packet() = namespaces.single { it.name == "App" }.types.single { it.name == "Packet" }
+
+        // The global Token shadows App.Token until explicitly excluded.
+        assertEquals(8, model.packet().abiSize)
+        val filtered = model.filterProjectionSurface(filter)
+        assertEquals(4, filtered.packet().abiSize)
+        assertEquals(4, filtered.packet().fields.single().abiSize)
+        assertEquals("App", filtered.namespaces.single().name)
+        assertTrue(filtered.windowsSdkSelections.isEmpty())
+        assertEquals(model.copy().filterProjectionSurface(filter), filtered)
+
+        val raw = model.copy(namespaces = listOf(WinRTNamespace("App", listOf(child, child))))
+        assertEquals("Child", raw.filterProjectionSurface(filter).namespaces.single().types.single().name)
+    }
+
+    @Test
     fun projection_surface_filter_excluded_namespace_wins_over_explicit_root_include() {
         val model = WinRTMetadataModel(
             listOf(

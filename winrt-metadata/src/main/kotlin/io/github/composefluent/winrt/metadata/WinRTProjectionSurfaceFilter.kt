@@ -115,12 +115,7 @@ private fun WinRTMetadataModel.selectProjectionSurface(
         }
     }
 
-    return WinRTMetadataModel(
-        namespaces.mapNotNull { namespace ->
-            val namespaceTypes = namespace.types.filter { type -> type.qualifiedName in includedNames }
-            namespaceTypes.takeIf { it.isNotEmpty() }?.let { WinRTNamespace(namespace.name, it) }
-        },
-    ).normalized()
+    return selectProjectionTypes(includedNames)
 }
 
 /** Static factories are called through raw ABI references, not projected interface objects.
