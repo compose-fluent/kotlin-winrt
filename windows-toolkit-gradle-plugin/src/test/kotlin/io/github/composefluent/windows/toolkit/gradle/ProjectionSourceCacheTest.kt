@@ -35,6 +35,35 @@ class ProjectionSourceCacheTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun native_recipe_reuse_keeps_snapshot_indices_independent_of_link_order() {
+        val project = ProjectBuilder.builder().build()
+        val root = project.layout.buildDirectory.get().asFile
+        val recipes = listOf("parent", "child").map { name ->
+            val input = root.resolve(name)
+            NativeProjectionRecipe.write(input.toPath(), WinRTMetadataModel(emptyList()),
+                WinRTMetadataProjectionContext(sources = emptyList()), emptySet(), emptySet(), emptySet(), "$name.dll")
+            project.tasks.create("pack$name", PackWinRTNativeRecipeTask::class.java).apply {
+                recipeDirectory.fileValue(input)
+                moduleName.set(name)
+                outputFile.fileValue(root.resolve("$name.winrt-recipe"))
+                pack()
+            }.outputFile.get().asFile
+        }
+        val sources = Files.createDirectory(root.resolve("sources").toPath())
+        val dependencies = mapOf("child" to listOf("parent"), "parent" to emptyList())
+        val (snapshot, modules) = prepareNativeDemandSources(recipes, emptyList(), sources, dependencies, null)
+        assertEquals(listOf("parent", "child"), modules.keys.toList())
+        assertEquals(NativeDemandModule(0, "child.dll", setOf("parent")), modules.getValue("child"))
+        assertEquals(listOf(0 to 0, 0 to 0), snapshot.sizes)
+        val reused = prepareNativeDemandSources(recipes.reversed(), emptyList(), sources, dependencies, snapshot)
+        assertSame(snapshot, reused.first)
+        assertEquals(modules, reused.second)
+        val duplicate = runCatching {
+            prepareNativeDemandSources(recipes + recipes.first(), emptyList(), sources, dependencies, null)
+        }.exceptionOrNull()
+        assertEquals("Duplicate Native projection module owners", duplicate?.message)
+    }
+
     @Test fun native_overlays_only_reuse_complete_sources_from_the_bound_reference() {
         val project = ProjectBuilder.builder().build()
         val reference = project.layout.buildDirectory.dir("reference")

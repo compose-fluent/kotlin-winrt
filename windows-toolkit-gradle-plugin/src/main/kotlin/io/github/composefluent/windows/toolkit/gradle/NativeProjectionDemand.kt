@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget
 import java.io.File
 import java.nio.file.FileSystems
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
@@ -177,6 +178,42 @@ abstract class PackWinRTNativeRecipeTask : DefaultTask() {
     }
 }
 
+internal data class NativeDemandModule(val index: Int, val artifactName: String, val classpath: Set<String>)
+
+/** Release models and declaration plans before launching any external Native compiler. */
+internal fun prepareNativeDemandSources(
+    recipes: List<File>, uses: List<ProjectionUsage>, sourceRoot: Path,
+    dependencies: Map<String, List<String>>, cached: NativeDemandSourceSnapshot?,
+): Pair<NativeDemandSourceSnapshot, Map<String, NativeDemandModule>> {
+    val owners = sortedMapOf<String, String>()
+    val models = mutableMapOf<String, NativeProjectionRecipe.Recipe>()
+    for (artifact in recipes) FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
+        val directory = zip.getPath("/")
+        for (name in listOf("recipe.json", "model.json", "module-name.txt")) {
+            require(Files.isRegularFile(directory.resolve(name))) { "Incomplete Native recipe $artifact: $name" }
+        }
+        val module = Files.readString(directory.resolve("module-name.txt"))
+        check(module !in owners) { "Duplicate Native projection module owners" }
+        owners[module] = if (cached == null) NativeProjectionRecipe.read(directory).also { models[module] = it }.owner
+        else Json.parseToJsonElement(Files.readString(directory.resolve("recipe.json")))
+            .jsonObject.getValue("owner").jsonPrimitive.content
+    }
+    // Snapshot indices use module-name order. Generation and linking use dependency order.
+    val indices = owners.keys.withIndex().associate { it.value to it.index }
+    val modules = nativeProjectionOwnerGraph(owners.keys, dependencies).mapValues { (module, classpath) ->
+        check(module in dependencies) { "Missing reference contract for Native projection owner $module" }
+        NativeDemandModule(indices.getValue(module), owners.getValue(module), classpath)
+    }
+    if (cached != null) return cached to modules
+    val ordered = owners.keys.map(models::getValue)
+    val plan = ProjectionImplementationPlan(ordered, uses)
+    val sizes = ordered.map { plan.selectedTypes(it).size to it.ownedTypes.size }
+    for ((index) in modules.values) if (sizes[index].first != 0) {
+        plan.generate(ordered[index], sourceRoot.resolve(index.toString()))
+    }
+    return NativeDemandSourceSnapshot(sizes, plan.statistics().map { (label, count) -> "$label=$count" }) to modules
+}
+
 /** Discovery runs after business compilation and before implementation generation. No
  * implementation KLIB is an input, so neither a DLL nor the EXE roots the full SDK. */
 @CacheableTask
@@ -202,19 +239,9 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
     @get:Inject protected abstract val execOperations: ExecOperations
 
     @TaskAction fun build() {
-        val recipes = demandArtifacts.files.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }.map { artifact ->
-            FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
-                val directory = zip.getPath("/")
-                listOf("recipe.json", "model.json", "module-name.txt").forEach { name ->
-                    require(Files.isRegularFile(directory.resolve(name))) { "Incomplete Native recipe $artifact: $name" }
-                }
-                val owner = Json.parseToJsonElement(Files.readString(directory.resolve("recipe.json")))
-                    .jsonObject.getValue("owner").jsonPrimitive.content
-                Triple(Files.readString(directory.resolve("module-name.txt")), owner, artifact)
-            }
-        }.sortedBy { it.first }
-        check(recipes.map { it.first }.distinct().size == recipes.size) { "Duplicate Native projection module owners" }
-        val manifestsWithUses = (localUses.files + demandArtifacts.files.filter { it.name.endsWith(".winrt-uses") }).map { file ->
+        val artifacts = demandArtifacts.files
+        val recipes = artifacts.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }
+        val manifestsWithUses = (localUses.files + artifacts.filter { it.name.endsWith(".winrt-uses") }).map { file ->
             check(file.isFile) { "Missing semantic Native usage manifest: $file. Rebuild its producer with the current compiler plugin." }
             try { readNativeSemanticDemand(file.readLines()) }
             catch (error: IllegalArgumentException) { throw IllegalArgumentException("$file: ${error.message}", error) }
@@ -223,23 +250,11 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
         val sourceRoot = output.resolve("sources").toPath()
         Files.createDirectories(sourceRoot)
         val snapshotFile = output.resolve("source-snapshot.tsv")
-        val sourceKey = nativeDemandSourceKey(recipes.map { it.third }, manifestsWithUses, projectionGeneratorFingerprint())
+        val sourceKey = nativeDemandSourceKey(recipes, manifestsWithUses, projectionGeneratorFingerprint())
         val previous = NativeCompilationInputs()
         val cached = if (executionStartParameter.isRerunTasks) null else
             NativeDemandSourceSnapshot.load(snapshotFile, sourceKey, sourceRoot.toFile(), recipes.size, previous)
         val inputs = if (cached == null) NativeCompilationInputs() else previous
-        val models by lazy {
-            recipes.map { (_, _, artifact) ->
-                FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
-                    NativeProjectionRecipe.read(zip.getPath("/"))
-                }
-            }
-        }
-        val plan by lazy { ProjectionImplementationPlan(models, manifestsWithUses) }
-        val snapshot = cached ?: NativeDemandSourceSnapshot(
-            models.map { plan.selectedTypes(it).size to it.ownedTypes.size },
-            plan.statistics().map { (label, count) -> "$label=$count" },
-        )
         val retained = mutableSetOf<String>()
         val launcher = javaLauncher.get()
         val toolFiles = (compilerClasspath.files + pluginClasspath.files + compilerDistributionFiles.files +
@@ -253,12 +268,11 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             references[name] = file
             dependencies[name] = manifest.getProperty("depends").orEmpty().split(' ').filter(String::isNotBlank)
         }
-        val recipeIndices = recipes.mapIndexed { index, recipe -> recipe.first to index }.toMap()
+        val (snapshot, modules) = prepareNativeDemandSources(recipes, manifestsWithUses, sourceRoot, dependencies, cached)
         val compiledOwners = mutableMapOf<String, File>()
         val report = snapshot.statistics.toMutableList()
-        nativeProjectionOwnerGraph(recipeIndices.keys, dependencies).forEach { (module, classpath) ->
-            check(module in references) { "Missing reference contract for Native projection owner $module" }
-            val i = recipeIndices.getValue(module)
+        modules.forEach { (module, owner) ->
+            val i = owner.index
             val (selected, owned) = snapshot.sizes[i]
             report += "$module: $selected/$owned types"
             logger.lifecycle("Native demand implementation {}: {}/{} types", module, selected, owned)
@@ -271,14 +285,14 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
                     GradleFileOperations.cleanDirectory(source)
                 }
                 GradleFileOperations.writeStringIfChanged(empty, "package io.github.composefluent.winrt.projections.empty\n")
-            } else if (cached == null) plan.generate(models[i], source)
+            }
             val library = output.resolve("projection-$i.klib")
             retained += library.name
             val sources = source.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }
                 .filter { selected == 0 || isGeneratedWinRTProjectionSource(it) }
                 .sortedBy { it.invariantSeparatorsPath }.toList()
-            val implementationDependencies = classpath.mapNotNull { dependency ->
-                if (dependency in recipeIndices) compiledOwners.getValue(dependency) else references[dependency]
+            val implementationDependencies = owner.classpath.mapNotNull { dependency ->
+                if (dependency in modules) compiledOwners.getValue(dependency) else references[dependency]
             }
             val support = source.resolve("kotlin-winrt-support/compiler-support.tsv")
             val arguments = buildList {
@@ -296,7 +310,7 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
                 }
                 add("-Xplugin=${pluginClasspath.files.joinToString(",") { it.absolutePath }}")
                 (if (selected == 0) emptyList() else listOf("compilerSupportManifest=$support", "projectionSupportMode=embedded",
-                    "projectionSupportOwnerArtifactName=${recipes[i].second}")).forEach {
+                    "projectionSupportOwnerArtifactName=${owner.artifactName}")).forEach {
                     addAll(listOf("-P", "plugin:io.github.composefluent.winrt.compiler:$it"))
                 }
                 sources.forEach { add(it.absolutePath) }
