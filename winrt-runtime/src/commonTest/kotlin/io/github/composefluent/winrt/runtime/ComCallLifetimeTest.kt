@@ -35,6 +35,31 @@ class ComCallLifetimeTest {
     }
 
     @Test
+    fun composable_close_distinguishes_wrapper_views_from_shared_support_and_equal_addresses() {
+        val iid = Guid("db34db30-b4a3-4702-a517-cfe125492f52")
+        val definition = WinRTInspectableInterfaceDefinition(iid, emptyList())
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = iid).use { host ->
+            val first = IInspectableReference(host.acquireReference(iid).asRawComPtr(), iid)
+            val second = IInspectableReference(first.comPtr)
+            val independent = IInspectableReference(host.acquireReference(iid).asRawComPtr(), iid)
+            val view = acquireInterfaceReference(second, iid)
+            var calls = 0
+            val reference = WinRTComposableObjectReference(
+                first, second, independent, host.createPrimaryReference(), false, host,
+                cleanup = {
+                    assertTrue(view.isDisposed)
+                    assertTrue(independent.isDisposed)
+                    assertEquals(1, host.currentReferenceCount())
+                    calls++
+                },
+            )
+            reference.close()
+            reference.close()
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test
     fun composable_close_releases_cached_interfaces_before_host_cleanup() {
         // CsWinRT owns QI results in the RCW graph. Kotlin's deterministic close
         // must close that graph too, without letting the cleaner root it.
