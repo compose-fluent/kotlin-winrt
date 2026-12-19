@@ -1590,26 +1590,61 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         )
     }
 
-    fun methodVtableDescriptors(type: WinRTTypeDefinition): List<WinRTMethodVtableDescriptor> {
-        val normalized = type.normalized()
-        return normalized.methods.map { method -> methodVtableDescriptor(normalized, method) }
-    }
+    fun methodVtableDescriptors(type: WinRTTypeDefinition): List<WinRTMethodVtableDescriptor> =
+        VtableLayout(type).descriptors()
 
-    fun methodVtableDescriptor(type: WinRTTypeDefinition, method: WinRTMethodDefinition): WinRTMethodVtableDescriptor {
-        val normalizedType = type.normalized()
-        val methodOrder = methodOrderByName(normalizedType)
-        val abiOrder = abiMemberOrderByRowId(normalizedType)
-        val vmethodIndex = method.methodRowId?.let(abiOrder::get)
-            ?: methodOrder[method.name]
-            ?: normalizedType.methods.indexOfFirst { it.signatureKey() == method.signatureKey() }.coerceAtLeast(0)
-        return WinRTMethodVtableDescriptor(
-            ownerTypeName = normalizedType.qualifiedName,
-            methodName = method.name,
-            methodRowId = method.methodRowId,
-            vmethodIndex = vmethodIndex,
-            vmethodName = "${method.name}_$vmethodIndex",
-            slotIndex = INSPECTABLE_METHOD_COUNT + vmethodIndex,
-        )
+    fun methodVtableDescriptor(type: WinRTTypeDefinition, method: WinRTMethodDefinition): WinRTMethodVtableDescriptor =
+        VtableLayout(type).descriptor(method)
+
+    // Accessors may also appear as methods. Rank distinct WinMD rows once for the whole
+    // declaration. Synthetic members without a row share the first slot for their name.
+    private class VtableLayout(type: WinRTTypeDefinition) {
+        private val declaration = type.normalized()
+        private val rowIndex: Map<Int, Int>
+        val nameIndex: Map<String, Int>
+
+        init {
+            val members = buildList {
+                fun addAccessor(name: String?, rowId: Int?) {
+                    if (name != null) add(name to (declaration.methods.firstOrNull { it.name == name }?.methodRowId ?: rowId))
+                }
+                declaration.properties.forEach {
+                    addAccessor(it.getterMethodName, it.getterMethodRowId)
+                    addAccessor(it.setterMethodName, it.setterMethodRowId)
+                }
+                declaration.events.forEach {
+                    addAccessor(it.addMethodName, it.addMethodRowId)
+                    addAccessor(it.removeMethodName, it.removeMethodRowId)
+                }
+                declaration.methods.forEach { add(it.name to it.methodRowId) }
+            }
+            rowIndex = members.mapNotNull { it.second }.distinct().sorted().withIndex().associate { it.value to it.index }
+            var next = rowIndex.size
+            nameIndex = buildMap {
+                for ((name, row) in members) {
+                    getOrPut(name) { row?.let(rowIndex::getValue) ?: next++ }
+                }
+            }
+        }
+
+        private fun indexOf(method: WinRTMethodDefinition): Int =
+            method.methodRowId?.let(rowIndex::get) ?: nameIndex[method.name] ?: 0
+
+        fun vmethodName(method: WinRTMethodDefinition): String = "${method.name}_${indexOf(method)}"
+
+        fun descriptors(): List<WinRTMethodVtableDescriptor> = declaration.methods.map(::descriptor)
+
+        fun descriptor(method: WinRTMethodDefinition): WinRTMethodVtableDescriptor {
+            val index = indexOf(method)
+            return WinRTMethodVtableDescriptor(
+                ownerTypeName = declaration.qualifiedName,
+                methodName = method.name,
+                methodRowId = method.methodRowId,
+                vmethodIndex = index,
+                vmethodName = "${method.name}_$index",
+                slotIndex = INSPECTABLE_METHOD_COUNT + index,
+            )
+        }
     }
 
     fun signatureWriterDescriptor(method: WinRTMethodDefinition): WinRTSignatureWriterDescriptor {
@@ -1754,13 +1789,15 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
     fun vtableWriterDescriptor(
         type: WinRTTypeDefinition,
         context: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
-    ): WinRTVtableWriterDescriptor =
-        WinRTVtableWriterDescriptor(
+    ): WinRTVtableWriterDescriptor {
+        val layout = VtableLayout(type)
+        return WinRTVtableWriterDescriptor(
             typeName = type.qualifiedName,
-            methods = methodVtableDescriptors(type),
-            delegateCacheNames = type.methods.map { method -> "_${methodVtableDescriptor(type, method).vmethodName}" },
+            methods = layout.descriptors(),
+            delegateCacheNames = type.methods.map { method -> "_${layout.vmethodName(method)}" },
             usesFunctionPointers = context.target != WinRTMetadataTarget.NetStandard20 && type.genericParameterCount == 0,
         )
+    }
 
     fun typeDeclarationDescriptor(
         type: WinRTTypeDefinition,
@@ -2135,7 +2172,7 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
             // MethodDef rows include property/event accessors in WinMD. The normalized model also
             // exposes those accessors through properties/events and may omit them from `methods`,
             // so count the merged ABI method order rather than only ordinary methods.
-            val methodCount = interfaceDescriptor.definitionType?.let(::methodOrderByName)?.size ?: 0
+            val methodCount = interfaceDescriptor.definitionType?.let(::VtableLayout)?.nameIndex?.size ?: 0
             val slot = WinRTFastAbiInterfaceSlot(
                 interfaceName = interfaceDescriptor.interfaceName,
                 interfaceType = interfaceDescriptor.interfaceType,
@@ -2154,7 +2191,7 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         fastAbiInterfaceSlots(closure).forEach { interfaceSlot ->
             val interfaceDescriptor = closure.fastAbiInterfaces.first { it.interfaceName == interfaceSlot.interfaceName }
             val interfaceType = interfaceDescriptor.definitionType
-            val methodOrder = interfaceType?.let(::methodOrderByName).orEmpty()
+            val methodOrder = interfaceType?.let(::VtableLayout)?.nameIndex.orEmpty()
             interfaceType?.properties.orEmpty().forEach { property ->
                 val getterOffset = property.getterMethodName?.let { methodOrder[it] }
                 val setterOffset = property.setterMethodName?.let { methodOrder[it] }
@@ -2170,52 +2207,6 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         }
         return slots
     }
-
-    private fun methodOrderByName(type: WinRTTypeDefinition): Map<String, Int> =
-        type.normalized().let { normalized ->
-            val members = buildList<Pair<String, Int?>> {
-                normalized.properties.forEach { property ->
-                    property.getterMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, property.getterMethodRowId)) }
-                    property.setterMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, property.setterMethodRowId)) }
-                }
-                normalized.events.forEach { event ->
-                    event.addMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, event.addMethodRowId)) }
-                    event.removeMethodName?.let { add(it to normalized.effectiveAccessorRowId(it, event.removeMethodRowId)) }
-                }
-                normalized.methods.forEach { method ->
-                    add(method.name to method.methodRowId)
-                }
-            }
-            val rowIndex = members.mapNotNull { it.second }.distinct().sorted().mapIndexed { index, rowId -> rowId to index }.toMap()
-            var fallbackIndex = rowIndex.size
-            buildMap {
-                members.forEach { (name, rowId) ->
-                    if (!containsKey(name)) {
-                        put(name, rowId?.let(rowIndex::get) ?: fallbackIndex++)
-                    }
-                }
-            }
-        }
-
-    private fun abiMemberOrderByRowId(type: WinRTTypeDefinition): Map<Int, Int> {
-        val members = buildList {
-            type.properties.forEach { property ->
-                property.getterMethodName?.let { type.effectiveAccessorRowId(it, property.getterMethodRowId) }?.let(::add)
-                property.setterMethodName?.let { type.effectiveAccessorRowId(it, property.setterMethodRowId) }?.let(::add)
-            }
-            type.events.forEach { event ->
-                event.addMethodName?.let { type.effectiveAccessorRowId(it, event.addMethodRowId) }?.let(::add)
-                event.removeMethodName?.let { type.effectiveAccessorRowId(it, event.removeMethodRowId) }?.let(::add)
-            }
-            type.methods.forEach { method ->
-                method.methodRowId?.let(::add)
-            }
-        }.distinct().sorted()
-        return members.mapIndexed { index, rowId -> rowId to index }.toMap()
-    }
-
-    private fun WinRTTypeDefinition.effectiveAccessorRowId(accessorName: String, declaredRowId: Int?): Int? =
-        methods.firstOrNull { it.name == accessorName }?.methodRowId ?: declaredRowId
 
     private fun WinRTTypeRef.containsGenericTypeParameter(): Boolean {
         val normalized = normalized()

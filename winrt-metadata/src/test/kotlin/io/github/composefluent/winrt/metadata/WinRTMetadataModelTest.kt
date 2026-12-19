@@ -3933,6 +3933,18 @@ class WinRTMetadataModelTest {
         assertEquals(listOf("Start_1"), mixedVtable.methods.map { it.vmethodName })
         assertEquals(listOf(7), mixedVtable.methods.map { it.slotIndex })
 
+        // Descriptor order follows normalized rows. Delegate caches follow the input methods.
+        val overloaded = mixedInterface.copy(methods = listOf(
+            WinRTMethodDefinition("Start", "Unit", listOf(WinRTParameterDefinition("item", "String")), methodRowId = 108),
+            WinRTMethodDefinition("get_Current", "Sample.Foundation.Widget", methodRowId = 99),
+            WinRTMethodDefinition("Stop", "Unit"),
+            mixedInterface.methods.single(),
+        ))
+        val ordered = helpers.vtableWriterDescriptor(overloaded)
+        assertEquals(listOf("get_Current_0", "Start_1", "Start_2", "Stop_3"), ordered.methods.map { it.vmethodName })
+        assertEquals(listOf("_Start_2", "_get_Current_0", "_Stop_3", "_Start_1"), ordered.delegateCacheNames)
+        assertEquals(ordered.methods[2], helpers.methodVtableDescriptor(overloaded, overloaded.methods.first()))
+
         val declaration = helpers.typeDeclarationDescriptor(widget)
         assertEquals(true, declaration.writesAbiDeclaration)
         assertEquals(true, declaration.writesWrapperDeclaration)
