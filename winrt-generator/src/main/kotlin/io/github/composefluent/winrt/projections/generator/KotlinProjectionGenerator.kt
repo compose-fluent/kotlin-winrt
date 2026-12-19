@@ -14,7 +14,6 @@ import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
 import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
-import io.github.composefluent.winrt.metadata.WinRTMetadataCache
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTModuleActivationAndAuthoringDescriptor
@@ -191,15 +190,9 @@ class KotlinProjectionGenerator(
         return writeModule(planModule(model, null), outputRoot, writeRecipe = true)
     }
 
-    /** Reuse a worker's resolved source model without retaining it in the generator or its declarations. */
-    fun generatePreparedTo(
-        model: WinRTMetadataModel,
-        outputRoot: Path,
-        loadMetadata: (WinRTMetadataCache) -> WinRTMetadataModel,
-    ): KotlinProjectionWriteSummary {
-        val module = planModule(declarations(model, loadMetadata), null)
-        return writeModule(module, outputRoot, writeRecipe = referenceProjection)
-    }
+    /** The worker has already selected the complete surface, including dependency and authoring roots. */
+    fun generatePreparedTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary =
+        writeModule(planModule(preparedDeclarations(model), null), outputRoot, writeRecipe = referenceProjection)
 
     private fun writeModule(
         module: KotlinProjectionModulePlan,
@@ -223,14 +216,10 @@ class KotlinProjectionGenerator(
         writeModule(planModule(model, implementationTypes), outputRoot)
 
     internal fun declarations(model: WinRTMetadataModel): KotlinProjectionDeclarations =
-        declarations(model) { it.load() }
+        preparedDeclarations(completeProjectionModel(model))
 
-    private fun declarations(
-        model: WinRTMetadataModel,
-        loadMetadata: (WinRTMetadataCache) -> WinRTMetadataModel,
-    ): KotlinProjectionDeclarations = planner.declarations(
-        completeProjectionModel(model, loadMetadata).withoutExcludedProjectionSurfaceReferences(), projectionContext,
-    )
+    private fun preparedDeclarations(model: WinRTMetadataModel): KotlinProjectionDeclarations =
+        planner.declarations(model.normalized().withoutExcludedProjectionSurfaceReferences(), projectionContext)
 
     internal fun generateTo(
         declarations: KotlinProjectionDeclarations, outputRoot: Path, implementationTypes: Set<String>?,
@@ -366,16 +355,13 @@ class KotlinProjectionGenerator(
             } ?: file
         }
 
-    private fun completeProjectionModel(
-        model: WinRTMetadataModel,
-        loadMetadata: (WinRTMetadataCache) -> WinRTMetadataModel,
-    ): WinRTMetadataModel {
+    private fun completeProjectionModel(model: WinRTMetadataModel): WinRTMetadataModel {
         val normalizedModel = model.normalized()
         if (!resolveSupplementalMetadata || projectionContext.sources.isEmpty() || projectionContext.include.isEmpty()) {
             return normalizedModel
         }
         val excludedNamespaces = projectionContext.exclude - projectionContext.excludedTypes
-        val loadedSupplementalModel = loadMetadata(projectionContext.resolveCache())
+        val loadedSupplementalModel = projectionContext.load()
         val supplementalModel = loadedSupplementalModel.filterProjectionSurface(
             types = projectionContext.include,
             excludedNamespaces = excludedNamespaces,

@@ -8,6 +8,7 @@ import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWri
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTWindowsSdkSelection
+import io.github.composefluent.winrt.metadata.filterProjectionSurface
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
 import java.nio.file.Files
 import java.nio.file.Path
@@ -25,7 +26,7 @@ import org.junit.rules.TemporaryFolder
 class WinRTBuildCacheTest {
     @get:Rule val temporary = TemporaryFolder()
 
-    @Test fun prepared_model_reuse_requires_matching_ordered_files_and_sdk_selection() {
+    @Test fun prepared_surface_matches_standalone_generation_without_reopening_or_merging_its_inputs() {
         fun input(name: String, id: Int) = temporary.newFile("$name.winmd").toPath().also { file ->
             WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
                 assemblyName = name,
@@ -38,31 +39,28 @@ class WinRTBuildCacheTest {
         val context = WinRTMetadataProjectionContext(files.map(WinRTMetadataSource::path),
             include = setOf("Sample.IFirst", "Sample.ISecond"), exclude = setOf("Sample.ISecond"),
             excludedTypes = setOf("Sample.ISecond"), inaccessibleDependencyTypes = setOf("Sample.ISecond"))
-        val source = context.resolveCache()
-        val snapshot = PreparedMetadataSnapshot(source, temporary.newFolder("metadata").toPath())
-        assertSame(snapshot.model, snapshot.load(WinRTMetadataCache(files.toList())))
-        assertNotSame(snapshot.model, snapshot.load(WinRTMetadataCache(files.reversed())))
-        val selected = source.copy(windowsSdkSelections = listOf(WinRTWindowsSdkSelection("10.0.1.0", emptyList())))
-        assertEquals(selected.windowsSdkSelections, snapshot.load(selected).windowsSdkSelections)
-        val subset = WinRTMetadataCache(files.take(1))
-        assertEquals(subset.load(), snapshot.load(subset))
-
-        // The second type is excluded from supplemental selection. The first is absent
-        // from the local input, so bypassing the merge entirely would lose its declarations.
-        val local = WinRTMetadataModel(emptyList())
+        val sdk = listOf(WinRTWindowsSdkSelection("10.0.1.0", emptyList()))
+        val original = context.resolveCache().copy(windowsSdkSelections = sdk).load(temporary.newFolder("metadata").toPath())
+        val surface = original.filterProjectionSurface(types = context.include, excludedTypes = context.excludedTypes)
+            .withWindowsSdkSelections(original.windowsSdkSelections)
+        assertEquals(setOf("Sample.IFirst"), surface.typesByQualifiedName.keys)
+        // A standalone generator still needs to discover the missing type from the files.
+        val local = WinRTMetadataModel(emptyList(), sdk)
+        val detached = context.copy(sources = listOf(WinRTMetadataSource.path(temporary.root.toPath().resolve("missing.winmd"))))
         for (reference in listOf(false, true)) {
-            val generator = KotlinProjectionGenerator(emitSupportFiles = true, projectionContext = context,
-                supportOwnerIdentity = "sample.dll", referenceProjection = reference)
+            fun generator(inputs: WinRTMetadataProjectionContext) = KotlinProjectionGenerator(
+                emitSupportFiles = true, projectionContext = inputs,
+                supportOwnerIdentity = "sample.dll", referenceProjection = reference,
+            )
             val expected = temporary.newFolder("original-$reference")
             val actual = temporary.newFolder("prepared-$reference")
-            if (reference) generator.generateReferenceTo(local, expected.toPath())
-            else generator.generateTo(local, expected.toPath())
-            var requests = 0
-            generator.generatePreparedTo(local, actual.toPath()) { requested ->
-                requests++
-                snapshot.load(requested).also { assertSame(snapshot.model, it) }
+            if (reference) generator(context).generateReferenceTo(local, expected.toPath())
+            else generator(context).generateTo(local, expected.toPath())
+            generator(detached).generatePreparedTo(surface, actual.toPath())
+            if (reference) {
+                val recipe = actual.toPath().resolve("kotlin-winrt-native-recipe/model.json")
+                assertEquals(surface, WinRTMetadataModelCodec.read(recipe))
             }
-            assertEquals(1, requests)
             fun filesIn(root: java.io.File) = root.walkTopDown().filter { it.isFile }
                 .map { it.relativeTo(root).invariantSeparatorsPath }.toSet()
             val paths = filesIn(expected)

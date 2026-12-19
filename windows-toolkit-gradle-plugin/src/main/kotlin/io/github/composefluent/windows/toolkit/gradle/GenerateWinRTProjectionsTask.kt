@@ -398,8 +398,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
         // Preserve the declared SDK for source additions even when the files came from a prepared manifest.
         val sources = metadataCache.files.map(WinRTMetadataSource::path) + inputs.sdkSources
         val effectiveExcludeTypes = parameters.excludeTypes.get()
-        val snapshot = PreparedMetadataSnapshot(metadataCache, parameters.metadataModelCacheDirectory.get().asFile.toPath())
-        val unfilteredModel = snapshot.model
+        val unfilteredModel = metadataCache.load(parameters.metadataModelCacheDirectory.get().asFile.toPath())
         val effectiveIncludeTypes = parameters.includeTypes.get() +
             automaticXamlComponentResourceDictionaryTypes(unfilteredModel, parameters.includeTypes.get().toSet())
         val selection = io.github.composefluent.winrt.metadata.WinRTProjectionSurfaceFilter(
@@ -526,10 +525,11 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 emitJvmAuthoringHostExports = parameters.emitJvmAuthoringHostExports.get(),
             )
             fun generate(destination: Path) {
-                val input = if (parameters.referenceProjection.get())
-                    projectionModel.copy(windowsSdkSelections = unfilteredModel.windowsSdkSelections)
-                else projectionModel
-                generator.generatePreparedTo(input, destination, snapshot::load)
+                // Selection drops SDK policy while computing the type closure. Restore it from the same
+                // snapshot without re-reading the WinMD inputs or merging their attributes a second time.
+                generator.generatePreparedTo(
+                    projectionModel.withWindowsSdkSelections(unfilteredModel.windowsSdkSelections), destination,
+                )
             }
             val store = parameters.projectionSourceCacheDirectory.orNull?.asFile?.toPath()
             if (store != null && authoringCandidates.isEmpty()) {

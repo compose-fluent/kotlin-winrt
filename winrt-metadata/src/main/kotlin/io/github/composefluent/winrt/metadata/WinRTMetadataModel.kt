@@ -948,7 +948,7 @@ data class WinRTMetadataModel(
         withResolvedAbiLayouts().also { it.normalizedSnapshot = true }
 
     /** SDK contract selection changes projection policy, while layouts depend only on the merged namespaces. */
-    internal fun withWindowsSdkSelections(selections: List<WinRTWindowsSdkSelection>): WinRTMetadataModel {
+    fun withWindowsSdkSelections(selections: List<WinRTWindowsSdkSelection>): WinRTMetadataModel {
         if (!normalizedSnapshot) return copy(windowsSdkSelections = selections).normalized()
         if (selections == windowsSdkSelections) return this
         return copy(windowsSdkSelections = selections.normalizedSelections()).also { it.normalizedSnapshot = true }
