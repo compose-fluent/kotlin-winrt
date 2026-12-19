@@ -4235,41 +4235,19 @@ private fun kotlinWinRTGeneratorWorkerClasspath(project: Project) =
                 configuration.isCanBeConsumed = false
                 configuration.isCanBeResolved = true
                 val version = kotlinWinRTPluginVersion()
-                val includedBuildArtifacts = kotlinWinRTIncludedBuildArtifacts(project, "winrt-runtime-contracts", "winrt-runtime", "winrt-metadata", "winrt-generator")
-                if (includedBuildArtifacts.isNotEmpty()) {
-                    includedBuildArtifacts.forEach { artifact ->
-                        project.dependencies.add(configuration.name, project.files(artifact))
-                    }
-                } else if (kotlinWinRTHasLocalGeneratorWorkerProjects(project)) {
-                    project.dependencies.add(
-                        configuration.name,
-                        kotlinWinRTProjectOrModuleDependency(project, ":winrt-runtime", "winrt-runtime", version),
-                    )
-                    project.dependencies.add(
-                        configuration.name,
-                        kotlinWinRTProjectOrModuleDependency(project, ":winrt-metadata", "winrt-metadata", version),
-                    )
-                    project.dependencies.add(
-                        configuration.name,
-                        kotlinWinRTProjectOrModuleDependency(project, ":winrt-generator", "winrt-generator", version),
-                    )
+                val tools = listOf("winrt-runtime-contracts") + generatorWorkerModules
+                val included = kotlinWinRTIncludedBuildArtifacts(project, tools)
+                val jars = when {
+                    included.isNotEmpty() -> included
+                    generatorWorkerModules.all { project.rootProject.findProject(":$it") != null } -> null
+                    else -> kotlinWinRTLocalGeneratorWorkerClasspath() ?: kotlinWinRTTestMetadataArtifacts(tools)
+                }
+                if (jars != null) {
+                    project.dependencies.add(configuration.name, project.files(jars))
                 } else {
-                    (kotlinWinRTLocalGeneratorWorkerClasspath(project) ?: kotlinWinRTPluginMetadataGeneratorWorkerClasspath())
-                        ?.let { files ->
-                        project.dependencies.add(configuration.name, project.files(files))
-                    } ?: run {
-                        project.dependencies.add(
-                            configuration.name,
-                            kotlinWinRTProjectOrModuleDependency(project, ":winrt-runtime", "winrt-runtime", version),
-                        )
-                        project.dependencies.add(
-                            configuration.name,
-                            kotlinWinRTProjectOrModuleDependency(project, ":winrt-metadata", "winrt-metadata", version),
-                        )
-                        project.dependencies.add(
-                            configuration.name,
-                            kotlinWinRTProjectOrModuleDependency(project, ":winrt-generator", "winrt-generator", version),
-                        )
+                    generatorWorkerModules.forEach { module ->
+                        project.dependencies.add(configuration.name,
+                            kotlinWinRTProjectOrModuleDependency(project, ":$module", module, version))
                     }
                 }
                 project.dependencies.add(
@@ -4281,10 +4259,7 @@ private fun kotlinWinRTGeneratorWorkerClasspath(project: Project) =
             },
     )
 
-private fun kotlinWinRTHasLocalGeneratorWorkerProjects(project: Project): Boolean =
-    listOf(":winrt-runtime", ":winrt-metadata", ":winrt-generator").all { projectPath ->
-        project.rootProject.findProject(projectPath) != null
-    }
+private val generatorWorkerModules = listOf("winrt-runtime", "winrt-metadata", "winrt-generator")
 
 private fun kotlinWinRTProjectOrModuleDependency(
     project: Project,
@@ -4418,16 +4393,8 @@ private fun kotlinWinRTCompilerPluginRuntimeDependencies(project: Project, kotli
     // builds, so its implementation dependencies are not brought in transitively.
     runtimeDependencies.add("org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:1.9.0")
     runtimeDependencies.add("org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.9.0")
-    kotlinWinRTPluginMetadataArtifact(project, "winrt-metadata")?.let { artifact ->
-        runtimeDependencies += artifact
-        return runtimeDependencies
-    }
-    val localMetadataProject = project.rootProject.findProject(":winrt-metadata")
-    if (localMetadataProject != null) {
-        runtimeDependencies += project.dependencies.project(mapOf("path" to localMetadataProject.path))
-        return runtimeDependencies
-    }
     runtimeDependencies += kotlinWinRTPluginMetadataArtifact(project, "winrt-metadata")
+        ?: project.rootProject.findProject(":winrt-metadata")?.let { project.dependencies.project(mapOf("path" to it.path)) }
         ?: kotlinWinRTStandaloneArtifact(kotlinWinRTCodeSourceFile(WinRTMetadataSource::class.java))
             ?.let(project::files)
         ?: "io.github.compose-fluent:winrt-metadata:${kotlinWinRTPluginVersion()}"
@@ -4445,7 +4412,7 @@ private fun kotlinWinRTCompilerPluginSupportDependency(
         moduleName = moduleName,
     ) ?: "io.github.compose-fluent:$moduleName:${kotlinWinRTPluginVersion()}"
 
-private fun kotlinWinRTLocalGeneratorWorkerClasspath(project: Project): List<File>? {
+private fun kotlinWinRTLocalGeneratorWorkerClasspath(): List<File>? {
     val files = listOf(
         kotlinWinRTCodeSourceFile("io.github.composefluent.winrt.runtime.Guid"),
         kotlinWinRTCodeSourceFile("io.github.composefluent.winrt.runtime.ComObjectReference"),
@@ -4460,29 +4427,24 @@ private fun kotlinWinRTLocalGeneratorWorkerClasspath(project: Project): List<Fil
         .distinctBy { file -> file.toPath().toAbsolutePath().normalize() }
 }
 
-private fun kotlinWinRTPluginMetadataGeneratorWorkerClasspath(): List<File>? {
-    val metadataFile = kotlinWinRTPluginUnderTestMetadataFile() ?: return null
-    val classpath = Properties().run {
-        metadataFile.inputStream().use(::load)
-        getProperty("implementation-classpath").orEmpty()
+private fun winRTToolJarName(module: String, version: String): String {
+    val artifact = when (module) {
+        "winrt-runtime-contracts", "winrt-runtime", "winrt-authoring" -> "$module-jvm"
+        else -> module
     }
-    val files = classpath
-        .split(File.pathSeparatorChar)
-        .mapNotNull { path -> path.takeIf(String::isNotBlank)?.let(::File) }
-        .filter { file ->
-            val name = file.name
-            (name.startsWith("winrt-runtime-jvm") || name.startsWith("winrt-runtime-contracts-jvm") ||
-                name.startsWith("winrt-metadata") ||
-                name.startsWith("winrt-generator")) &&
-                name.endsWith(".jar") &&
-                file.isFile
-        }
-        .distinctBy { file -> file.toPath().toAbsolutePath().normalize() }
-    return files.takeIf { found ->
-        found.any { it.name.startsWith("winrt-runtime-jvm") } &&
-            found.any { it.name.startsWith("winrt-runtime-contracts-jvm") } &&
-            found.any { it.name.startsWith("winrt-metadata") } &&
-            found.any { it.name.startsWith("winrt-generator") }
+    return "$artifact-$version.jar"
+}
+
+private fun kotlinWinRTTestMetadataArtifacts(modules: List<String>): List<File>? {
+    val metadata = kotlinWinRTPluginUnderTestMetadataFile() ?: return null
+    val classpath = Properties().run {
+        metadata.inputStream().use(::load)
+        getProperty("implementation-classpath").orEmpty()
+    }.split(File.pathSeparatorChar).filter(String::isNotBlank).map(::File).distinct()
+    val version = kotlinWinRTPluginVersion()
+    return modules.map { module ->
+        val name = winRTToolJarName(module, version)
+        classpath.singleOrNull { (it.name == name || it.name == "$module.jar") && it.isFile } ?: return null
     }
 }
 
@@ -4516,33 +4478,16 @@ private fun kotlinWinRTPluginUnderTestMetadataFile(): File? {
 }
 
 private fun kotlinWinRTPluginMetadataArtifact(project: Project, moduleName: String): Any? {
-    kotlinWinRTIncludedBuildArtifacts(project, moduleName).firstOrNull()?.let { artifact ->
-        return project.files(artifact)
-    }
-    val metadataFile = kotlinWinRTPluginUnderTestMetadataFile() ?: return null
-    val classpath = Properties().run {
-        metadataFile.inputStream().use(::load)
-        getProperty("implementation-classpath").orEmpty()
-    }
-    return classpath
-        .split(File.pathSeparatorChar)
-        .mapNotNull { path -> path.takeIf(String::isNotBlank)?.let(::File) }
-        .firstOrNull { file ->
-            val name = file.name
-            (name == "$moduleName.jar" || name.startsWith("$moduleName-")) && name.endsWith(".jar") &&
-                !name.endsWith("-sources.jar") && !name.endsWith("-javadoc.jar") &&
-                ("-kotlin-" in moduleName || !name.startsWith("$moduleName-kotlin-")) && file.isFile
-        }
-        ?.let(project::files)
+    val modules = listOf(moduleName)
+    val jars = if (project.isWinRTSourceBuild()) kotlinWinRTIncludedBuildArtifacts(project, modules)
+        else kotlinWinRTTestMetadataArtifacts(modules)
+    return jars?.singleOrNull()?.let(project::files)
 }
 
-private fun kotlinWinRTIncludedBuildArtifacts(project: Project, vararg moduleNames: String): List<File> {
-    // The plugin's own source-development build must keep project dependencies so edits to a
-    // tool module rebuild and feed the plugin on the next invocation. Only consuming builds use
-    // the already-produced artifacts from the included plugin build.
-    if (project.rootProject.name != "kotlin-winrt" || !project.rootProject.buildFile.isFile) {
-        return emptyList()
-    }
+private fun Project.isWinRTSourceBuild() = rootProject.name == "kotlin-winrt" && rootProject.buildFile.isFile
+
+private fun kotlinWinRTIncludedBuildArtifacts(project: Project, modules: List<String>): List<File> {
+    if (!project.isWinRTSourceBuild()) return emptyList()
     val codeSource = kotlinWinRTCodeSourceFile(KotlinWindowsToolkitPlugin::class.java)?.toPath() ?: return emptyList()
     var current = codeSource.toAbsolutePath().normalize()
     if (Files.isRegularFile(current)) {
@@ -4555,46 +4500,22 @@ private fun kotlinWinRTIncludedBuildArtifacts(project: Project, vararg moduleNam
                 path.parent?.parent?.fileName?.toString()?.equals("windows-toolkit-gradle-plugin", ignoreCase = true) == true
         }
         ?: return emptyList()
-    return moduleNames
-        .flatMap { moduleName ->
-            val baseModuleName = moduleName.substringBefore("-kotlin-")
-            val baseModuleRoot = when (baseModuleName) {
-                "winrt-runtime-contracts" -> includedRoot.resolve("winrt-runtime").resolve("contracts")
-                "callsite-contract", "callsite-lowering" ->
-                    includedRoot.resolve("winrt-compiler-plugin").resolve(baseModuleName)
-                else -> includedRoot.resolve(baseModuleName)
-            }
-            val moduleRoot = if (baseModuleName != moduleName) {
-                val variant = if (baseModuleName == "callsite-lowering") "lowering" else "compiler"
-                baseModuleRoot.resolve("$variant-kotlin-${moduleName.substringAfter("-kotlin-").replace('.', '-')}")
-            } else baseModuleRoot
-            val prefix = when (moduleName) {
-                "winrt-runtime-contracts" -> "winrt-runtime-contracts-jvm-"
-                "winrt-runtime" -> "winrt-runtime-jvm-"
-                "winrt-authoring" -> "winrt-authoring-jvm-"
-                else -> "$moduleName-"
-            }
-            val libs = moduleRoot.resolve("libs")
-            if (!Files.isDirectory(libs)) {
-                emptyList()
-            } else {
-                Files.list(libs).use { entries ->
-                    entries
-                        .filter { path ->
-                            Files.isRegularFile(path) &&
-                                path.fileName.toString().startsWith(prefix) &&
-                                !path.fileName.toString().endsWith("-sources.jar") &&
-                                !path.fileName.toString().endsWith("-javadoc.jar") &&
-                                path.fileName.toString().endsWith(".jar", ignoreCase = true)
-                        }
-                        .sorted()
-                        .map(Path::toFile)
-                        .toList()
-                }
-            }
-        }
-        .distinctBy { file -> file.toPath().toAbsolutePath().normalize() }
+    return includedWinRTToolArtifacts(includedRoot, kotlinWinRTPluginVersion(), modules)
 }
+
+internal fun includedWinRTToolArtifacts(root: Path, version: String, modules: List<String>): List<File> =
+    modules.distinct().map { module ->
+        // embeddedTools builds only the default compiler. Other Kotlin variants must retain
+        // their project dependency even if a previous compatibility run left a matching JAR.
+        val project = when (module) {
+            "winrt-runtime-contracts" -> "winrt-runtime/contracts"
+            "callsite-contract", "callsite-lowering" -> "winrt-compiler-plugin/$module"
+            "winrt-runtime", "winrt-authoring", "winrt-generator", "winrt-metadata", "winrt-compiler-plugin" -> module
+            else -> return emptyList()
+        }
+        root.resolve("$project/libs").resolve(winRTToolJarName(module, version)).toFile()
+            .takeIf(File::isFile) ?: return emptyList()
+    }
 
 internal fun kotlinWinRTAuthoringScannerRuntimeClasspath(project: Project): Any {
     val kotlinCompilerVersion = project.getKotlinPluginVersion()

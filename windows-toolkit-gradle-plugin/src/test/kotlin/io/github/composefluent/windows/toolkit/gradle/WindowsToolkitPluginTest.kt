@@ -518,6 +518,26 @@ class WindowsToolkitPluginTest {
     }
 
     @Test
+    fun included_tools_require_a_complete_current_version_and_never_reuse_unbuilt_compiler_variants() {
+        val root = Files.createTempDirectory("winrt-included-tools")
+        try {
+            fun jar(path: String) = root.resolve("$path.jar").toFile().apply { parentFile.mkdirs(); createNewFile() }
+            val modules = listOf("winrt-runtime-contracts", "winrt-runtime", "winrt-metadata", "winrt-generator")
+            val contracts = jar("winrt-runtime/contracts/libs/winrt-runtime-contracts-jvm-1.0")
+            val runtime = jar("winrt-runtime/libs/winrt-runtime-jvm-1.0")
+            val metadata = jar("winrt-metadata/libs/winrt-metadata-1.0")
+            jar("winrt-generator/libs/winrt-generator-0.9")
+            jar("winrt-generator/libs/winrt-generator-1.0-sources")
+            assertTrue(includedWinRTToolArtifacts(root, "1.0", modules).isEmpty())
+            val generator = jar("winrt-generator/libs/winrt-generator-1.0")
+            assertEquals(listOf(contracts, runtime, metadata, generator), includedWinRTToolArtifacts(root, "1.0", modules))
+            val variant = "winrt-compiler-plugin-kotlin-2.4.0"
+            jar("winrt-compiler-plugin/compiler-kotlin-2-4-0/libs/$variant-1.0")
+            assertTrue(includedWinRTToolArtifacts(root, "1.0", listOf(variant)).isEmpty())
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test
     fun generator_worker_prefers_local_project_dependencies_when_available() {
         val root = ProjectBuilder.builder().withName("root").build()
         ProjectBuilder.builder().withParent(root).withName("winrt-runtime").build()
