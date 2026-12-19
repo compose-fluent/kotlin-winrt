@@ -136,12 +136,11 @@ abstract class PackWinRTNativeRecipeTask : DefaultTask() {
         val output = outputFile.get().asFile
         output.parentFile.mkdirs()
         ZipOutputStream(output.outputStream().buffered()).use { zip ->
-            val entries = listOf("recipe.json", "model.json").associateWith {
-                recipeDirectory.file(it).get().asFile.readBytes()
-            } + ("module-name.txt" to moduleName.get().toByteArray())
-            entries.toSortedMap().forEach { (name, bytes) ->
+            // Preserve the canonical entry order without buffering the entire SDK model.
+            for (name in listOf("model.json", "module-name.txt", "recipe.json")) {
                 zip.putNextEntry(ZipEntry(name).apply { time = 0 })
-                zip.write(bytes)
+                if (name == "module-name.txt") zip.write(moduleName.get().toByteArray())
+                else recipeDirectory.file(name).get().asFile.inputStream().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
         }
