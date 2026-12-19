@@ -368,7 +368,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         }.exceptionOrNull()
 
         assertNotNull(exactPlan.inputFactory)
-        assertNotNull(exactPlan.inputValueAdapter)
+        assertNotNull(renderer.collectionReferenceAdapterCode(exactBinding, hoistMetadata = true))
         assertNotNull(spoofedFailure)
         assertTrue(spoofedFailure!!.message.orEmpty().contains("has no central adapter description"))
         assertTrue(AMBIGUOUS_MAPPED_TYPE_ABI_KINDS.contains(KotlinProjectionAbiValueKind.MappedBindableIterable))
@@ -748,7 +748,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             )
             val renderer = KotlinProjectionRenderer()
             val recipePlan = renderer.buildCallSiteRecipe(arrayBinding)
-            val childAdapter = requireNotNull(recipePlan.childInputValueAdapters.single())
+            val childAdapter = requireNotNull(renderer.collectionReferenceAdapterCode(elementBinding, hoistMetadata = true))
             val factoryBody = requireNotNull(recipePlan.inputFactory).body.toString()
 
             assertTrue(factoryBody.contains(childAdapter.toString()))

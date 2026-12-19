@@ -38,26 +38,15 @@ private fun KotlinProjectionRenderer.createCallSiteRecipe(
         "Closed WinMD call-site shape '${binding.typeName}' still contains a generic parameter."
     }
     val recipe = buildStorageRecipe(binding)
-    val childInputValueAdapters = if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
-        val elementBinding = binding.typeArguments.singleOrNull()
-            ?: error("Closed WinMD array '${binding.typeName}' has no element binding.")
-        val elementRecipe = recipe.children.singleOrNull()
-            ?: error("Closed WinMD array '${binding.typeName}' has no element recipe.")
-        listOf(buildCallSiteInputValueAdapter(elementBinding, elementRecipe))
-    } else {
-        emptyList()
-    }
     val outputCodecs = linkedMapOf<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>()
     collectProjectionOutputCodecs(binding, recipe, outputCodecs)
     val inputFactory = category?.let {
-        buildCallSiteInputFactory(binding, recipe, childInputValueAdapters.singleOrNull(), it)
+        buildCallSiteInputFactory(binding, recipe, it)
     }
     return KotlinProjectionCallSiteRecipePlan(
         recipe = recipe,
         inputFactory = inputFactory,
         inputCodec = category?.let { buildCallSiteInputCodec(binding, recipe, inputFactory != null, it) },
-        inputValueAdapter = buildCallSiteInputValueAdapter(binding, recipe),
-        childInputValueAdapters = childInputValueAdapters,
         outputCodecs = outputCodecs,
     )
 }
@@ -66,8 +55,6 @@ internal data class KotlinProjectionCallSiteRecipePlan(
     val recipe: WinRTProjectionCallSiteRecipe,
     val inputFactory: KotlinProjectionCallSiteFactory? = null,
     val inputCodec: KotlinProjectionCallSiteInputCodec? = null,
-    val inputValueAdapter: CodeBlock? = null,
-    val childInputValueAdapters: List<CodeBlock?> = emptyList(),
     val outputCodecs: Map<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>,
 ) {
     init {
@@ -113,7 +100,6 @@ internal fun KotlinProjectionRenderer.isDirectCallSiteArray(
 private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
     binding: KotlinProjectionAbiTypeBinding,
     recipe: WinRTProjectionCallSiteRecipe,
-    childInputValueAdapter: CodeBlock?,
     category: WinRTMetadataParameterCategory,
 ): KotlinProjectionCallSiteFactory? {
     if (!category.acceptsProjectedInput()) return null
@@ -132,7 +118,10 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
                     CodeBlock.of("__abi?.copyUInt8To(__value)\n") else null,
             )
         }
-        val elementMarshaler = arrayElementMarshalerFromRecipe(elementRecipe, childInputValueAdapter)
+        val element = requireNotNull(binding.typeArguments.singleOrNull()) {
+            "Closed WinMD array '${binding.typeName}' has no element binding."
+        }
+        val elementMarshaler = arrayElementMarshalerFromRecipe(elementRecipe, element)
         return KotlinProjectionCallSiteFactory(
             returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
             body = CodeBlock.of(
@@ -328,9 +317,9 @@ private fun KotlinProjectionRenderer.buildCallSiteInputCodec(
 private fun WinRTMetadataParameterCategory.acceptsProjectedInput(): Boolean =
     this != WinRTMetadataParameterCategory.Out && this != WinRTMetadataParameterCategory.ReceiveArray
 
-private fun arrayElementMarshalerFromRecipe(
+private fun KotlinProjectionRenderer.arrayElementMarshalerFromRecipe(
     recipe: WinRTProjectionCallSiteRecipe,
-    inputValueAdapter: CodeBlock?,
+    element: KotlinProjectionAbiTypeBinding,
 ): CodeBlock = when (recipe.kind) {
     WinRTProjectionCallSiteRecipeKind.VALUE -> {
         val functionName = when (recipe.valueTransform) {
@@ -362,26 +351,12 @@ private fun arrayElementMarshalerFromRecipe(
     WinRTProjectionCallSiteRecipeKind.STRUCT,
     WinRTProjectionCallSiteRecipeKind.COM_REFERENCE,
     WinRTProjectionCallSiteRecipeKind.PROJECTION -> {
-        val adapter = inputValueAdapter
+        val adapter = collectionReferenceAdapterCode(element, hoistMetadata = true)
             ?: error("Closed array element recipe '${recipe.typeSignature}' has no static value adapter.")
         CodeBlock.of("%T.referenceValueAdapter(%L)", MARSHALER_CLASS_NAME, adapter)
     }
     WinRTProjectionCallSiteRecipeKind.ARRAY ->
         error("WinRT ABI arrays cannot contain nested array carriers: '${recipe.typeSignature}'.")
-}
-
-private fun KotlinProjectionRenderer.buildCallSiteInputValueAdapter(
-    binding: KotlinProjectionAbiTypeBinding,
-    recipe: WinRTProjectionCallSiteRecipe,
-): CodeBlock? = when (recipe.kind) {
-    WinRTProjectionCallSiteRecipeKind.ENUM,
-    WinRTProjectionCallSiteRecipeKind.STRUCT,
-    WinRTProjectionCallSiteRecipeKind.COM_REFERENCE,
-    WinRTProjectionCallSiteRecipeKind.PROJECTION -> collectionReferenceAdapterCode(binding, hoistMetadata = true)
-    WinRTProjectionCallSiteRecipeKind.VALUE,
-    WinRTProjectionCallSiteRecipeKind.HSTRING,
-    WinRTProjectionCallSiteRecipeKind.GUID,
-    WinRTProjectionCallSiteRecipeKind.ARRAY -> null
 }
 
 private fun KotlinProjectionRenderer.collectProjectionOutputCodecs(
