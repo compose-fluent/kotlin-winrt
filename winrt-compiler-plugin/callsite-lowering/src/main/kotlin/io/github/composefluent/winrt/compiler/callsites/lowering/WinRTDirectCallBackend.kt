@@ -137,8 +137,7 @@ internal class WinRTDirectCallBackend private constructor(
                 ownerFunction,
                 instance,
                 slot,
-                canonicalInputs.map(WinRTDirectCallInput::carrier),
-                canonicalInputs.map { input -> input.words.single() },
+                canonicalInputs,
             )
         }
         native?.let { symbols ->
@@ -358,14 +357,37 @@ private class JvmFfmSymbols private constructor(
         ownerFunction: IrSimpleFunction,
         instance: IrExpression,
         slot: IrExpression,
-        carriers: List<WinRTProjectionCallSiteAbiCarrier>,
-        values: List<IrExpression>,
-    ): IrExpression = calls.call(
-        builder, pluginContext, ownerFunction, supportFiles,
-        "jvm-hresult|" + carriers.joinToString("|"),
-        listOf(instance, slot) + values, pluginContext.irBuiltIns.intType,
-    ) { bodyBuilder, function, operands ->
-        emitBody(bodyBuilder, pluginContext, function, operands[0], operands[1], carriers, operands.drop(2))
+        inputs: List<WinRTDirectCallInput>,
+    ): IrExpression {
+        // Published calls must retain the historical Kotlin parameter types and mangled names.
+        // RawAddress and Long both use JAVA_LONG. Ordinary callers and their synthetic
+        // owners are regenerated together on a compiler plugin upgrade.
+        val published = ownerFunction.inInlineBody()
+        val carriers = inputs.map {
+            if (!published && it.carrier == WinRTProjectionCallSiteAbiCarrier.ADDRESS) {
+                WinRTProjectionCallSiteAbiCarrier.INT64
+            } else it.carrier
+        }
+        val arguments = buildList(inputs.size + 2) {
+            add(instance)
+            add(slot)
+            inputs.mapTo(this) { input ->
+                val value = input.words.single()
+                if (published) value else carrier(builder, input.carrier, value)
+            }
+        }
+        return calls.call(
+            builder, pluginContext, ownerFunction, supportFiles, published,
+            "jvm-hresult|" + carriers.joinToString("|"), arguments, pluginContext.irBuiltIns.intType,
+        ) { bodyBuilder, function, operands ->
+            emitBody(bodyBuilder, pluginContext, function, operands[0], operands[1], carriers, operands.drop(2))
+        }
+    }
+
+    private tailrec fun IrDeclaration.inInlineBody(): Boolean {
+        if (this is IrSimpleFunction && isInline) return true
+        val outer = parent as? IrDeclaration ?: return false
+        return outer.inInlineBody()
     }
 
     private fun emitBody(
@@ -570,8 +592,7 @@ private class JvmFfmSymbols private constructor(
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_SHORT") ?: return null),
                 WinRTProjectionCallSiteAbiCarrier.INT32 to
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_INT") ?: return null),
-                WinRTProjectionCallSiteAbiCarrier.INT64 to
-                    (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_LONG") ?: return null),
+                WinRTProjectionCallSiteAbiCarrier.INT64 to long,
                 WinRTProjectionCallSiteAbiCarrier.FLOAT32 to
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_FLOAT") ?: return null),
                 WinRTProjectionCallSiteAbiCarrier.FLOAT64 to

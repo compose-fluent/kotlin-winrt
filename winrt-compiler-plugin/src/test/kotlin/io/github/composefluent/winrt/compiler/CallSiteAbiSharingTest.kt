@@ -102,10 +102,14 @@ class CallSiteAbiSharingTest {
             val mixed = compile(0, sources)
             assertEquals(mixed.getValue("First"), mixed.getValue("Fifth"))
             assertEquals(mixed.getValue("Second"), mixed.getValue("Fourth"))
-            assertEquals("Inline, ordinary and Long owners must be distinct", 3, mixed.values.toSet().size)
+            assertEquals("KotlinWinRTAbi_c3bd36469ff8a5fea9c9a8ad16eae9ebKt", mixed.getValue("Third").substringAfterLast('/'))
+            assertEquals("Ordinary pointers and Long use one JAVA_LONG word", mixed.getValue("Second"), mixed.getValue("Third"))
+            assertEquals("Inline linkage stays separate", 2, mixed.values.toSet().size)
             assertEquals("Source order", mixed, compile(1, sources.reversed()))
             val (inlineFiles, ordinaryFiles) = sources.partition { it.nameWithoutExtension in published }
-            assertEquals("Separate incremental rounds", mixed, compile(2, inlineFiles) + compile(3, ordinaryFiles))
+            val (longFiles, addressFiles) = ordinaryFiles.partition { it.nameWithoutExtension == "Third" }
+            val separate = compile(2, inlineFiles) + compile(3, addressFiles) + compile(4, longFiles)
+            assertEquals("Separate incremental rounds", mixed, separate)
         } finally {
             directory.deleteRecursively()
         }

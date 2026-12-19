@@ -11,7 +11,6 @@ import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irReturn
-import org.jetbrains.kotlin.ir.declarations.IrDeclaration
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
@@ -32,6 +31,7 @@ internal class WinRTAbiCallFunctions {
         context: IrPluginContext,
         owner: IrSimpleFunction,
         supportFiles: WinRTAbiSupportFiles,
+        published: Boolean,
         signature: String,
         callArguments: List<IrExpression>,
         resultType: IrType,
@@ -40,7 +40,6 @@ internal class WinRTAbiCallFunctions {
         val source = requireNotNull(owner.abiContainingFile())
         // Incremental compilation may replace just one caller's output. Its owner must never
         // overwrite the other linkage kind, even when both use the same physical signature.
-        val published = owner.inInlineBody()
         val file = supportFiles.file(source, if (published) signature else "access|$signature")
         val function = functions.getOrPut(file) {
             // Existing inlined consumers link the original owner and mangled method directly.
@@ -68,17 +67,14 @@ internal class WinRTAbiCallFunctions {
                     file.declarations += this
                 }
         }
-        check(function.returnType == resultType && function.parameters.map { it.type } == callArguments.map { it.type }) {
+        check(
+            function.returnType == resultType && function.parameters.size == callArguments.size &&
+                callArguments.indices.all { function.parameters[it].type == callArguments[it].type }
+        ) {
             "A physical ABI identity must have one canonical Kotlin signature: $signature"
         }
         return builder.irCall(function.symbol).apply {
             callArguments.forEachIndexed { index, argument -> this.arguments[index] = argument }
         }
-    }
-
-    private tailrec fun IrDeclaration.inInlineBody(): Boolean {
-        if (this is IrSimpleFunction && isInline) return true
-        val outer = parent as? IrDeclaration ?: return false
-        return outer.inInlineBody()
     }
 }
