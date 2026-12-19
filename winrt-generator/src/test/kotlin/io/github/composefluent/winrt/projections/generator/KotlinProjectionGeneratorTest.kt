@@ -20017,6 +20017,8 @@ class KotlinProjectionGeneratorTest {
         assertFalse(eventProjectionHelpers.contains("usesSharedEventHandlerSource = true,\n    genericArgumentTypeNames = listOf(\"Sample.Foundation.Widget\", \"Int\")"))
         assertFalse(eventProjectionHelpers.contains("internal class _EventSource_Sample_Foundation_WidgetHandler"))
         assertTrue(eventProjectionHelpers.contains("EventSource<WidgetHandler>"))
+        assertTrue(typedState, typedState.contains("object : EventSourceState<WidgetHandler>("))
+        assertTrue(typedState, typedState.contains("override fun createEventInvoke(): WidgetHandler = this"))
         assertTrue(eventProjectionHelpers.contains("handler.invoke("))
         assertTrue(eventProjectionHelpers.contains("WinRTDelegateBridge.createProjectedDelegateHandle(handler)"))
         assertTrue(eventProjectionHelpers.contains("private object Marshaler"))
@@ -25086,6 +25088,34 @@ class KotlinProjectionGeneratorTest {
             message
                 .contains("requires interface Sample.Foundation.IWidget event Updated delegate Sample.Foundation.WidgetUpdatedHandler to be present in the metadata model"),
         )
+    }
+
+    @Test
+    fun generator_uses_the_event_state_for_zero_argument_delegate_callbacks() {
+        val handler = WinRTTypeDefinition(
+            "Sample.Foundation", "SignalHandler", WinRTTypeKind.Delegate,
+            iid = Guid("11111111-2222-3333-4444-555555555555"),
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit")),
+        )
+        val source = WinRTTypeDefinition(
+            "Sample.Foundation", "ISignal", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555556"),
+            events = listOf(
+                WinRTEventDefinition(
+                    "Changed", handler.qualifiedName,
+                    addMethodName = "add_Changed", removeMethodName = "remove_Changed",
+                    addMethodRowId = 6, removeMethodRowId = 7,
+                ),
+            ),
+        )
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample.Foundation", listOf(handler, source))))
+        val helpers = KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
+            .filter { "WinRTEventProjectionHelper" in it.relativePath }
+            .joinToString("\n") { it.contents }.normalizedSource()
+
+        assertTrue(helpers, helpers.contains("object : EventSourceState<SignalHandler>("))
+        assertTrue(helpers, helpers.contains("override fun createEventInvoke(): SignalHandler = this"))
+        assertTrue(helpers, helpers.contains("override fun invoke() { forEachHandler { handler -> handler.invoke() }"))
     }
 
     @Test

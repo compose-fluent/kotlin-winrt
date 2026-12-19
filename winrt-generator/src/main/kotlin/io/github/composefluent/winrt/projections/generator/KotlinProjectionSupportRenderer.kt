@@ -4587,21 +4587,29 @@ ${invocation.toString().prependIndent("                        ")}
             }
         }.build()
         val lambdaBody = eventSourceStateLambdaBody(invokeShape, invokeArguments)
-        // The generated delegate and the Foundation typed delegate are SAM interfaces.
-        // Their prepared host accepts the state itself as its ABI callback target.
-        if (inboundCallSite != null && (mappedTypeByAbiName(delegatePlan.type.qualifiedName) == null ||
-                winRTEventHandlerKindForTypeName(delegatePlan.type.qualifiedName) == WinRTEventHandlerKind.TypedEventHandler)) {
+        // A generated Unit SAM can dispatch directly from the state even when its ABI
+        // uses the ordinary delegate marshaler. Only a prepared event host owns cleanup.
+        val mapped = mappedTypeByAbiName(delegatePlan.type.qualifiedName) != null
+        val useFunction = mapped || delegateType.toString().startsWith("kotlin.Function")
+        val stateImplementsDelegate = if (inboundCallSite != null) {
+            !mapped || winRTEventHandlerKindForTypeName(delegatePlan.type.qualifiedName) == WinRTEventHandlerKind.TypedEventHandler
+        } else {
+            !useFunction && invokeShape.returnBinding.kind == KotlinProjectionAbiValueKind.Unit &&
+                invokeShape.parameterBindings.all { it.category == WinRTMetadataParameterCategory.In }
+        }
+        if (stateImplementsDelegate) {
             return CodeBlock.of(
-                "return object : %T.Callback<%T>(%T(nativeObjectReference.pointer.value), eventIndex), %T {\n" +
+                "return object : %T%L<%T>(%T(nativeObjectReference.pointer.value), eventIndex), %T {\n" +
                     "    override fun createEventInvoke(): %T = this\n" +
                     "    override fun invoke(%L) {\n%L\n    }\n}\n",
                 ClassName("io.github.composefluent.winrt.runtime", "EventSourceState"),
+                if (inboundCallSite == null) "" else ".Callback",
                 delegateType, RAW_ADDRESS_CLASS_NAME, delegateType, delegateType, lambdaParameterList, lambdaBody,
             )
         }
         val lambdaHeader = if (lambdaParameterNames.isBlank()) "" else "$lambdaParameterNames ->\n"
         val typedLambdaHeader = if (lambdaParameterNames.isBlank()) "" else CodeBlock.of("%L ->\n", lambdaParameterList)
-        val lambdaCode = if (delegateType.toString().startsWith("kotlin.Function") || mappedTypeByAbiName(delegatePlan.type.qualifiedName) != null) {
+        val lambdaCode = if (useFunction) {
             CodeBlock.of("{ %L%L\n}", lambdaHeader, lambdaBody)
         } else {
             CodeBlock.of("%T({ %L%L\n})", delegateType, typedLambdaHeader, lambdaBody)
