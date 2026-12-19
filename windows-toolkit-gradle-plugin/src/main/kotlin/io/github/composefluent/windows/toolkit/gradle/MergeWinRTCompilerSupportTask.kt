@@ -37,6 +37,12 @@ abstract class MergeWinRTCompilerSupportTask : DefaultTask() {
     @get:InputFiles @get:Optional @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val additionalLocalCompilerSupportManifests: ConfigurableFileCollection
 
+    @get:InputFiles @get:Optional @get:PathSensitive(PathSensitivity.RELATIVE)
+    val localCompilerSupportTableFiles get() = localCompilerSupportManifest.map { compilerSupportTables(it.asFile) }
+
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    val additionalLocalCompilerSupportTableFiles get() = additionalLocalCompilerSupportManifests.compilerSupportTables()
+
     @get:InputFiles
     @get:Optional
     @get:PathSensitive(PathSensitivity.RELATIVE)

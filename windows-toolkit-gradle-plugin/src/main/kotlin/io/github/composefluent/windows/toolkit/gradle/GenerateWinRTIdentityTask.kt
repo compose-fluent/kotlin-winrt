@@ -130,6 +130,9 @@ abstract class GenerateWinRTIdentityTask : DefaultTask() {
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val compilerSupportManifestFiles: ConfigurableFileCollection
 
+    @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE)
+    val compilerSupportTableFiles get() = compilerSupportManifestFiles.compilerSupportTables()
+
     @TaskAction
     fun generate() {
         val target = outputFile.get().asFile.toPath()
@@ -501,7 +504,25 @@ private fun readCompilerSupportFileRecordsFromManifest(manifest: File, group: St
     val records = mutableListOf(
         CompilerSupportFileRecord(group = group, fileName = manifestPath.name, content = manifestContent),
     )
-    manifestContent
+    compilerSupportTables(manifestRoot, manifestContent).forEach { source ->
+        records += CompilerSupportFileRecord(group = group, fileName = source.name, content = Files.readString(source))
+    }
+    return records
+}
+
+// The manifest stores row counts, not table contents. Preserve producer dependencies
+// and resolve its references only when Gradle snapshots the consumer's inputs.
+internal fun ConfigurableFileCollection.compilerSupportTables() =
+    elements.map { manifests -> manifests.flatMap { compilerSupportTables(it.asFile) } }
+
+internal fun compilerSupportTables(manifest: File): List<File> {
+    val root = manifest.toPath().parent ?: return emptyList()
+    if (!manifest.isFile) return emptyList()
+    return compilerSupportTables(root, manifest.readText()).map { it.toFile() }.toList()
+}
+
+private fun compilerSupportTables(manifestRoot: java.nio.file.Path, content: String) =
+    content
         .lineSequence()
         .drop(1)
         .filter(String::isNotBlank)
@@ -510,11 +531,6 @@ private fun readCompilerSupportFileRecordsFromManifest(manifest: File, group: St
         .distinct()
         .map { sourceFile -> manifestRoot.resolve(sourceFile) }
         .filter { source -> Files.isRegularFile(source) }
-        .forEach { source ->
-            records += CompilerSupportFileRecord(group = group, fileName = source.name, content = Files.readString(source))
-        }
-    return records
-}
 
 private fun AuthoredMetadataRecord.toJsonObject(): String =
     buildString {
