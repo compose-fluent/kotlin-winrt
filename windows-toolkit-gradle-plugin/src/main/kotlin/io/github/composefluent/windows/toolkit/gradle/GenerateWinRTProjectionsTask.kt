@@ -502,14 +502,6 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             inaccessibleDependencyTypes = dependencyInternalProjectedTypeNames(baseModel, parameters.dependencyIdentityFiles.files),
         )
         if (parameters.emitProjectionSources.get()) {
-            if (parameters.referenceProjection.get()) {
-                io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe.write(
-                    generatedRoot.resolve("kotlin-winrt-native-recipe"),
-                    projectionModel.copy(windowsSdkSelections = unfilteredModel.windowsSdkSelections), projectionContext,
-                    dependencyProjectionTypeNames + authoredRuntimeClassNames, dependencySourceAdditionTypeNames,
-                    authoredRuntimeClassNames, parameters.authoringTargetArtifactName.get(),
-                )
-            }
             val inputContract = io.github.composefluent.winrt.projections.generator.KotlinProjectionInputContract.create(
                 projectionModel, unfilteredModel, projectionContext,
                 dependencyProjectionTypeNames + authoredRuntimeClassNames, dependencySourceAdditionTypeNames,
@@ -526,17 +518,21 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 supportOwnerIdentity = parameters.authoringTargetArtifactName.get(),
                 emitJvmAuthoringHostExports = parameters.emitJvmAuthoringHostExports.get(),
             )
+            fun generate(destination: Path) {
+                if (parameters.referenceProjection.get()) {
+                    generator.generateReferenceTo(
+                        projectionModel.copy(windowsSdkSelections = unfilteredModel.windowsSdkSelections), destination)
+                } else generator.generateTo(projectionModel, destination)
+            }
             val store = parameters.projectionSourceCacheDirectory.orNull?.asFile?.toPath()
             if (store != null && authoringCandidates.isEmpty()) {
                 val implementationKey = preparedProjectionKey(inputContract)
                 val key = if (parameters.referenceProjection.get()) {
-                    preparedProjectionImplementationKey(implementationKey, "reference-declarations-v1")
+                    preparedProjectionImplementationKey(implementationKey, "reference-declarations-with-recipe-v2")
                 } else implementationKey
-                prepareProjectionSources(store, key, generatedRoot, projectionModel) { destination ->
-                    generator.generateTo(projectionModel, destination)
-                }
+                prepareProjectionSources(store, key, generatedRoot, projectionModel, ::generate)
             } else {
-                generator.generateTo(projectionModel, generatedRoot)
+                generate(generatedRoot)
             }
             GradleFileOperations.writeStringIfChanged(
                 generatedRoot.resolve("kotlin-winrt-support/projection-input-contract.tsv"), inputContract.descriptor,

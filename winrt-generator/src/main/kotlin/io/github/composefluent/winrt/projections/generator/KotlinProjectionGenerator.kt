@@ -162,9 +162,10 @@ class KotlinProjectionGenerator(
 
     /** Authoring exports belong to this component even when dependencies own every SDK projection. */
     fun generateAuthoringSupportTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
-        val normalizedModel = completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences()
-        val plans = planner.plan(normalizedModel, projectionContext)
-        val semanticHelpers = normalizedModel.semanticHelpers()
+        val declarations = declarations(model)
+        val normalizedModel = declarations.model
+        val plans = declarations.types
+        val semanticHelpers = declarations.helpers
         // Imported projection bodies are validated by their owner. This pass only emits
         // the component's own CCW/factory contracts, using dependency plans for signatures.
         val componentPlans = plans.filter { plan ->
@@ -182,6 +183,17 @@ class KotlinProjectionGenerator(
     fun generateTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary =
         generateTo(model, outputRoot, implementationTypes = null)
 
+    /** Emit the portable Native input from exactly the declarations used for reference sources. */
+    fun generateReferenceTo(model: WinRTMetadataModel, outputRoot: Path): KotlinProjectionWriteSummary {
+        require(referenceProjection)
+        val module = planModule(model, null)
+        val result = writeFiles(renderModule(module, writing = true), outputRoot)
+        NativeProjectionRecipe.writePlanned(outputRoot.resolve("kotlin-winrt-native-recipe"), module.model,
+            projectionContext, suppressedProjectionTypeNames, suppressedSourceAdditionTypeNames,
+            authoredRuntimeClassNames, requireNotNull(supportOwnerIdentity), module.types)
+        return result
+    }
+
     internal fun generateTo(
         model: WinRTMetadataModel,
         outputRoot: Path,
@@ -189,13 +201,21 @@ class KotlinProjectionGenerator(
     ): KotlinProjectionWriteSummary =
         writeFiles(renderModule(planModule(model, implementationTypes), writing = true), outputRoot)
 
-    private fun planModule(model: WinRTMetadataModel, implementationTypes: Set<String>?): KotlinProjectionModulePlan {
-        val contracts = completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences()
-        val declarations = planner.plan(contracts, projectionContext)
-        val helpers = contracts.semanticHelpers()
-        validateGeneratorContracts(contracts, declarations, helpers)
+    internal fun declarations(model: WinRTMetadataModel): KotlinProjectionDeclarations =
+        planner.declarations(completeProjectionModel(model).withoutExcludedProjectionSurfaceReferences(), projectionContext)
+
+    internal fun generateTo(
+        declarations: KotlinProjectionDeclarations, outputRoot: Path, implementationTypes: Set<String>?,
+    ): KotlinProjectionWriteSummary =
+        writeFiles(renderModule(planModule(declarations, implementationTypes), writing = true), outputRoot)
+
+    private fun planModule(model: WinRTMetadataModel, implementationTypes: Set<String>?): KotlinProjectionModulePlan =
+        planModule(declarations(model), implementationTypes)
+
+    private fun planModule(declarations: KotlinProjectionDeclarations, implementationTypes: Set<String>?): KotlinProjectionModulePlan {
+        validateGeneratorContracts(declarations.model, declarations.types, declarations.helpers)
         return KotlinProjectionModulePlan(
-            contracts, declarations, helpers, implementationTypes, nativeInstanceMemberDemand,
+            declarations.model, declarations.types, declarations.helpers, implementationTypes, nativeInstanceMemberDemand,
             nativeAbiOnlyInterfaces, ::authoredProjectedTypeNames,
         )
     }

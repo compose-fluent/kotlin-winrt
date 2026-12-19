@@ -24,11 +24,19 @@ object NativeProjectionRecipe {
         suppressedAdditions: Set<String>,
         authoredTypes: Set<String>,
         owner: String,
+    ) = writePlanned(directory, model, context, suppressedTypes, suppressedAdditions, authoredTypes, owner,
+        KotlinProjectionPlanner().plan(model, context))
+
+    internal fun writePlanned(
+        directory: Path,
+        model: WinRTMetadataModel,
+        context: WinRTMetadataProjectionContext,
+        suppressedTypes: Set<String>,
+        suppressedAdditions: Set<String>,
+        authoredTypes: Set<String>,
+        owner: String,
+        declarations: List<KotlinTypeProjectionPlan>,
     ) {
-        // CsWinRT's reference modules already enumerate their declarations. Record
-        // the producer's declaration inventory while computing its existing shard
-        // count, so consumers do not build every SDK member/ABI plan just for names.
-        val declarations = KotlinProjectionPlanner().plan(model, context)
         WinRTMetadataModelCodec.writeAtomic(directory.resolve("model.json"), model)
         val settings = buildJsonObject {
             put("schema", 1)
@@ -36,6 +44,13 @@ object NativeProjectionRecipe {
             put("xamlFramework", context.xamlFramework.name)
             put("windowsSdk", context.sources.any { it is WinRTMetadataSource.WindowsSdk })
             put("component", context.component)
+            put("target", context.target.name)
+            put("internal", context.internal)
+            put("embedded", context.embedded)
+            put("publicEnums", context.publicEnums)
+            put("publicExclusiveTo", context.publicExclusiveTo)
+            put("idicExclusiveTo", context.idicExclusiveTo)
+            put("partialFactory", context.partialFactory)
             put("abiSupportShardCount", projectionAbiSupportShardCount(declarations.size))
             fun names(key: String, values: Set<String>) = put(key, JsonArray(values.sorted().map(::JsonPrimitive)))
             names("declarationTypes", declarations.mapTo(linkedSetOf()) { it.type.qualifiedName })
@@ -55,6 +70,7 @@ object NativeProjectionRecipe {
         val settings = Json.parseToJsonElement(Files.readString(directory.resolve("recipe.json"))).jsonObject
         require(settings.getValue("schema").jsonPrimitive.int == 1) { "Unsupported Native projection recipe" }
         fun names(key: String) = settings.getValue(key).jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val defaults = WinRTMetadataProjectionContext(sources = emptyList())
         val model = WinRTMetadataModelCodec.read(directory.resolve("model.json"))
         val declarations = settings["declarationTypes"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet()
         require(declarations == null || model.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
@@ -66,6 +82,13 @@ object NativeProjectionRecipe {
                     listOf(WinRTMetadataSource.WindowsSdk()) else emptyList(),
                 xamlFramework = XamlFramework.valueOf(settings.getValue("xamlFramework").jsonPrimitive.content),
                 component = settings.getValue("component").jsonPrimitive.boolean,
+                target = settings["target"]?.jsonPrimitive?.content?.let(WinRTMetadataTarget::valueOf) ?: defaults.target,
+                internal = settings["internal"]?.jsonPrimitive?.boolean ?: defaults.internal,
+                embedded = settings["embedded"]?.jsonPrimitive?.boolean ?: defaults.embedded,
+                publicEnums = settings["publicEnums"]?.jsonPrimitive?.boolean ?: defaults.publicEnums,
+                publicExclusiveTo = settings["publicExclusiveTo"]?.jsonPrimitive?.boolean ?: defaults.publicExclusiveTo,
+                idicExclusiveTo = settings["idicExclusiveTo"]?.jsonPrimitive?.boolean ?: defaults.idicExclusiveTo,
+                partialFactory = settings["partialFactory"]?.jsonPrimitive?.boolean ?: defaults.partialFactory,
                 include = names("include"),
                 exclude = names("exclude"),
                 excludedTypes = names("excludedTypes"),
@@ -117,8 +140,14 @@ object NativeProjectionRecipe {
             val selected = contracts.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
             // Each owner keeps its original shape/context. A higher SDK's metadata must
             // not introduce source additions or change declarations in a lower SDK owner.
-            val selectedModel = model.selectProjectionDefinitions(selected)
-            return KotlinProjectionGenerator(
+            return implementationGenerator(selected, staticMembers, abiOnlyInterfaces, instanceDemand)
+                .generateTo(model.selectProjectionDefinitions(selected), output, implementationTypes)
+        }
+
+        internal fun implementationGenerator(
+            selected: Set<String>, staticMembers: Set<String>?, abiOnlyInterfaces: Set<String>,
+            instanceDemand: NativeInstanceMemberDemand?,
+        ) = KotlinProjectionGenerator(
                 emitSupportFiles = true,
                 projectionContext = context,
                 suppressedProjectionTypeNames = selected - ownedTypes,
@@ -131,8 +160,7 @@ object NativeProjectionRecipe {
                 nativeAbiOnlyInterfaces = abiOnlyInterfaces,
                 nativeInstanceMemberDemand = instanceDemand,
                 resolveSupplementalMetadata = false,
-            ).generateTo(selectedModel, output, implementationTypes)
-        }
+            )
     }
 
     internal fun combinedModel(recipes: List<Recipe>, roots: Set<String>): WinRTMetadataModel =

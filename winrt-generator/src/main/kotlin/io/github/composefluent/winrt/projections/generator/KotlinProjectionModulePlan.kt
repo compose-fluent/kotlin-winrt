@@ -7,6 +7,13 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.semanticHelpers
 
+/** Retained for one producer and its exact projection context, never shared across SDK owners. */
+internal class KotlinProjectionDeclarations(
+    val model: WinRTMetadataModel,
+    val types: List<KotlinTypeProjectionPlan>,
+    val helpers: WinRTMetadataSemanticHelpers,
+)
+
 /**
  * Declaration plans always come from the complete WinMD input. A consumer may select which
  * bodies and helpers to emit, but cannot change inherited slots, overload names or visibility.

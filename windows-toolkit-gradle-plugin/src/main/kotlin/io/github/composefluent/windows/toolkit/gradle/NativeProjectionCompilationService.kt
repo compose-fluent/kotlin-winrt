@@ -141,7 +141,7 @@ internal fun nativeCompilationFileDigest(file: File): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-private fun nativeCompilationInputDigest(file: File): String = when {
+internal fun nativeCompilationInputDigest(file: File): String = when {
     file.isDirectory -> projectionContractDigest(file.walkTopDown().filter(File::isFile)
         .sortedBy { it.relativeTo(file).invariantSeparatorsPath }
         .joinToString("\n") { it.relativeTo(file).invariantSeparatorsPath + ":" + nativeCompilationFileDigest(it) })

@@ -19,7 +19,21 @@ class ProjectionImplementationPlan(
     )
     private val contracts = closure.contracts
     private val abiOnly = closure.abiOnlyStaticInterfaces
-    private val demand = NativeInstanceMemberDemand.create(contracts, usage.instanceMembers,
+    private val contractNames = contracts.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
+    // Keep the producer's complete dependency shapes (including hidden vtable slots) for
+    // rendering. Resolve a shared member family against its owning declaration only.
+    private val declarations = recipes.map { recipe ->
+        recipe to recipe.implementationGenerator(contractNames, usage.staticMembers, abiOnly, null)
+            .declarations(recipe.model.selectProjectionDefinitions(contractNames))
+    }
+    private val demand = NativeInstanceMemberDemand.create(buildMap<String, KotlinTypeProjectionPlan> {
+        declarations.forEach { (recipe, plan) ->
+            for (type in plan.types) {
+                val name = type.type.qualifiedName
+                if (name in recipe.ownedTypes || name !in this) put(name, type)
+            }
+        }
+    }.values.toList(), usage.instanceMembers,
         usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly)
     private val implementation = NativeProjectionRecipe.implementationClosure(contracts, usage.types, demand, abiOnly)
     private val names = implementation.namespaces.flatMap { it.types }.mapTo(hashSetOf()) { it.qualifiedName }
@@ -27,7 +41,9 @@ class ProjectionImplementationPlan(
     fun selectedTypes(recipe: NativeProjectionRecipe.Recipe): Set<String> = recipe.ownedTypes.intersect(names)
 
     fun generate(recipe: NativeProjectionRecipe.Recipe, output: Path): KotlinProjectionWriteSummary =
-        recipe.generateImplementation(contracts, names, output, usage.staticMembers, abiOnly, demand)
+        recipe.implementationGenerator(contractNames, usage.staticMembers, abiOnly, demand).generateTo(
+            declarations.first { it.first === recipe || it.first == recipe }.second, output, names,
+        )
 
     fun statistics(): Map<String, Int> = linkedMapOf(
         "roots" to usage.types.size,

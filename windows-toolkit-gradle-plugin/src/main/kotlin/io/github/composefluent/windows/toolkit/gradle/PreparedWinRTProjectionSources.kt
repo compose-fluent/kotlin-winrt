@@ -65,7 +65,10 @@ internal fun preparedProjectionKey(
 
 internal fun preparedProjectionKey(contract: KotlinProjectionInputContract): String =
     preparedProjectionImplementationKey(contract.fingerprint,
-        preparedStaticImplementationFingerprint(preparedStaticImplementationRoots()))
+        projectionGeneratorFingerprint())
+
+internal fun projectionGeneratorFingerprint(): String =
+    preparedStaticImplementationFingerprint(preparedStaticImplementationRoots())
 
 internal fun preparedProjectionImplementationKey(contractFingerprint: String, implementationFingerprint: String): String {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -84,6 +87,7 @@ private fun preparedStaticImplementationRoots(): List<Path> = listOf(
     KotlinProjectionGenerator::class.java, WinRTMetadataModel::class.java,
     Guid::class.java, io.github.composefluent.winrt.runtime.ComObjectReference::class.java, ClassName::class.java,
     io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteCatalog::class.java,
+    io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry::class.java,
 ).map { Path.of(it.protectionDomain.codeSource.location.toURI()) }.distinct()
 
 // The plugin bundles several tools in one jar. Only projection implementation and its
@@ -93,6 +97,9 @@ private val projectionImplementationPrefixes = listOf(
     "io/github/composefluent/winrt/metadata/",
     "io/github/composefluent/winrt/runtime/",
     "io/github/composefluent/winrt/compiler/callsites/",
+    "io/github/composefluent/winrt/compiler/KotlinWinRTProjectionRegistrarEntry",
+    "io/github/composefluent/winrt/compiler/ProjectionMemberId",
+    "io/github/composefluent/winrt/compiler/ProjectionUsage",
     "com/squareup/kotlinpoet/",
 )
 
@@ -237,9 +244,11 @@ private fun markedGeneratedProjectionFiles(root: Path, knownFiles: Set<String> =
     return Files.walk(root).use { paths ->
         paths.filter { root.relativize(it).toString().replace('\\', '/') !in knownFiles }
             .filter {
-                isGeneratedWinRTProjectionSource(it.toFile()) ||
-                    Files.isRegularFile(it) && root.relativize(it).toString().replace('\\', '/')
-                        .startsWith("kotlin-winrt-support/")
+                val relative = root.relativize(it).toString().replace('\\', '/')
+                isGeneratedWinRTProjectionSource(it.toFile()) || Files.isRegularFile(it) &&
+                    (relative.startsWith("kotlin-winrt-support/") ||
+                        relative == "kotlin-winrt-native-recipe/recipe.json" ||
+                        relative == "kotlin-winrt-native-recipe/model.json")
             }
             .map { root.relativize(it).toString().replace('\\', '/') }
             .toList().toSet()

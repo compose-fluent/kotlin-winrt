@@ -123,16 +123,13 @@ class KotlinProjectionPlanner(
     fun plan(
         model: WinRTMetadataModel,
         projectionContext: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
-    ): List<KotlinTypeProjectionPlan> {
-        val normalized = validator.validate(model)
-        return planValidated(normalized, projectionContext)
-    }
+    ): List<KotlinTypeProjectionPlan> = declarations(model, projectionContext).types
 
-    private fun planValidated(
-        normalized: WinRTMetadataModel,
+    internal fun declarations(
+        model: WinRTMetadataModel,
         projectionContext: WinRTMetadataProjectionContext,
-    ): List<KotlinTypeProjectionPlan> =
-        normalized.let {
+    ): KotlinProjectionDeclarations =
+        validator.validate(model).let { normalized ->
             val semanticHelpers = normalized.semanticHelpers()
             val typesByQualifiedName = normalized.namespaces
                 .flatMap(WinRTNamespace::types)
@@ -142,7 +139,7 @@ class KotlinProjectionPlanner(
                 .associate { it.qualifiedName to it.iid }
             val abiSlotBindingCache = mutableMapOf<String, List<KotlinProjectionAbiSlotBinding>>()
             val abiMemberCountCache = mutableMapOf<String, Int>()
-            normalized.namespaces.flatMap {
+            val plans = normalized.namespaces.flatMap {
                 val namespacePlanner = KotlinProjectionPlanner(
                     validator = validator,
                     useWinUIXamlTypeRedirects = projectionContext.xamlFramework == io.github.composefluent.winrt.runtime.XamlFramework.WinUI &&
@@ -159,6 +156,7 @@ class KotlinProjectionPlanner(
                     abiMemberCountCache = abiMemberCountCache,
                 )
             }
+            KotlinProjectionDeclarations(normalized, plans, semanticHelpers)
         }
 
     private fun WinRTNamespace.requiresWinUIXamlTypeRedirects(): Boolean =

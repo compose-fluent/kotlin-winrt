@@ -7,6 +7,27 @@ import org.junit.Test
 import java.nio.file.Files
 
 class NativeProjectionRecipeTest {
+    @Test fun reference_and_recipe_share_the_same_effective_declaration_context() {
+        val root = Files.createTempDirectory("native-recipe-shared-plan")
+        try {
+            val context = WinRTMetadataProjectionContext(emptyList(), publicEnums = true,
+                xamlFramework = io.github.composefluent.winrt.runtime.XamlFramework.UWP)
+            val state = WinRTTypeDefinition("App", "State", WinRTTypeKind.Enum, enumUnderlyingType = WinRTIntegralType.Int32)
+            val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(state))))
+            KotlinProjectionGenerator(referenceProjection = true, projectionContext = context, emitSupportFiles = true,
+                supportOwnerIdentity = "app").generateReferenceTo(model, root)
+            val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
+            assertEquals(context, recipe.context)
+            assertEquals(setOf("App.State"), recipe.ownedTypes)
+            val usage = io.github.composefluent.winrt.compiler.ProjectionUsage(setOf("App.State"),
+                emptySet(), emptySet(), emptySet(), emptySet())
+            val plan = ProjectionImplementationPlan(listOf(recipe), listOf(usage))
+            assertEquals(recipe.ownedTypes, plan.selectedTypes(recipe))
+            plan.generate(recipe, root.resolve("implementation"))
+            assertTrue(root.resolve("implementation").toFile().walkTopDown().any { it.name == "State.kt" })
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun implementation_walk_ignores_only_proven_unused_members_and_keeps_the_original_slots() {
         fun state(name: String) = WinRTTypeDefinition("Shared", name, WinRTTypeKind.Enum,
             enumUnderlyingType = WinRTIntegralType.Int32)

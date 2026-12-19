@@ -78,9 +78,13 @@ class NativeInstanceMemberDemand private constructor(
     companion object {
         fun create(model: WinRTMetadataModel, members: Set<String>, exposedTypes: Set<String>,
             constructionTypes: Set<String>? = null, staticMembers: Set<String>? = null,
-            abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand {
+            abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand =
+            create(KotlinProjectionPlanner().plan(model), members, exposedTypes, constructionTypes, staticMembers, abiOnlyInterfaces)
+
+        internal fun create(plans: List<KotlinTypeProjectionPlan>, members: Set<String>, exposedTypes: Set<String>,
+            constructionTypes: Set<String>?, staticMembers: Set<String>?,
+            abiOnlyInterfaces: Set<String>): NativeInstanceMemberDemand {
             val memberIds = members.map(Member::decode)
-            val plans = KotlinProjectionPlanner().plan(model)
             val byName = plans.associateBy { it.type.qualifiedName }
             // Null is the complete-contract/legacy caller mode. Only a complete v4
             // business manifest authorizes removing unreferenced construction bodies.

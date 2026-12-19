@@ -8,17 +8,45 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectionSourceCacheTest {
+    @Test fun registrarCodecAndNativeSourceInventoryParticipateInReuse() {
+        val root = Files.createTempDirectory("native-source-snapshot")
+        try {
+            val codec = root.resolve("io/github/composefluent/winrt/compiler/KotlinWinRTProjectionRegistrarEntry.class")
+            Files.createDirectories(codec.parent)
+            Files.writeString(codec, "codec-1")
+            val first = preparedStaticImplementationFingerprint(listOf(root))
+            Files.writeString(codec, "codec-2")
+            assertNotEquals(first, preparedStaticImplementationFingerprint(listOf(root)))
+            val sources = Files.createDirectory(root.resolve("sources")).toFile()
+            val state = root.resolve("snapshot").toFile()
+            val source = sources.resolve("Probe.kt").apply { writeText("class Probe") }
+            val snapshot = NativeDemandSourceSnapshot(listOf(1 to 2), listOf("roots=1"))
+            snapshot.save(state, first, sources)
+            assertEquals(snapshot, NativeDemandSourceSnapshot.load(state, first, sources, 1))
+            assertNull(NativeDemandSourceSnapshot.load(state, "different", sources, 1))
+            source.writeText("class Other")
+            assertNull(NativeDemandSourceSnapshot.load(state, first, sources, 1))
+            assertTrue(source.delete())
+            assertNull(NativeDemandSourceSnapshot.load(state, first, sources, 1))
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun disabling_local_projection_clears_uncached_support_records() {
         val root = Files.createTempDirectory("uncached-projection-support")
         val support = Files.createDirectories(root.resolve("kotlin-winrt-support"))
         Files.writeString(support.resolve("compiler-support.tsv"), "stale projection registrar")
         Files.writeString(support.resolve("projection-registrar.tsv"), "stale owned types")
         Files.writeString(support.resolve("xaml-component-resources.tsv"), "stale component")
+        val recipe = Files.createDirectories(root.resolve("kotlin-winrt-native-recipe"))
+        Files.writeString(recipe.resolve("recipe.json"), "stale recipe")
+        Files.writeString(recipe.resolve("model.json"), "stale model")
         Files.writeString(root.resolve("User.kt"), "class User")
         clearPreparedStaticSources(root)
         assertFalse(Files.exists(support.resolve("compiler-support.tsv")))
         assertFalse(Files.exists(support.resolve("projection-registrar.tsv")))
         assertFalse(Files.exists(support.resolve("xaml-component-resources.tsv")))
+        assertFalse(Files.exists(recipe.resolve("recipe.json")))
+        assertFalse(Files.exists(recipe.resolve("model.json")))
         assertEquals("class User", Files.readString(root.resolve("User.kt")))
     }
 

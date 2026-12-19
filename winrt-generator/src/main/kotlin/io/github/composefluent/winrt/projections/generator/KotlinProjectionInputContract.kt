@@ -4,6 +4,7 @@ import io.github.composefluent.winrt.compiler.callsites.WINRT_PROJECTION_COMPILE
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataModelCodec
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
+import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION
 import java.security.MessageDigest
 import java.util.Base64
@@ -44,6 +45,7 @@ class KotlinProjectionInputContract private constructor(val descriptor: String) 
             // Source locations and output directories are transport details. Source presence
             // still changes source-addition behavior and must remain part of the contract.
             field("hasSources", context.sources.isNotEmpty())
+            field("windowsSdk", context.sources.any { it is WinRTMetadataSource.WindowsSdk })
             names("include", context.include)
             names("exclude", context.exclude)
             names("excludedTypes", context.excludedTypes)
