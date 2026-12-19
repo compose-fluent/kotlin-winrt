@@ -5700,6 +5700,7 @@ private fun configureKotlinWinRTCompilerPluginOptions(
             projectName = project.name,
         )
         task.outputs.file(outputs.typeIndex)
+        task.outputs.file(outputs.outputDirectory.map { it.file("kotlin-winrt/projection-uses.tsv") })
         task.outputs.file(outputs.authoredCandidates)
         task.outputs.file(outputs.authoredMetadata)
         task.outputs.file(outputs.authoredWinmd)

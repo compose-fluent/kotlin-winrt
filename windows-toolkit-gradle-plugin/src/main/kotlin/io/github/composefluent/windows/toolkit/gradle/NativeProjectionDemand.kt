@@ -1,9 +1,8 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe
-import io.github.composefluent.winrt.projections.generator.NativeInstanceMemberDemand
-import io.github.composefluent.winrt.metadata.staticFactoryInterfacesWithoutProjectedUses
-import io.github.composefluent.winrt.projections.generator.redirectedWinUIXamlProjectionSurfaceTypeReferences
+import io.github.composefluent.winrt.compiler.ProjectionUsage
+import io.github.composefluent.winrt.projections.generator.ProjectionImplementationPlan
 import kotlinx.serialization.json.*
 import org.gradle.api.DefaultTask
 import org.gradle.api.Project
@@ -28,33 +27,7 @@ internal fun compileUsesSdkOverlaySources(project: Project, taskName: String): B
     project.plugins.hasPlugin("winrt.prebuilt-projection") &&
         !taskName.startsWith("compileWinRTProjection") && !taskName.startsWith("compileKotlinWinRTProjection")
 
-internal data class NativeSemanticDemand(val types: Set<String>, val staticMembers: Set<String>,
-    val instanceMembers: Set<String>, val exposedTypes: Set<String>, val constructionTypes: Set<String>)
-
-internal fun readNativeSemanticDemand(lines: List<String>): NativeSemanticDemand {
-    require(lines.firstOrNull() == "kotlin-winrt-native-uses-v4") {
-        "Unsupported Native usage manifest. Rebuild its producer with the current compiler plugin."
-    }
-    val types = linkedSetOf<String>()
-    val members = linkedSetOf<String>()
-    val instances = linkedSetOf<String>()
-    val exposed = linkedSetOf<String>()
-    val constructed = linkedSetOf<String>()
-    lines.drop(1).filter(String::isNotBlank).forEach { line ->
-        val fields = line.split('\t')
-        require(fields.all(String::isNotBlank) &&
-            (fields[0] in setOf("T", "E", "C") && fields.size == 2 || fields[0] in setOf("M", "I") && fields.size == 3)) {
-            "Invalid Native semantic demand row: $line"
-        }
-        // A callable reference can be the only use of its declaring type.
-        types += fields[1]
-        if (fields[0] == "M") members += "${fields[1]}\t${fields[2]}"
-        if (fields[0] == "I") instances += "${fields[1]}\t${fields[2]}"
-        if (fields[0] == "E") exposed += fields[1]
-        if (fields[0] == "C") constructed += fields[1]
-    }
-    return NativeSemanticDemand(types, members, instances, exposed, constructed)
-}
+internal fun readNativeSemanticDemand(lines: List<String>): ProjectionUsage = ProjectionUsage.decode(lines, native = true)
 
 /** Implementation owners must see the same sliced interface surface as their dependencies.
  * Full reference contracts remain the inputs to business compilation only. */
@@ -101,7 +74,7 @@ abstract class PackWinRTNativeUsesTask : DefaultTask() {
         }
         val output = outputFile.get().asFile
         output.parentFile.mkdirs()
-        output.writeText(uses?.readText() ?: "kotlin-winrt-native-uses-v4\n")
+        output.writeText(uses?.readText() ?: "${ProjectionUsage.NATIVE_HEADER}\n")
     }
 }
 
@@ -168,20 +141,10 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             try { readNativeSemanticDemand(file.readLines()) }
             catch (error: IllegalArgumentException) { throw IllegalArgumentException("$file: ${error.message}", error) }
         }
-        val uses = manifestsWithUses.flatMap { it.types }.toSortedSet()
-        val members = manifestsWithUses.flatMap { it.staticMembers }.toSortedSet()
-        val instances = manifestsWithUses.flatMap { it.instanceMembers }.toSortedSet()
-        val exposed = manifestsWithUses.flatMap { it.exposedTypes }.toSortedSet()
-        val contracts = NativeProjectionRecipe.closure(recipes.map { it.second }, uses)
-        val constructed = manifestsWithUses.flatMap { it.constructionTypes }.toSortedSet()
-        val abiOnlyInterfaces = contracts.staticFactoryInterfacesWithoutProjectedUses(uses,
-            ::redirectedWinUIXamlProjectionSurfaceTypeReferences)
-        val instanceDemand = NativeInstanceMemberDemand.create(contracts, instances, exposed, constructed, members, abiOnlyInterfaces)
-        val closure = NativeProjectionRecipe.implementationClosure(contracts, uses, instanceDemand, abiOnlyInterfaces)
-        val names = closure.namespaces.flatMap { it.types }.map { it.qualifiedName }.toSet()
+        val plan = ProjectionImplementationPlan(recipes.map { it.second }, manifestsWithUses)
         val output = outputDirectory.get().asFile.apply { mkdirs() }
         val sourceRoot = output.resolve("sources").toPath()
-        GradleFileOperations.deleteDirectory(sourceRoot)
+        Files.createDirectories(sourceRoot)
         val retained = mutableSetOf<String>()
         val launcher = javaLauncher.get()
         val toolFiles = (compilerClasspath.files + pluginClasspath.files + compilerDistributionFiles.files +
@@ -206,10 +169,7 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             visit(module)
             return selected.toList()
         }
-        val report = mutableListOf("roots=${uses.size}", "closure=${names.size}",
-            "contract-types=${contracts.namespaces.sumOf { it.types.size }}", "static-member-roots=${members.size}",
-            "abi-only-static-interfaces=${abiOnlyInterfaces.size}", "instance-member-roots=${instances.size}",
-            "exposed-type-roots=${exposed.size}", "omitted-instance-owner-members=${instanceDemand.omittedMembers.values.sumOf { it.size }}")
+        val report = plan.statistics().mapTo(mutableListOf()) { (label, count) -> "$label=$count" }
         val recipeIndices = recipes.mapIndexed { index, recipe -> recipe.first to index }.toMap()
         val compiledOwners = mutableMapOf<String, File>()
         val dependencies = manifests.mapValues { (_, manifest) ->
@@ -218,18 +178,19 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
         nativeProjectionOwnerOrder(recipes.map { it.first }, dependencies).forEach { module ->
             val i = recipeIndices.getValue(module)
             val recipe = recipes[i].second
-            val selected = names.intersect(recipe.ownedTypes)
+            val selected = plan.selectedTypes(recipe)
             report += "$module: ${selected.size}/${recipe.ownedTypes.size} types"
             logger.lifecycle("Native demand implementation {}: {}/{} types", module, selected.size, recipe.ownedTypes.size)
-            output.resolve("demand-report.txt").writeText(report.joinToString("\n", postfix = "\n"))
             val source = sourceRoot.resolve(i.toString())
             if (selected.isEmpty()) {
                 // Keep the dependency's unique_name resolvable even when its implementation
                 // is empty: business KLIB manifests still list their compile-time modules.
-                GradleFileOperations.deleteDirectory(source)
-                source.toFile().mkdirs()
-                source.resolve("Empty.kt").toFile().writeText("package io.github.composefluent.winrt.projections.empty\n")
-            } else recipe.generateImplementation(contracts, names, source, members, abiOnlyInterfaces, instanceDemand)
+                val empty = source.resolve("Empty.kt")
+                if (!Files.isRegularFile(empty) || source.toFile().listFiles().orEmpty().any { it.name != "Empty.kt" }) {
+                    GradleFileOperations.cleanDirectory(source)
+                }
+                GradleFileOperations.writeStringIfChanged(empty, "package io.github.composefluent.winrt.projections.empty\n")
+            } else plan.generate(recipe, source)
             val library = output.resolve("projection-$i.klib")
             retained += library.name
             val sources = source.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }
@@ -263,7 +224,9 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             val response = temporaryDir.resolve("compile-$i.args")
             response.writeText(arguments.joinToString("\n") { "\"${it.replace("\\", "\\\\").replace("\"", "\\\"")}\"" })
             val key = nativeCompilationKey(source.toFile(), sources,
-                if (selected.isEmpty()) emptyList() else listOf(support.toFile()), library,
+                // A changed registrar can keep the same manifest path and row count.
+                if (selected.isEmpty()) emptyList() else support.parent.toFile().walkTopDown().filter { it.isFile }.toList(),
+                library,
                 implementationDependencies, toolFiles,
                 "${launcher.executablePath}:${launcher.metadata.javaRuntimeVersion}", compilerJvmArgs.get(), arguments, toolDigests)
             val reused = compilationReuse.get().copyOrCompile(key, library, module, persistentCompilationReuseAllowed) {
@@ -281,7 +244,11 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             compiledOwners[module] = library
         }
         output.listFiles().orEmpty().filter { it.extension == "klib" && it.name !in retained }.forEach { it.delete() }
-        output.resolve("demand-report.txt").writeText(report.joinToString("\n", postfix = "\n"))
+        // The generator already removes stale files for live owners and preserves equal contents.
+        sourceRoot.toFile().listFiles().orEmpty().filter { directory ->
+            directory.isDirectory && directory.name.toIntOrNull()?.let { it !in recipes.indices } == true
+        }.forEach { GradleFileOperations.deleteDirectory(it.toPath()) }
+        GradleFileOperations.writeStringIfChanged(output.resolve("demand-report.txt").toPath(), report.joinToString("\n", postfix = "\n"))
     }
 }
 
