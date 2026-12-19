@@ -40,10 +40,10 @@ internal fun nativeDemandSourceKey(recipes: List<File>, uses: List<ProjectionUsa
     })
 
 internal data class NativeDemandSourceSnapshot(val sizes: List<Pair<Int, Int>>, val statistics: List<String>) {
-    fun save(file: File, key: String, sources: File) {
+    fun save(file: File, key: String, sources: File, inputs: NativeCompilationInputs = NativeCompilationInputs()) {
         val body = buildString {
             appendLine(key)
-            appendLine(nativeCompilationInputDigest(sources))
+            appendLine(inputs[sources])
             sizes.forEach { (selected, owned) -> appendLine("$selected\t$owned") }
             statistics.forEach { appendLine(it) }
         }
@@ -51,13 +51,14 @@ internal data class NativeDemandSourceSnapshot(val sizes: List<Pair<Int, Int>>, 
     }
 
     companion object {
-        fun load(file: File, key: String, sources: File, count: Int): NativeDemandSourceSnapshot? = runCatching {
+        fun load(file: File, key: String, sources: File, count: Int,
+                 inputs: NativeCompilationInputs = NativeCompilationInputs()): NativeDemandSourceSnapshot? = runCatching {
             if (!file.isFile || !sources.isDirectory) return null
             val text = file.readText()
             val body = text.substringAfter('\n')
             val lines = body.lines()
             if (lines[0] != key || text.substringBefore('\n') != projectionContractDigest(body) ||
-                lines[1] != nativeCompilationInputDigest(sources)) return null
+                lines[1] != inputs[sources]) return null
             val sizes = List(count) { index ->
                 val (selected, owned) = lines[index + 2].split('\t').map(String::toInt)
                 require(selected in 0..owned)
@@ -70,21 +71,28 @@ internal data class NativeDemandSourceSnapshot(val sizes: List<Pair<Int, Int>>, 
 
 /** Implementation owners must see the same sliced interface surface as their dependencies.
  * Full reference contracts remain the inputs to business compilation only. */
-internal fun nativeProjectionOwnerOrder(owners: List<String>, dependencies: Map<String, List<String>>): List<String> {
-    val available = owners.toSet()
-    val visited = mutableSetOf<String>()
+internal fun nativeProjectionOwnerOrder(owners: List<String>, dependencies: Map<String, List<String>>): List<String> =
+    nativeProjectionOwnerGraph(owners.toSet(), dependencies).keys.toList()
+
+internal fun nativeProjectionOwnerGraph(owners: Set<String>, dependencies: Map<String, List<String>>): Map<String, Set<String>> {
+    val reachable = linkedMapOf<String, Set<String>>()
     val visiting = mutableSetOf<String>()
-    val ordered = mutableListOf<String>()
     fun visit(owner: String) {
-        if (owner in visited) return
+        if (owner in reachable) return
         check(visiting.add(owner)) { "Cyclic Native projection owner dependency: $owner" }
-        dependencies[owner].orEmpty().sorted().forEach(::visit)
+        val direct = dependencies[owner].orEmpty()
+        direct.sorted().forEach(::visit)
+        // Build owners deterministically but preserve KLIB manifest order on the classpath.
+        reachable[owner] = buildSet {
+            for (child in direct) {
+                add(child)
+                addAll(reachable.getValue(child))
+            }
+        }
         visiting.remove(owner)
-        visited += owner
-        if (owner in available) ordered += owner
     }
     owners.sorted().forEach(::visit)
-    return ordered
+    return reachable.filterKeys(owners::contains)
 }
 
 @CacheableTask
@@ -187,8 +195,10 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
         Files.createDirectories(sourceRoot)
         val snapshotFile = output.resolve("source-snapshot.tsv")
         val sourceKey = nativeDemandSourceKey(recipes.map { it.third }, manifestsWithUses, projectionGeneratorFingerprint())
+        val previous = NativeCompilationInputs()
         val cached = if (executionStartParameter.isRerunTasks) null else
-            NativeDemandSourceSnapshot.load(snapshotFile, sourceKey, sourceRoot.toFile(), recipes.size)
+            NativeDemandSourceSnapshot.load(snapshotFile, sourceKey, sourceRoot.toFile(), recipes.size, previous)
+        val inputs = if (cached == null) NativeCompilationInputs() else previous
         val models by lazy {
             recipes.map { (_, _, artifact) ->
                 FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
@@ -205,33 +215,20 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
         val launcher = javaLauncher.get()
         val toolFiles = (compilerClasspath.files + pluginClasspath.files + compilerDistributionFiles.files +
             listOf(launcher.executablePath.asFile, launcher.metadata.installationPath.file("release").asFile)).distinct()
-        val toolDigests = nativeCompilationToolDigests(toolFiles)
         val tool = NativeKlibContractReader(execOperations, launcher, compilerClasspath)
-        val libraryManifests = referenceLibraries.files.filter { it.isDirectory || (it.isFile && it.extension == "klib") }
-            .associateWith(tool::manifest)
-        val references = libraryManifests.keys.associateBy { libraryManifests.getValue(it).getProperty("unique_name") }
-        val manifests = references.mapValues { libraryManifests.getValue(it.value) }
-        fun ownerDependencies(module: String): List<File> {
-            check(module in manifests) { "Missing reference contract for Native projection owner $module" }
-            val visited = mutableSetOf(module)
-            val selected = linkedSetOf<File>()
-            fun visit(name: String) {
-                manifests[name]?.getProperty("depends").orEmpty().split(' ').filter(String::isNotBlank).forEach { dependency ->
-                    if (visited.add(dependency)) {
-                        references[dependency]?.let { selected += it; visit(dependency) }
-                    }
-                }
-            }
-            visit(module)
-            return selected.toList()
+        val references = mutableMapOf<String, File>()
+        val dependencies = mutableMapOf<String, List<String>>()
+        referenceLibraries.files.filter { it.isDirectory || (it.isFile && it.extension == "klib") }.forEach { file ->
+            val manifest = tool.manifest(file)
+            val name = requireNotNull(manifest.getProperty("unique_name")) { "Missing Native KLIB name in $file" }
+            references[name] = file
+            dependencies[name] = manifest.getProperty("depends").orEmpty().split(' ').filter(String::isNotBlank)
         }
-        val report = snapshot.statistics.toMutableList()
         val recipeIndices = recipes.mapIndexed { index, recipe -> recipe.first to index }.toMap()
         val compiledOwners = mutableMapOf<String, File>()
-        val dependencies = manifests.mapValues { (_, manifest) ->
-            manifest.getProperty("depends").orEmpty().split(' ').filter(String::isNotBlank)
-        }
-        nativeProjectionOwnerOrder(recipes.map { it.first }, dependencies).forEach { module ->
+        val report = snapshot.statistics.toMutableList()
+        nativeProjectionOwnerGraph(recipeIndices.keys, dependencies).forEach { (module, classpath) ->
+            check(module in references) { "Missing reference contract for Native projection owner $module" }
             val i = recipeIndices.getValue(module)
             val (selected, owned) = snapshot.sizes[i]
             report += "$module: $selected/$owned types"
@@ -251,9 +248,8 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             val sources = source.toFile().walkTopDown().filter { it.isFile && it.extension == "kt" }
                 .filter { selected == 0 || isGeneratedWinRTProjectionSource(it) }
                 .sortedBy { it.invariantSeparatorsPath }.toList()
-            val implementationDependencies = ownerDependencies(module).map { reference ->
-                val dependencyOwner = libraryManifests.getValue(reference).getProperty("unique_name")
-                if (dependencyOwner in recipeIndices) compiledOwners.getValue(dependencyOwner) else reference
+            val implementationDependencies = classpath.mapNotNull { dependency ->
+                if (dependency in recipeIndices) compiledOwners.getValue(dependency) else references[dependency]
             }
             val support = source.resolve("kotlin-winrt-support/compiler-support.tsv")
             val arguments = buildList {
@@ -283,7 +279,10 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
                 if (selected == 0) emptyList() else support.parent.toFile().walkTopDown().filter { it.isFile }.toList(),
                 library,
                 implementationDependencies, toolFiles,
-                "${launcher.executablePath}:${launcher.metadata.javaRuntimeVersion}", compilerJvmArgs.get(), arguments, toolDigests)
+                "${launcher.executablePath}:${launcher.metadata.javaRuntimeVersion}", compilerJvmArgs.get(), arguments, inputs)
+            fun verifyOwner() = check(tool.manifest(library).getProperty("unique_name") == module) {
+                "Native implementation owner changed: $module"
+            }
             val reused = compilationReuse.get().copyOrCompile(key, library, module, persistentCompilationReuseAllowed) {
                 execOperations.javaexec { spec ->
                     spec.executable = launcher.executablePath.asFile.absolutePath
@@ -292,10 +291,12 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
                     spec.jvmArgs(compilerJvmArgs.get())
                     spec.args("konanc", "@${response.absolutePath}")
                 }.assertNormalExitValue()
-                check(tool.manifest(library).getProperty("unique_name") == module) { "Native implementation owner changed: $module" }
+                verifyOwner()
             }
-            if (reused) logger.lifecycle("Reusing identical Native implementation {}", module)
-            check(tool.manifest(library).getProperty("unique_name") == module) { "Native implementation owner changed: $module" }
+            if (reused) {
+                verifyOwner()
+                logger.lifecycle("Reusing identical Native implementation {}", module)
+            }
             compiledOwners[module] = library
         }
         output.listFiles().orEmpty().filter { it.extension == "klib" && it.name !in retained }.forEach { it.delete() }
@@ -303,7 +304,7 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
         sourceRoot.toFile().listFiles().orEmpty().filter { directory ->
             directory.isDirectory && directory.name.toIntOrNull()?.let { it !in recipes.indices } == true
         }.forEach { GradleFileOperations.deleteDirectory(it.toPath()) }
-        if (cached == null) snapshot.save(snapshotFile, sourceKey, sourceRoot.toFile())
+        if (cached == null) snapshot.save(snapshotFile, sourceKey, sourceRoot.toFile(), inputs)
         GradleFileOperations.writeStringIfChanged(output.resolve("demand-report.txt").toPath(), report.joinToString("\n", postfix = "\n"))
     }
 }

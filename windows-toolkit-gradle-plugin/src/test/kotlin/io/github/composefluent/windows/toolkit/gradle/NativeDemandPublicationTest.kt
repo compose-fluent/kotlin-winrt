@@ -86,8 +86,10 @@ class NativeDemandPublicationTest {
     }
 
     @Test fun sliced_owners_compile_dependencies_first_and_reject_cycles() {
-        assertEquals(listOf("sdk", "a", "b", "app"), nativeProjectionOwnerOrder(listOf("app", "b", "a", "sdk"),
-            mapOf("app" to listOf("b", "a"), "a" to listOf("sdk", "runtime"), "b" to listOf("sdk"))))
+        val graph = nativeProjectionOwnerGraph(setOf("app", "b", "a", "sdk"),
+            mapOf("app" to listOf("b", "a"), "a" to listOf("sdk", "runtime"), "b" to listOf("sdk")))
+        assertEquals(listOf("sdk", "a", "b", "app"), graph.keys.toList())
+        assertEquals(listOf("b", "sdk", "a", "runtime"), graph.getValue("app").toList())
         assertEquals(listOf("sdk", "app"), nativeProjectionOwnerOrder(listOf("app", "sdk"),
             mapOf("app" to listOf("bridge"), "bridge" to listOf("sdk"))))
         assertTrue(runCatching {

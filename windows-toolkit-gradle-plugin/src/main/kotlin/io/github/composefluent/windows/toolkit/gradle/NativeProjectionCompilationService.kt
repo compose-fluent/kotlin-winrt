@@ -55,9 +55,10 @@ abstract class NativeProjectionCompilationService : BuildService<NativeProjectio
             if (!restored) {
                 compile()
                 check(output.isFile) { "Native compilation did not produce $output" }
-                if (store != null) cacheOperation { persist(store, key, output); true }
             }
-            pending.complete(Result(output, nativeCompilationFileDigest(output)))
+            val result = Result(output, nativeCompilationFileDigest(output))
+            if (!restored && store != null) cacheOperation { persist(store, key, result); true }
+            pending.complete(result)
             return restored
         } catch (error: Throwable) {
             pending.completeExceptionally(error)
@@ -87,15 +88,14 @@ abstract class NativeProjectionCompilationService : BuildService<NativeProjectio
             }
         }
 
-    private fun persist(store: Path, key: String, output: File) =
+    private fun persist(store: Path, key: String, result: Result) =
         withWinRTCacheLock(store.resolve(".store.lock")) {
             val entry = store.resolve(key)
             Files.createDirectories(entry)
             if (!Files.isDirectory(entry, NOFOLLOW_LINKS)) return@withWinRTCacheLock
-            val digest = nativeCompilationFileDigest(output)
-            replaceAtomically(entry.resolve("artifact.klib")) { Files.copy(output.toPath(), it) }
+            replaceAtomically(entry.resolve("artifact.klib")) { Files.copy(result.file.toPath(), it) }
             replaceAtomically(entry.resolve("manifest.tsv")) {
-                Files.writeString(it, "native-projection-compilation-v1\n$key\n$digest\n")
+                Files.writeString(it, "native-projection-compilation-v1\n$key\n${result.digest}\n")
             }
             retainRecentWinRTCacheEntries(store, entry)
         }
@@ -130,17 +130,20 @@ abstract class NativeProjectionCompilationService : BuildService<NativeProjectio
 
 internal fun nativeCompilationFileDigest(file: File): String = PreparedProjectionFileFingerprints.hash(file.toPath())
 
-internal fun nativeCompilationInputDigest(file: File): String = when {
-    file.isDirectory -> projectionContractDigest(file.walkTopDown().filter(File::isFile)
-        .sortedBy { it.relativeTo(file).invariantSeparatorsPath }
-        .joinToString("\n") { it.relativeTo(file).invariantSeparatorsPath + ":" + nativeCompilationFileDigest(it) })
-    file.exists() -> nativeCompilationFileDigest(file)
-    else -> "<missing>"
-}
+/** One task's immutable inputs. Discard the snapshot before replacing any generated source. */
+internal class NativeCompilationInputs(private val digest: (File) -> String = ::nativeCompilationFileDigest) {
+    private val hashes = mutableMapOf<File, String>()
 
-/** Compiler/plugin/distribution inputs are immutable during a task; hash them once per task. */
-internal fun nativeCompilationToolDigests(files: List<File>): Map<File, String> =
-    files.associateWith(::nativeCompilationInputDigest)
+    operator fun get(file: File): String = hashes.getOrPut(file) {
+        when {
+            file.isDirectory -> projectionContractDigest(file.walkTopDown().filter(File::isFile)
+                .sortedBy { it.relativeTo(file).invariantSeparatorsPath }
+                .joinToString("\n") { it.relativeTo(file).invariantSeparatorsPath + ":" + get(it) })
+            file.exists() -> digest(file)
+            else -> "<missing>"
+        }
+    }
+}
 
 internal fun nativeCompilationKey(
     sourceRoot: File,
@@ -152,7 +155,7 @@ internal fun nativeCompilationKey(
     toolIdentity: String,
     jvmArgs: List<String>,
     arguments: List<String>,
-    toolDigests: Map<File, String> = nativeCompilationToolDigests(toolFiles),
+    inputs: NativeCompilationInputs = NativeCompilationInputs(),
 ): String {
     val digest = MessageDigest.getInstance("SHA-256")
     fun add(value: String) {
@@ -164,16 +167,16 @@ internal fun nativeCompilationKey(
     add(toolIdentity)
     jvmArgs.forEach(::add)
     // Java ignores missing optional classpath entries. Track their absence as an input too.
-    toolFiles.forEach { add(it.absolutePath); add(toolDigests.getValue(it)) }
+    toolFiles.forEach { add(it.absolutePath); add(inputs[it]) }
     (sources + supportFiles).distinct().sortedBy { it.relativeTo(sourceRoot).invariantSeparatorsPath }.forEach {
-        add(it.relativeTo(sourceRoot).invariantSeparatorsPath); add(nativeCompilationInputDigest(it))
+        add(it.relativeTo(sourceRoot).invariantSeparatorsPath); add(inputs[it])
     }
     val replacements = dependencies.mapIndexed { index, dependency ->
-        dependency.absolutePath to "<dependency:$index:${nativeCompilationInputDigest(dependency)}>"
+        dependency.absolutePath to "<dependency:$index:${inputs[dependency]}>"
     } + listOf(sourceRoot.absolutePath to "<sources>", output.absolutePath to "<output>")
     val orderedReplacements = replacements.sortedByDescending { it.first.length }
     arguments.forEach { argument ->
         add(orderedReplacements.fold(argument) { value, (path, replacement) -> value.replace(path, replacement) })
     }
-    return digest.digest().joinToString("") { "%02x".format(it) }
+    return java.util.HexFormat.of().formatHex(digest.digest())
 }
