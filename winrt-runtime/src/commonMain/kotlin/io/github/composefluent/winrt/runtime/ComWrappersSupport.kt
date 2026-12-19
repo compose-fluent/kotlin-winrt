@@ -1993,7 +1993,12 @@ object ComWrappersSupport {
         var innerReference: IInspectableReference? = null
         var composedReference: IInspectableReference? = null
         var nativeLifetime: WinRTNativeObjectLifetime? = null
+        // Successful outputs own independent references even when their addresses coincide.
+        // A synthetic aggregate's instance stays borrowed unless its IUnknown proves delegation.
+        var pendingInner = RawAddress.Null
+        var pendingProjection = RawAddress.Null
         var factoryInstanceToRelease = RawAddress.Null
+        var constructionFailure: Throwable? = null
         lateinit var host: WinRTInspectableComObject
         host = WinRTInspectableComObject(
             interfaceDefinitions = definition.interfaceDefinitions,
@@ -2018,11 +2023,14 @@ object ComWrappersSupport {
         return try {
             val baseInspectable = host.createReference(IID.IInspectable)
             val factoryResult = try {
-                createInstance(baseInspectable.pointer.asRawAddress())
+                createInstance(baseInspectable.pointer.asRawAddress()).also { result ->
+                    pendingInner = result.inner.asRawAddress()
+                    if (!isAggregation) factoryInstanceToRelease = result.instance.asRawAddress()
+                }
             } finally {
                 baseInspectable.close()
             }
-            val innerPointer = factoryResult.inner.asRawAddress()
+            val innerPointer = pendingInner
             if (!PlatformAbi.isNull(innerPointer)) {
                 host.registerExternalPointerAlias(innerPointer)
             }
@@ -2040,6 +2048,7 @@ object ComWrappersSupport {
             if (aggregatesManagedOuter) {
                 factoryInstanceToRelease = instancePointer
                 require(!PlatformAbi.isNull(innerPointer)) { "Composable aggregation requires a non-null inner pointer." }
+                pendingInner = RawAddress.Null // create consumes the inner even on failure.
                 nativeLifetime = WinRTNativeObjectLifetime.create(innerPointer.asRawComPtr(), host::close)
             }
             val requestedInstanceInterfaceId = instanceInterfaceId ?: definition.defaultInterfaceId
@@ -2048,6 +2057,7 @@ object ComWrappersSupport {
                     instancePointer
                 } else {
                     queryInterfacePointerForComposableInstance(instancePointer, requestedInstanceInterfaceId)
+                        .also { pendingProjection = it }
                 }
             if (projectedInstancePointer != instancePointer) {
                 host.registerExternalPointerAlias(projectedInstancePointer)
@@ -2073,6 +2083,7 @@ object ComWrappersSupport {
                     isAggregated = isAggregation,
                 )
             }
+            pendingInner = RawAddress.Null
             if (nativeLifetime != null && isReferenceTrackerObject) {
                 nativeLifetime.initializeReferenceTracker(requireNotNull(innerReference).comPtr)
             }
@@ -2084,33 +2095,24 @@ object ComWrappersSupport {
                 interfaceId = host.primaryInterfaceId, ownershipMode = ComOwnershipMode.Borrowed,
                 trackContext = false, nativeObjectLifetime = nativeLifetime,
             ))
-            composedReference = try {
-                val reference = if (nativeLifetime != null) {
-                    IInspectableReference(ComPtr.create(
-                        raw = projectedInstancePointer.asRawComPtr(), interfaceId = requestedInstanceInterfaceId,
-                        ownershipMode = ComOwnershipMode.Borrowed, isAggregated = true,
-                        nativeObjectLifetime = nativeLifetime,
-                    ))
-                } else IInspectableReference(
-                    projectedInstancePointer.asRawComPtr(),
-                    requestedInstanceInterfaceId,
-                    preventReleaseOnDispose = isAggregation || isAggregatedReferenceTrackerObject,
-                )
-                try {
-                    if (!isAggregation && isReferenceTrackerObject) {
-                        initializeComposableReference(reference)
-                    }
-                    reference
-                } catch (failure: Throwable) {
-                    reference.close()
-                    throw failure
-                }
-            } finally {
-                if (!isAggregation) {
-                    WinRTPlatformApi.releaseRaw(instancePointer)
-                }
+            val completedComposedReference = if (nativeLifetime != null) {
+                IInspectableReference(ComPtr.create(
+                    raw = projectedInstancePointer.asRawComPtr(), interfaceId = requestedInstanceInterfaceId,
+                    ownershipMode = ComOwnershipMode.Borrowed, isAggregated = true,
+                    nativeObjectLifetime = nativeLifetime,
+                ))
+            } else IInspectableReference(
+                projectedInstancePointer.asRawComPtr(),
+                requestedInstanceInterfaceId,
+                preventReleaseOnDispose = isAggregation || isAggregatedReferenceTrackerObject,
+            )
+            composedReference = completedComposedReference
+            pendingProjection = RawAddress.Null
+            if (!isAggregation) {
+                if (isReferenceTrackerObject) initializeComposableReference(completedComposedReference)
+                factoryInstanceToRelease = RawAddress.Null
+                WinRTPlatformApi.releaseRaw(instancePointer)
             }
-            val completedComposedReference = requireNotNull(composedReference)
             val projectedReference = if (isAggregation) {
                 requireNotNull(innerReference) {
                     "Composable aggregation requires the factory to return a non-null inner pointer."
@@ -2138,24 +2140,28 @@ object ComWrappersSupport {
                     }
             }
         } catch (failure: Throwable) {
-            try {
-                closeAllAutoCloseables(listOfNotNull(composedReference, innerReference, outerReference))
-            } catch (cleanupFailure: Throwable) {
-                failure.addSuppressed(cleanupFailure)
+            constructionFailure = failure
+            failure.releaseComposablePart(composedReference, pendingProjection)
+            if (!isAggregation) {
+                failure.releaseComposablePart(null, factoryInstanceToRelease)
+                factoryInstanceToRelease = RawAddress.Null
             }
-            if (nativeLifetime == null) {
-                try { host.close() } catch (cleanupFailure: Throwable) { failure.addSuppressed(cleanupFailure) }
-            }
+            failure.releaseComposablePart(innerReference, pendingInner)
+            failure.releaseComposablePart(outerReference)
+            if (nativeLifetime == null) failure.releaseComposablePart(host)
             throw failure
         } finally {
-            try {
-                if (!PlatformAbi.isNull(factoryInstanceToRelease)) WinRTPlatformApi.releaseRaw(factoryInstanceToRelease)
-            } finally {
-                nativeLifetime?.close()
-                winRTKeepAlive(value)
-            }
+            val failure = constructionFailure
+                .releaseComposablePart(null, factoryInstanceToRelease)
+                .releaseComposablePart(nativeLifetime)
+            winRTKeepAlive(value)
+            if (constructionFailure == null && failure != null) throw failure
         }
     }
+
+    // Before attachment the factory owns a raw slot. Afterwards only the owner may close it.
+    private fun Throwable?.releaseComposablePart(owner: AutoCloseable?, pending: RawAddress = RawAddress.Null): Throwable? =
+        attemptRelease { if (owner == null) disposeComAbi(pending) else owner.close() }
 
     // Synthetic factories may return a separate IUnknown even with an outer
     // argument. Only balance a delegating factory reference after identity proves

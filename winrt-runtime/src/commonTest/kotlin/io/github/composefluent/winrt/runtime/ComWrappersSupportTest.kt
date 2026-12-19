@@ -2457,6 +2457,47 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun composable_projection_returns_each_successful_factory_output_on_failure() {
+        val iid = Guid("68de97b8-54b5-4d9d-a8a5-1289d59ae2f4")
+        val missing = Guid("68de97b8-54b5-4d9d-a8a5-1289d59ae2f5")
+        val interfaces = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList()))
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ComWrappersSupport.registerCcwFactory(TestComposableManagedType::class) {
+                WinRTCcwDefinition(interfaceDefinitions = interfaces, defaultInterfaceId = iid)
+            }
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = iid).use { host ->
+                val value = TestComposableManagedType("failed")
+                val before = host.currentReferenceCount()
+                // An aliased pair of outputs still carries two independent references.
+                val unsupported = assertFailsWith<WinRTUnsupportedOperationException> {
+                    ComWrappersSupport.createComposableCCWForObject(value, null, missing) { _ ->
+                        WinRTComposableFactoryResult(
+                            host.acquireReference(IID.IInspectable).asRawComPtr(),
+                            host.acquireReference(IID.IInspectable).asRawComPtr(),
+                        )
+                    }
+                }
+                assertEquals(KnownHResults.E_NOINTERFACE, unsupported.hResult)
+                assertEquals(before, host.currentReferenceCount())
+                for (outer in listOf(null, iid)) {
+                    val invalid = assertFailsWith<WinRTUnsupportedOperationException> {
+                        ComWrappersSupport.createComposableCCWForObject(value, outer) { _, inner, instance ->
+                            PlatformAbi.writePointer(inner, host.acquireReference(IID.IInspectable))
+                            PlatformAbi.writePointer(instance, RawAddress.Null)
+                            KnownHResults.S_OK.value
+                        }
+                    }
+                    assertEquals(KnownHResults.E_POINTER, invalid.hResult)
+                    assertEquals(before, host.currentReferenceCount())
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun composable_ccw_resolves_requested_base_interface_from_inner_after_factory_returns() {
         ComWrappersSupport.clearRegistriesForTests()
         val overrideInterfaceId = Guid("31313131-3131-3131-3131-313131313131")
