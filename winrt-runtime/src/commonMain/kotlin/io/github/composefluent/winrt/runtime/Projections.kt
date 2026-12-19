@@ -60,6 +60,29 @@ object Projections {
         return helperAdded || existing == null || existing.projectedTypeName != abiTypeName || existing.helperType != helperType
     }
 
+    /** Generated metadata knows the complete runtime class before its first publication. */
+    @InternalWinRTApi
+    fun registerGeneratedRuntimeClass(
+        type: KClass<*>,
+        handle: WinRTTypeHandle,
+        baseTypeName: String,
+        defaultInterface: KClass<*>,
+        defaultInterfaceName: String,
+        defaultInterfaceSignature: String,
+    ) {
+        require(handle.projectedTypeName.isNotBlank() && defaultInterfaceName.isNotBlank() && defaultInterfaceSignature.isNotBlank())
+        ensureProjectionMappingsRegistered()
+        mappingRegistrationLock.withLock {
+            registerResolvedGeneratedProjectionTypeIndex(
+                type, handle.projectedTypeName, "RuntimeClass", baseTypeName, handle.interfaceId,
+                defaultInterface, defaultInterfaceName, defaultInterfaceSignature,
+            )
+            // Keep the first-writer return values of the dynamic registration APIs.
+            customTypeToHelperTypeMappings.putIfAbsent(type, type)
+            runtimeClassToDefaultInterfaceMappings.putIfAbsent(type, defaultInterface)
+        }
+    }
+
     fun registerAuthoredRuntimeClassType(
         publicType: KClass<*>,
         runtimeClassName: String,

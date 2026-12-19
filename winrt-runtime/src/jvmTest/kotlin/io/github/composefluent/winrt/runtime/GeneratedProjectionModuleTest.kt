@@ -2,12 +2,17 @@
 
 package io.github.composefluent.winrt.runtime
 
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class GeneratedProjectionModuleTest {
     private interface First
@@ -65,6 +70,32 @@ class GeneratedProjectionModuleTest {
         assertFailsWith<IllegalStateException> { WinRTTypeRegistry.findByClass(First::class) }
         assertEquals(First::class, WinRTTypeRegistry.findByName("Retry.First")?.kClass)
         assertEquals(2, attempts)
+    }
+
+    @Test fun racing_first_lookups_reuse_the_descriptor_published_by_metadata() {
+        val handle = WinRTTypeHandle("Index.Typed", iid)
+        val initializing = CountDownLatch(2)
+        // Model the JVM's single <clinit> while both threads are in the slot resolver.
+        val metadata by lazy {
+            Projections.registerGeneratedRuntimeClass(First::class, handle, "", Second::class, "Index.IDefault", "{$iid}")
+            checkNotNull(WinRTTypeRegistry.findByClass(First::class))
+        }
+        val module = indexed("${First::class.java.name}\tIndex.Typed\tRuntimeClass\t\t") {
+            generatedProjectionBlock("") { _, initialize ->
+                if (initialize) {
+                    initializing.countDown()
+                    assertTrue(initializing.await(5, TimeUnit.SECONDS))
+                    assertEquals(Second::class, metadata.defaultInterface)
+                }
+                First::class
+            }
+        }
+        registerGeneratedProjectionTypeIndexModule(module)
+        val first = CompletableFuture.supplyAsync { WinRTTypeRegistry.findByClass(First::class) }
+        val second = WinRTTypeRegistry.findByName("Index.Typed")
+        assertSame(metadata, first.get(5, TimeUnit.SECONDS))
+        assertSame(metadata, second)
+        assertEquals("Index.IDefault", WinRTTypeRegistry.findRuntimeClassInfo("Index.Typed")?.defaultInterfaceName)
     }
 
     @Test fun conflicting_module_cannot_publish_aliases_or_replace_the_original_owner() {

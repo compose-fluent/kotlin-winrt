@@ -45,16 +45,16 @@ public fun registerGeneratedProjectionTypeIndex(
 }
 
 // JVM indexed slots have already validated and decoded the IID for identity checks.
-@Suppress("UNCHECKED_CAST")
 internal fun registerResolvedGeneratedProjectionTypeIndex(
     kClass: KClass<*>,
     projectedTypeName: String,
     kind: String,
     baseTypeName: String,
     iid: Guid?,
+    defaultInterface: KClass<*>? = null,
+    defaultInterfaceName: String? = null,
+    defaultInterfaceSignature: String? = null,
 ) {
-    val typedClass = kClass as KClass<Any>
-    val isRuntimeClass = kind == "RuntimeClass"
     GeneratedProjectionTypeOwners.lock.withLock {
         projectionTypeDirectory?.checkOwner(projectedTypeName, kClass, kind, baseTypeName, iid)
         val previous = GeneratedProjectionTypeOwners.owners[projectedTypeName]
@@ -64,35 +64,17 @@ internal fun registerResolvedGeneratedProjectionTypeIndex(
                 "${previous?.type} and $kClass must share one type identity and compatible metadata. " +
                 "Use one projection dependency; types from different JVM class loaders are distinct."
         }
-        GeneratedProjectionTypeOwners.owners[projectedTypeName] = GeneratedProjectionTypeOwners.Owner(
-            kClass, kind, baseTypeName, iid ?: previous?.iid,
-        )
-        WinRTTypeRegistry.updateRegistered(typedClass) { existing ->
-            WinRTTypeId(
-                kClass = typedClass,
-                projectedTypeName = projectedTypeName,
-                guid = existing?.guid,
-                iid = iid ?: existing?.iid,
-                signature = existing?.signature,
-                enumAbiValue = existing?.enumAbiValue,
-                enumEntries = existing?.enumEntries,
-                isExceptionType = existing?.isExceptionType == true,
-                helperType = existing?.helperType,
-                defaultInterface = existing?.defaultInterface,
-                boxedName = existing?.boxedName,
-                runtimeClassName = if (isRuntimeClass) projectedTypeName else existing?.runtimeClassName,
-                vftblType = existing?.vftblType,
-                isDelegate = kind == "Delegate" || existing?.isDelegate == true,
-                isRuntimeClass = isRuntimeClass || existing?.isRuntimeClass == true,
-                isWindowsRuntimeType = true,
-                aliases = existing?.aliases.orEmpty().withProjectionAlias(projectedTypeName),
+        if (previous == null || (previous.iid == null && iid != null)) {
+            GeneratedProjectionTypeOwners.owners[projectedTypeName] = GeneratedProjectionTypeOwners.Owner(
+                kClass, kind, baseTypeName, iid,
             )
         }
-        // The descriptor already indexed the name. TypeNameSupport's standalone mappings
-        // are for explicitly registered projections that may have no descriptor.
-        if (isRuntimeClass && baseTypeName.isMeaningfulProjectionBaseTypeName()) {
+        if (previous == null && kind == "RuntimeClass" && baseTypeName.isMeaningfulProjectionBaseTypeName()) {
             TypeNameSupport.registerProjectionTypeBaseTypeMapping(mapOf(projectedTypeName to baseTypeName))
         }
+        WinRTTypeRegistry.registerGenerated(
+            kClass, projectedTypeName, kind, iid, defaultInterface, defaultInterfaceName, defaultInterfaceSignature,
+        )
     }
 }
 
