@@ -26,12 +26,12 @@ fun FileSpec.referenceDeclarations(): FileSpec = toBuilder().apply {
 
 private val referenceBody = CodeBlock.of("throw %T(%S)", ClassName("kotlin", "UnsupportedOperationException"), "WinRT reference projection")
 
-// The call-site annotation can also describe a regular source-generated member. Only
-// dedicated lowering stubs require their exact placeholder body in a reference module.
-internal object LoweringPlaceholder
+// Some ordinary functions determine compiler-generated ABI, e.g. a private
+// constructor bridge or the exact placeholder required by call-site lowering.
+internal object RetainReferenceBody
 
 private fun FunSpec.referenceDeclaration(): FunSpec {
-    if (tag(LoweringPlaceholder::class) != null ||
+    if (tag(RetainReferenceBody::class) != null ||
         annotations.any { it.typeName.toString() == WINRT_PROJECTION_INBOUND_CALL_SITE_ANNOTATION_FQ_NAME }) return this
     if (KModifier.INLINE in modifiers || KModifier.EXPECT in modifiers ||
         KModifier.ABSTRACT in modifiers || KModifier.EXTERNAL in modifiers || body.isEmpty()) return this

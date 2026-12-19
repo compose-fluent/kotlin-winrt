@@ -764,6 +764,10 @@ class KotlinProjectionGeneratorTest {
         assertFalse(before.contents.contains("__winrtActivateUnpublished"))
         assertTrue(after.contents.contains("@WinRTActivationInt32Getter"))
         assertTrue(after.contents.contains("internal fun __winrtActivateUnpublished()"))
+        val reference = requireNotNull(agile.kotlinPoetFile).referenceDeclarations().toString()
+        assertTrue(reference.contains("wrapOwnedSealedRuntimeClass"))
+        assertTrue(reference.contains("AppInfo(reference, false)"))
+        assertFalse(reference.contains("val reference = activate()"))
     }
 
     @Test

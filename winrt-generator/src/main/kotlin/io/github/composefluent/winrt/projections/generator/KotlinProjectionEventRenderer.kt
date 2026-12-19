@@ -1240,6 +1240,9 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     .returns(projectedClassName)
                     .apply {
                         if (sealedFactory) {
+                            // A call from the companion requests the same private constructor
+                            // bridge from the JVM compiler for both projection artifacts.
+                            tag(RetainReferenceBody::class, RetainReferenceBody)
                             addStatement(
                                 "return %T.wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, %L, %T::class) { reference -> %T(reference, false) }",
                                 COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, projectedClassName,

@@ -475,7 +475,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     private fun renderFunction(plan: KotlinTypedProjectionCallSitePlan): FunSpec =
         FunSpec.builder(plan.functionName)
-            .tag(LoweringPlaceholder::class, LoweringPlaceholder)
+            .tag(RetainReferenceBody::class, RetainReferenceBody)
             .addAnnotation(KOTLIN_PUBLISHED_API_CLASS_NAME)
             .addModifiers(KModifier.INTERNAL)
             .addParameter("instance", COM_OBJECT_REFERENCE_CLASS_NAME)
