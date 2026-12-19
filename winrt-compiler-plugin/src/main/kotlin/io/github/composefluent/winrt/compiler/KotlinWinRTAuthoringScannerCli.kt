@@ -81,11 +81,16 @@ object KotlinWinRTAuthoringScannerCli {
             writeXamlHeader(options, index, sources)
             return
         }
-        val pages = options.xamlDeclarations.flatMap {
-            val declarations = WinUIXamlDeclarations.parse(it.readText())
-            require(declarations.framework == options.xamlFramework) { "XAML scanner framework does not match declarations: $it" }
+        // Targets often share the entire declaration document. Validate every distinct input,
+        // even if another compilation has already supplied the same page class.
+        val parsed = mutableListOf<Path>()
+        val pages = options.xamlDeclarations.flatMap { path ->
+            if (parsed.any { Files.mismatch(it, path) == -1L }) return@flatMap emptyList()
+            parsed.add(path)
+            val declarations = WinUIXamlDeclarations.parse(path.readText())
+            require(declarations.framework == options.xamlFramework) { "XAML scanner framework does not match declarations: $path" }
             declarations.pages
-        }.distinctBy { it.className }
+        }
         val byName = sources.candidates.associateBy { it.sourceTypeName }
         val connectors = options.xamlFramework.xamlComponentInterfaceNames
         if (pages.isNotEmpty()) {
