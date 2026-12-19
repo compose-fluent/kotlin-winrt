@@ -1006,6 +1006,119 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun failed_walk_keeps_outstanding_growth_and_retries_without_waiting_for_another_full_budget() {
+        val schedule = ReferenceTrackerSchedule()
+        val growth = ReferenceTrackerSchedule.GROWTH_BUDGET
+        val retry = ReferenceTrackerSchedule.RETRY_BUDGET
+        repeat(growth) { schedule.added() }
+        val first = checkNotNull(schedule.begin(true, 1, growth))
+        schedule.finish(first, completed = false, 1, growth)
+        repeat(retry - 1) { schedule.added() }
+        assertNull(schedule.begin(true, 1, growth + retry - 1))
+        schedule.added()
+        val second = checkNotNull(schedule.begin(true, 1, growth + retry))
+        schedule.finish(second, completed = true, 1, growth + retry)
+        repeat(growth) { schedule.added() }
+        assertNull(schedule.begin(true, 1, growth + retry))
+        assertNull(schedule.begin(true, 0, 2 * growth))
+    }
+
+    @Test
+    fun failed_manager_install_can_retry_and_thread_disconnect_skips_an_uncommitted_connection() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable).use { ref ->
+                    host.failManagerQueryWithPointer = true
+                    assertFailsWith<Exception> { ref.tryInitializeReferenceTracker() }
+                    assertEquals(1, host.managerReleaseCalls)
+                    assertEquals(0, host.managerSetHostCalls)
+                    host.failManagerQueryWithPointer = false
+                    host.failSetHost = true
+                    assertFailsWith<Exception> { ref.tryInitializeReferenceTracker() }
+                    assertFalse(ref.hasReferenceTracker)
+                    assertEquals(2, host.managerReleaseCalls)
+                    assertEquals(0, host.trackerConnectCalls)
+                    host.failSetHost = false
+                    host.onConnect = {
+                        ComVtableInvoker.invoke(
+                            host.referenceTrackerHostPointer.asRawComPtr(),
+                            ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
+                        )
+                    }
+                    assertTrue(ref.tryInitializeReferenceTracker())
+                    assertEquals(2, host.managerSetHostCalls)
+                    assertEquals(0, host.trackerDisconnectCalls)
+                }
+                assertEquals(1, host.trackerDisconnectCalls)
+                host.releaseDisconnectedReferenceSources()
+                assertEquals(1, host.objectReleaseCalls)
+            }
+        }
+    }
+
+    @Test
+    fun retirement_continuations_bound_reentrant_releases_and_shutdown_invalidates_stale_dispatch() {
+        RuntimeScope.initializeSingleThreaded().use {
+            val current = Context.getContextToken()
+            val key = PlatformAbi.pointerKey(current)
+            val queue = ArrayDeque<() -> Unit>()
+            val batch = DeferredContextActions.BATCH_SIZE
+            val released = mutableListOf<Int>()
+            repeat(batch * 2) { index ->
+                DeferredContextActions.enqueue(key) {
+                    released.add(index)
+                    if (index == 0) {
+                        DeferredContextActions.enqueue(key) { released.add(batch * 2) }
+                        DeferredContextActions.drainReady(current, reportFailure = false)
+                    }
+                }
+            }
+            ReferenceTrackerManager.afterContentRetired { queue.addLast(it); true }
+            assertEquals(batch, released.size)
+            DeferredContextActions.drainReady(current, reportFailure = false)
+            assertEquals(batch, released.size)
+            queue.removeFirst()()
+            assertEquals(batch * 2, released.size)
+            val stale = queue.removeFirst()
+            drainDeferredComReleasesForCurrentContext()
+            assertEquals((0..batch * 2).toList(), released)
+            DeferredContextActions.enqueue(key) { released.add(-1) }
+            stale()
+            assertEquals(batch * 2, released.last())
+            drainDeferredComReleasesForCurrentContext()
+            assertEquals(-1, released.last())
+            assertTrue(queue.isEmpty())
+        }
+    }
+
+    @Test
+    fun rejected_and_inline_continuations_flush_the_remaining_owners_even_on_release_failure() {
+        RuntimeScope.initializeSingleThreaded().use {
+            val key = PlatformAbi.pointerKey(Context.getContextToken())
+            for (synchronous in listOf(false, true)) {
+                var released = 0
+                val count = DeferredContextActions.BATCH_SIZE * 3
+                repeat(count) { index ->
+                    DeferredContextActions.enqueue(key) {
+                        released++
+                        if (index == 0) error("release")
+                    }
+                }
+                var posts = 0
+                assertFailsWith<IllegalStateException> {
+                    DeferredContextActions.drainCurrentContext { callback ->
+                        posts++
+                        if (synchronous) callback()
+                        synchronous
+                    }
+                }
+                assertEquals(1, posts)
+                assertEquals(count, released)
+            }
+        }
+    }
+
+    @Test
     fun early_host_walk_delays_one_review_without_accumulating_or_rewarding_a_failed_walk() {
         RuntimeScope.initializeSingleThreaded().use {
             FakeReferenceTrackerHost.create().use { host ->
@@ -1233,6 +1346,8 @@ class ReferenceTrackerInteropTest {
             private set
         var managerSetHostCalls: Int = 0
             private set
+        var managerReleaseCalls: Int = 0
+            private set
         var managerTrackingStartedCalls: Int = 0
             private set
         var managerFindTargetsCompletedCalls: Int = 0
@@ -1242,6 +1357,9 @@ class ReferenceTrackerInteropTest {
         var failTrackingStarted: Boolean = false
         var failFindTrackerTargetsCompleted: Boolean = false
         var failConnect: Boolean = false
+        var failSetHost: Boolean = false
+        var failManagerQueryWithPointer: Boolean = false
+        var onConnect: (() -> Unit)? = null
         var failDisconnect: Boolean = false
         var foundTarget: RawAddress? = null
         var forcedQueryHResult: Int? = null
@@ -1309,6 +1427,8 @@ class ReferenceTrackerInteropTest {
                 objectReleaseCalls++
             } else if (PlatformAbi.samePointer(thisPointer, trackerPointer)) {
                 trackerReleaseCalls++
+            } else if (PlatformAbi.samePointer(thisPointer, managerPointer)) {
+                managerReleaseCalls++
             }
             return 1
         }
@@ -1316,6 +1436,7 @@ class ReferenceTrackerInteropTest {
         private fun connectFromTrackerSource(args: List<Any?>): Int {
             args.single()
             trackerConnectCalls++
+            onConnect?.invoke()
             if (failConnect) return KnownHResults.E_FAIL.value
             return KnownHResults.S_OK.value
         }
@@ -1342,6 +1463,7 @@ class ReferenceTrackerInteropTest {
 
         private fun getReferenceTrackerManager(args: List<Any?>): Int {
             PlatformAbi.writePointer(args[1] as RawAddress, managerPointer)
+            if (failManagerQueryWithPointer) return KnownHResults.E_FAIL.value
             return KnownHResults.S_OK.value
         }
 
@@ -1378,6 +1500,7 @@ class ReferenceTrackerInteropTest {
 
         private fun setReferenceTrackerHost(args: List<Any?>): Int {
             managerSetHostCalls++
+            if (failSetHost) return KnownHResults.E_FAIL.value
             referenceTrackerHostPointer = args[1] as RawAddress
             WinRTPlatformApi.addRefRaw(referenceTrackerHostPointer)
             return KnownHResults.S_OK.value

@@ -326,48 +326,111 @@ internal class ForeignContextReferences(
 }
 
 internal object DeferredContextActions {
+    internal const val BATCH_SIZE = 64
     private val lock = PlatformLock()
-    private val actionsByContext = mutableMapOf<Long, MutableList<() -> Unit>>()
+    private val actionsByContext = mutableMapOf<Long, Queue>()
     private val pending = atomic(false)
+
+    private class Queue {
+        val actions = ArrayDeque<() -> Unit>()
+        var draining = false
+        var scheduled: Turn? = null
+    }
+
+    /** One dispatch for one generation of the apartment queue. Never keep a host in a stale callback. */
+    private class Turn(val key: Long, var dispatch: ((() -> Unit) -> Boolean)?) : () -> Unit {
+        private var posting = true
+        private var ranInline = false
+
+        fun post() {
+            val enqueue = lock.withLock { dispatch } ?: return
+            var accepted = false
+            var failure = null.attemptRelease { accepted = enqueue(this) }
+            val flush = lock.withLock {
+                posting = false
+                dispatch != null && (!accepted || ranInline)
+            }
+            // Shutdown, synchronous dispatch and failed dispatch cannot supply a later turn.
+            // Finish here without recursively scheduling another batch.
+            if (flush) failure = failure.attemptRelease { drain(key, reportFailure = true, dispatch = null) }
+            failure?.let { throw it }
+        }
+
+        override fun invoke() {
+            val enqueue = lock.withLock {
+                if (posting) {
+                    ranInline = true
+                    return
+                }
+                val queue = actionsByContext[key] ?: return
+                if (queue.scheduled !== this) return
+                queue.scheduled = null
+                dispatch.also { dispatch = null }
+            } ?: return
+            // An old dispatcher may still deliver a callback after COM teardown.
+            if (currentKey() == key) drain(key, reportFailure = true, dispatch = enqueue)
+        }
+    }
 
     fun enqueue(contextKey: Long, action: () -> Unit) {
         lock.withLock {
-            actionsByContext.getOrPut(contextKey, ::mutableListOf).add(action)
+            actionsByContext.getOrPut(contextKey, ::Queue).actions.addLast(action)
             pending.value = true
         }
     }
 
-    fun drainCurrentContext() {
-        if (!pending.value || !PlatformRuntime.isWindows) {
-            return
+    private fun currentKey(): Long? =
+        WinRTPlatformApi.withContextTokenResult { hr, token ->
+            if (hr < 0 || PlatformAbi.isNull(token)) null else PlatformAbi.pointerKey(token)
         }
-        val current = WinRTPlatformApi.withContextTokenResult { hr, token ->
-            if (hr < 0 || PlatformAbi.isNull(token)) return
-            token
-        }
-        drainReady(current, reportFailure = true)
+
+    fun drainCurrentContext(dispatch: ((() -> Unit) -> Boolean)? = null) {
+        if (!pending.value || !PlatformRuntime.isWindows || ReferenceTrackerManager.isCollecting) return
+        drain(currentKey() ?: return, reportFailure = true, dispatch = dispatch)
     }
 
     fun drainReady(current: RawAddress, reportFailure: Boolean) {
         if (!pending.value || ReferenceTrackerManager.isCollecting) return
-        val contextKey = PlatformAbi.pointerKey(current)
+        drain(PlatformAbi.pointerKey(current), reportFailure, dispatch = null)
+    }
+
+    private fun drain(key: Long, reportFailure: Boolean, dispatch: ((() -> Unit) -> Boolean)?) {
+        val flush = reportFailure && dispatch == null
+        val queue = lock.withLock {
+            val queue = actionsByContext[key] ?: return
+            // A normal capture or retirement cannot steal a pending dispatch or recurse
+            // through a Release. Host flush and apartment exit must finish even reentrantly.
+            if (!flush && (queue.draining || queue.scheduled != null)) return
+            queue.scheduled?.dispatch = null
+            queue.scheduled = null
+            queue.draining = true
+            queue
+        }
+        var budget = BATCH_SIZE
+        var next: Turn? = null
         var failure: Throwable? = null
         while (true) {
-            val actions = lock.withLock {
-                actionsByContext.remove(contextKey).also { pending.value = actionsByContext.isNotEmpty() }
-            } ?: break
-            // The detached list belongs to this drain. A release can enqueue a dependent
-            // owner or reenter COM, so execute it outside the lock and consume the next batch.
-            for (action in actions) {
-                try {
-                    action()
-                } catch (error: Throwable) {
-                    if (reportFailure) failure?.addSuppressed(error) ?: run { failure = error }
+            val action = lock.withLock {
+                // Claim one action at a time so a reentrant shutdown can still see every
+                // outstanding owner. A nested flush may already have retired this queue.
+                if (actionsByContext[key] !== queue) return@withLock null
+                if (queue.actions.isNotEmpty() && !ReferenceTrackerManager.isCollecting && (flush || budget-- > 0)) {
+                    return@withLock queue.actions.removeFirst()
                 }
-            }
-            if (!pending.value) break
+                queue.draining = false
+                if (queue.actions.isEmpty()) {
+                    actionsByContext.remove(key)
+                    pending.value = actionsByContext.isNotEmpty()
+                } else if (dispatch != null) {
+                    next = Turn(key, dispatch)
+                    queue.scheduled = next
+                }
+                null
+            } ?: break
+            if (reportFailure) failure = failure.attemptRelease(action)
+            else runCatching(action)
         }
-        failure?.let { throw it }
+        failure.attemptRelease { next?.post() }?.let { throw it }
     }
 }
 

@@ -191,7 +191,7 @@ class WinUIXamlContentHost<T : Any>(
         val asynchronous = dispatched
         dispatched = false
         drain()
-        if (asynchronous && !closed && !replacing) ReferenceTrackerManager.afterContentRetired()
+        if (asynchronous && !closed && !replacing) ReferenceTrackerManager.afterContentRetired(enqueue)
     }
 
     private fun drain() {

@@ -11,8 +11,10 @@ internal class ReferenceTrackerGraph {
     private var connected = 0
 
     /** One registration needs no collection. Allocate the ordered set only for extra wrappers. */
-    class Entry(val pointer: RawComPtr, val contextTokenKey: Long) {
+    class Entry(val pointer: RawComPtr) {
+        var contextTokenKey = 0L
         var connected = false
+        var connectingThread = 0L
         private var first: ReferenceTrackerRegistration? = null
         private var aliases: LinkedHashSet<ReferenceTrackerRegistration>? = null
         val empty: Boolean get() = first == null
@@ -57,26 +59,28 @@ internal class ReferenceTrackerGraph {
     private fun key(pointer: RawComPtr): Long = PlatformAbi.pointerKey(pointer.asRawAddress())
     private fun current(entry: Entry): Boolean = identities[key(entry.pointer)] === entry
 
-    /** Returns a claim only to the caller responsible for ConnectFromTrackerSource. */
-    inline fun attach(registration: ReferenceTrackerRegistration, context: () -> Long): Entry? {
-        val entry = identities.getOrPut(key(registration.pointer)) {
-            schedule.added()
-            Entry(registration.pointer, context())
-        }
+    fun lookup(registration: ReferenceTrackerRegistration): Entry? = identities[key(registration.pointer)]
+
+    /** A reservation keeps this generation alive but is invisible to walks and thread disconnects. */
+    fun prepareConnect(registration: ReferenceTrackerRegistration): Entry {
+        val entry = identities.getOrPut(key(registration.pointer)) { Entry(registration.pointer) }
+        check(!entry.connected && entry.connectingThread == 0L)
+        entry.connectingThread = platformCurrentThreadToken()
         entry.add(registration)
-        if (entry.connected) return null
-        entry.connected = true
-        connected++
         return entry
     }
 
-    fun connectFailed(entry: Entry, registration: ReferenceTrackerRegistration) {
-        if (!current(entry) || !entry.remove(registration)) return
-        if (entry.connected) {
-            entry.connected = false
-            connected--
+    fun finishConnect(entry: Entry, registration: ReferenceTrackerRegistration, context: Long, success: Boolean) {
+        entry.connectingThread = 0L
+        if (success) {
+            entry.contextTokenKey = context
+            entry.connected = true
+            connected++
+            schedule.added()
+        } else {
+            entry.remove(registration)
+            if (entry.empty && current(entry)) identities.remove(key(entry.pointer))
         }
-        if (entry.empty) identities.remove(key(entry.pointer))
     }
 
     /** Only removal of the final registration transfers disconnect responsibility. */
@@ -97,7 +101,7 @@ internal class ReferenceTrackerGraph {
     }
 
     fun disconnectFailed(entry: Entry) {
-        if (!entry.connected && current(entry)) {
+        if (!entry.connected && entry.connectingThread == 0L && current(entry)) {
             entry.connected = true
             connected++
         }
@@ -106,7 +110,7 @@ internal class ReferenceTrackerGraph {
     fun isConnected(entry: Entry): Boolean = entry.connected && current(entry)
 
     fun begin(afterRetirement: Boolean): ReferenceTrackerSchedule.Walk? =
-        schedule.begin(afterRetirement, identities.size, targets.size)
+        schedule.begin(afterRetirement, connected, targets.size)
 
     fun finish(walk: ReferenceTrackerSchedule.Walk, completed: Boolean) {
         // Cleaners may still hold disconnected registrations. Do not count them as live edges.
@@ -124,7 +128,8 @@ internal class ReferenceTrackerGraph {
 internal class ReferenceTrackerSchedule {
     enum class Walk { Host, EarlyHost, Retirement }
     private var remaining = GROWTH_BUDGET
-    private var lastGraphSize = 0L
+    private var lastSuccessfulSize = 0L
+    private var retryFloor: Long? = null
 
     fun added() { if (remaining > 0) remaining-- }
 
@@ -132,7 +137,7 @@ internal class ReferenceTrackerSchedule {
         val walk = when {
             !afterRetirement -> if (remaining > GROWTH_BUDGET / 2) Walk.EarlyHost else Walk.Host
             remaining != 0 || identities == 0 || targets == 0 -> return null
-            identities.toLong() + targets - lastGraphSize < GROWTH_BUDGET / 2 -> return null
+            identities.toLong() + targets - (retryFloor ?: lastSuccessfulSize) < GROWTH_BUDGET / 2 -> return null
             else -> Walk.Retirement
         }
         remaining = GROWTH_BUDGET
@@ -140,16 +145,26 @@ internal class ReferenceTrackerSchedule {
     }
 
     fun finish(walk: Walk, completed: Boolean, connected: Int, targets: Int) {
-        lastGraphSize = targets.toLong() + connected
-        if (completed && walk == Walk.EarlyHost && remaining > 0) remaining += GROWTH_BUDGET / 2
+        if (!completed) {
+            // A declined or incomplete walk did not relieve pressure. Retry after a smaller
+            // amount of new work. A graph that shrank may regrow before the next success.
+            retryFloor = minOf(retryFloor ?: lastSuccessfulSize, targets.toLong() + connected)
+            remaining = (remaining - (GROWTH_BUDGET - RETRY_BUDGET)).coerceAtLeast(0)
+            return
+        }
+        retryFloor = null
+        lastSuccessfulSize = targets.toLong() + connected
+        if (walk == Walk.EarlyHost && remaining > 0) remaining += GROWTH_BUDGET / 2
     }
 
     fun reset(targets: Int) {
         remaining = GROWTH_BUDGET
-        lastGraphSize = targets.toLong()
+        lastSuccessfulSize = targets.toLong()
+        retryFloor = null
     }
 
     companion object {
         const val GROWTH_BUDGET = 4096
+        const val RETRY_BUDGET = GROWTH_BUDGET / 8
     }
 }

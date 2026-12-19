@@ -1,5 +1,8 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+
 /**
  * Common owner of the XAML reference-tracker manager protocol.
  *
@@ -20,6 +23,14 @@ internal object ReferenceTrackerManager {
     internal val isCollecting: Boolean get() = PlatformFinalization.tracking
     private var currentSource: ReferenceTrackerSource? = null
     private var managerPointer: RawComPtr = PlatformAbi.nullComPtr
+    private var installingThread = 0L
+    // Only contended registrations need a notification. A null key denotes manager installation.
+    private val waiters = mutableMapOf<ReferenceTrackerGraph.Entry?, CompletableDeferred<Unit>>()
+
+    private fun waiter(entry: ReferenceTrackerGraph.Entry?, owner: Long): CompletableDeferred<Unit> {
+        check(owner != platformCurrentThreadToken()) { "Reentrant registration of an uncommitted reference tracker" }
+        return waiters.getOrPut(entry) { CompletableDeferred() }
+    }
 
     @kotlin.concurrent.Volatile
     internal var isGlobalPeggingEnabled: Boolean = true
@@ -36,14 +47,33 @@ internal object ReferenceTrackerManager {
     fun attach(registration: ReferenceTrackerRegistration) {
         val trackerPointer = registration.pointer
         ensureManager(trackerPointer)
-        val entry = lock.withLock { graph.attach(registration, ::currentContextTokenKey) } ?: return
+        val entry = prepareConnect(registration) ?: return
+        val context = currentContextTokenKey()
+        var connected = false
         try {
             invokeTracker(trackerPointer, ReferenceTrackerVftblSlots.ConnectFromTrackerSource)
-        } catch (failure: Throwable) {
-            // An unpublished wrapper must not strand its registration (or a raw
-            // pointer to it) in the next walk. Preserve any reentrant registrations.
-            lock.withLock { graph.connectFailed(entry, registration) }
-            throw failure
+            connected = true
+        } finally {
+            lock.withLock {
+                graph.finishConnect(entry, registration, context, connected)
+                waiters.remove(entry)
+            }?.complete(Unit)
+        }
+    }
+
+    private fun prepareConnect(registration: ReferenceTrackerRegistration): ReferenceTrackerGraph.Entry? {
+        while (true) {
+            val completion = lock.withLock {
+                val entry = graph.lookup(registration)
+                if (entry?.connected == true) {
+                    entry.add(registration)
+                    return null
+                }
+                if (entry == null || entry.connectingThread == 0L) return graph.prepareConnect(registration)
+                waiter(entry, entry.connectingThread)
+            }
+            // A racing wrapper must recheck the generation after either commit or rollback.
+            runBlocking { completion.await() }
         }
     }
 
@@ -129,20 +159,27 @@ internal object ReferenceTrackerManager {
     internal fun clearForTests() {
         releaseDisconnectedReferenceSources()
         disconnectSources { true }
-        lock.withLock {
+        val previous = lock.withLock {
             graph.clearForTests()
-            if (!PlatformAbi.isNull(managerPointer)) {
-                WinRTPlatformApi.releaseRaw(managerPointer.asRawAddress())
-                managerPointer = PlatformAbi.nullComPtr
-            }
+            managerPointer.also { managerPointer = PlatformAbi.nullComPtr }
         }
+        if (!PlatformAbi.isNull(previous)) WinRTPlatformApi.releaseRaw(previous.asRawAddress())
     }
 
     private fun ensureManager(trackerPointer: RawComPtr) {
-        lock.withLock {
-            if (!PlatformAbi.isNull(managerPointer)) {
-                return@withLock
-            }
+        while (true) {
+            val completion = lock.withLock {
+                if (!PlatformAbi.isNull(managerPointer)) return
+                if (installingThread != 0L) return@withLock waiter(null, installingThread)
+                installingThread = platformCurrentThreadToken()
+                null
+            } ?: break
+            runBlocking { completion.await() }
+        }
+        // GetReferenceTrackerManager, host creation and SetReferenceTrackerHost can each
+        // reenter the runtime. The host must not see a partially installed manager.
+        var installed = PlatformAbi.nullComPtr
+        try {
             val candidate = queryTrackerManager(trackerPointer)
             try {
                 referenceTrackerHost.createReference(IID.IReferenceTrackerHost).use { host ->
@@ -154,25 +191,32 @@ internal object ReferenceTrackerManager {
                         ),
                     )
                 }
-                managerPointer = candidate
             } catch (failure: Throwable) {
-                WinRTPlatformApi.releaseRaw(candidate.asRawAddress())
+                failure.attemptRelease { WinRTPlatformApi.releaseRaw(candidate.asRawAddress()) }
                 throw failure
             }
+            installed = candidate
+        } finally {
+            lock.withLock {
+                managerPointer = installed
+                installingThread = 0L
+                waiters.remove(null)
+            }?.complete(Unit)
         }
     }
 
     private fun queryTrackerManager(trackerPointer: RawComPtr): RawComPtr =
         PlatformAbi.confinedScope().use { scope ->
             val resultOut = PlatformAbi.allocatePointerSlot(scope)
-            checkSucceeded(
-                ComVtableInvoker.invokeArgs(
-                    trackerPointer,
-                    ReferenceTrackerVftblSlots.GetReferenceTrackerManager,
-                    resultOut,
-                ),
+            PlatformAbi.writePointer(resultOut, PlatformAbi.nullPointer)
+            val hr = ComVtableInvoker.invokeArgs(
+                trackerPointer,
+                ReferenceTrackerVftblSlots.GetReferenceTrackerManager,
+                resultOut,
             )
-            PlatformAbi.readPointer(resultOut)
+            val pointer = PlatformAbi.readPointer(resultOut)
+            if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IReferenceTracker.GetReferenceTrackerManager")
+            pointer
                 .takeUnless(PlatformAbi::isNull)
                 ?.let({ it.asRawComPtr() })
                 ?: throw WinRTNullReferenceException(
@@ -184,7 +228,14 @@ internal object ReferenceTrackerManager {
     internal fun collect() = collect(afterRetirement = false)
 
     /** Called after an accepted UI dispatch has finished retiring content, never by a cleaner. */
-    internal fun afterContentRetired() = collect(afterRetirement = true)
+    internal fun afterContentRetired(enqueue: ((() -> Unit) -> Boolean)? = null) {
+        try {
+            collect(afterRetirement = true)
+        } finally {
+            // Also service cleaners when pressure was below the threshold for a new walk.
+            DeferredContextActions.drainCurrentContext(enqueue)
+        }
+    }
 
     private fun collect(afterRetirement: Boolean) {
         var walk = ReferenceTrackerSchedule.Walk.Host
@@ -242,8 +293,9 @@ internal object ReferenceTrackerManager {
                 releaseAll(releases)
             } finally {
                 // Finalizers avoid crossing apartments while Native GC waits for them.
-                // XAML has unlocked its graph; release this apartment's queued owners now.
-                drainDeferredComReleasesForCurrentContext()
+                // Host requests flush synchronously. Only a UI retirement may yield after
+                // the entire protocol and all explicit releases have completed.
+                if (!afterRetirement) drainDeferredComReleasesForCurrentContext()
             }
         }
     }
