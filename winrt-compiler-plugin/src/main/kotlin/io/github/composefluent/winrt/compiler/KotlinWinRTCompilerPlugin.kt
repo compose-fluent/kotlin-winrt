@@ -58,6 +58,8 @@ import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrFunctionReference
+import org.jetbrains.kotlin.ir.expressions.IrRichFunctionReference
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
@@ -382,7 +384,9 @@ class KotlinWinRTIrGenerationExtension(
         }
         // Generated SDK declarations are not JVM application roots. Keep generated XAML callbacks,
         // overlays and authored declarations: their calls are executable business uses.
-        val userFiles = if (nativeTarget) null else moduleFragment.files.filterNot(collector::isProjectionFile).toSet()
+        val userFiles = if (nativeTarget) null else moduleFragment.files.filterNot {
+            it.isKotlinWinRTGeneratedFile() && collector.isProjectionFile(it)
+        }.toSet()
         val includeFile: (IrFile) -> Boolean = { userFiles == null || it in userFiles }
         val nameBasedTypes = if (usagePath != null) collector.collectNameBasedTypes(moduleFragment, includeFile) else emptySet()
         lowerWinRTProjectionCallSites(
@@ -1425,23 +1429,29 @@ class KotlinWinRTIrGenerationExtension(
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
         initialize: IrSimpleFunctionSymbol?,
-        lookups: Set<IrCall> = emptySet(),
+        lookups: Set<IrExpression> = emptySet(),
     ) {
         moduleFragment.transformChildrenVoid(
             object : IrElementTransformerVoidWithContext() {
+                private fun installForLookup(expression: IrExpression): IrExpression {
+                    if (initialize == null || expression !in lookups) return expression
+                    val scope = currentScope?.scope?.scopeOwnerSymbol ?: return expression
+                    val builder = DeclarationIrBuilder(pluginContext, scope, expression.startOffset, expression.endOffset)
+                    return builder.irBlock(resultType = expression.type) {
+                        +builder.irCall(initialize)
+                        +expression
+                    }
+                }
+
+                override fun visitFunctionReference(expression: IrFunctionReference): IrExpression =
+                    installForLookup(super.visitFunctionReference(expression))
+
+                override fun visitRichFunctionReference(expression: IrRichFunctionReference): IrExpression =
+                    installForLookup(super.visitRichFunctionReference(expression))
+
                 override fun visitCall(expression: IrCall): IrExpression {
                     val call = super.visitCall(expression) as IrCall
-                    if (initialize != null && call in lookups) {
-                        val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
-                        val builder = DeclarationIrBuilder(pluginContext, scope, call.startOffset, call.endOffset)
-                        return builder.irBlock(resultType = call.type) {
-                            +builder.irCall(initialize)
-                            +call
-                        }
-                    }
-                    if (!call.isProjectionSupportEnsureInitializedCall()) {
-                        return call
-                    }
+                    if (!call.isProjectionSupportEnsureInitializedCall()) return installForLookup(call)
                     val builderScope = currentScope?.scope?.scopeOwnerSymbol
                         ?: return call.also {
                             pluginContext.reportUnloweredCompilerPluginIntrinsic(

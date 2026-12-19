@@ -21,7 +21,8 @@ internal fun IrElement.referencedDeclaration(): IrDeclaration? = when (this) {
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistrarEntry>) {
     private companion object {
-        val lookupOwners = setOf("TypeNameSupport", "WinRTTypeRegistry", "Projections", "ComWrappersSupport", "WinRTValueBoxing")
+        val lookupOwners = setOf("TypeNameSupport", "WinRTTypeRegistry", "Projections", "ComWrappersSupport",
+            "WinRTValueBoxing", "GuidGenerator", "TypeExtensions")
         val factoryNames = setOf("ActivationFactory", "ComposableFactory")
         val identityLabelConstructors = setOf(
             "io.github.composefluent.winrt.runtime.WinUIXamlTypeDefinition",
@@ -79,7 +80,7 @@ internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistr
     class Discovery(
         val entries: List<KotlinWinRTProjectionRegistrarEntry>,
         val usage: ProjectionUsage,
-        val lookups: Set<IrCall>,
+        val lookups: Set<IrExpression>,
     )
 
     fun discover(
@@ -102,7 +103,7 @@ internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistr
         val instances = LinkedHashSet(statics)
         val exposed = linkedSetOf<String>()
         val constructed = linkedSetOf<String>()
-        val lookups = mutableSetOf<IrCall>()
+        val lookups = mutableSetOf<IrExpression>()
         private val referenced = mutableSetOf<IrDeclaration>()
         private val inherited = mutableSetOf<IrClass>()
 
@@ -157,22 +158,26 @@ internal class ProjectionUseCollector(entries: List<KotlinWinRTProjectionRegistr
                     element.superTypes.forEach { it.classOrNull?.owner?.let(::expose) }
                 }
             }
-            element.referencedDeclaration()?.let(::reference)
-            if (trackLookups && element is IrCall && element.isProjectionLookup()) lookups += element
+            val declaration = element.referencedDeclaration() ?: return
+            reference(declaration)
+            if (trackLookups && declaration is IrSimpleFunction && element is IrExpression &&
+                (element is IrCall || element is IrFunctionReference || element is IrRichFunctionReference) &&
+                declaration.isProjectionLookup()
+            ) lookups += element
         }
     }
 
     // A direct lookup in user code may precede any projected constructor or Metadata access.
     // Only these sites need an extra installation edge. Normal ABI calls remain untouched.
-    private fun IrCall.isProjectionLookup(): Boolean {
-        val owner = symbol.owner.parent as? IrClass ?: return false
+    private fun IrSimpleFunction.isProjectionLookup(): Boolean {
+        val owner = parent as? IrClass ?: return false
         val name = owner.name.asString()
         if (name !in lookupOwners || owner.fqNameWhenAvailable?.asString() != "io.github.composefluent.winrt.runtime.$name") return false
-        val method = symbol.owner.name.asString()
+        val method = this.name.asString()
         return when (name) {
-            "WinRTTypeRegistry", "Projections", "TypeNameSupport" -> !method.startsWith("register")
+            "WinRTTypeRegistry", "Projections", "TypeNameSupport", "TypeExtensions", "GuidGenerator" -> !method.startsWith("register")
             "ComWrappersSupport" -> method.startsWith("createRcw") || method.startsWith("wrapGenerated") || method == "findObject"
-            "WinRTValueBoxing" -> method.startsWith("unbox") || method.startsWith("project") || method.startsWith("box")
+            "WinRTValueBoxing" -> !method.startsWith("register")
             else -> false
         }
     }
