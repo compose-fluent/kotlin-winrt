@@ -437,6 +437,28 @@ object MarshalBlittable {
         )
     }
 
+    // Both array constructors own only one buffer. Keep the destination unboxed when
+    // entering the typed loop from the shared allocator, including on Kotlin/Native.
+    private fun interface ArrayCopy<T> : (Array<out T?>?, RawAddress) -> Unit {
+        override fun invoke(values: Array<out T?>?, destination: RawAddress)
+    }
+
+    private fun <T> arrayCreator(
+        kind: NativeStructScalarKind,
+        copy: ArrayCopy<T>,
+    ): (Array<out T?>?) -> WinRTAbiArray? = { values ->
+        if (values == null) null else {
+            val array = WinRTAbiArray.allocateInput(values.size, kind.sizeBytes.toInt(), kind.alignmentBytes.toInt())
+            try {
+                copy(values, array.data)
+                array
+            } catch (failure: Throwable) {
+                failure.attemptRelease { array.close() }
+                throw failure
+            }
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private inline fun <T, ABI : Any> scalar(
         category: WinRTAbiCategory,
@@ -444,8 +466,21 @@ object MarshalBlittable {
         crossinline toAbi: (T) -> ABI,
         crossinline fromAbi: (Any?) -> T,
         crossinline copyManaged: (T?, RawAddress) -> Unit,
-    ): Marshaler<T> =
-        Marshaler(
+    ): Marshaler<T> {
+        // Specialize the element store once per type. No callbacks or type dispatch
+        // inside the loop, whether filling an existing destination or creating a copy.
+        val copyArray = ArrayCopy<T> { values, destination ->
+            if (values != null) {
+                val stride = abiKind.sizeBytes
+                var offset = 0L
+                for (value in values) {
+                    copyManaged(value, PlatformAbi.slice(destination, offset, stride))
+                    offset += stride
+                }
+            }
+        }
+        val createArray = arrayCreator(abiKind, copyArray)
+        return Marshaler(
             abiCategory = category,
             createMarshalerImpl = { it },
             getAbiImpl = { value ->
@@ -461,21 +496,16 @@ object MarshalBlittable {
             copyManagedImpl = { value, destination -> copyManaged(value, destination) },
             disposeMarshalerImpl = {},
             disposeAbiImpl = {},
-            createMarshalerArrayImpl = { values ->
-                createBlittableArray(values, abiKind, copyManaged)
-            },
+            createMarshalerArrayImpl = createArray,
             fromAbiArrayImpl = { length, data ->
                 decodeBlittableArray(length, data, abiKind, fromAbi)
             },
-            fromManagedArrayImpl = { values ->
-                createBlittableArray(values, abiKind, copyManaged)
-            },
-            copyManagedArrayImpl = { values, destination ->
-                copyBlittableArray(values, destination, abiKind.sizeBytes, copyManaged)
-            },
+            fromManagedArrayImpl = createArray,
+            copyManagedArrayImpl = copyArray,
             disposeMarshalerArrayImpl = { array -> array?.close() },
             disposeAbiArrayImpl = { _, _ -> },
         )
+    }
 }
 
 object MarshalString {
@@ -887,30 +917,6 @@ private fun <T> pointerMarshaler(
         },
     )
 
-private inline fun <T> createBlittableArray(
-    values: Array<out T?>?,
-    abiKind: NativeStructScalarKind,
-    copyManaged: (T?, RawAddress) -> Unit,
-): WinRTAbiArray? {
-    if (values == null) {
-        return null
-    }
-
-    val stride = abiKind.sizeBytes
-    val array = WinRTAbiArray.allocateInput(
-        length = values.size,
-        elementSizeBytes = stride.toInt(),
-        elementAlignmentBytes = abiKind.alignmentBytes.toInt(),
-    )
-    return try {
-        copyBlittableArray(values, array.data, stride, copyManaged)
-        array
-    } catch (error: Throwable) {
-        array.close()
-        throw error
-    }
-}
-
 private inline fun <T> decodeBlittableArray(
     length: Int,
     data: RawAddress,
@@ -923,22 +929,6 @@ private inline fun <T> decodeBlittableArray(
     val stride = abiKind.sizeBytes
     return List(length) { index ->
         fromAbi(data.elementSlice(index, stride))
-    }
-}
-
-private inline fun <T> copyBlittableArray(
-    values: Array<out T?>?,
-    destination: RawAddress,
-    stride: Long,
-    copyManaged: (T?, RawAddress) -> Unit,
-) {
-    if (values == null) {
-        return
-    }
-    var offset = 0L
-    for (value in values) {
-        copyManaged(value, PlatformAbi.slice(destination, offset, stride))
-        offset += stride
     }
 }
 

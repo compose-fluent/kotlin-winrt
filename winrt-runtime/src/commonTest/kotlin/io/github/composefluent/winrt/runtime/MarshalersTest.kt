@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -20,6 +21,40 @@ class MarshalersTest {
                 assertEquals(listOf(13, 0, 17), ints.fromAbiArray(second.length, second.data))
             }
             assertEquals(listOf(7, 11), ints.fromAbiArray(first.length, first.data))
+        }
+    }
+
+    @Test
+    fun scalar_array_creation_and_fill_use_the_same_element_layout() {
+        fun <T : Any> roundTrip(marshaler: Marshaler<T>, values: Array<out T?>, zero: T) {
+            val expected = listOf(values.first(), zero)
+            assertNotNull(marshaler.createMarshalerArray(values)).use { input ->
+                assertNotNull(marshaler.fromManagedArray(values)).use { output ->
+                    assertEquals(expected, marshaler.fromAbiArray(input.length, input.data))
+                    marshaler.copyManagedArray(values.reversedArray(), output.data)
+                    assertEquals(expected.reversed(), marshaler.fromAbiArray(output.length, output.data))
+                }
+                assertEquals(expected, marshaler.fromAbiArray(input.length, input.data))
+            }
+        }
+        roundTrip(Marshaler.int8(), arrayOf(Byte.MIN_VALUE, null), 0)
+        roundTrip(Marshaler.uint8(), arrayOf(UByte.MAX_VALUE, null), 0u)
+        roundTrip(Marshaler.int16(), arrayOf(Short.MIN_VALUE, null), 0)
+        roundTrip(Marshaler.uint16(), arrayOf(UShort.MAX_VALUE, null), 0u)
+        roundTrip(Marshaler.int32(), arrayOf(Int.MIN_VALUE, null), 0)
+        roundTrip(Marshaler.uint32(), arrayOf(UInt.MAX_VALUE, null), 0u)
+        roundTrip(Marshaler.int64(), arrayOf(Long.MIN_VALUE, null), 0L)
+        roundTrip(Marshaler.uint64(), arrayOf(ULong.MAX_VALUE, null), 0uL)
+        roundTrip(Marshaler.float32(), arrayOf(-1.5f, null), 0f)
+        roundTrip(Marshaler.float64(), arrayOf(2.25, null), 0.0)
+        roundTrip(Marshaler.boolean(), arrayOf(true, null), false)
+        roundTrip(Marshaler.char16(), arrayOf('\uFFFF', null), '\u0000')
+        roundTrip(Marshaler.guid(), arrayOf(IID.IUnknown, null), Guid.fromLittleEndianBytes(ByteArray(Guid.BYTE_SIZE)))
+        assertNull(Marshaler.int32().createMarshalerArray(null))
+        assertNull(Marshaler.int32().fromManagedArray(null))
+        assertNotNull(Marshaler.int32().fromManagedArray(emptyArray())).use {
+            assertEquals(0, it.length)
+            assertTrue(PlatformAbi.isNull(it.data))
         }
     }
 
