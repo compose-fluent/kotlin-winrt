@@ -73,7 +73,14 @@ internal fun projectionAbiInventory(directory: File): Map<String, String> {
                 // Debug locations refer to implementation source bodies and are not ABI.
                 // Java/ASM overlays have no Kotlin inline body contract. Their structural
                 // byte stream is hashed only, never loaded as an executable class.
-                reader.accept(writer, ClassReader.SKIP_DEBUG or if (kotlinMetadata) 0 else ClassReader.SKIP_CODE)
+                // Kotlin also serializes the SMAP as a binary annotation. ASM's SKIP_DEBUG
+                // skips the class-file attribute but leaves this second copy of source locations.
+                val abi = object : ClassVisitor(Opcodes.ASM9, writer) {
+                    override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? =
+                        if (!visible && descriptor == "Lkotlin/jvm/internal/SourceDebugExtension;") null
+                        else super.visitAnnotation(descriptor, visible)
+                }
+                reader.accept(abi, ClassReader.SKIP_DEBUG or if (kotlinMetadata) 0 else ClassReader.SKIP_CODE)
                 writer.toByteArray()
             } else KotlinModuleMetadata.read(file.readBytes()).apply {
                 kmModule.packageParts.values.forEach { parts -> parts.fileFacades.removeAll(emptyFacades) }

@@ -77,11 +77,19 @@ class ProjectionAbiInventoryTest {
     @Test fun ignores_source_locations_but_preserves_inline_code_and_kotlin_metadata() {
         // These are already ABI-producer outputs. Ordinary bodies have been erased there;
         // bodies still present here (inline/PublishedApi) must participate in compatibility.
-        fun inventory(line: Int, constant: Int, metadata: String): Map<String, String> {
+        fun inventory(line: Int, constant: Int, metadata: String, annotation: String = "api"): Map<String, String> {
             val root = temporary.newFolder()
             val writer = ClassWriter(0)
             writer.visit(Opcodes.V21, Opcodes.ACC_PUBLIC, "Fixture", null, "java/lang/Object", null)
             writer.visitSource("Fixture$line.kt", null)
+            writer.visitAnnotation("Lkotlin/jvm/internal/SourceDebugExtension;", false).apply {
+                visitArray("value").apply { visit(null, "SMAP\nFixture$line.kt"); visitEnd() }
+                visitEnd()
+            }
+            writer.visitAnnotation("Lsample/Contract;", false).apply {
+                visit("value", annotation)
+                visitEnd()
+            }
             writer.visitAnnotation("Lkotlin/Metadata;", true).apply {
                 visitArray("d2").apply { visit(null, metadata); visitEnd() }
                 visitEnd()
@@ -104,5 +112,6 @@ class ProjectionAbiInventoryTest {
         assertEquals(original, inventory(100, 42, "name"))
         assertNotEquals(original, inventory(1, 43, "name"))
         assertNotEquals(original, inventory(1, 42, "renamed"))
+        assertNotEquals(original, inventory(1, 42, "name", "changed"))
     }
 }
