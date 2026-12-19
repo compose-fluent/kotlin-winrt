@@ -394,17 +394,6 @@ internal expect fun classifyComAgility(pointer: RawComPtr): Boolean
  */
 internal expect fun tryQueryComInterface(unknown: RawAddress, interfaceId: Guid): RawAddress
 
-/**
- * QI transport for activation and caller-scoped object-reference ownership.
- * CsWinRT keeps HRESULT and pointer local. Native inlines the temporary carrier so
- * it can be eliminated; JVM retains its QI call boundary rather than expanding FFM
- * scratch handling into these callers. Other QI consumers keep their existing shape.
- */
-internal expect inline fun queryObjectReferenceInterface(
-    unknown: RawAddress,
-    interfaceId: Guid,
-): NativePointerResult
-
 private const val queryInterfaceScratchSizeBytes = Guid.BYTE_SIZE + Long.SIZE_BYTES
 
 /**

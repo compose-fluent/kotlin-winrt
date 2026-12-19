@@ -143,15 +143,10 @@ internal open class RawComObjectReferenceSupport(
         consumeReference: (RawComPtr, Guid, RawComPtr, Boolean) -> T,
     ): T? {
         return withCall { activePointer ->
-            withQueryInterfaceResult(activePointer.asRawAddress(), requestedInterfaceId) { hResult, pointer ->
-                val queriedPointer = pointer.asRawComPtr()
-                if (hResult == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(queriedPointer)) {
-                    return null
-                }
-                WinRTPlatformApi.checkSucceededRaw(hResult)
-                if (isAggregated) WinRTPlatformApi.releaseRaw(pointer)
-                return consumeReference(queriedPointer, requestedInterfaceId, referenceTrackerHandle, isAggregated)
-            }
+            val pointer = tryQueryOwnedInterface(activePointer.asRawAddress(), requestedInterfaceId)
+            if (PlatformAbi.isNull(pointer)) return null
+            if (isAggregated) WinRTPlatformApi.releaseRaw(pointer)
+            consumeReference(pointer.asRawComPtr(), requestedInterfaceId, referenceTrackerHandle, isAggregated)
         }
     }
 
@@ -160,11 +155,7 @@ internal open class RawComObjectReferenceSupport(
         consumeReference: (RawComPtr, Guid, RawComPtr, Boolean) -> T,
     ): Result<T> =
         runCatching {
-            tryQueryInterface(requestedInterfaceId, consumeReference)
-                ?: throw WinRTUnsupportedOperationException(
-                    "QueryInterface failed for $requestedInterfaceId with ${KnownHResults.E_NOINTERFACE}",
-                    KnownHResults.E_NOINTERFACE,
-                )
+            tryQueryInterface(requestedInterfaceId, consumeReference) ?: throwNoInterface(requestedInterfaceId)
         }
 
     fun tryInitializeReferenceTracker(
@@ -432,14 +423,7 @@ internal fun sameComIdentity(left: RawComPtr, right: RawComPtr): Boolean {
 }
 
 private fun tryQueryIUnknown(target: RawComPtr): RawComPtr =
-    withQueryInterfaceResult(target.asRawAddress(), IID.IUnknown) { hResult, pointer ->
-        val unknownPointer = pointer.asRawComPtr()
-        if (hResult == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(unknownPointer)) {
-            return@withQueryInterfaceResult PlatformAbi.nullComPtr
-        }
-        WinRTPlatformApi.checkSucceededRaw(hResult)
-        unknownPointer
-    }
+    tryQueryOwnedInterface(target.asRawAddress(), IID.IUnknown).asRawComPtr()
 
 // Keep exception allocation outside inline ABI callers, as with CsWinRT's
 // ObjectDisposedException.ThrowIf, while preserving the checked lease contract.

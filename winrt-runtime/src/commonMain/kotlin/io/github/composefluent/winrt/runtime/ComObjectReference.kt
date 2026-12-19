@@ -229,11 +229,7 @@ open class ComObjectReference internal constructor(
         comPtr.tryQueryInterface(IID.IInspectable)?.let(::InspectableReference)
 
     fun asInspectable(): IInspectableReference =
-        tryAsInspectable()
-            ?: throw WinRTUnsupportedOperationException(
-                "QueryInterface failed for ${IID.IInspectable} with ${KnownHResults.E_NOINTERFACE}",
-                KnownHResults.E_NOINTERFACE,
-            )
+        tryAsInspectable() ?: throwNoInterface(IID.IInspectable)
 
     fun sameIdentity(other: ComObjectReference): Boolean =
         withLeasedPointer { left -> other.withLeasedPointer { right -> sameComIdentity(left, right) } }
@@ -504,17 +500,22 @@ internal fun ComObjectReference.acquireOwnedInterfaceAbi(iid: Guid): RawAddress 
     }
 }
 
-internal fun queryOwnedInterface(source: RawAddress, iid: Guid): RawAddress =
+internal fun throwNoInterface(iid: Guid): Nothing =
+    throw WinRTUnsupportedOperationException(
+        "QueryInterface failed for $iid with ${KnownHResults.E_NOINTERFACE}", KnownHResults.E_NOINTERFACE,
+    )
+
+// Only a successful IUnknown::QueryInterface transfers a reference. In particular, do
+// not call Release on a failed query's out slot, even if a provider left it nonzero.
+internal fun tryQueryOwnedInterface(source: RawAddress, iid: Guid, operation: String = "WinRT call"): RawAddress =
     withQueryInterfaceResult(source, iid) { hr, result ->
-        if (hr == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(result)) {
-            disposeComAbi(result)
-            throw WinRTUnsupportedOperationException(
-                "QueryInterface failed for $iid with ${KnownHResults.E_NOINTERFACE}", KnownHResults.E_NOINTERFACE,
-            )
-        }
-        if (hr < 0) throwOwnedInterfaceResultFailure(hr, result, "QueryInterface")
+        if (hr == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(result)) return RawAddress.Null
+        HResult(hr).requireSuccess(operation)
         result
     }
+
+internal fun queryOwnedInterface(source: RawAddress, iid: Guid): RawAddress =
+    tryQueryOwnedInterface(source, iid, "QueryInterface").also { if (PlatformAbi.isNull(it)) throwNoInterface(iid) }
 
 // The caller transfers its owned ABI result even if constructing the wrapper fails.
 internal inline fun <T : ComObjectReference> createReferenceForOwnedInterfaceResult(

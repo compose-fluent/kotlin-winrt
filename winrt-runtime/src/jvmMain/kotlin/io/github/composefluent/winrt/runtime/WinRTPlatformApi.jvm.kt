@@ -1048,12 +1048,6 @@ actual object WinRTPlatformApi {
 
 internal val WindowsRuntimePlatform = WinRTPlatformApi
 
-@Suppress("NOTHING_TO_INLINE")
-internal actual inline fun queryObjectReferenceInterface(
-    unknown: RawAddress,
-    interfaceId: Guid,
-): NativePointerResult = WinRTPlatformApi.queryInterfaceRaw(unknown, interfaceId)
-
 internal actual inline fun <T> withQueryInterfaceResult(
     unknown: RawAddress,
     interfaceId: Guid,
@@ -1262,10 +1256,8 @@ internal actual fun supportsComInterface(unknown: RawAddress, interfaceId: Guid)
     return true
 }
 
-internal actual fun tryQueryComInterface(unknown: RawAddress, interfaceId: Guid): RawAddress {
-    val result = WinRTPlatformApi.queryInterfaceRaw(unknown, interfaceId)
-    return if (result.hResultValue < 0) RawAddress.Null else result.pointer
-}
+internal actual fun tryQueryComInterface(unknown: RawAddress, interfaceId: Guid): RawAddress =
+    withQueryInterfaceResult(unknown, interfaceId) { hr, pointer -> if (hr < 0) RawAddress.Null else pointer }
 
 internal data class PointerResult(
     val hResult: HResult,

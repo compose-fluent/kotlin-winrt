@@ -122,12 +122,6 @@ internal actual inline fun <T> withResolvedInterfaceResult(
     return consume(result.getIntAt(2), RawAddress(result.getLongAt(0)))
 }
 
-@Suppress("NOTHING_TO_INLINE")
-internal actual inline fun queryObjectReferenceInterface(
-    unknown: RawAddress,
-    interfaceId: Guid,
-): NativePointerResult = withQueryInterfaceResult(unknown, interfaceId, ::NativePointerResult)
-
 internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
     if (pointer.value == 0L) throwNullNativePointer()
     val result = kotlin_winrt_classify_agility(pointer.value.toULong())

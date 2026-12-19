@@ -305,18 +305,10 @@ internal sealed class ComPtr private constructor(
             }
         }
 
-    private fun queryScopedInterfaceAbi(activePointer: RawComPtr, interfaceId: Guid): RawAddress {
-        val result = queryObjectReferenceInterface(activePointer.asRawAddress(), interfaceId)
-        val pointer = result.pointer
-        if (result.hResultValue == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(pointer)) {
-            throw WinRTUnsupportedOperationException(
-                "QueryInterface failed for $interfaceId with " + KnownHResults.E_NOINTERFACE,
-                KnownHResults.E_NOINTERFACE,
-            )
+    private fun queryScopedInterfaceAbi(activePointer: RawComPtr, interfaceId: Guid): RawAddress =
+        tryQueryOwnedInterface(activePointer.asRawAddress(), interfaceId).also {
+            if (PlatformAbi.isNull(it)) throwNoInterface(interfaceId)
         }
-        WinRTPlatformApi.checkSucceededRaw(result.hResultValue)
-        return pointer
-    }
 
     fun tryInitializeReferenceTracker(addRefFromTrackerSource: Boolean = true): Boolean =
         try {

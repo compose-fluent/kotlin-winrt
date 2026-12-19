@@ -395,6 +395,30 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun failed_query_never_owns_a_stale_output_even_when_it_aliases_the_receiver() {
+        FakeReferenceTrackerHost.create().use { host ->
+            // This provider deliberately writes a borrowed address without transferring a reference.
+            host.forcedQueryOutput = host.objectPointer
+            for (failure in listOf(KnownHResults.E_NOINTERFACE, KnownHResults.E_FAIL)) {
+                host.forcedQueryHResult = failure.value
+                assertTrue(PlatformAbi.isNull(tryQueryComInterface(host.objectPointer, IID.IInspectable)))
+                val error = assertFailsWith<WinRTRuntimeException> {
+                    queryOwnedInterface(host.objectPointer, IID.IInspectable)
+                }
+                assertEquals(failure, error.hResult)
+                if (failure == KnownHResults.E_NOINTERFACE) {
+                    assertTrue(PlatformAbi.isNull(tryQueryOwnedInterface(host.objectPointer, IID.IInspectable)))
+                } else {
+                    assertEquals(failure, assertFailsWith<WinRTRuntimeException> {
+                        tryQueryOwnedInterface(host.objectPointer, IID.IInspectable)
+                    }.hResult)
+                }
+                assertEquals(0, host.objectReleaseCalls)
+            }
+        }
+    }
+
+    @Test
     fun failed_optional_tracker_query_does_not_attach_or_release_a_tracker() {
         // CsWinRT 3 WindowsRuntimeObjectReference.Initialization treats any failed
         // optional tracker QI as absent, with no tracker-source lifetime to attach.
@@ -1363,6 +1387,7 @@ class ReferenceTrackerInteropTest {
         var failDisconnect: Boolean = false
         var foundTarget: RawAddress? = null
         var forcedQueryHResult: Int? = null
+        var forcedQueryOutput: RawAddress? = null
         var releaseDisconnectedOnDisconnect: Boolean = false
         var onDisconnect: (() -> Unit)? = null
         var onReferenceTrackingStarted: (() -> Unit)? = null
@@ -1388,7 +1413,10 @@ class ReferenceTrackerInteropTest {
         }
 
         private fun queryInterface(args: List<Any?>): Int {
-            forcedQueryHResult?.let { return it }
+            forcedQueryHResult?.let { hr ->
+                forcedQueryOutput?.let { PlatformAbi.writePointer(args[2] as RawAddress, it) }
+                return hr
+            }
             val iidPointer = args[1] as RawAddress
             val resultPointer = args[2] as RawAddress
             val iid = PlatformAbi.readGuid(iidPointer)
