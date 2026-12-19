@@ -4,6 +4,7 @@ package io.github.composefluent.winrt.runtime
  * FIFO shared by the Windows and Microsoft DispatcherQueue projections. A single
  * reusable handler calls [drain]. No platform call or user action runs under the lock.
  */
+@InternalWinRTApi
 class WinRTDispatcherQueueSupport {
     private enum class State { Idle, Scheduled, Draining }
 

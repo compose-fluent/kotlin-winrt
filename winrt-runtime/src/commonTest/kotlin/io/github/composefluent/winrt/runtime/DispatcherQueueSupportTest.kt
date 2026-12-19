@@ -6,6 +6,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+@OptIn(InternalWinRTApi::class)
 class DispatcherQueueSupportTest {
     @Test
     fun scheduled_posts_share_a_wakeup_and_drain_in_fifo_order_across_reentry() {

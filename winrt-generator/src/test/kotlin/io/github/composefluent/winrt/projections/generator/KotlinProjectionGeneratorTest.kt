@@ -20952,6 +20952,7 @@ class KotlinProjectionGeneratorTest {
 
         val addition = filesByName.getValue("DispatcherQueueCoroutineDispatcher.kt").contents
         assertTrue(addition.contains("package microsoft.ui.dispatching"))
+        assertTrue(addition.contains("@OptIn(InternalWinRTApi::class)"))
         assertTrue(addition.contains("public class DispatcherQueueCoroutineDispatcher"))
         assertTrue(addition.contains(": CoroutineDispatcher()"))
         assertTrue(addition.contains("private val dispatcherQueue: DispatcherQueue"))

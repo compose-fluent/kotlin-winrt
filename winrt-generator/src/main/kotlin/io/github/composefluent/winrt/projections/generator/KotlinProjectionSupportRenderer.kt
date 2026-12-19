@@ -465,12 +465,14 @@ class KotlinProjectionSupportRenderer private constructor(
             package $packageName
 
             import io.github.composefluent.winrt.runtime.ExceptionHelpers
+            import io.github.composefluent.winrt.runtime.InternalWinRTApi
             import io.github.composefluent.winrt.runtime.WinRTDispatcherQueueSupport
             import kotlin.coroutines.CoroutineContext
             import kotlinx.coroutines.CoroutineDispatcher
             import kotlinx.coroutines.Runnable
 
             /** Coalesces posts through one reusable WinRT handler. */
+            @OptIn(InternalWinRTApi::class)
             public class DispatcherQueueCoroutineDispatcher(
               private val dispatcherQueue: ${dispatcherQueueType.simpleName},
             ) : CoroutineDispatcher() {
