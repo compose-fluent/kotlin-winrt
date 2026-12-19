@@ -2847,7 +2847,7 @@ private fun configureWinRTGeneration(
     }
     if (project.plugins.hasPlugin("winrt.prebuilt-projection")) {
         val overlays = project.tasks.register("generateWinRTSdkBusinessOverlays", GenerateWinRTSdkOverlaysTask::class.java) { task ->
-            task.recipeDirectory.set(referenceTask.flatMap { it.outputDirectory.dir("kotlin-winrt-native-recipe") })
+            task.bindReference(referenceTask.flatMap { it.outputDirectory })
             task.outputDirectory.set(project.layout.buildDirectory.dir("generated/kotlin-winrt-sdk-overlays"))
         }
         val originalSources = project.layout.buildDirectory.dir("generated/kotlin-winrt/src").get().asFile.toPath().toAbsolutePath().normalize()
@@ -3452,7 +3452,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
     val nativeBusinessOverlays = project.tasks.register("generateWinRTNativeBusinessOverlays", GenerateWinRTSdkOverlaysTask::class.java) {
         it.group = "kotlin-winrt"
         it.description = "Generates Native business overlays from the public projection recipe."
-        it.recipeDirectory.set(referenceGeneratorTask.flatMap { generator -> generator.outputDirectory.dir("kotlin-winrt-native-recipe") })
+        it.bindReference(referenceGeneratorTask.flatMap { generator -> generator.outputDirectory })
         it.outputDirectory.set(project.layout.buildDirectory.dir("$NATIVE_BUSINESS_PROJECTION_ROOT/overlays"))
     }
     kotlin.targets.withType(KotlinNativeTarget::class.java).all { target ->

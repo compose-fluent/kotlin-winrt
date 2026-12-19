@@ -5,6 +5,7 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionInputContract
+import io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe
 import io.github.composefluent.winrt.runtime.Guid
 import java.nio.file.Files
 import java.nio.file.Path
@@ -214,12 +215,16 @@ internal fun materializePreparedStaticSources(sourceRoot: Path, generatedRoot: P
  */
 private fun markedGeneratedProjectionFiles(root: Path, knownFiles: Set<String> = emptySet()): Set<String> {
     if (!Files.isDirectory(root)) return emptySet()
+    val overlays = root.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY)
+    val marker = overlays.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER)
+    val hasOverlays = Files.isRegularFile(marker)
     return Files.walk(root).use { paths ->
         paths.filter { root.relativize(it).toString().replace('\\', '/') !in knownFiles }
             .filter {
                 val relative = root.relativize(it).toString().replace('\\', '/')
                 isGeneratedWinRTProjectionSource(it.toFile()) || Files.isRegularFile(it) &&
                     (relative.startsWith("kotlin-winrt-support/") ||
+                        hasOverlays && (it == marker || it.startsWith(overlays) && relative.endsWith(".kt")) ||
                         relative == "kotlin-winrt-native-recipe/recipe.json" ||
                         relative == "kotlin-winrt-native-recipe/model.json")
             }

@@ -97,12 +97,42 @@ internal fun nativeProjectionOwnerGraph(owners: Set<String>, dependencies: Map<S
 
 @CacheableTask
 abstract class GenerateWinRTSdkOverlaysTask : DefaultTask() {
-    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
-    abstract val recipeDirectory: DirectoryProperty
+    @get:Internal abstract val recipeDirectory: DirectoryProperty
+    @get:Internal protected abstract val referenceDirectory: DirectoryProperty
+    @get:Inject protected abstract val files: FileSystemOperations
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    internal fun bindReference(root: Provider<Directory>) {
+        referenceDirectory.set(root)
+        recipeDirectory.convention(root.map { it.dir("kotlin-winrt-native-recipe") })
+    }
+
+    // An empty inventory is meaningful. Old recipes and caller-selected directories
+    // must still generate their own overlays, even if a sibling happens to exist.
+    @get:InputDirectory @get:PathSensitive(PathSensitivity.RELATIVE)
+    val overlayInputs: Provider<Directory>
+        get() {
+            val reference = referenceDirectory
+            return recipeDirectory.map { recipe ->
+                val root = reference.orNull ?: return@map recipe
+                if (root.dir("kotlin-winrt-native-recipe").asFile != recipe.asFile) return@map recipe
+                val prepared = root.dir(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY)
+                if (prepared.file(NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER).asFile.isFile) prepared else recipe
+            }
+        }
+
     @TaskAction fun generate() {
-        NativeProjectionRecipe.read(recipeDirectory.get().asFile.toPath())
-            .generateBusinessOverlays(outputDirectory.get().asFile.toPath())
+        val input = overlayInputs.get().asFile
+        if (input == recipeDirectory.get().asFile) {
+            NativeProjectionRecipe.read(input.toPath()).generateBusinessOverlays(outputDirectory.get().asFile.toPath())
+        } else {
+            files.sync { spec ->
+                spec.from(input)
+                spec.into(outputDirectory)
+                spec.include("**/*.kt")
+                spec.preserve { it.exclude("**/*.kt") }
+            }
+        }
     }
 }
 
@@ -344,8 +374,12 @@ internal fun configureNativeDemandVariant(
         it.outputFile.set(usageOutput)
     } else null
     val recipe = if (hasProjection) project.tasks.register("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java) {
-        it.recipeDirectory.set(project.layout.buildDirectory.dir("generated/kotlin-winrt/reference/src/kotlin-winrt-native-recipe"))
-        it.dependsOn("generateWinRTReferenceProjections")
+        // A custom reference producer can still publish the conventional recipe path.
+        val defaultRecipe = project.layout.buildDirectory.dir("generated/kotlin-winrt/reference/src/kotlin-winrt-native-recipe")
+        it.recipeDirectory.set(project.tasks.named("generateWinRTReferenceProjections").map { producer ->
+            if (producer is GenerateWinRTProjectionsTask) producer.outputDirectory.get().dir("kotlin-winrt-native-recipe")
+            else defaultRecipe.get()
+        })
         it.moduleName.set(reference.compileTaskProvider.get().compilerOptions.moduleName.get())
         it.outputFile.set(project.layout.buildDirectory.file("libs/${target.name}.winrt-recipe"))
     } else null

@@ -3,7 +3,9 @@ package io.github.composefluent.windows.toolkit.gradle
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
+import io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe
 import java.nio.file.Files
+import org.gradle.testfixtures.ProjectBuilder
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -33,6 +35,37 @@ class ProjectionSourceCacheTest {
         } finally { root.toFile().deleteRecursively() }
     }
 
+    @Test fun native_overlays_only_reuse_complete_sources_from_the_bound_reference() {
+        val project = ProjectBuilder.builder().build()
+        val reference = project.layout.buildDirectory.dir("reference")
+        val root = reference.get().asFile
+        val recipe = root.resolve("kotlin-winrt-native-recipe")
+        val prepared = root.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY)
+        val source = prepared.resolve("sample/Adapter.kt")
+        source.parentFile.mkdirs()
+        source.writeText("class Adapter")
+        val task = project.tasks.create("overlays", GenerateWinRTSdkOverlaysTask::class.java)
+        task.bindReference(reference)
+        task.outputDirectory.set(project.layout.buildDirectory.dir("business"))
+        val output = task.outputDirectory.get().asFile.resolve("sample/Adapter.kt")
+        assertEquals(recipe, task.overlayInputs.get().asFile)
+        prepared.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER).createNewFile()
+        task.generate()
+        assertEquals(source.readText(), output.readText())
+        assertTrue(source.delete())
+        task.generate()
+        assertFalse(output.exists())
+
+        val custom = root.resolve("custom")
+        NativeProjectionRecipe.write(custom.toPath(), WinRTMetadataModel(emptyList()),
+            WinRTMetadataProjectionContext(sources = emptyList()), emptySet(), emptySet(), emptySet(), "custom.dll")
+        source.writeText("class OldAdapter")
+        task.recipeDirectory.fileValue(custom)
+        task.generate()
+        assertEquals(custom, task.overlayInputs.get().asFile)
+        assertFalse(output.exists())
+    }
+
     @Test fun disabling_local_projection_clears_uncached_support_records() {
         val root = Files.createTempDirectory("uncached-projection-support")
         val support = Files.createDirectories(root.resolve("kotlin-winrt-support"))
@@ -42,6 +75,10 @@ class ProjectionSourceCacheTest {
         val recipe = Files.createDirectories(root.resolve("kotlin-winrt-native-recipe"))
         Files.writeString(recipe.resolve("recipe.json"), "stale recipe")
         Files.writeString(recipe.resolve("model.json"), "stale model")
+        val overlays = Files.createDirectories(root.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY))
+        val marker = Files.createFile(overlays.resolve(NativeProjectionRecipe.BUSINESS_OVERLAYS_MARKER))
+        val adapter = Files.writeString(overlays.resolve("Old.kt"), "class Old")
+        val note = Files.writeString(overlays.resolve("README.txt"), "local note")
         Files.writeString(root.resolve("User.kt"), "class User")
         clearPreparedStaticSources(root)
         assertFalse(Files.exists(support.resolve("compiler-support.tsv")))
@@ -49,6 +86,12 @@ class ProjectionSourceCacheTest {
         assertFalse(Files.exists(support.resolve("xaml-component-resources.tsv")))
         assertFalse(Files.exists(recipe.resolve("recipe.json")))
         assertFalse(Files.exists(recipe.resolve("model.json")))
+        assertFalse(Files.exists(marker))
+        assertFalse(Files.exists(adapter))
+        assertTrue(Files.exists(note))
+        Files.writeString(adapter, "class UserSource")
+        clearPreparedStaticSources(root)
+        assertTrue(Files.exists(adapter))
         assertEquals("class User", Files.readString(root.resolve("User.kt")))
     }
 
