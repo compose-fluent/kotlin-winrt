@@ -1,0 +1,375 @@
+package io.github.composefluent.winrt.projections.generator
+
+import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
+import io.github.composefluent.winrt.metadata.WinRTEventDefinition
+import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
+import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
+import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
+import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
+import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
+import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeKind
+import io.github.composefluent.winrt.metadata.WinRTTypeRef
+import io.github.composefluent.winrt.metadata.metadataParameterCategoryFor
+import io.github.composefluent.winrt.metadata.projectedAttributes
+import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
+
+/** Resolves the instance and static surfaces of one declaration against its WinMD interfaces. */
+internal class KotlinProjectionMemberPlanner(
+    private val planner: KotlinProjectionPlanner,
+    private val type: WinRTTypeDefinition,
+    private val typesByQualifiedName: Map<String, WinRTTypeDefinition>,
+    private val semanticHelpers: WinRTMetadataSemanticHelpers,
+    private val slotCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
+) {
+    private val instances = linkedMapOf<String, KotlinProjectionInstanceMemberBinding>()
+    private val statics = linkedMapOf<String, KotlinProjectionStaticMemberBinding>()
+    val instanceBindings get() = instances.values.toList()
+    val staticBindings get() = statics.values.toList()
+    val abiSlotBindings = slots(type)
+
+    private val instanceOwners = buildList {
+        if (type.kind == WinRTTypeKind.Interface) add(type.qualifiedName)
+        else type.defaultInterfaceName?.let(::add)
+        for (implemented in type.implementedInterfaces) if (!implemented.isDefault) add(implemented.interfaceName)
+    }
+
+    init {
+        if (type.methods.isNotEmpty() || type.properties.isNotEmpty() || type.events.isNotEmpty()) {
+            val sites = declaringInterfaces(instanceOwners)
+            for (method in type.methods) if (method.isOrdinaryProjectedMethod()) bindMethod(sites, method)
+            for (property in type.properties) if (!property.isStatic) bindProperty(sites, property)
+            for (event in type.events) if (!event.isStatic) bindEvent(sites, event)
+        }
+        if (type.kind == WinRTTypeKind.RuntimeClass && type.activation.staticInterfaceNames.isNotEmpty()) {
+            bindStaticInterfaces(type.activation.staticInterfaceNames.distinct())
+        }
+    }
+
+    private fun bindStaticInterfaces(names: List<String>) {
+        val declarations = names.mapNotNull(typesByQualifiedName::get)
+        val sites = declaringInterfaces(names)
+        val counts = mutableMapOf<String, Int>()
+        for (owner in declarations) {
+            for (method in owner.methods) {
+                if (method.isProjectedCallableMethod()) counts[method.name] = (counts[method.name] ?: 0) + 1
+            }
+        }
+        // Preserve method/property/event order across interfaces and the first matching slot.
+        for (owner in declarations) {
+            for (method in owner.methods) {
+                if (method.isProjectedCallableMethod()) bindMethod(sites, method.copy(isStatic = true), owner, counts)
+            }
+        }
+        for (owner in declarations) {
+            for (property in owner.properties) bindProperty(sites, property.copy(isStatic = true), owner)
+        }
+        for (owner in declarations) {
+            for (event in owner.events) bindEvent(sites, event, owner)
+        }
+    }
+
+    // The interface that supplies the pointer can differ from the one declaring the slot.
+    // Keep the open declaration for the ABI and the closed members for signature matching.
+    private class DeclaringInterface(
+        val owner: String,
+        val slotInterfaceName: String,
+        val declaration: WinRTTypeDefinition?,
+        val arguments: List<WinRTTypeRef>,
+    ) {
+        val members = declaration?.substituteInterfaceMembers(arguments)
+        val attributes = declaration?.projectedAttributes().orEmpty().filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute)
+    }
+
+    private fun declaringInterfaces(owners: List<String>): List<DeclaringInterface> = buildList {
+        val seen = hashSetOf<String>()
+        val path = hashSetOf<String>()
+        fun visit(owner: String, name: String) {
+            if (name in seen) return
+            val declaration = typesByQualifiedName[name] ?: typesByQualifiedName[name.substringBefore('<').removeSuffix("?")]
+                ?: return
+            // A cyclic base can reappear with ever-growing generic arguments.
+            if (declaration.kind != WinRTTypeKind.Interface || !path.add(declaration.qualifiedName)) return
+            seen.add(name)
+            val arguments = genericArgumentTypeRefs(name)
+            add(DeclaringInterface(owner, declaration.qualifiedName, declaration, arguments))
+            for (base in declaration.implementedInterfaces) visit(owner, base.substitutedName(arguments))
+            path.remove(declaration.qualifiedName)
+        }
+        for (owner in owners) visit(owner, owner)
+    }
+
+    private fun bindMethod(
+        sites: List<DeclaringInterface>,
+        method: WinRTMethodDefinition,
+        staticOwner: WinRTTypeDefinition? = null,
+        nameCounts: Map<String, Int> = emptyMap(),
+    ) {
+        for (site in sites) {
+            val target = site.members ?: continue
+            if (staticOwner != null && target.qualifiedName != staticOwner.qualifiedName) continue
+            val match = target.methods.firstOrNull {
+                (staticOwner != null || it.isStatic == method.isStatic) && it.matchesMethodSignature(method)
+            }
+            if (staticOwner == null && match == null) continue
+            val signature = semanticHelpers.signatureWriterDescriptor(method)
+            val name = if (staticOwner == null) {
+                method.abiSlotConstantName(type.methods)
+            } else {
+                method.staticBindingSlotConstantName(staticOwner.methods, nameCounts)
+            }
+            val parameters = if (staticOwner == null) method.parameters.map {
+                KotlinProjectionAbiParameterBinding(it.name, classify(it.typeName), metadataParameterCategoryFor(it))
+            } else signature.parameters.map {
+                KotlinProjectionAbiParameterBinding(it.escapedName, classify(it.projectionTypeName), it.category)
+            }
+            bind(
+                site = site,
+                static = staticOwner != null,
+                slot = match?.abiSlotConstantName(target.methods) ?: method.abiSlotConstantName((staticOwner ?: type).methods),
+                result = classify(if (staticOwner == null) method.returnTypeName else signature.projectionReturnTypeName),
+                parameters = parameters,
+                noException = semanticHelpers.isNoException(match ?: method),
+                name = name,
+                signature = signature,
+                marshaler = semanticHelpers.abiMarshalerPlanDescriptor(method),
+            )
+            return
+        }
+    }
+
+    private fun bindProperty(
+        sites: List<DeclaringInterface>,
+        property: WinRTPropertyDefinition,
+        staticOwner: WinRTTypeDefinition? = null,
+    ) {
+        val propertyType = property.projectedPropertyTypeName((staticOwner ?: type).qualifiedName, typesByQualifiedName)
+        fun accessor(getter: Boolean) {
+            for (site in sites) {
+                val target = site.members ?: continue
+                if (staticOwner != null && target.qualifiedName != staticOwner.qualifiedName) continue
+                val match = target.properties.firstOrNull {
+                    it.isStatic == property.isStatic && it.name == property.name && it.typeName == property.typeName &&
+                        (if (getter) it.hasNativeProjectionGetterAccessor() else it.hasNativeProjectionSetterAccessor())
+                }
+                if (staticOwner == null && match == null) continue
+                val value = classify(propertyType)
+                bind(
+                    site = site,
+                    static = staticOwner != null,
+                    slot = property.name.uppercase() + if (getter) "_GETTER_SLOT" else "_SETTER_SLOT",
+                    result = if (getter) value else unitType(),
+                    parameters = if (getter) emptyList() else listOf(KotlinProjectionAbiParameterBinding("value", value)),
+                    noException = semanticHelpers.isNoException(match ?: property),
+                )
+                return
+            }
+        }
+        if (property.hasNativeProjectionGetterAccessor()) accessor(true)
+        if (property.hasNativeProjectionSetterAccessor()) accessor(false)
+    }
+
+    private fun bindEvent(
+        sites: List<DeclaringInterface>,
+        event: WinRTEventDefinition,
+        staticOwner: WinRTTypeDefinition? = null,
+    ) {
+        fun accessor(add: Boolean) {
+            val declared = sites.firstOrNull { site ->
+                (staticOwner == null || site.slotInterfaceName == staticOwner.qualifiedName) &&
+                    site.members?.events?.any {
+                        it.name == event.name && (staticOwner == null || it.delegateTypeName == event.delegateTypeName) &&
+                            (if (add) it.hasNativeProjectionAddAccessor() else it.hasNativeProjectionRemoveAccessor())
+                    } == true
+            }
+            val site = declared ?: (if (staticOwner == null) mappedEvent(event) else null) ?: return
+            val token = classify("Windows.Foundation.EventRegistrationToken")
+            val parameter = if (add) KotlinProjectionAbiParameterBinding("handler", classify(event.delegateTypeName))
+                else KotlinProjectionAbiParameterBinding("token", token)
+            bind(
+                site = site,
+                static = staticOwner != null,
+                slot = event.name.uppercase() + if (add) "_ADD_SLOT" else "_REMOVE_SLOT",
+                result = if (add) token else unitType(),
+                parameters = listOf(parameter),
+                noException = !add,
+                event = true,
+                mapped = declared == null,
+            )
+        }
+        if (event.hasNativeProjectionAddAccessor()) accessor(true)
+        if (event.hasNativeProjectionRemoveAccessor()) accessor(false)
+    }
+
+    // Mapped observable collections can lack an explicit event declaration in the selected model.
+    private fun mappedEvent(event: WinRTEventDefinition): DeclaringInterface? {
+        val candidates = when (event.name) {
+            "VectorChanged" -> listOf(
+                "Windows.Foundation.Collections.IObservableVector",
+                "Microsoft.UI.Xaml.Interop.IBindableObservableVector",
+                "Windows.UI.Xaml.Interop.IBindableObservableVector",
+            )
+            "MapChanged" -> listOf("Windows.Foundation.Collections.IObservableMap")
+            else -> return null
+        }
+        for (owner in instanceOwners) {
+            val ref = WinRTTypeRef.fromDisplayName(owner).normalized()
+            val raw = ref.qualifiedName ?: ref.typeName.substringBefore('<').removeSuffix("?")
+            if (raw in candidates) {
+                val type = typesByQualifiedName[raw] ?: typesByQualifiedName[owner]
+                return DeclaringInterface(owner, raw, type, genericArgumentTypeRefs(owner))
+            }
+        }
+        return null
+    }
+
+    private fun bind(
+        site: DeclaringInterface,
+        static: Boolean,
+        slot: String,
+        result: KotlinProjectionAbiTypeBinding,
+        parameters: List<KotlinProjectionAbiParameterBinding>,
+        noException: Boolean,
+        name: String = slot,
+        signature: WinRTSignatureWriterDescriptor? = null,
+        marshaler: WinRTAbiMarshalerPlanDescriptor? = null,
+        event: Boolean = false,
+        mapped: Boolean = false,
+    ) {
+        val namespace = site.declaration?.namespace.orEmpty()
+        val index = site.declaration?.let { slots(it).firstOrNull { entry -> entry.constantName == slot }?.slot }
+        val returnType = instantiateAbiTypeBinding(result, site.arguments, namespace)
+        val args = if (site.arguments.isEmpty()) parameters else parameters.map { parameter ->
+            val binding = instantiateAbiTypeBinding(parameter.typeBinding, site.arguments, namespace)
+            if (binding === parameter.typeBinding) parameter else parameter.copy(typeBinding = binding)
+        }
+        if (static) {
+            val key = "STATIC_$name"
+            val accessor = site.owner.substringAfterLast('.').replaceFirstChar(Char::lowercase)
+            statics.putIfAbsent(key, KotlinProjectionStaticMemberBinding(
+                bindingName = key,
+                ownerInterfaceQualifiedName = site.owner,
+                ownerAccessorName = accessor,
+                ownerCachePropertyName = "_$accessor",
+                slotInterfaceQualifiedName = site.slotInterfaceName,
+                slotConstantName = slot,
+                slot = index,
+                returnBinding = returnType,
+                parameterBindings = args,
+                signatureDescriptor = signature,
+                marshalerPlanDescriptor = marshaler,
+                projectedAttributes = site.attributes,
+                suppressHResultCheck = noException,
+            ))
+        } else {
+            val defaultInterface = if (event && '<' in site.owner) null else instanceOwners.firstOrNull()
+            val cache = if (mapped) ownerCachePropertyName(site.owner, null)
+                else fastAbiOwnerCachePropertyName(site.slotInterfaceName, defaultInterface)
+            instances.putIfAbsent(name, KotlinProjectionInstanceMemberBinding(
+                bindingName = name,
+                ownerInterfaceQualifiedName = site.owner,
+                ownerCachePropertyName = cache,
+                slotInterfaceQualifiedName = site.slotInterfaceName,
+                slotConstantName = slot,
+                slot = index,
+                returnBinding = returnType,
+                parameterBindings = args,
+                signatureDescriptor = signature,
+                marshalerPlanDescriptor = marshaler,
+                projectedAttributes = site.attributes,
+                suppressHResultCheck = noException,
+            ))
+        }
+    }
+
+    private fun classify(name: String) = planner.classifyAbiTypeBinding(name, type.namespace, typesByQualifiedName)
+
+    private fun unitType() = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit")
+
+    private fun slots(type: WinRTTypeDefinition): List<KotlinProjectionAbiSlotBinding> {
+        if (type.kind != WinRTTypeKind.Interface) return emptyList()
+        return slotCache.getOrPut(type.qualifiedName) { planAbiSlotBindings(type) }
+    }
+
+    private fun planAbiSlotBindings(type: WinRTTypeDefinition): List<KotlinProjectionAbiSlotBinding> {
+        val methodSlotNamesByRowId = type.methods
+            .mapNotNull { method -> method.methodRowId?.let { it to method.abiSlotConstantName(type.methods) } }
+            .toMap()
+        val methodDescriptorsByConstant = semanticHelpers.methodVtableDescriptors(type)
+            .associateBy { descriptor ->
+                descriptor.methodRowId?.let(methodSlotNamesByRowId::get) ?: descriptor.methodName.methodSlotConstantName()
+            }
+        val fastAbiSlotStart = semanticHelpers.getFastAbiClassForInterface(type)
+            ?.interfaceSlots
+            ?.firstOrNull { slot -> slot.interfaceName == type.qualifiedName }
+            ?.vtableStartIndex
+        val localMembers = type.localAbiMemberOrders()
+        // The local row list is sorted. A method and its accessor can name the same slot.
+        var lastRow: Int? = null
+        var index = -1
+        return localMembers.map { member ->
+            if (member.rowId != lastRow) {
+                lastRow = member.rowId
+                index++
+            }
+            val constantName = member.constantName
+            val descriptor = methodDescriptorsByConstant[constantName]
+            KotlinProjectionAbiSlotBinding(
+                constantName = constantName,
+                slot = fastAbiSlotStart?.plus(index)
+                    ?: descriptor?.slotIndex
+                    // WinRT required interfaces augment the projected surface but remain separate
+                    // COM interfaces. Only local ABI members follow IInspectable's six slots.
+                    ?: 6 + index,
+                descriptor = descriptor,
+            )
+        }
+    }
+
+    private fun fastAbiOwnerCachePropertyName(
+        slotInterfaceName: String,
+        defaultInterfaceName: String?,
+    ): String {
+        val slotInterface = typesByQualifiedName[slotInterfaceName.substringBefore('<')]
+        val fastAbiClass = slotInterface?.let(semanticHelpers::getFastAbiClassForInterface)
+        return if (fastAbiClass?.containsOtherInterface(slotInterfaceName.substringBefore('<')) == true && defaultInterfaceName != null) {
+            ownerCachePropertyName(defaultInterfaceName, defaultInterfaceName)
+        } else {
+            ownerCachePropertyName(slotInterfaceName, defaultInterfaceName)
+        }
+    }
+
+    private fun instantiateAbiTypeBinding(
+        binding: KotlinProjectionAbiTypeBinding,
+        genericArguments: List<WinRTTypeRef>,
+        currentNamespace: String,
+    ): KotlinProjectionAbiTypeBinding {
+        if (genericArguments.isEmpty() || !binding.containsGenericParameter()) {
+            return binding
+        }
+        val substitutedType = WinRTTypeRef.fromDisplayName(binding.typeName)
+            .substituteTypeParameters(genericArguments)
+            .normalized()
+        return planner.classifyAbiTypeBinding(
+            typeName = substitutedType.typeName,
+            currentNamespace = currentNamespace,
+            typesByQualifiedName = typesByQualifiedName,
+        )
+    }
+
+    private fun KotlinProjectionAbiTypeBinding.containsGenericParameter(): Boolean =
+        kind == KotlinProjectionAbiValueKind.GenericParameter ||
+            typeArguments.any { argument -> argument.containsGenericParameter() } ||
+            structFieldBindings.any { field -> field.containsGenericParameter() } ||
+            delegateInvokeShape?.let { shape ->
+                shape.returnBinding.containsGenericParameter() ||
+                    shape.parameterBindings.any { parameter -> parameter.typeBinding.containsGenericParameter() }
+            } == true
+}
+
+internal fun ownerCachePropertyName(interfaceName: String, defaultInterfaceName: String?): String =
+    if (interfaceName == defaultInterfaceName) {
+        "_defaultInterface"
+    } else {
+        "_${interfaceName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+    }

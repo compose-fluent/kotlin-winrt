@@ -10,6 +10,40 @@ import org.junit.Test
 
 class KotlinProjectionSignatureMetadataTest {
     @Test
+    fun member_binding_preserves_the_first_owner_of_each_closed_interface() {
+        fun accept(type: String, row: Int) = WinRTMethodDefinition(
+            "Accept", "Unit", listOf(WinRTParameterDefinition("item", type)), methodRowId = row,
+        )
+        val sink = WinRTTypeDefinition(
+            namespace = "Sample", name = "ISink", kind = WinRTTypeKind.Interface, genericParameterCount = 1,
+            methods = listOf(accept("T0", 1).copy(isNoException = true)),
+        )
+        fun owner(name: String, vararg types: String) = WinRTTypeDefinition(
+            namespace = "Sample", name = name, kind = WinRTTypeKind.Interface,
+            implementedInterfaces = types.map { WinRTInterfaceImplementationDefinition("Sample.ISink<$it>") },
+        )
+        val first = owner("IFirst", "Int")
+        val second = owner("ISecond", "Int", "String")
+        val widget = WinRTTypeDefinition(
+            namespace = "Sample", name = "Widget", kind = WinRTTypeKind.RuntimeClass,
+            defaultInterfaceName = first.qualifiedName,
+            implementedInterfaces = listOf(
+                WinRTInterfaceImplementationDefinition(first.qualifiedName, isDefault = true),
+                WinRTInterfaceImplementationDefinition(second.qualifiedName),
+            ),
+            methods = listOf(accept("Int", 2), accept("String", 3)),
+        )
+        val types = listOf(sink, first, second, widget)
+        val plans = KotlinProjectionPlanner().planNamespace(
+            WinRTNamespace("Sample", types), typesByQualifiedName = types.associateBy { it.qualifiedName },
+        )
+        val members = plans.single { it.type.name == "Widget" }.instanceMemberBindings
+        assertEquals(listOf("Sample.IFirst", "Sample.ISecond"), members.map { it.ownerInterfaceQualifiedName })
+        assertEquals(listOf("ACCEPT_2_SLOT", "ACCEPT_3_SLOT"), members.map { it.bindingName })
+        assertTrue(members.all { it.slotInterfaceQualifiedName == sink.qualifiedName && it.slot == 6 && it.suppressHResultCheck })
+    }
+
+    @Test
     fun static_interface_matching_ignores_projection_nullability_but_preserves_winmd_direction() {
         val input = WinRTParameterDefinition("item", "Sample.Item?")
         val method = WinRTMethodDefinition("Convert", "String?", listOf(input))

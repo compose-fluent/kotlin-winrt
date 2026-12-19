@@ -1,12 +1,10 @@
 package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
-import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerSlotDescriptor
 import io.github.composefluent.winrt.metadata.WinRTAttributedFactoryKind
 import io.github.composefluent.winrt.metadata.WinRTCustomMappedMemberOutputDescriptor
 import io.github.composefluent.winrt.metadata.WinRTCustomAttributeValue
-import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
@@ -23,10 +21,8 @@ import io.github.composefluent.winrt.metadata.WinRTMethodVtableDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTObjectReferenceSurfaceDescriptor
-import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTRequiredInterfaceAugmentationDescriptor
-import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDeclarationDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
@@ -35,7 +31,6 @@ import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.WinRTMappedTypeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
 import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
-import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
 import io.github.composefluent.winrt.metadata.isNullableReferenceProjection
 import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.requireValidForProjection
@@ -43,7 +38,6 @@ import io.github.composefluent.winrt.metadata.semanticHelpers
 import io.github.composefluent.winrt.metadata.isWinRTGuidTypeName
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
 import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
-import io.github.composefluent.winrt.metadata.metadataParameterCategoryFor
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
@@ -133,7 +127,6 @@ class KotlinProjectionPlanner(
             val semanticHelpers = normalized.semanticHelpers()
             val typesByQualifiedName = normalized.typesByQualifiedName
             val abiSlotBindingCache = mutableMapOf<String, List<KotlinProjectionAbiSlotBinding>>()
-            val abiMemberCountCache = mutableMapOf<String, Int>()
             val plans = normalized.namespaces.flatMap {
                 val namespacePlanner = KotlinProjectionPlanner(
                     validator = validator,
@@ -149,7 +142,6 @@ class KotlinProjectionPlanner(
                         projectionContext = projectionContext,
                         semanticHelpers = semanticHelpers,
                         abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
                     )
                 }
             }
@@ -166,7 +158,8 @@ class KotlinProjectionPlanner(
         projectionContext: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
         semanticHelpers: WinRTMetadataSemanticHelpers? = null,
         abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>> = mutableMapOf(),
-        abiMemberCountCache: MutableMap<String, Int> = mutableMapOf(),
+        // Kept for source and binary compatibility with callers passing both caches.
+        @Suppress("UNUSED_PARAMETER") abiMemberCountCache: MutableMap<String, Int> = mutableMapOf(),
     ): List<KotlinTypeProjectionPlan> =
         namespace.normalized().let { normalizedNamespace ->
             val helpers = semanticHelpers ?: WinRTMetadataModel(listOf(normalizedNamespace)).semanticHelpers()
@@ -183,7 +176,6 @@ class KotlinProjectionPlanner(
                     projectionContext,
                     helpers,
                     abiSlotBindingCache,
-                    abiMemberCountCache,
                 )
             }
         }
@@ -199,7 +191,6 @@ class KotlinProjectionPlanner(
             projectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
             semanticHelpers = semanticHelpers,
             abiSlotBindingCache = mutableMapOf(),
-            abiMemberCountCache = mutableMapOf(),
             skipMappedProjectionOutput = false,
         )
 
@@ -210,7 +201,6 @@ class KotlinProjectionPlanner(
         projectionContext: WinRTMetadataProjectionContext,
         semanticHelpers: WinRTMetadataSemanticHelpers,
         abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
         skipMappedProjectionOutput: Boolean = true,
     ): KotlinTypeProjectionPlan? {
         val typeDeclarationDescriptor = semanticHelpers.typeDeclarationDescriptor(type)
@@ -265,6 +255,11 @@ class KotlinProjectionPlanner(
                     isVisible = if (type.activation.factories.isNotEmpty()) factory.visible else true,
                 )
             }
+        val members = when (type.kind) {
+            WinRTTypeKind.Interface, WinRTTypeKind.RuntimeClass ->
+                KotlinProjectionMemberPlanner(this, type, typesByQualifiedName, semanticHelpers, abiSlotBindingCache)
+            else -> null
+        }
         return KotlinTypeProjectionPlan(
             type = type,
             typesByQualifiedName = typesByQualifiedName,
@@ -302,9 +297,9 @@ class KotlinProjectionPlanner(
             activatableFactoryInterfaceName = type.activation.activatableFactoryInterfaceName,
             activatableFactoryInterfaceIid = type.activation.activatableFactoryInterfaceName?.let(::interfaceIidFor),
             composableFactoryBindings = composableFactoryBindings,
-            abiSlotBindings = cachedAbiSlotBindings(type, typesByQualifiedName, semanticHelpers, abiSlotBindingCache, abiMemberCountCache),
-            instanceMemberBindings = planInstanceMemberBindings(type, typesByQualifiedName, semanticHelpers, abiSlotBindingCache, abiMemberCountCache),
-            staticMemberBindings = planStaticMemberBindings(type, typesByQualifiedName, semanticHelpers, abiSlotBindingCache, abiMemberCountCache),
+            abiSlotBindings = members?.abiSlotBindings.orEmpty(),
+            instanceMemberBindings = members?.instanceBindings.orEmpty(),
+            staticMemberBindings = members?.staticBindings.orEmpty(),
             readOnlyCollectionBindings = planReadOnlyCollectionBindings(type, typesByQualifiedName, semanticHelpers),
             mutableCollectionBindings = planMutableCollectionBindings(type, typesByQualifiedName, semanticHelpers),
             delegateInvokeShape =
@@ -395,512 +390,6 @@ class KotlinProjectionPlanner(
             return false
         }
         return true
-    }
-
-    private fun cachedAbiSlotBindings(
-        type: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-    ): List<KotlinProjectionAbiSlotBinding> {
-        if (type.kind != WinRTTypeKind.Interface) {
-            return emptyList()
-        }
-        return abiSlotBindingCache.getOrPut(type.qualifiedName) {
-            planAbiSlotBindings(type, typesByQualifiedName, semanticHelpers, abiMemberCountCache)
-        }
-    }
-
-    private fun planAbiSlotBindings(
-        type: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiMemberCountCache: MutableMap<String, Int>,
-    ): List<KotlinProjectionAbiSlotBinding> {
-        if (type.kind != WinRTTypeKind.Interface) {
-            return emptyList()
-        }
-        val methodSlotNamesByRowId = type.methods
-            .mapNotNull { method -> method.methodRowId?.let { it to method.abiSlotConstantName(type.methods) } }
-            .toMap()
-        val methodDescriptorsByConstant = semanticHelpers.methodVtableDescriptors(type)
-            .associateBy { descriptor ->
-                descriptor.methodRowId?.let(methodSlotNamesByRowId::get) ?: descriptor.methodName.methodSlotConstantName()
-            }
-        val fastAbiSlotStart = semanticHelpers.getFastAbiClassForInterface(type)
-            ?.interfaceSlots
-            ?.firstOrNull { slot -> slot.interfaceName == type.qualifiedName }
-            ?.vtableStartIndex
-        val localMembers = type.localAbiMemberOrders()
-        val slotIndexByRowId = localMembers
-            .map(AbiMemberOrder::rowId)
-            .distinct()
-            .mapIndexed { index, rowId -> rowId to index }
-            .toMap()
-        return localMembers.map { member ->
-            val constantName = member.constantName
-            val descriptor = methodDescriptorsByConstant[constantName]
-            KotlinProjectionAbiSlotBinding(
-                constantName = constantName,
-                slot = fastAbiSlotStart?.plus(slotIndexByRowId.getValue(member.rowId))
-                    ?: descriptor?.slotIndex
-                    // WinRT required interfaces augment the projected surface but remain separate
-                    // COM interfaces. Only local ABI members follow IInspectable's six slots.
-                    ?: 6 + slotIndexByRowId.getValue(member.rowId),
-                descriptor = descriptor,
-            )
-        }
-    }
-
-    private fun slotValueOrNull(
-        slotInterfaceType: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-        slotConstantName: String,
-    ): Int? =
-        cachedAbiSlotBindings(slotInterfaceType, typesByQualifiedName, semanticHelpers, abiSlotBindingCache, abiMemberCountCache)
-            .firstOrNull { binding -> binding.constantName == slotConstantName }
-            ?.slot
-
-    private fun planInstanceMemberBindings(
-        type: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-    ): List<KotlinProjectionInstanceMemberBinding> {
-        if (type.kind != WinRTTypeKind.RuntimeClass && type.kind != WinRTTypeKind.Interface) {
-            return emptyList()
-        }
-        val candidateInterfaces = buildList {
-            if (type.kind == WinRTTypeKind.Interface) {
-                add(type.qualifiedName)
-            } else {
-                type.defaultInterfaceName?.let(::add)
-            }
-            type.implementedInterfaces
-                .filterNot { it.isDefault }
-                .mapTo(this) { it.interfaceName }
-        }.distinct()
-
-        return buildList {
-            type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
-                val signatureDescriptor = semanticHelpers.signatureWriterDescriptor(method)
-                val slotName = method.abiSlotConstantName(type.methods)
-                resolveInstanceMemberBinding(
-                    candidateInterfaces = candidateInterfaces,
-                    typesByQualifiedName = typesByQualifiedName,
-                    semanticHelpers = semanticHelpers,
-                    abiSlotBindingCache = abiSlotBindingCache,
-                    abiMemberCountCache = abiMemberCountCache,
-                    bindingName = slotName,
-                    slotConstantName = slotName,
-                    returnBinding = classifyAbiTypeBinding(method.returnTypeName, type.namespace, typesByQualifiedName),
-                    parameterBindings = method.parameters.map { parameter ->
-                        KotlinProjectionAbiParameterBinding(
-                            name = parameter.name,
-                            typeBinding = classifyAbiTypeBinding(parameter.typeName, type.namespace, typesByQualifiedName),
-                            category = metadataParameterCategoryFor(parameter),
-                        )
-                    },
-                    signatureDescriptor = signatureDescriptor,
-                    marshalerPlanDescriptor = semanticHelpers.abiMarshalerPlanDescriptor(method),
-                    suppressHResultCheckResolver = { interfaceType ->
-                        interfaceType.methods
-                            .firstOrNull { it.isStatic == method.isStatic && it.matchesMethodSignature(method) }
-                            ?.let(semanticHelpers::isNoException)
-                            ?: semanticHelpers.isNoException(method)
-                    },
-                    signatureMatcher = { interfaceType ->
-                        interfaceType.methods.any { it.isStatic == method.isStatic && it.matchesMethodSignature(method) }
-                    },
-                    ownerCachePropertyNameResolver = { _, slotInterface ->
-                        fastAbiOwnerCachePropertyName(slotInterface, candidateInterfaces.firstOrNull(), typesByQualifiedName, semanticHelpers)
-                    },
-                    slotConstantNameResolver = { interfaceType ->
-                        interfaceType.methods
-                            .firstOrNull { it.isStatic == method.isStatic && it.matchesMethodSignature(method) }
-                            ?.abiSlotConstantName(interfaceType.methods)
-                    },
-                )?.let(::add)
-            }
-            type.properties.filterNot { it.isStatic }.forEach { property ->
-                val propertyTypeName = property.projectedPropertyTypeName(type.qualifiedName, typesByQualifiedName)
-                if (property.hasNativeProjectionGetterAccessor()) {
-                    resolveInstanceMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        slotConstantName = "${property.name.uppercase()}_GETTER_SLOT",
-                        returnBinding = classifyAbiTypeBinding(propertyTypeName, type.namespace, typesByQualifiedName),
-                        parameterBindings = emptyList(),
-                        suppressHResultCheckResolver = { interfaceType ->
-                            interfaceType.properties
-                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionGetterAccessor() }
-                                ?.let(semanticHelpers::isNoException)
-                                ?: semanticHelpers.isNoException(property)
-                        },
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.properties.any {
-                                it.matchesProperty(property) && it.hasNativeProjectionGetterAccessor()
-                            }
-                        },
-                        ownerCachePropertyNameResolver = { _, slotInterface ->
-                            fastAbiOwnerCachePropertyName(slotInterface, candidateInterfaces.firstOrNull(), typesByQualifiedName, semanticHelpers)
-                        },
-                    )?.let(::add)
-                }
-                if (property.hasNativeProjectionSetterAccessor()) {
-                    resolveInstanceMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        slotConstantName = "${property.name.uppercase()}_SETTER_SLOT",
-                        returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-                        parameterBindings = listOf(
-                            KotlinProjectionAbiParameterBinding(
-                                name = "value",
-                                typeBinding = classifyAbiTypeBinding(propertyTypeName, type.namespace, typesByQualifiedName),
-                            ),
-                        ),
-                        suppressHResultCheckResolver = { interfaceType ->
-                            interfaceType.properties
-                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionSetterAccessor() }
-                                ?.let(semanticHelpers::isNoException)
-                                ?: semanticHelpers.isNoException(property)
-                        },
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.properties.any {
-                                it.matchesProperty(property) && it.hasNativeProjectionSetterAccessor()
-                            }
-                        },
-                        ownerCachePropertyNameResolver = { _, slotInterface ->
-                            fastAbiOwnerCachePropertyName(slotInterface, candidateInterfaces.firstOrNull(), typesByQualifiedName, semanticHelpers)
-                        },
-                    )?.let(::add)
-                }
-            }
-            type.events.filterNot { it.isStatic }.forEach { event ->
-                if (event.hasNativeProjectionAddAccessor()) {
-                    (
-                        resolveInstanceMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        slotConstantName = "${event.name.uppercase()}_ADD_SLOT",
-                        returnBinding = classifyAbiTypeBinding(
-                            "Windows.Foundation.EventRegistrationToken",
-                            type.namespace,
-                            typesByQualifiedName,
-                        ),
-                        parameterBindings = listOf(
-                            KotlinProjectionAbiParameterBinding(
-                                name = "handler",
-                                typeBinding = classifyAbiTypeBinding(event.delegateTypeName, type.namespace, typesByQualifiedName),
-                            ),
-                        ),
-                        suppressHResultCheck = false,
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.events.any {
-                                it.name == event.name &&
-                                    it.hasNativeProjectionAddAccessor()
-                            }
-                        },
-                        ownerCachePropertyNameResolver = { ownerInterface, slotInterface ->
-                            fastAbiOwnerCachePropertyName(
-                                slotInterface,
-                                defaultInterfaceName = if (ownerInterface.contains('<')) null else candidateInterfaces.firstOrNull(),
-                                typesByQualifiedName,
-                                semanticHelpers,
-                            )
-                        },
-                        ) ?: resolveMappedCollectionEventBinding(
-                            candidateInterfaces = candidateInterfaces,
-                            typesByQualifiedName = typesByQualifiedName,
-                            semanticHelpers = semanticHelpers,
-                            abiSlotBindingCache = abiSlotBindingCache,
-                            abiMemberCountCache = abiMemberCountCache,
-                            event = event,
-                            slotConstantName = "${event.name.uppercase()}_ADD_SLOT",
-                            returnBinding = classifyAbiTypeBinding(
-                                "Windows.Foundation.EventRegistrationToken",
-                                type.namespace,
-                                typesByQualifiedName,
-                            ),
-                            parameterBindings = listOf(
-                                KotlinProjectionAbiParameterBinding(
-                                    name = "handler",
-                                    typeBinding = classifyAbiTypeBinding(event.delegateTypeName, type.namespace, typesByQualifiedName),
-                                ),
-                            ),
-                            suppressHResultCheck = false,
-                        )
-                        )?.let(::add)
-                }
-                if (event.hasNativeProjectionRemoveAccessor()) {
-                    (
-                        resolveInstanceMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        slotConstantName = "${event.name.uppercase()}_REMOVE_SLOT",
-                        returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-                        parameterBindings = listOf(
-                            KotlinProjectionAbiParameterBinding(
-                                name = "token",
-                                typeBinding = classifyAbiTypeBinding(
-                                    "Windows.Foundation.EventRegistrationToken",
-                                    type.namespace,
-                                    typesByQualifiedName,
-                                ),
-                            ),
-                        ),
-                        suppressHResultCheck = true,
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.events.any {
-                                it.name == event.name &&
-                                    it.hasNativeProjectionRemoveAccessor()
-                            }
-                        },
-                        ownerCachePropertyNameResolver = { ownerInterface, slotInterface ->
-                            fastAbiOwnerCachePropertyName(
-                                slotInterface,
-                                defaultInterfaceName = if (ownerInterface.contains('<')) null else candidateInterfaces.firstOrNull(),
-                                typesByQualifiedName,
-                                semanticHelpers,
-                            )
-                        },
-                        ) ?: resolveMappedCollectionEventBinding(
-                            candidateInterfaces = candidateInterfaces,
-                            typesByQualifiedName = typesByQualifiedName,
-                            semanticHelpers = semanticHelpers,
-                            abiSlotBindingCache = abiSlotBindingCache,
-                            abiMemberCountCache = abiMemberCountCache,
-                            event = event,
-                            slotConstantName = "${event.name.uppercase()}_REMOVE_SLOT",
-                            returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-                            parameterBindings = listOf(
-                                KotlinProjectionAbiParameterBinding(
-                                    name = "token",
-                                    typeBinding = classifyAbiTypeBinding(
-                                        "Windows.Foundation.EventRegistrationToken",
-                                        type.namespace,
-                                        typesByQualifiedName,
-                                    ),
-                                ),
-                            ),
-                            suppressHResultCheck = true,
-                        )
-                        )?.let(::add)
-                }
-            }
-        }.distinctBy(KotlinProjectionInstanceMemberBinding::bindingName)
-    }
-
-    private fun planStaticMemberBindings(
-        type: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-    ): List<KotlinProjectionStaticMemberBinding> {
-        if (type.kind != WinRTTypeKind.RuntimeClass) {
-            return emptyList()
-        }
-        val candidateInterfaces = type.activation.staticInterfaceNames.distinct()
-        return buildList {
-            val staticInterfaces = candidateInterfaces.mapNotNull(typesByQualifiedName::get)
-            val staticMethodNameCounts = staticInterfaces
-                .flatMap { staticInterface -> staticInterface.methods.filter(WinRTMethodDefinition::isProjectedCallableMethod) }
-                .groupingBy(WinRTMethodDefinition::name)
-                .eachCount()
-            staticInterfaces.flatMap { staticInterface ->
-                staticInterface.methods
-                    .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-                    .map { method -> staticInterface to method.copy(isStatic = true) }
-            }.forEach { (staticInterface, method) ->
-                val signatureDescriptor = semanticHelpers.signatureWriterDescriptor(method)
-                val bindingSlotConstantName = method.staticBindingSlotConstantName(staticInterface.methods, staticMethodNameCounts)
-                resolveStaticMemberBinding(
-                    candidateInterfaces = candidateInterfaces,
-                    typesByQualifiedName = typesByQualifiedName,
-                    semanticHelpers = semanticHelpers,
-                    abiSlotBindingCache = abiSlotBindingCache,
-                    abiMemberCountCache = abiMemberCountCache,
-                    bindingName = "STATIC_$bindingSlotConstantName",
-                    slotConstantName = method.abiSlotConstantName(staticInterface.methods),
-                    returnBinding = classifyAbiTypeBinding(signatureDescriptor.projectionReturnTypeName, type.namespace, typesByQualifiedName),
-                    parameterBindings = signatureDescriptor.parameters.map { parameter ->
-                        KotlinProjectionAbiParameterBinding(
-                            name = parameter.escapedName,
-                            typeBinding = classifyAbiTypeBinding(parameter.projectionTypeName, type.namespace, typesByQualifiedName),
-                            category = parameter.category,
-                        )
-                    },
-                    signatureDescriptor = signatureDescriptor,
-                    marshalerPlanDescriptor = semanticHelpers.abiMarshalerPlanDescriptor(method),
-                    suppressHResultCheckResolver = { interfaceType ->
-                        interfaceType.methods
-                            .firstOrNull { it.matchesMethodSignature(method) }
-                            ?.let(semanticHelpers::isNoException)
-                            ?: semanticHelpers.isNoException(method)
-                    },
-                    signatureMatcher = { interfaceType ->
-                        interfaceType.qualifiedName == staticInterface.qualifiedName
-                    },
-                    slotConstantNameResolver = { interfaceType ->
-                        interfaceType.methods
-                            .firstOrNull { it.matchesMethodSignature(method) }
-                            ?.abiSlotConstantName(interfaceType.methods)
-                    },
-                )?.let(::add)
-            }
-            staticInterfaces.flatMap { staticInterface ->
-                staticInterface.properties.map { property -> staticInterface to property.copy(isStatic = true) }
-            }.forEach { (staticInterface, property) ->
-                val propertyTypeName = property.projectedPropertyTypeName(staticInterface.qualifiedName, typesByQualifiedName)
-                if (property.hasNativeProjectionGetterAccessor()) {
-                    resolveStaticMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        bindingName = "STATIC_${property.name.uppercase()}_GETTER_SLOT",
-                        slotConstantName = "${property.name.uppercase()}_GETTER_SLOT",
-                        returnBinding = classifyAbiTypeBinding(propertyTypeName, type.namespace, typesByQualifiedName),
-                        parameterBindings = emptyList(),
-                        suppressHResultCheckResolver = { interfaceType ->
-                            interfaceType.properties
-                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionGetterAccessor() }
-                                ?.let(semanticHelpers::isNoException)
-                                ?: semanticHelpers.isNoException(property)
-                        },
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.qualifiedName == staticInterface.qualifiedName
-                        },
-                    )?.let(::add)
-                }
-                if (property.hasNativeProjectionSetterAccessor()) {
-                    resolveStaticMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        bindingName = "STATIC_${property.name.uppercase()}_SETTER_SLOT",
-                        slotConstantName = "${property.name.uppercase()}_SETTER_SLOT",
-                        returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-                        parameterBindings = listOf(
-                            KotlinProjectionAbiParameterBinding(
-                                name = "value",
-                                typeBinding = classifyAbiTypeBinding(propertyTypeName, type.namespace, typesByQualifiedName),
-                            ),
-                        ),
-                        suppressHResultCheckResolver = { interfaceType ->
-                            interfaceType.properties
-                                .firstOrNull { it.matchesProperty(property) && it.hasNativeProjectionSetterAccessor() }
-                                ?.let(semanticHelpers::isNoException)
-                                ?: semanticHelpers.isNoException(property)
-                        },
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.qualifiedName == staticInterface.qualifiedName
-                        },
-                    )?.let(::add)
-                }
-            }
-            staticInterfaces.flatMap { staticInterface ->
-                staticInterface.events.map { event -> staticInterface to event.copy(isStatic = true) }
-            }.forEach { (staticInterface, event) ->
-                if (event.hasNativeProjectionAddAccessor()) {
-                    resolveStaticMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        bindingName = "STATIC_${event.name.uppercase()}_ADD_SLOT",
-                        slotConstantName = "${event.name.uppercase()}_ADD_SLOT",
-                        returnBinding = classifyAbiTypeBinding(
-                            "Windows.Foundation.EventRegistrationToken",
-                            type.namespace,
-                            typesByQualifiedName,
-                        ),
-                        parameterBindings = listOf(
-                            KotlinProjectionAbiParameterBinding(
-                                name = "handler",
-                                typeBinding = classifyAbiTypeBinding(event.delegateTypeName, type.namespace, typesByQualifiedName),
-                            ),
-                        ),
-                        suppressHResultCheck = false,
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.qualifiedName == staticInterface.qualifiedName &&
-                                interfaceType.events.any {
-                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
-                                        it.hasNativeProjectionAddAccessor()
-                                }
-                        },
-                        slotConstantNameResolver = { interfaceType ->
-                            interfaceType.events
-                                .firstOrNull {
-                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
-                                        it.hasNativeProjectionAddAccessor()
-                                }
-                                ?.let { "${it.name.uppercase()}_ADD_SLOT" }
-                        },
-                    )?.let(::add)
-                }
-                if (event.hasNativeProjectionRemoveAccessor()) {
-                    resolveStaticMemberBinding(
-                        candidateInterfaces = candidateInterfaces,
-                        typesByQualifiedName = typesByQualifiedName,
-                        semanticHelpers = semanticHelpers,
-                        abiSlotBindingCache = abiSlotBindingCache,
-                        abiMemberCountCache = abiMemberCountCache,
-                        bindingName = "STATIC_${event.name.uppercase()}_REMOVE_SLOT",
-                        slotConstantName = "${event.name.uppercase()}_REMOVE_SLOT",
-                        returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-                        parameterBindings = listOf(
-                            KotlinProjectionAbiParameterBinding(
-                                name = "token",
-                                typeBinding = classifyAbiTypeBinding(
-                                    "Windows.Foundation.EventRegistrationToken",
-                                    type.namespace,
-                                    typesByQualifiedName,
-                                ),
-                            ),
-                        ),
-                        suppressHResultCheck = true,
-                        signatureMatcher = { interfaceType ->
-                            interfaceType.qualifiedName == staticInterface.qualifiedName &&
-                                interfaceType.events.any {
-                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
-                                        it.hasNativeProjectionRemoveAccessor()
-                                }
-                        },
-                        slotConstantNameResolver = { interfaceType ->
-                            interfaceType.events
-                                .firstOrNull {
-                                    it.name == event.name && it.delegateTypeName == event.delegateTypeName &&
-                                        it.hasNativeProjectionRemoveAccessor()
-                                }
-                                ?.let { "${it.name.uppercase()}_REMOVE_SLOT" }
-                        },
-                    )?.let(::add)
-                }
-            }
-        }.distinctBy(KotlinProjectionStaticMemberBinding::bindingName)
     }
 
     private fun planReadOnlyCollectionBindings(
@@ -1251,219 +740,6 @@ class KotlinProjectionPlanner(
         currentInterfaceName: String,
         implemented: WinRTInterfaceImplementationDefinition,
     ): String = implemented.substitutedName(genericArgumentTypeRefs(currentInterfaceName))
-
-    private fun resolveInstanceMemberBinding(
-        candidateInterfaces: List<String>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-        bindingName: String? = null,
-        slotConstantName: String,
-        returnBinding: KotlinProjectionAbiTypeBinding,
-        parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-        signatureDescriptor: WinRTSignatureWriterDescriptor? = null,
-        marshalerPlanDescriptor: WinRTAbiMarshalerPlanDescriptor? = null,
-        suppressHResultCheck: Boolean = marshalerPlanDescriptor?.hasNoExceptionAttribute == true,
-        suppressHResultCheckResolver: (WinRTTypeDefinition) -> Boolean = { suppressHResultCheck },
-        signatureMatcher: (WinRTTypeDefinition) -> Boolean,
-        ownerCachePropertyNameResolver: (String, String) -> String = { ownerInterface, _ ->
-            ownerCachePropertyName(ownerInterface, candidateInterfaces.firstOrNull())
-        },
-        slotConstantNameResolver: (WinRTTypeDefinition) -> String? = { null },
-    ): KotlinProjectionInstanceMemberBinding? {
-        candidateInterfaces.forEach { candidateInterface ->
-            val resolvedInterface = findDeclaringInterface(
-                interfaceName = candidateInterface,
-                typesByQualifiedName = typesByQualifiedName,
-                visiting = mutableSetOf(),
-                signatureMatcher = signatureMatcher,
-            ) ?: return@forEach
-            val slotInterfaceType = resolvedInterface.declarationType
-            val slotInterfaceQualifiedName = slotInterfaceType.qualifiedName
-            val resolvedSlotConstantName = slotConstantNameResolver(resolvedInterface.instantiatedType) ?: slotConstantName
-            val genericArguments = genericArgumentTypeRefs(resolvedInterface.instantiatedName)
-            return KotlinProjectionInstanceMemberBinding(
-                bindingName = bindingName ?: slotConstantName,
-                ownerInterfaceQualifiedName = candidateInterface,
-                ownerCachePropertyName = ownerCachePropertyNameResolver(candidateInterface, slotInterfaceQualifiedName),
-                slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-                slotConstantName = resolvedSlotConstantName,
-                slot = slotValueOrNull(
-                    slotInterfaceType,
-                    typesByQualifiedName,
-                    semanticHelpers,
-                    abiSlotBindingCache,
-                    abiMemberCountCache,
-                    resolvedSlotConstantName,
-                ),
-                returnBinding = instantiateAbiTypeBinding(
-                    returnBinding,
-                    genericArguments,
-                    slotInterfaceType.namespace,
-                    typesByQualifiedName,
-                ),
-                parameterBindings = parameterBindings.map { parameter ->
-                    parameter.copy(
-                        typeBinding = instantiateAbiTypeBinding(
-                            parameter.typeBinding,
-                            genericArguments,
-                            slotInterfaceType.namespace,
-                            typesByQualifiedName,
-                        ),
-                    )
-                },
-                signatureDescriptor = signatureDescriptor,
-                marshalerPlanDescriptor = marshalerPlanDescriptor,
-                projectedAttributes = slotInterfaceType.projectedAttributes()
-                    .filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute),
-                suppressHResultCheck = suppressHResultCheckResolver(resolvedInterface.instantiatedType),
-            )
-        }
-        return null
-    }
-
-    private fun resolveMappedCollectionEventBinding(
-        candidateInterfaces: List<String>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-        event: WinRTEventDefinition,
-        slotConstantName: String,
-        returnBinding: KotlinProjectionAbiTypeBinding,
-        parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-        suppressHResultCheck: Boolean,
-    ): KotlinProjectionInstanceMemberBinding? {
-        val slotInterfaceCandidates = when (event.name) {
-            "VectorChanged" -> listOf(
-                "Windows.Foundation.Collections.IObservableVector",
-                "Microsoft.UI.Xaml.Interop.IBindableObservableVector",
-                "Windows.UI.Xaml.Interop.IBindableObservableVector",
-            )
-            "MapChanged" -> listOf("Windows.Foundation.Collections.IObservableMap")
-            else -> return null
-        }
-        val ownerInterface = candidateInterfaces.firstOrNull { candidate ->
-            candidate.normalizedRawTypeName() in slotInterfaceCandidates
-        } ?: return null
-        val slotInterfaceQualifiedName = ownerInterface.normalizedRawTypeName()
-        val slotInterfaceType = typesByQualifiedName[slotInterfaceQualifiedName]
-            ?: typesByQualifiedName[ownerInterface]
-        val genericArguments = genericArgumentTypeRefs(ownerInterface)
-        return KotlinProjectionInstanceMemberBinding(
-            bindingName = slotConstantName,
-            ownerInterfaceQualifiedName = ownerInterface,
-            ownerCachePropertyName = ownerCachePropertyName(ownerInterface, defaultInterfaceName = null),
-            slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-            slotConstantName = slotConstantName,
-            slot = slotInterfaceType?.let {
-                slotValueOrNull(
-                    it,
-                    typesByQualifiedName,
-                    semanticHelpers,
-                    abiSlotBindingCache,
-                    abiMemberCountCache,
-                    slotConstantName,
-                )
-            },
-            returnBinding = instantiateAbiTypeBinding(
-                returnBinding,
-                genericArguments,
-                slotInterfaceType?.namespace.orEmpty(),
-                typesByQualifiedName,
-            ),
-            parameterBindings = parameterBindings.map { parameter ->
-                parameter.copy(
-                    typeBinding = instantiateAbiTypeBinding(
-                        parameter.typeBinding,
-                        genericArguments,
-                        slotInterfaceType?.namespace.orEmpty(),
-                        typesByQualifiedName,
-                    ),
-                )
-            },
-            projectedAttributes = slotInterfaceType
-                ?.projectedAttributes()
-                .orEmpty()
-                .filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute),
-            suppressHResultCheck = suppressHResultCheck,
-        )
-    }
-
-    private fun String.normalizedRawTypeName(): String =
-        WinRTTypeRef.fromDisplayName(this)
-            .normalized()
-            .let { type -> type.qualifiedName ?: type.typeName.substringBefore('<').removeSuffix("?") }
-
-    private fun resolveStaticMemberBinding(
-        candidateInterfaces: List<String>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        abiSlotBindingCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
-        abiMemberCountCache: MutableMap<String, Int>,
-        bindingName: String,
-        slotConstantName: String,
-        returnBinding: KotlinProjectionAbiTypeBinding,
-        parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-        signatureDescriptor: WinRTSignatureWriterDescriptor? = null,
-        marshalerPlanDescriptor: WinRTAbiMarshalerPlanDescriptor? = null,
-        suppressHResultCheck: Boolean = marshalerPlanDescriptor?.hasNoExceptionAttribute == true,
-        suppressHResultCheckResolver: (WinRTTypeDefinition) -> Boolean = { suppressHResultCheck },
-        signatureMatcher: (WinRTTypeDefinition) -> Boolean,
-        slotConstantNameResolver: (WinRTTypeDefinition) -> String? = { null },
-    ): KotlinProjectionStaticMemberBinding? {
-        candidateInterfaces.forEach { candidateInterface ->
-            val resolvedInterface = findDeclaringInterface(
-                interfaceName = candidateInterface,
-                typesByQualifiedName = typesByQualifiedName,
-                visiting = mutableSetOf(),
-                signatureMatcher = signatureMatcher,
-            ) ?: return@forEach
-            val slotInterfaceType = resolvedInterface.declarationType
-            val slotInterfaceQualifiedName = slotInterfaceType.qualifiedName
-            val resolvedSlotConstantName = slotConstantNameResolver(resolvedInterface.instantiatedType) ?: slotConstantName
-            val genericArguments = genericArgumentTypeRefs(resolvedInterface.instantiatedName)
-            return KotlinProjectionStaticMemberBinding(
-                bindingName = bindingName,
-                ownerInterfaceQualifiedName = candidateInterface,
-                ownerAccessorName = staticOwnerAccessorName(candidateInterface),
-                ownerCachePropertyName = staticOwnerCachePropertyName(candidateInterface),
-                slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-                slotConstantName = resolvedSlotConstantName,
-                slot = slotValueOrNull(
-                    slotInterfaceType,
-                    typesByQualifiedName,
-                    semanticHelpers,
-                    abiSlotBindingCache,
-                    abiMemberCountCache,
-                    resolvedSlotConstantName,
-                ),
-                returnBinding = instantiateAbiTypeBinding(
-                    returnBinding,
-                    genericArguments,
-                    slotInterfaceType.namespace,
-                    typesByQualifiedName,
-                ),
-                parameterBindings = parameterBindings.map { parameter ->
-                    parameter.copy(
-                        typeBinding = instantiateAbiTypeBinding(
-                            parameter.typeBinding,
-                            genericArguments,
-                            slotInterfaceType.namespace,
-                            typesByQualifiedName,
-                        ),
-                    )
-                },
-                signatureDescriptor = signatureDescriptor,
-                marshalerPlanDescriptor = marshalerPlanDescriptor,
-                projectedAttributes = slotInterfaceType.projectedAttributes()
-                    .filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute),
-                suppressHResultCheck = suppressHResultCheckResolver(resolvedInterface.instantiatedType),
-            )
-        }
-        return null
-    }
 
     internal fun classifyAbiTypeBinding(
         typeName: String,
@@ -1823,100 +1099,6 @@ class KotlinProjectionPlanner(
         val mappedType = mappedTypeByAbiName(resolvedInterfaceName) ?: return false
         return mappedType.readOnlyCollectionKind != null || mappedType.mutableCollectionKind != null
     }
-
-    private fun findDeclaringInterface(
-        interfaceName: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        visiting: MutableSet<String>,
-        signatureMatcher: (WinRTTypeDefinition) -> Boolean,
-    ): ResolvedDeclaringInterface? {
-        val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        val type = typesByQualifiedName[interfaceName]
-            ?: typesByQualifiedName[rawInterfaceName]
-            ?: return null
-        if (type.kind != WinRTTypeKind.Interface || !visiting.add(interfaceName)) {
-            return null
-        }
-        return try {
-            val arguments = genericArgumentTypeRefs(interfaceName)
-            val instantiatedType = type.substituteInterfaceMembers(arguments)
-            if (signatureMatcher(instantiatedType)) {
-                ResolvedDeclaringInterface(
-                    declarationType = type,
-                    instantiatedType = instantiatedType,
-                    instantiatedName = WinRTTypeRef.fromDisplayName(interfaceName).normalized().typeName,
-                )
-            } else {
-                instantiatedType.implementedInterfaces.firstNotNullOfOrNull { implemented ->
-                    findDeclaringInterface(implemented.substitutedName(arguments), typesByQualifiedName, visiting, signatureMatcher)
-                }
-            }
-        } finally {
-            visiting.remove(interfaceName)
-        }
-    }
-
-    private fun ownerCachePropertyName(interfaceName: String, defaultInterfaceName: String?): String =
-        if (interfaceName == defaultInterfaceName) {
-            "_defaultInterface"
-        } else {
-            "_${interfaceName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
-        }
-
-    private fun fastAbiOwnerCachePropertyName(
-        slotInterfaceName: String,
-        defaultInterfaceName: String?,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ): String {
-        val slotInterface = typesByQualifiedName[slotInterfaceName.substringBefore('<')]
-        val fastAbiClass = slotInterface?.let(semanticHelpers::getFastAbiClassForInterface)
-        return if (fastAbiClass?.containsOtherInterface(slotInterfaceName.substringBefore('<')) == true && defaultInterfaceName != null) {
-            ownerCachePropertyName(defaultInterfaceName, defaultInterfaceName)
-        } else {
-            ownerCachePropertyName(slotInterfaceName, defaultInterfaceName)
-        }
-    }
-
-    private fun instantiateAbiTypeBinding(
-        binding: KotlinProjectionAbiTypeBinding,
-        genericArguments: List<WinRTTypeRef>,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): KotlinProjectionAbiTypeBinding {
-        if (genericArguments.isEmpty() || !binding.containsGenericParameter()) {
-            return binding
-        }
-        val substitutedType = WinRTTypeRef.fromDisplayName(binding.typeName)
-            .substituteTypeParameters(genericArguments)
-            .normalized()
-        return classifyAbiTypeBinding(
-            typeName = substitutedType.typeName,
-            currentNamespace = currentNamespace,
-            typesByQualifiedName = typesByQualifiedName,
-        )
-    }
-
-    private fun KotlinProjectionAbiTypeBinding.containsGenericParameter(): Boolean =
-        kind == KotlinProjectionAbiValueKind.GenericParameter ||
-            typeArguments.any { argument -> argument.containsGenericParameter() } ||
-            structFieldBindings.any { field -> field.containsGenericParameter() } ||
-            delegateInvokeShape?.let { shape ->
-                shape.returnBinding.containsGenericParameter() ||
-                    shape.parameterBindings.any { parameter -> parameter.typeBinding.containsGenericParameter() }
-            } == true
-
-    private data class ResolvedDeclaringInterface(
-        val declarationType: WinRTTypeDefinition,
-        val instantiatedType: WinRTTypeDefinition,
-        val instantiatedName: String,
-    )
-
-    private fun staticOwnerAccessorName(interfaceName: String): String =
-        interfaceName.substringAfterLast('.').replaceFirstChar(Char::lowercase)
-
-    private fun staticOwnerCachePropertyName(interfaceName: String): String =
-        "_${staticOwnerAccessorName(interfaceName)}"
 
     private fun planCompanions(type: WinRTTypeDefinition): List<KotlinProjectionCompanionKind> = buildList {
         if (shouldEmitMetadataCompanion(type)) {
@@ -2417,9 +1599,6 @@ internal fun WinRTMethodDefinition.matchesMethodSignature(other: WinRTMethodDefi
     }
 }
 
-private fun WinRTPropertyDefinition.matchesProperty(other: WinRTPropertyDefinition): Boolean =
-    isStatic == other.isStatic && name == other.name && typeName == other.typeName
-
 internal fun WinRTMethodDefinition.methodRowConstantName(methods: List<WinRTMethodDefinition>): String {
     val baseName = "${name.uppercase()}_METHOD_ROW_ID"
     if (methods.count { it.name == name } == 1) {
@@ -2504,31 +1683,28 @@ private fun WinRTMappedTypeDescriptor.requiresKotlinMappedSupportDeclaration(typ
 
 internal fun WinRTTypeDefinition.localAbiMemberOrders(): List<AbiMemberOrder> =
     buildList<AbiMemberOrder> {
-        val members = mutableListOf<AbiMemberOrder>()
         properties.forEach { property ->
             property.getterMethodRowId?.let { rowId ->
-                members += AbiMemberOrder(rowId, "${property.name.uppercase()}_GETTER_SLOT")
+                add(AbiMemberOrder(rowId, "${property.name.uppercase()}_GETTER_SLOT"))
             }
             property.setterMethodRowId?.let { rowId ->
-                members += AbiMemberOrder(rowId, "${property.name.uppercase()}_SETTER_SLOT")
+                add(AbiMemberOrder(rowId, "${property.name.uppercase()}_SETTER_SLOT"))
             }
         }
         events.forEach { event ->
             event.addMethodRowId?.let { rowId ->
-                members += AbiMemberOrder(rowId, "${event.name.uppercase()}_ADD_SLOT")
+                add(AbiMemberOrder(rowId, "${event.name.uppercase()}_ADD_SLOT"))
             }
             event.removeMethodRowId?.let { rowId ->
-                members += AbiMemberOrder(rowId, "${event.name.uppercase()}_REMOVE_SLOT")
+                add(AbiMemberOrder(rowId, "${event.name.uppercase()}_REMOVE_SLOT"))
             }
         }
-        methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
-            method.methodRowId?.let { rowId ->
-                members += AbiMemberOrder(rowId, method.abiSlotConstantName(methods))
-            }
+        for (method in methods) {
+            val rowId = method.methodRowId ?: continue
+            if (method.isOrdinaryProjectedMethod()) add(AbiMemberOrder(rowId, method.abiSlotConstantName(methods)))
         }
-        addAll(members)
+        sortBy(AbiMemberOrder::rowId)
     }
-        .sortedBy(AbiMemberOrder::rowId)
 
 internal fun splitGenericArguments(arguments: String): List<String> {
     if (arguments.isBlank()) {
