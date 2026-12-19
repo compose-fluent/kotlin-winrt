@@ -20,12 +20,7 @@ class DelegateResultOwnershipTest {
     fun argument_cleanup_failure_releases_the_successful_interface_result() {
         if (!PlatformRuntime.isWindows) return
         val failure = IllegalStateException("release argument")
-        val adapter = object : NativeStructAdapter<Int> {
-            override val layout = NativeStructLayout.sequential(NativeScalarFieldSpec("value", NativeStructScalarKind.INT32))
-            override fun read(source: RawAddress) = PlatformAbi.readInt32(source)
-            override fun write(value: Int, destination: RawAddress) = PlatformAbi.writeInt32(destination, value)
-            override fun disposeAbi(source: RawAddress) { throw failure }
-        }
+        val adapter = IntAdapter { throw failure }
         val descriptor = WinRTDelegateDescriptor(
             Guid("048c22d6-b1ab-4a17-a963-953584dd7c52"),
             listOf(WinRTDelegateValueKind.STRUCT),
@@ -60,6 +55,48 @@ class DelegateResultOwnershipTest {
         }
     }
 
+    @Test
+    fun argument_disposal_can_reenter_before_the_struct_result_is_read() {
+        if (!PlatformRuntime.isWindows) return
+        val disposed = mutableListOf<Int>()
+        var nested: (() -> Unit)? = null
+        val adapter = IntAdapter { value ->
+            disposed += value
+            if (value == 11) checkNotNull(nested).invoke()
+        }
+        val descriptor = WinRTDelegateDescriptor(
+            Guid("52de1930-03fb-4a39-b0b4-2a985405576a"),
+            listOf(WinRTDelegateValueKind.HSTRING, WinRTDelegateValueKind.STRUCT),
+            WinRTDelegateValueKind.STRUCT,
+            parameterStructAdapters = listOf(null, adapter),
+            returnStructAdapter = adapter,
+        )
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTDelegateBridge.createDelegate(descriptor) { args ->
+                val input = args[1] as Int
+                check(args[0] == "call\u0000$input")
+                input + 100
+            }.use { handle ->
+                handle.createReference().use { ref ->
+                    nested = { assertEquals(112, ref.invoke(listOf("call\u000012", 12))) }
+                    try {
+                        assertEquals(111, ref.invoke(listOf("call\u000011", 11)))
+                    } finally {
+                        nested = null
+                    }
+                }
+            }
+        }
+        assertEquals(listOf(11, 12, 112, 111), disposed)
+    }
+
+    private class IntAdapter(private val dispose: (Int) -> Unit) : NativeStructAdapter<Int> {
+        override val layout = NativeStructLayout.sequential(NativeScalarFieldSpec("value", NativeStructScalarKind.INT32))
+        override fun read(source: RawAddress) = PlatformAbi.readInt32(source)
+        override fun write(value: Int, destination: RawAddress) = PlatformAbi.writeInt32(destination, value)
+        override fun disposeAbi(source: RawAddress) = dispose(read(source))
+    }
+
     private fun exercise(kind: WinRTDelegateValueKind, fail: Boolean) {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {
@@ -80,8 +117,12 @@ class DelegateResultOwnershipTest {
                     val before = host.state.currentReferenceCount()
                     var during = before
                     if (fail) {
+                        var writeResult = true
                         val method = WinRTInspectableMethodDefinition(descriptor.functionSignature) { args ->
-                            PlatformAbi.writePointer(args.single() as RawAddress, owner.acquireOwnedPointer().asRawAddress())
+                            if (writeResult) {
+                                PlatformAbi.writePointer(args.single() as RawAddress, owner.acquireOwnedPointer().asRawAddress())
+                                writeResult = false
+                            }
                             KnownHResults.E_FAIL.value
                         }
                         WinRTInspectableComObject(
@@ -92,8 +133,12 @@ class DelegateResultOwnershipTest {
                         ).use { fake ->
                             fake.createPrimaryReference().use { raw ->
                                 WinRTDelegateReference.fromAbi(raw.acquireOwnedPointer().asRawAddress(), descriptor)!!.use { ref ->
-                                    val failure = assertFailsWith<WinRTRuntimeException> { ref.invoke(emptyList()) }
-                                    assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                                    // The second failure leaves its out untouched. A reused slot must start at zero.
+                                    repeat(2) { attempt ->
+                                        val failure = assertFailsWith<WinRTRuntimeException> { ref.invoke(emptyList()) }
+                                        assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                                        if (attempt == 0) during = host.state.currentReferenceCount()
+                                    }
                                 }
                             }
                         }

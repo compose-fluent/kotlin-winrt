@@ -262,33 +262,45 @@ class WinRTDelegateReference internal constructor(
                 reader.fromBits(readScalarGetterBits(pointer.asRawAddress(), WinRTDelegateVftblSlots.Invoke))
             }
         }
-        return if (descriptor.returnKind == WinRTDelegateValueKind.UNIT) {
-            invokeAbiWithValidatedArguments(arguments).requireSuccess()
-            Unit
-        } else {
-            PlatformAbi.confinedScope().use { scope ->
-                val resultOut = WinRTDelegateAbiMarshaller.allocateReturnOut(descriptor, scope)
-                var initialized = false
-                try {
-                    WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = true) { words ->
-                        words[words.lastIndex] = resultOut.value
-                        val lease = beginCallWithState()
-                        try {
-                            val hr = descriptor.preparedCall.invoke(pointerForCallState(lease), WinRTDelegateVftblSlots.Invoke, words)
-                            // Capture the ABI failure before a final Release can replace it.
-                            WinRTPlatformApi.checkSucceededRaw(hr)
-                        } catch (failure: Throwable) {
-                            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(lease) }
-                        }
-                        // Even if ending the receiver lease fails, a successful STRUCT is now ours.
-                        initialized = true
-                        endCallWithState(lease)
-                    }
-                } catch (failure: Throwable) {
-                    WinRTDelegateAbiMarshaller.discardReturnAfterFailure(descriptor, resultOut, initialized, failure)
-                }
-                WinRTDelegateAbiMarshaller.decodeReturnValue(descriptor, resultOut)
+        return when (descriptor.returnKind) {
+            WinRTDelegateValueKind.UNIT -> {
+                invokeAbiWithValidatedArguments(arguments).requireSuccess()
+                Unit
             }
+            WinRTDelegateValueKind.GUID ->
+                acquireNativeStructScratchFrame(Guid.BYTE_SIZE.toLong(), Long.SIZE_BYTES.toLong()).use {
+                    invokeReturning(arguments, it.pointer)
+                }
+            WinRTDelegateValueKind.STRUCT -> {
+                val layout = checkNotNull(descriptor.returnStructAdapter).layout
+                acquireNativeStructScratchFrame(layout.sizeBytes, layout.alignmentBytes).use {
+                    invokeReturning(arguments, it.pointer)
+                }
+            }
+            else -> acquireNativeScalarScratchFrame().use { invokeReturning(arguments, it.pointer) }
         }
+    }
+
+    private fun invokeReturning(arguments: List<Any?>, resultOut: RawAddress): Any? {
+        var initialized = false
+        try {
+            WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = true) { words ->
+                words[words.lastIndex] = resultOut.value
+                val lease = beginCallWithState()
+                try {
+                    val hr = descriptor.preparedCall.invoke(pointerForCallState(lease), WinRTDelegateVftblSlots.Invoke, words)
+                    // Capture the ABI failure before a final Release can replace it.
+                    WinRTPlatformApi.checkSucceededRaw(hr)
+                } catch (failure: Throwable) {
+                    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(lease) }
+                }
+                // Even if ending the receiver lease fails, a successful STRUCT is now ours.
+                initialized = true
+                endCallWithState(lease)
+            }
+        } catch (failure: Throwable) {
+            WinRTDelegateAbiMarshaller.discardReturnAfterFailure(descriptor, resultOut, initialized, failure)
+        }
+        return WinRTDelegateAbiMarshaller.decodeReturnValue(descriptor, resultOut)
     }
 }
