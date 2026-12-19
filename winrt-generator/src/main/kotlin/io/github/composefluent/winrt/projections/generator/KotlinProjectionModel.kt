@@ -1630,9 +1630,12 @@ data class KotlinProjectionFile(
     val relativePath: String,
     val packageName: String,
     val contents: String,
-    /** KotlinPoet structure retained for package grouping; null for non-grouped support files. */
+    /** Keep declarations until the reference surface and file layout have been selected. */
     val kotlinPoetFile: FileSpec? = null,
 ) {
+    internal fun withContents(): KotlinProjectionFile =
+        if (contents.isEmpty() && kotlinPoetFile != null) copy(contents = kotlinPoetFile.toString()) else this
+
     fun writeToIfChanged(outputRoot: Path): Boolean {
         val renderedContents = contents.ifEmpty { kotlinPoetFile?.toString().orEmpty() }
         val target = outputRoot.resolve(relativePath)
@@ -1644,6 +1647,16 @@ data class KotlinProjectionFile(
         return true
     }
 }
+
+internal fun FileSpec.projectionFile(
+    relativePath: String = packageName.replace('.', '/') + "/${name}.kt",
+    renderContents: Boolean = false,
+): KotlinProjectionFile = KotlinProjectionFile(
+    relativePath = relativePath,
+    packageName = packageName,
+    contents = if (renderContents) toString() else "",
+    kotlinPoetFile = takeUnless { renderContents },
+)
 
 data class KotlinProjectionWriteSummary(
     val renderedFiles: Int,

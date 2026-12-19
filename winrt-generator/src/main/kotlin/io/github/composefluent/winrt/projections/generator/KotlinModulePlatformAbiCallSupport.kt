@@ -223,7 +223,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         record(invocation.plan)
     }
 
-    internal fun renderFiles(layout: KotlinProjectionGenerationLayout): List<KotlinProjectionFile> {
+    internal fun renderFiles(
+        layout: KotlinProjectionGenerationLayout,
+        renderContents: Boolean = true,
+    ): List<KotlinProjectionFile> {
         // Typed stubs carry WinMD facts; all platform marshaling is lowered from IR.
         val renderedFunctions = calls.values.associate { it.functionName to renderFunction(it) }
         val disposalImplementations = indexDisposalImplementations()
@@ -233,21 +236,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             KotlinProjectionGenerationLayout.SingleSourceSet -> ""
             KotlinProjectionGenerationLayout.ExpectActualJvm -> "commonMain/kotlin/"
         }
-        if (abiSupportShardCount == 1) {
-            return listOf(
-                renderFile(
-                    sourcePrefix = sourcePrefix,
-                    owner = className,
-                    renderedCalls = calls.values,
-                    renderedFunctions = renderedFunctions,
-                    disposalImplementations = disposalImplementations,
-                    renderedCodecs = codecs.values,
-                    renderedAbiTypes = abiTypes.values,
-                    renderedMetadata = renderedMetadata,
-                ),
-            )
-        }
-
         val callsByOwner = calls.values.groupBy { plan -> typedCallSiteSupportClassName(plan) }
         val codecsByOwner = codecs.values.groupBy { codec -> abiSupportClassName(codec.abiTypeName) }
         val abiTypesByOwner = abiTypes.values.groupBy { metadata -> abiSupportClassName(metadata.abiTypeName) }
@@ -255,21 +243,18 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         val supportOwners = (callsByOwner.keys + codecsByOwner.keys + abiTypesByOwner.keys + metadataByOwner.keys)
             .distinct()
             .sortedBy(ClassName::canonicalName)
-        return buildList {
-            supportOwners.forEach { owner ->
-                add(
-                    renderFile(
-                        sourcePrefix = sourcePrefix,
-                        owner = owner,
-                        renderedCalls = callsByOwner[owner].orEmpty(),
-                        renderedFunctions = renderedFunctions,
-                        disposalImplementations = disposalImplementations,
-                        renderedCodecs = codecsByOwner[owner].orEmpty(),
-                        renderedAbiTypes = abiTypesByOwner[owner].orEmpty(),
-                        renderedMetadata = metadataByOwner[owner].orEmpty(),
-                    ),
-                )
-            }
+        return supportOwners.map { owner ->
+            renderFile(
+                sourcePrefix = sourcePrefix,
+                owner = owner,
+                renderedCalls = callsByOwner[owner].orEmpty(),
+                renderedFunctions = renderedFunctions,
+                disposalImplementations = disposalImplementations,
+                renderedCodecs = codecsByOwner[owner].orEmpty(),
+                renderedAbiTypes = abiTypesByOwner[owner].orEmpty(),
+                renderedMetadata = metadataByOwner[owner].orEmpty(),
+                renderContents = renderContents,
+            )
         }
     }
 
@@ -354,6 +339,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         renderedCodecs: Collection<KotlinProjectionCallSiteCodec>,
         renderedAbiTypes: Collection<KotlinProjectionAbiTypeMetadata>,
         renderedMetadata: Collection<KotlinProjectionModuleMetadata>,
+        renderContents: Boolean,
     ): KotlinProjectionFile {
         val fileName = owner.simpleName
         val abiTypesByName = renderedAbiTypes.associateBy(KotlinProjectionAbiTypeMetadata::abiTypeName)
@@ -385,16 +371,11 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                     .forEach { plan -> addFunction(renderedFunctions.getValue(plan.functionName)) }
             }
             .build()
-        val contents = FileSpec.builder(owner.packageName, fileName)
+        return FileSpec.builder(owner.packageName, fileName)
             .addGeneratedProjectionSuppressions()
             .addType(type)
             .build()
-            .toString()
-        return KotlinProjectionFile(
-            relativePath = "$sourcePrefix${owner.packageName.replace('.', '/')}/$fileName.kt",
-            packageName = owner.packageName,
-            contents = contents,
-        )
+            .projectionFile("$sourcePrefix${owner.packageName.replace('.', '/')}/$fileName.kt", renderContents)
     }
 
     private fun abiSupportClassName(abiTypeName: String): ClassName {
@@ -494,6 +475,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     private fun renderFunction(plan: KotlinTypedProjectionCallSitePlan): FunSpec =
         FunSpec.builder(plan.functionName)
+            .tag(LoweringPlaceholder::class, LoweringPlaceholder)
             .addAnnotation(KOTLIN_PUBLISHED_API_CLASS_NAME)
             .addModifiers(KModifier.INTERNAL)
             .addParameter("instance", COM_OBJECT_REFERENCE_CLASS_NAME)

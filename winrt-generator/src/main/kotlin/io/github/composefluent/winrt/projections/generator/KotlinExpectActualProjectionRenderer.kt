@@ -865,21 +865,11 @@ internal class KotlinExpectActualProjectionRenderer(
             .addType(type)
             .apply { baseRenderer.fileIids?.properties?.values?.forEach(::addProperty) }
             .build()
-        return KotlinProjectionFile(
-            relativePath = "$sourceSetPrefix/${plan.relativePath}",
-            packageName = plan.packageName,
-            contents = if (renderContents) file.toString() else "",
-            kotlinPoetFile = file.takeUnless { renderContents },
-        )
+        return file.projectionFile("$sourceSetPrefix/${plan.relativePath}", renderContents)
     }
 
     private fun prefixFile(prefix: String, file: KotlinProjectionFile): KotlinProjectionFile =
-        KotlinProjectionFile(
-            relativePath = "$prefix/${file.relativePath}",
-            packageName = file.packageName,
-            contents = file.contents,
-            kotlinPoetFile = file.kotlinPoetFile,
-        )
+        file.copy(relativePath = "$prefix/${file.relativePath}")
 
     private fun jvmInterfaceProjectionSupportClassName(
         plan: KotlinTypeProjectionPlan,

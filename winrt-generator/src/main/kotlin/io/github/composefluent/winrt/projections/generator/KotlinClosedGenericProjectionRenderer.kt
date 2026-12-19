@@ -111,12 +111,7 @@ internal fun renderClosedGenericProjectionHelpers(
             .addFileComment("Metadata-composed closed generic projection helpers.")
             .apply { chunk.forEach(::addType) }
             .build()
-        KotlinProjectionFile(
-            relativePath = "io/github/composefluent/winrt/projections/support/$fileName.kt",
-            packageName = CLOSED_GENERIC_SUPPORT_PACKAGE,
-            contents = fileSpec.toString(),
-            kotlinPoetFile = fileSpec,
-        )
+        fileSpec.projectionFile()
     }
 }
 

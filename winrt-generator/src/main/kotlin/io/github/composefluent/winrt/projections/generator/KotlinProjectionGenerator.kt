@@ -337,7 +337,9 @@ class KotlinProjectionGenerator(
     }
 
     private fun projectionContents(files: List<KotlinProjectionFile>, writing: Boolean = true): List<KotlinProjectionFile> =
-        if (!referenceProjection) files else files.map { file ->
+        if (!referenceProjection) {
+            if (writing) files else files.map(KotlinProjectionFile::withContents)
+        } else files.map { file ->
             file.kotlinPoetFile?.let { declaration ->
                 val reference = declaration.referenceDeclarations()
                 file.copy(contents = if (writing) "" else reference.toString(), kotlinPoetFile = reference)
@@ -1995,11 +1997,7 @@ class KotlinProjectionGenerator(
         val files = when (generationLayout) {
             KotlinProjectionGenerationLayout.SingleSourceSet -> supportRendererFiles
             KotlinProjectionGenerationLayout.ExpectActualJvm -> supportRendererFiles.map { file ->
-                KotlinProjectionFile(
-                    relativePath = "commonMain/kotlin/${file.relativePath}",
-                    packageName = file.packageName,
-                    contents = file.contents,
-                )
+                file.copy(relativePath = "commonMain/kotlin/${file.relativePath}")
             }
         }
         return files + modulePlatformAbiCalls.orEmptyFiles()
@@ -2082,7 +2080,7 @@ class KotlinProjectionGenerator(
     }
 
     private fun KotlinModulePlatformAbiCallSupport?.orEmptyFiles(): List<KotlinProjectionFile> =
-        this?.renderFiles(generationLayout).orEmpty()
+        this?.renderFiles(generationLayout, renderContents = false).orEmpty()
 
     private fun deleteStaleGeneratedFiles(outputRoot: Path, expectedPaths: Set<String>): Int {
         if (!Files.isDirectory(outputRoot)) {

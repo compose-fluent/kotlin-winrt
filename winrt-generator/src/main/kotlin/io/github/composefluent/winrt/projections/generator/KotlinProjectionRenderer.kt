@@ -487,13 +487,7 @@ class KotlinProjectionRenderer(
                 fileIids?.properties?.values?.forEach(::addProperty)
             }
             .build()
-        return KotlinProjectionFile(
-            relativePath = plan.relativePath,
-            packageName = plan.packageName,
-            // Grouped output consumes the KotlinPoet structure and renders only the merged file.
-            contents = if (renderContents) file.toString() else "",
-            kotlinPoetFile = file.takeUnless { renderContents },
-        )
+        return file.projectionFile(plan.relativePath, renderContents)
     }
 
     internal fun renderType(plan: KotlinTypeProjectionPlan): TypeSpec = when (plan.declarationKind) {

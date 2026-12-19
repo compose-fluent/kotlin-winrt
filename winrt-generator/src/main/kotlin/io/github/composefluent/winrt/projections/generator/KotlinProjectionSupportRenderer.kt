@@ -178,7 +178,7 @@ class KotlinProjectionSupportRenderer private constructor(
         excludedSourceAdditionTypeNames = excludedSourceAdditionTypeNames,
         modulePlatformAbiCalls = modulePlatformAbiCalls,
         semanticHelpers = model.semanticHelpers(),
-    )
+    ).map(KotlinProjectionFile::withContents)
 
     internal fun renderWithSemanticHelpers(
         model: WinRTMetadataModel,
@@ -4421,7 +4421,7 @@ ${invocation.toString().prependIndent("                        ")}
         )
 
     private fun supportFile(fileName: String, fileSpec: FileSpec): KotlinProjectionFile =
-        supportFile(fileName, fileSpec.toString()).copy(kotlinPoetFile = fileSpec)
+        fileSpec.projectionFile("io/github/composefluent/winrt/projections/support/$fileName")
 
     private fun authoringSupportFileSpec(fileName: String): FileSpec.Builder =
         supportFileSpec(fileName).addFileComment("KOTLIN_WINRT_BUSINESS_OVERLAY")

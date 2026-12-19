@@ -103,6 +103,12 @@ class KotlinProjectionCallSiteDescriptorsTest {
         assertEquals(33, Regex("internal val metadata_").findAll(text).count())
         assertEquals(33, Regex("get\\(\\) =|get\\(\\) \\{").findAll(text).count())
         assertEquals(33, Regex("private object ").findAll(text).count())
+        val structured = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false)
+        assertEquals(files.map { it.contents }, structured.map { it.withContents().contents })
+        val reference = structured.joinToString("\n") { requireNotNull(it.kotlinPoetFile).referenceDeclarations().toString() }
+        assertEquals(33, Regex("internal val metadata_").findAll(reference).count())
+        assertTrue(reference.contains("WinRT reference projection"))
+        assertFalse(reference.contains(" + 1"))
     }
 
     @Test
@@ -826,16 +832,15 @@ class KotlinProjectionCallSiteDescriptorsTest {
         assertFalse(rendered.contains("WinRTProjectionIntrinsic"))
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun module_helper_rejects_unowned_com_results() {
+        modulePlan("sample.Result").descriptor.slots.last().copy(ownership = WinRTProjectionCallSiteOwnership.NONE)
+    }
+
     @Test
     fun module_helper_merge_uses_emitted_call_site_identity_not_private_recipe() {
         val first = modulePlan("sample.Result")
-        val second = first.copy(
-            descriptor = first.descriptor.copy(
-                slots = first.descriptor.slots.dropLast(1) + first.descriptor.slots.last().copy(
-                    ownership = WinRTProjectionCallSiteOwnership.NONE,
-                ),
-            ),
-        )
+        val second = modulePlan("sample.Result", fromAbi = "adoptResult")
         assertNotEquals(first, second)
         assertEquals(first.functionName, second.functionName)
 
@@ -864,6 +869,9 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val rendered = selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
 
         assertEquals(1, Regex("fun ${first.functionName}\\(").findAll(rendered).count())
+        val helper = selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
+        val reference = requireNotNull(helper.kotlinPoetFile).referenceDeclarations().toString()
+        assertTrue(reference, reference.contains("TODO("))
     }
 
     @Test
@@ -983,7 +991,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
         assertTrue(secondShard.contents.contains("name = \"$secondAbiType\""))
     }
 
-    private fun modulePlan(projectedResultName: String): KotlinTypedProjectionCallSitePlan {
+    private fun modulePlan(projectedResultName: String, fromAbi: String = "wrap"): KotlinTypedProjectionCallSitePlan {
         val typeSignature =
             "RuntimeClass($projectedResultName|$projectedResultName|-|0:0|-|-)"
         val descriptor = WinRTProjectionCallSiteDescriptor(
@@ -1007,7 +1015,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
                         valueCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
                         callables = WinRTProjectionCallSiteCallables(
                             ownerFqName = "$projectedResultName.Metadata",
-                            fromAbi = "wrap",
+                            fromAbi = fromAbi,
                         ),
                         children = listOf(
                             WinRTProjectionCallSiteRecipe(
