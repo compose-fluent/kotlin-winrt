@@ -34,6 +34,14 @@ internal data class WinRTValueTypeMetadata(
     @kotlin.concurrent.Volatile
     internal var preparedArrayHost: PreparedReferenceArrayHost? = null
 
+    // One descriptor generation owns both closed host shapes. Late publishers
+    // can only populate their own generation, never a replacement's cache.
+    @kotlin.concurrent.Volatile
+    internal var referenceHost: CachedReferenceHostDefinition? = null
+
+    @kotlin.concurrent.Volatile
+    internal var referenceMarshalerHost: CachedReferenceHostDefinition? = null
+
     internal val isPrimitiveArrayType: Boolean
         get() {
             val cached = primitiveArrayClassification
@@ -51,6 +59,17 @@ internal data class WinRTEnumBoxingMetadata(
     val toAbiBits: (Any) -> Int,
     val fromAbiBits: (Int) -> Any,
 )
+
+// Two Kotlin classes can share a WinRT identity. Retiring one class must not
+// remove an index now owned by the other, or expose a gap for an unchanged key.
+internal fun <K : Any, V : Any> ConcurrentCacheMap<K, V>.replaceBoxingIndex(
+    previous: V?, oldKey: K?, replacement: V, newKey: K?,
+) {
+    if (oldKey != null && oldKey != newKey) {
+        compute(oldKey) { _, current -> current.takeUnless { it === previous } }
+    }
+    if (newKey != null) this[newKey] = replacement
+}
 
 internal object ValueBoxingMetadata {
     private val objectMetadata =
@@ -115,22 +134,16 @@ internal object ValueBoxingMetadata {
 
     fun registerDescriptor(descriptor: WinRTValueTypeMetadata) {
         val previous = dynamicDescriptorsByClass[descriptor.projectedClass]
-        previous?.let(::removeDynamicInterfaceIndexes)
-        previous?.projectedTypeName?.let { previousName ->
-            if (previousName != descriptor.projectedTypeName) {
-                dynamicDescriptorsByProjectedName.remove(previousName)
-            }
-        }
         dynamicDescriptorsByClass[descriptor.projectedClass] = descriptor
-        descriptor.nullableInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByNullableInterfaceId[interfaceId] = descriptor
-        }
-        descriptor.referenceArrayInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByReferenceArrayInterfaceId[interfaceId] = descriptor
-        }
-        descriptor.projectedTypeName?.let { projectedName ->
-            dynamicDescriptorsByProjectedName[projectedName] = descriptor
-        }
+        dynamicDescriptorsByNullableInterfaceId.replaceBoxingIndex(
+            previous, previous?.nullableInterfaceId, descriptor, descriptor.nullableInterfaceId,
+        )
+        dynamicDescriptorsByReferenceArrayInterfaceId.replaceBoxingIndex(
+            previous, previous?.referenceArrayInterfaceId, descriptor, descriptor.referenceArrayInterfaceId,
+        )
+        dynamicDescriptorsByProjectedName.replaceBoxingIndex(
+            previous, previous?.projectedTypeName, descriptor, descriptor.projectedTypeName,
+        )
         referenceArgumentGeneration = Any()
     }
 
@@ -412,19 +425,6 @@ internal object ValueBoxingMetadata {
     private fun descriptorForReferenceInterface(interfaceId: Guid): WinRTValueTypeMetadata? =
         builtInDescriptorsByNullableInterfaceId[interfaceId]
             ?: dynamicDescriptorsByNullableInterfaceId[interfaceId]
-
-    private fun removeDynamicInterfaceIndexes(descriptor: WinRTValueTypeMetadata) {
-        descriptor.nullableInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByNullableInterfaceId.compute(interfaceId) { _, current ->
-                current.takeUnless { it === descriptor }
-            }
-        }
-        descriptor.referenceArrayInterfaceId?.let { interfaceId ->
-            dynamicDescriptorsByReferenceArrayInterfaceId.compute(interfaceId) { _, current ->
-                current.takeUnless { it === descriptor }
-            }
-        }
-    }
 
     private fun isSupportedArrayValue(
         value: Any,

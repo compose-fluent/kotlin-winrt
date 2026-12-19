@@ -73,7 +73,6 @@ object WinRTValueBoxingRegistration {
             writeTransferredValue = adapter::write,
             disposeTransferredValue = adapter::disposeAbi,
         )
-        ValueBoxingInterop.registerAdapter(valueAdapter)
         val metadata = WinRTValueTypeMetadata(
             projectedClass = type,
             nullableInterfaceId = nullableInterfaceId,
@@ -83,7 +82,7 @@ object WinRTValueBoxingRegistration {
             projectedTypeName = projectedTypeName,
             packedStructWriter = if (packed) valueAdapter else null,
         )
-        ValueBoxingMetadata.registerDescriptor(metadata)
+        ValueBoxingInterop.registerAdapter(valueAdapter, metadata)
         Projections.registerCustomAbiTypeMapping(
             publicType = type,
             helperType = type,

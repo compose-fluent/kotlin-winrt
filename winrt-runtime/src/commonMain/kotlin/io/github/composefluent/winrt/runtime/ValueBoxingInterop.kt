@@ -421,7 +421,8 @@ internal object ValueBoxingInterop {
             writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, ExceptionProjection.toAbi(value)) },
         )
 
-    private val dynamicAdaptersByClass = ConcurrentCacheMap<KClass<*>, WinRTValueAdapter<*>>()
+    // Only registration needs the previous class owner. Access under writerLock.
+    private val dynamicAdaptersByClass = mutableMapOf<KClass<*>, WinRTValueAdapter<*>>()
     private val dynamicAdaptersByNullableIid = ConcurrentCacheMap<Guid, WinRTValueAdapter<*>>()
 
     // Invalidate before changing the registry. A retained callback can finish with
@@ -693,29 +694,41 @@ internal object ValueBoxingInterop {
     private val builtInAdaptersByPropertyType = indexPropertyAdapters { it.propertyType }
     private val builtInAdaptersByPropertyTypeArray = indexPropertyAdapters { it.propertyTypeArray }
 
-    internal fun registerAdapter(adapter: WinRTValueAdapter<*>) {
-        dynamicAdaptersByClass[adapter.projectedClass] = adapter
-        adapter.nullableInterfaceId?.let { id ->
-            writerLock.withLock {
-                referenceWriters.remove(id)?.adapter = null
-                dynamicAdaptersByNullableIid[id] = adapter
+    internal fun registerAdapter(adapter: WinRTValueAdapter<*>, metadata: WinRTValueTypeMetadata? = null) {
+        writerLock.withLock {
+            val previous = dynamicAdaptersByClass.put(adapter.projectedClass, adapter)
+            previous?.nullableInterfaceId?.let { id ->
+                if (referenceWriters[id]?.adapter === previous) referenceWriters.remove(id)?.adapter = null
             }
+            adapter.nullableInterfaceId?.let { referenceWriters.remove(it)?.adapter = null }
+            dynamicAdaptersByNullableIid.replaceBoxingIndex(
+                previous, previous?.nullableInterfaceId, adapter, adapter.nullableInterfaceId,
+            )
+            dynamicAdaptersByReferenceArrayIid.replaceBoxingIndex(
+                previous, previous?.referenceArrayInterfaceId, adapter, adapter.referenceArrayInterfaceId,
+            )
+            dynamicAdaptersByPropertyType.replaceBoxingIndex(
+                previous, previous?.propertyType, adapter, adapter.propertyType,
+            )
+            dynamicAdaptersByPropertyTypeArray.replaceBoxingIndex(
+                previous, previous?.propertyTypeArray, adapter, adapter.propertyTypeArray,
+            )
+            // Serialize publication of both sets of indexes. No adapter or COM
+            // callback is invoked under this lock.
+            if (metadata != null) ValueBoxingMetadata.registerDescriptor(metadata)
         }
-        adapter.referenceArrayInterfaceId?.let { dynamicAdaptersByReferenceArrayIid[it] = adapter }
-        adapter.propertyType?.let { dynamicAdaptersByPropertyType[it] = adapter }
-        adapter.propertyTypeArray?.let { dynamicAdaptersByPropertyTypeArray[it] = adapter }
     }
 
     internal fun clearDynamicAdaptersForTests() {
-        dynamicAdaptersByClass.clear()
         writerLock.withLock {
+            dynamicAdaptersByClass.clear()
             referenceWriters.values.forEach { it.adapter = null }
             referenceWriters.clear()
             dynamicAdaptersByNullableIid.clear()
+            dynamicAdaptersByReferenceArrayIid.clear()
+            dynamicAdaptersByPropertyType.clear()
+            dynamicAdaptersByPropertyTypeArray.clear()
         }
-        dynamicAdaptersByReferenceArrayIid.clear()
-        dynamicAdaptersByPropertyType.clear()
-        dynamicAdaptersByPropertyTypeArray.clear()
     }
 
     // Do not pair a shared entry with a superseded writer's width or ownership rules.

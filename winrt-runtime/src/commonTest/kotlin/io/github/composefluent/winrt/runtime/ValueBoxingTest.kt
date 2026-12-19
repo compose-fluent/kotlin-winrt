@@ -1225,6 +1225,84 @@ class ValueBoxingTest {
     }
 
     @Test
+    fun changing_a_struct_iid_retires_the_previous_writer_and_array_and_property_indexes() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val previous = IID.IReferenceOfPoint
+        try {
+            registerProjectedPointBoxing()
+            val pointer = retainStructArgument(previous)
+            try {
+                PlatformAbi.confinedScope().use { scope ->
+                    val out = PlatformAbi.allocateBytes(scope, 8, 4)
+                    fun read() = ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), 6, out)
+                    assertEquals(KnownHResults.S_OK.value, read())
+                    assertEquals(ProjectedPoint(3f, -7f), ProjectedPoint.Metadata.read(out))
+                    val current = moveProjectedPoint()
+                    assertNull(ValueBoxingInterop.adapterForReferenceInterface(previous))
+                    assertNull(ValueBoxingInterop.adapterForReferenceArrayInterface(IID.IReferenceArrayOfPoint))
+                    assertNull(ValueBoxingInterop.adapterForPropertyType(PropertyType.Point))
+                    assertNull(ValueBoxingInterop.adapterForPropertyTypeArray(PropertyType.PointArray))
+                    PlatformAbi.writeInt64(out, 123L)
+                    assertEquals(TYPE_E_TYPEMISMATCH, read())
+                    assertEquals(123L, PlatformAbi.readInt64(out))
+                    val point = ProjectedPoint(17f, 2f)
+                    WinRTReferenceProjection.createStructArgument(point, current).use { argument ->
+                        assertEquals(point, WinRTReferenceProjection.fromAbi(argument.abi, current))
+                    }
+                    registerProjectedPointBoxing()
+                    assertEquals(KnownHResults.S_OK.value, read())
+                    assertEquals(ProjectedPoint(3f, -7f), ProjectedPoint.Metadata.read(out))
+                }
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun moving_one_struct_keeps_the_newer_alias_of_its_previous_iid() {
+        if (!PlatformRuntime.isWindows) return
+        data class Alias(val point: ProjectedPoint)
+        val adapter = object : NativeStructAdapter<Alias> {
+            override val layout = ProjectedPoint.Metadata.layout
+            override fun read(source: RawAddress) = Alias(ProjectedPoint.Metadata.read(source))
+            override fun write(value: Alias, destination: RawAddress) = ProjectedPoint.Metadata.write(value.point, destination)
+        }
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            registerProjectedPointBoxing()
+            WinRTValueBoxingRegistration.registerStruct(
+                Alias::class, "Windows.Foundation.Point", "struct(Windows.Foundation.Point;f4;f4)", adapter,
+            )
+            val iid = IID.IReferenceOfPoint
+            val owner = assertNotNull(ValueBoxingInterop.adapterForReferenceInterface(iid))
+            val alias = Alias(ProjectedPoint(4f, -1f))
+            WinRTReferenceProjection.createStructArgument(alias, iid).use { argument ->
+                moveProjectedPoint()
+                assertSame(owner, ValueBoxingInterop.adapterForReferenceInterface(iid))
+                assertSame(owner, ValueBoxingInterop.adapterForReferenceArrayInterface(IID.IReferenceArrayOfPoint))
+                assertSame(owner, ValueBoxingInterop.adapterForPropertyType(PropertyType.Point))
+                assertSame(owner, ValueBoxingInterop.adapterForPropertyTypeArray(PropertyType.PointArray))
+                assertEquals(Alias::class, ValueBoxingMetadata.descriptorForProjectedTypeName("Windows.Foundation.Point")?.projectedClass)
+                assertEquals(alias, WinRTReferenceProjection.fromAbi(argument.abi, iid))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    private fun moveProjectedPoint(): Guid {
+        WinRTValueBoxingRegistration.registerStruct(
+            ProjectedPoint::class, "Test.MovedPoint", "struct(Test.MovedPoint;f4;f4)",
+            ProjectedPoint.Metadata, emptyArray<ProjectedPoint>()::class,
+        )
+        return requireNotNull(ValueBoxingMetadata.descriptorForClass(ProjectedPoint::class)?.nullableInterfaceId)
+    }
+
+    @Test
     fun retained_reference_writer_replacement_and_clear_are_visible_on_the_same_box() {
         checkRetainedWriterReplacement { it() }
     }
