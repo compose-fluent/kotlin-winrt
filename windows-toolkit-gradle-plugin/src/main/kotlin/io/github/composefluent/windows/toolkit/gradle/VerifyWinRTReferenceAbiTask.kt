@@ -51,49 +51,44 @@ abstract class VerifyWinRTReferenceAbiTask : DefaultTask() {
 }
 
 internal fun projectionAbiInventory(directory: File): Map<String, String> {
-    val files = directory.walkTopDown().filter {
-        it.isFile && (it.extension == "class" || it.extension == "kotlin_module")
-    }.toList()
-    // JVM lambda lowering can leave an empty file facade after ABI stripping. It has no
-    // source declaration, but the compiler still lists it in the module's package index.
-    val emptyFacades = files.filter { it.extension == "class" && isEmptyKotlinFileFacade(it.readBytes()) }
-        .mapTo(mutableSetOf()) { it.relativeTo(directory).invariantSeparatorsPath.removeSuffix(".class") }
-    return files.filterNot { it.relativeTo(directory).invariantSeparatorsPath.removeSuffix(".class") in emptyFacades }
-        .associate { file ->
-            val bytes = if (file.extension == "class") {
-                val writer = ClassWriter(0)
-                val reader = ClassReader(file.readBytes())
-                var kotlinMetadata = false
-                reader.accept(object : ClassVisitor(Opcodes.ASM9) {
-                    override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? {
-                        if (descriptor == "Lkotlin/Metadata;") kotlinMetadata = true
-                        return null
-                    }
-                }, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-                // Debug locations refer to implementation source bodies and are not ABI.
-                // Java/ASM overlays have no Kotlin inline body contract. Their structural
-                // byte stream is hashed only, never loaded as an executable class.
-                // Kotlin also serializes the SMAP as a binary annotation. ASM's SKIP_DEBUG
-                // skips the class-file attribute but leaves this second copy of source locations.
-                val abi = object : ClassVisitor(Opcodes.ASM9, writer) {
-                    override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? =
-                        if (!visible && descriptor == "Lkotlin/jvm/internal/SourceDebugExtension;") null
-                        else super.visitAnnotation(descriptor, visible)
-                }
-                reader.accept(abi, ClassReader.SKIP_DEBUG or if (kotlinMetadata) 0 else ClassReader.SKIP_CODE)
-                writer.toByteArray()
-            } else KotlinModuleMetadata.read(file.readBytes()).apply {
-                kmModule.packageParts.values.forEach { parts -> parts.fileFacades.removeAll(emptyFacades) }
-                kmModule.packageParts.entries.removeAll { (_, parts) ->
-                    parts.fileFacades.isEmpty() && parts.multiFileClassParts.isEmpty()
-                }
-            }.write()
-            file.relativeTo(directory).invariantSeparatorsPath to
-                MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    val inventory = linkedMapOf<String, String>()
+    val emptyFacades = mutableSetOf<String>()
+    val modules = mutableListOf<Pair<String, File>>()
+    val digest = MessageDigest.getInstance("SHA-256")
+    val hex = java.util.HexFormat.of()
+    fun fingerprint(bytes: ByteArray) = hex.formatHex(digest.digest(bytes))
+
+    for (file in directory.walkTopDown()) {
+        val extension = file.extension
+        if ((extension != "class" && extension != "kotlin_module") || !file.isFile) continue
+        val path = file.relativeTo(directory).invariantSeparatorsPath
+        if (extension == "kotlin_module") {
+            // Reserve the original inventory order while collecting all empty file facades.
+            inventory[path] = ""
+            modules += path to file
+        } else {
+            val bytes = classAbi(ClassReader(file.readBytes()))
+            if (bytes == null) emptyFacades += path.removeSuffix(".class")
+            else inventory[path] = fingerprint(bytes)
         }
+    }
+    for ((path, file) in modules) {
+        if (path in emptyFacades) {
+            inventory.remove(path)
+            continue
+        }
+        val metadata = KotlinModuleMetadata.read(file.readBytes())
+        metadata.kmModule.packageParts.values.forEach { it.fileFacades.removeAll(emptyFacades) }
+        metadata.kmModule.packageParts.entries.removeAll { (_, parts) ->
+            parts.fileFacades.isEmpty() && parts.multiFileClassParts.isEmpty()
+        }
+        inventory[path] = fingerprint(metadata.write())
+    }
+    return inventory
 }
 
-private fun isEmptyKotlinFileFacade(bytes: ByteArray): Boolean {
+private fun classAbi(reader: ClassReader): ByteArray? {
+    var kotlinMetadata = false
     var members = 0
     var kind = 0
     var version = intArrayOf()
@@ -102,7 +97,7 @@ private fun isEmptyKotlinFileFacade(bytes: ByteArray): Boolean {
     var packageName = ""
     val data1 = mutableListOf<String>()
     val data2 = mutableListOf<String>()
-    ClassReader(bytes).accept(object : ClassVisitor(Opcodes.ASM9) {
+    reader.accept(object : ClassVisitor(Opcodes.ASM9) {
         override fun visitField(access: Int, name: String, descriptor: String, signature: String?, value: Any?): FieldVisitor? {
             members++
             return null
@@ -113,6 +108,7 @@ private fun isEmptyKotlinFileFacade(bytes: ByteArray): Boolean {
         }
         override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? {
             if (descriptor != "Lkotlin/Metadata;") return null
+            kotlinMetadata = true
             return object : AnnotationVisitor(Opcodes.ASM9) {
                 override fun visit(name: String, value: Any) {
                     when (name) {
@@ -132,9 +128,21 @@ private fun isEmptyKotlinFileFacade(bytes: ByteArray): Boolean {
             }
         }
     }, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-    if (kind != 2 || members != 0) return false
-    val metadata = KotlinClassMetadata.readStrict(Metadata(kind = kind, metadataVersion = version,
-        data1 = data1.toTypedArray(), data2 = data2.toTypedArray(), extraString = extraString,
-        packageName = packageName, extraInt = extraInt)) as KotlinClassMetadata.FileFacade
-    return metadata.kmPackage.let { it.functions.isEmpty() && it.properties.isEmpty() && it.typeAliases.isEmpty() }
+    // Empty facades left by JVM lambda lowering have no declarations. A typealias can
+    // still be a public Kotlin API even if its facade has no class-file members.
+    if (kind == 2 && members == 0) {
+        val metadata = KotlinClassMetadata.readStrict(Metadata(kind = kind, metadataVersion = version,
+            data1 = data1.toTypedArray(), data2 = data2.toTypedArray(), extraString = extraString,
+            packageName = packageName, extraInt = extraInt)) as KotlinClassMetadata.FileFacade
+        if (metadata.kmPackage.let { it.functions.isEmpty() && it.properties.isEmpty() && it.typeAliases.isEmpty() }) return null
+    }
+    // Keep Kotlin inline bodies, omit Java/ASM code, and strip both copies of SMAP data.
+    val writer = ClassWriter(0)
+    val abi = object : ClassVisitor(Opcodes.ASM9, writer) {
+        override fun visitAnnotation(descriptor: String, visible: Boolean): AnnotationVisitor? =
+            if (!visible && descriptor == "Lkotlin/jvm/internal/SourceDebugExtension;") null
+            else super.visitAnnotation(descriptor, visible)
+    }
+    reader.accept(abi, ClassReader.SKIP_DEBUG or if (kotlinMetadata) 0 else ClassReader.SKIP_CODE)
+    return writer.toByteArray()
 }
