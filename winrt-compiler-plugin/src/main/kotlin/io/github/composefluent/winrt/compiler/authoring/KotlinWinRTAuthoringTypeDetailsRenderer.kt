@@ -167,9 +167,7 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
     ) {
         val expectedFiles = linkedSetOf<Path>()
         if (candidates.isNotEmpty()) {
-            val typesByName = metadataModel.namespaces
-                .flatMap { namespace -> namespace.types }
-                .associateBy { type -> type.qualifiedName }
+            val typesByName = metadataModel.typesByQualifiedName
             val semanticHelpers = WinRTMetadataSemanticHelpers(metadataModel)
             val authoredRuntimeClassNames = candidates.mapTo(mutableSetOf(), KotlinWinRTAuthoredTypeCandidate::sourceTypeName)
             candidates.forEach { candidate ->

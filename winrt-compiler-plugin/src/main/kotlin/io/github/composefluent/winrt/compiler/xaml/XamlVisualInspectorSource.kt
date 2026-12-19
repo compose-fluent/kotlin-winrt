@@ -86,7 +86,7 @@ private fun xamlPreviewWindowSource(framework: XamlFramework): String = if (fram
  */
 fun writeXamlSdkPreviewSources(root: Path, model: WinRTMetadataModel, framework: XamlFramework = XamlFramework.WinUI) {
     val sdkNamespaces = WinUIXamlNamespaces.namespaces(WinUIXamlNamespaces.PRESENTATION, framework).toSet()
-    val definitions = model.namespaces.flatMap { it.types }.associateBy { it.qualifiedName }
+    val definitions = model.typesByQualifiedName
     // The property inspector visits visual nodes, not SDK event args or metadata
     // helper classes. Its member tables follow the real UIElement base hierarchy.
     val names = model.namespaces.filter { it.name in sdkNamespaces && it.name.startsWith(framework.xamlNamespace) }

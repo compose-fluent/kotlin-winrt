@@ -44,7 +44,7 @@ internal fun writeXamlProjectedTypeRegistrationSource(root: Path, model: WinRTMe
     val semantics = model.semanticHelpers()
     val closure = model.closureResolver()
     val specialTypes = model.specialTypeResolver()
-    val definitions = model.namespaces.flatMap { it.types }.associateBy { it.qualifiedName }
+    val definitions = model.typesByQualifiedName
     val sdkNamespaces = WinUIXamlNamespaces.namespaces(WinUIXamlNamespaces.PRESENTATION, framework).toSet()
     fun sdk(type: WinRTTypeDefinition) = type.qualifiedName.substringBeforeLast('.') in sdkNamespaces
     val requested = names.toMutableSet()

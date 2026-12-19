@@ -753,7 +753,7 @@ internal class ProjectionDependencyInputs(
     /** An internal type is inaccessible only if that same dependency actually owns it. */
     fun projectedTypes(model: WinRTMetadataModel): Pair<Set<String>, Set<String>> {
         if (entries.isEmpty()) return emptySet<String>() to emptySet()
-        val types = model.namespaces.asSequence().flatMap { it.types }.associateBy(WinRTTypeDefinition::qualifiedName)
+        val types = model.typesByQualifiedName
         val projected = sortedSetOf<String>()
         val inaccessible = sortedSetOf<String>()
         for (entry in entries) {
