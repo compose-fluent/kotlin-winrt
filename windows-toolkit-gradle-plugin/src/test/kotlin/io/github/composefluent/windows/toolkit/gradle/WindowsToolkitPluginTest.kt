@@ -983,6 +983,11 @@ class WindowsToolkitPluginTest {
         val reference = target.compilations.getByName("winRTProjectionReference")
         val referenceCompiler = reference.compileTaskProvider.get()
         val header = project.tasks.named("mingwX64WinRTProjectionReferenceKlib", PackWinRTNativeHeaderTask::class.java).get()
+        fun relativeRoots(task: KotlinNativeCompile) = task.compilerOptions.freeCompilerArgs.get()
+            .filter { it.startsWith("-Xklib-relative-path-base=") }
+            .map { project.file(it.substringAfter('=')).relativeTo(project.file("build/generated/kotlin-winrt")).invariantSeparatorsPath }
+        assertEquals(listOf("src/winuiMain/kotlin", "compiler-support/merged"), relativeRoots(producer))
+        assertEquals(listOf("reference/src", "reference/compiler-support"), relativeRoots(referenceCompiler))
         val consumer = target.compilations.getByName("main").compileTaskProvider.get()
         val metadataTransformTask = metadataTransform.get()
         assertTrue(producer.sources.files.contains(generated))

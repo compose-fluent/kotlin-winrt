@@ -3534,13 +3534,14 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
         val projectionReference = target.compilations.create("winRTProjectionReference")
         val sharedReferenceSources = kotlin.sourceSets.maybeCreate("winRTProjectionReferenceMain").apply {
             this.kotlin.setSrcDirs(if (projectionIdeImport(project).get()) emptyList<Any>() else listOf(
-                referenceSources, project.layout.buildDirectory.dir("generated/kotlin-winrt/reference/compiler-support"),
+                referenceSources, referenceSupportSources,
             ))
             this.kotlin.include { element -> element.isDirectory || isGeneratedWinRTProjectionSource(element.file) }
         }
         projectionReference.defaultSourceSet.kotlin.setSrcDirs(emptyList<String>())
         projectionReference.defaultSourceSet.dependsOn(sharedReferenceSources)
         projectionReference.compileTaskProvider.configure { task ->
+            task.useProjectionSourceRoots(referenceSources, referenceSupportSources)
             task.legacyUnpackedKlib?.set(false)
             task.dependsOn(referenceGeneratorTask, referenceSupportTask)
             task.onlyIf { localGenerationRequired.get() }
@@ -3553,6 +3554,7 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
             implementation(kotlinWinRTNativeLibraryDependency(project, ":winrt-authoring", "winrt-authoring"))
         }
         projection.compileTaskProvider.configure { task ->
+            task.useProjectionSourceRoots(generatedSources, supportSources)
             val ideImport = projectionIdeImport(project)
             task.inputs.property("projectionIdeImport", ideImport)
             task.doFirst {
