@@ -1006,6 +1006,45 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun early_host_walk_delays_one_review_without_accumulating_or_rewarding_a_failed_walk() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val ref = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+                assertTrue(ref.tryInitializeReferenceTracker())
+                val capacity = ReferenceTrackerManager.GRAPH_GROWTH_BUDGET
+                val targets = List(capacity + capacity / 2) { ManagedComHostState.Standalone {} }
+                try {
+                    // The host can walk even when there is no pressure. Multiple such
+                    // requests must never disable the fallback if the host goes quiet.
+                    repeat(2) { ReferenceTrackerManager.collect() }
+                    for (i in 0 until targets.lastIndex) targets[i].addTrackerReference()
+                    ReferenceTrackerManager.afterContentRetired()
+                    assertEquals(2, host.managerTrackingStartedCalls)
+                    targets.last().addTrackerReference()
+                    ReferenceTrackerManager.afterContentRetired()
+                    assertEquals(3, host.managerTrackingCompletedCalls)
+
+                    targets.forEach { it.releaseTrackerReference() }
+                    host.failTrackingStarted = true
+                    assertFailsWith<Exception> { ReferenceTrackerManager.collect() }
+                    host.failTrackingStarted = false
+                    for (i in 0 until capacity) targets[i].addTrackerReference()
+                    ReferenceTrackerManager.afterContentRetired()
+                    assertEquals(5, host.managerTrackingStartedCalls)
+                    assertEquals(4, host.managerTrackingCompletedCalls)
+                } finally {
+                    for (target in targets) {
+                        if (target.currentTrackerReferenceCount() != 0) target.releaseTrackerReference()
+                        target.releaseBaselineReference()
+                    }
+                    ref.close()
+                    host.releaseDisconnectedReferenceSources()
+                }
+            }
+        }
+    }
+
+    @Test
     fun only_outstanding_graph_growth_after_dispatched_retirement_requests_an_extra_walk() {
         RuntimeScope.initializeSingleThreaded().use {
             FakeReferenceTrackerHost.create().use { host ->
@@ -1014,7 +1053,7 @@ class ReferenceTrackerInteropTest {
                 val queue = mutableListOf<() -> Unit>()
                 val content = WinUIXamlContentHost({ null }, { _: Any -> }, { queue += it; true })
                 val capacity = ReferenceTrackerManager.GRAPH_GROWTH_BUDGET
-                val targets = List(capacity) { ManagedComHostState.Standalone {} }
+                val targets = List(capacity + capacity / 2) { ManagedComHostState.Standalone {} }
                 try {
                     content.replace { Any() }
                     for (target in targets) {

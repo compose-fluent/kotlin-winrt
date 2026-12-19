@@ -17,11 +17,11 @@ internal object ReferenceTrackerManager {
     // A host request is unconditional. At an asynchronous retirement boundary, also
     // consider the amount of *new and still outstanding* cross-heap work. Counting
     // identity registrations here avoids a probe, allocation or lock on ordinary ABI calls.
-    private var additions = 0
+    private var remainingGrowthBudget = GRAPH_GROWTH_BUDGET
     private var lastGraphSize = 0L
 
     private fun countAddition() {
-        if (additions < GRAPH_GROWTH_BUDGET) additions++
+        if (remainingGrowthBudget > 0) remainingGrowthBudget--
     }
 
     // Each registration represents one generation. Two pending owners can have the same COM address.
@@ -170,7 +170,7 @@ internal object ReferenceTrackerManager {
                 }
             }
             trackers.clear()
-            additions = 0
+            remainingGrowthBudget = GRAPH_GROWTH_BUDGET
             lastGraphSize = targets.size.toLong()
             if (!PlatformAbi.isNull(managerPointer)) {
                 WinRTPlatformApi.releaseRaw(managerPointer.asRawAddress())
@@ -228,14 +228,19 @@ internal object ReferenceTrackerManager {
     internal fun afterContentRetired() = collect(afterRetirement = true)
 
     private fun collect(afterRetirement: Boolean) {
+        var earlyHostRequest = false
+        var extraBudget = 0
         val manager = lock.withLock {
             if (isCollecting || PlatformAbi.isNull(managerPointer)) return
             if (afterRetirement) {
-                if (additions < GRAPH_GROWTH_BUDGET || trackers.isEmpty() || targets.isEmpty()) return
+                if (remainingGrowthBudget != 0 || trackers.isEmpty() || targets.isEmpty()) return
                 val growth = trackers.size.toLong() + targets.size - lastGraphSize
                 if (growth < GRAPH_GROWTH_BUDGET / 2) return
             }
-            additions = 0
+            // If XAML is walking this graph well before the fallback is due, give
+            // the host more room to do so again. Never carry unused budget forward.
+            earlyHostRequest = !afterRetirement && remainingGrowthBudget > GRAPH_GROWTH_BUDGET / 2
+            remainingGrowthBudget = GRAPH_GROWTH_BUDGET
             PlatformFinalization.tracking = true
             managerPointer
         }
@@ -245,8 +250,8 @@ internal object ReferenceTrackerManager {
             // Host-initiated requests must still report all protocol errors to the caller.
             if (afterRetirement && started < 0) return
             checkSucceeded(started)
+            var walkFailed = true
             try {
-                var walkFailed = true
                 try {
                     walkFailed = !walkTrackerSources()
                 } finally {
@@ -273,11 +278,14 @@ internal object ReferenceTrackerManager {
                     )
                 }
             }
+            // Only a completed host walk earns this one-time extension.
+            if (earlyHostRequest && !walkFailed) extraBudget = GRAPH_GROWTH_BUDGET / 2
         } finally {
             val releases = lock.withLock {
                 // Disconnect is synchronous but the platform cleaners may not have
                 // removed their registrations yet. Exclude those dead sources.
                 lastGraphSize = targets.size.toLong() + trackers.values.count { it.connected }
+                if (remainingGrowthBudget > 0) remainingGrowthBudget += extraBudget
                 PlatformFinalization.tracking = false
                 finalizerReleases.toList().also { finalizerReleases.clear() }
             }
