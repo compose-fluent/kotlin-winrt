@@ -26,7 +26,8 @@ internal expect fun createProjectedResultOwner(
     marshalingType: WinRTObjectReferenceMarshalingType,
 ): ComPtr
 
-// The weak link can live on its referent. Neither may point back to the owner's cleaner.
-internal class ComPtrTrackerTargets : ReferenceTrackerSource() {
-    val weakTargets = PlatformManagedWeakReference<ReferenceTrackerSource>(this)
-}
+/** Called under the graph lock. Transfer only confirmed finalizers, without running any COM work. */
+internal expect fun enqueueCollectedTrackerOwners(
+    entry: ReferenceTrackerGraph.Entry,
+    releases: MutableList<() -> Unit>,
+)

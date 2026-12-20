@@ -342,7 +342,11 @@ internal object ReferenceTrackerManager {
     }
 
     private fun disconnectCollectedSources() {
-        disconnectSources { entry -> entry.liveSource() == null }
+        disconnectSources { entry ->
+            if (entry.liveSource() != null) return@disconnectSources false
+            enqueueCollectedTrackerOwners(entry, finalizerReleases)
+            true
+        }
     }
 
     private fun disconnectCurrentThread() {

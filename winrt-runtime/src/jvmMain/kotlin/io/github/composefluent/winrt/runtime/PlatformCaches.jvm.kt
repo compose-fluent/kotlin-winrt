@@ -393,6 +393,30 @@ internal actual fun createComPtrFinalizationRegistration(
     support: RawComObjectReferenceSupport,
 ): Any = JvmComPtrRegistration(target, support)
 
+internal class JvmTrackerTargets(registration: Any) : ReferenceTrackerSource() {
+    val weakTargets: WeakReference<ReferenceTrackerSource> =
+        JvmTrackerLink(this, registration as JvmComPtrRegistration)
+}
+
+// This edge points to a phantom, never to its referent. System.gc() can clear
+// phantoms before the queue worker has had a chance to claim them.
+private class JvmTrackerLink(source: ReferenceTrackerSource, val owner: JvmComPtrRegistration) :
+    WeakReference<ReferenceTrackerSource>(source)
+
+internal actual fun enqueueCollectedTrackerOwners(
+    entry: ReferenceTrackerGraph.Entry,
+    releases: MutableList<() -> Unit>,
+) {
+    entry.forEachRegistration { registration ->
+        val owner = (registration.source as? JvmTrackerLink)?.owner ?: return@forEachRegistration
+        // Weak source loss alone is insufficient. Only this exact owner's cleared
+        // phantom permits the walk to compete with explicit close and the worker.
+        if (!owner.refersTo(null)) return@forEachRegistration
+        val support = owner.takeSupport() ?: return@forEachRegistration
+        releases += { closeComPtrSupportFromFinalizer(support) }
+    }
+}
+
 private class JvmComPtrRegistration(
     target: Any,
     private var support: RawComObjectReferenceSupport?,
@@ -412,9 +436,9 @@ private class JvmComPtrRegistration(
 
     override fun reclaim() = release(fromFinalizer = true)
 
-    fun release(fromFinalizer: Boolean) {
+    fun takeSupport(): RawComObjectReferenceSupport? {
         val released = synchronized(bucket) {
-            val owned = support ?: return
+            val owned = support ?: return null
             if (previous == null) bucket.head = next else previous!!.next = next
             next?.previous = previous
             previous = null
@@ -423,6 +447,11 @@ private class JvmComPtrRegistration(
             owned
         }
         clear()
+        return released
+    }
+
+    fun release(fromFinalizer: Boolean) {
+        val released = takeSupport() ?: return
         // The bucket selects the winner once. Preserve its origin for apartment dispatch
         // and tracker completion. Never run COM or user callbacks under the bucket lock.
         if (fromFinalizer) closeComPtrSupportFromFinalizer(released) else closeComPtrSupport(released)

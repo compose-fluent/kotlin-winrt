@@ -48,10 +48,14 @@ internal class ReferenceTrackerGraph {
         fun liveSource(): ReferenceTrackerSource? =
             first?.source?.get() ?: aliases?.firstNotNullOfOrNull { it.source.get() }
 
+        inline fun forEachRegistration(action: (ReferenceTrackerRegistration) -> Unit) {
+            first?.let(action)
+            aliases?.forEach(action)
+        }
+
         /** Refer back to current registrations after FindTrackerTargets, which can reenter and detach. */
         fun publish(edges: ReferenceTrackerSource) {
-            first?.source?.get()?.adopt(edges)
-            aliases?.forEach { it.source.get()?.adopt(edges) }
+            forEachRegistration { it.source.get()?.adopt(edges) }
         }
     }
 

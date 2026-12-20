@@ -226,7 +226,11 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     // The walk can keep a source alive after its owner dies. The registration
     // must remain on the owner side so its Cleaner can still release COM.
     private class TrackedRegistration(val registration: Any) {
-        val source = ComPtrTrackerTargets()
+        val source = TrackerTargets()
+    }
+
+    private class TrackerTargets : ReferenceTrackerSource() {
+        val weakTargets = PlatformManagedWeakReference<ReferenceTrackerSource>(this)
     }
 
     internal actual fun getOrCreateTrackerSourceReference(): PlatformManagedWeakReference<ReferenceTrackerSource> {
@@ -245,6 +249,12 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
         closeComPtrSupport(support)
     }
 }
+
+// GC.collect() already waited for the cleaners to join this walk's release queue.
+internal actual fun enqueueCollectedTrackerOwners(
+    entry: ReferenceTrackerGraph.Entry,
+    releases: MutableList<() -> Unit>,
+) = Unit
 
 // A fixed native delegate is the exact no-IID ComObjectReference that
 // MarshalDelegate would borrow. Direct owners, managed callbacks and null

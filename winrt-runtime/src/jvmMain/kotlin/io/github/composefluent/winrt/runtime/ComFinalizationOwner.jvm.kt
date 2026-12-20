@@ -28,12 +28,12 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     private val registration = registration ?: createComPtrFinalizationRegistration(this, state)
 
     @kotlin.concurrent.Volatile
-    private var trackerTargets: ComPtrTrackerTargets? = null
+    private var trackerTargets: JvmTrackerTargets? = null
 
     internal actual fun getOrCreateTrackerSourceReference(): PlatformManagedWeakReference<ReferenceTrackerSource> {
         trackerTargets?.let { return it.weakTargets }
         return ComPtrTrackerSourceInitialization.lock.withLock {
-            (trackerTargets ?: ComPtrTrackerTargets().also { trackerTargets = it }).weakTargets
+            (trackerTargets ?: JvmTrackerTargets(registration).also { trackerTargets = it }).weakTargets
         }
     }
 

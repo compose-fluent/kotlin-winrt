@@ -445,6 +445,47 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun a_tracker_cycle_returns_both_aliased_owners_after_the_last_managed_root_is_lost() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                val weak = createRootedTrackerCycle(host)
+                try {
+                    ReferenceTrackerManager.collect()
+                    assertNull(weak.get())
+                    assertEquals(1, host.trackerDisconnectCalls)
+                    assertEquals(2, host.objectReleaseCalls)
+                    assertFalse(host.releasedInsideWalk)
+                    assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+                } finally {
+                    val target = checkNotNull(host.foundTarget).asRawComPtr()
+                    host.foundTarget = null
+                    ComVtableInvoker.invoke(target, ReferenceTrackerTargetVftblSlots.ReleaseFromReferenceTracker)
+                    weak.get()?.let { (first, second) -> first.close(); second.close() }
+                    PlatformFinalization.drain()
+                    host.releaseDisconnectedReferenceSources()
+                }
+                assertEquals(2, host.objectReleaseCalls)
+            }
+        }
+    }
+
+    private fun createRootedTrackerCycle(
+        host: FakeReferenceTrackerHost,
+    ): PlatformManagedWeakReference<Pair<IInspectableReference, IUnknownReference>> {
+        val first = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+        assertTrue(first.tryInitializeReferenceTracker())
+        val root = first to IUnknownReference(first.comPtr.queryInterface(IID.IUnknown).getOrThrow())
+        ComWrappersSupport.createCCWForObject(root, IID.IReferenceTrackerTarget).use { ccw ->
+            assertEquals(1, ComVtableInvoker.invoke(ccw.pointer, ReferenceTrackerTargetVftblSlots.AddRefFromReferenceTracker))
+            host.foundTarget = ccw.pointer.asRawAddress()
+        }
+        ReferenceTrackerManager.collect()
+        assertEquals(0, host.trackerDisconnectCalls)
+        assertEquals(0, host.objectReleaseCalls)
+        return PlatformManagedWeakReference(root)
+    }
+
+    @Test
     fun retaining_the_tracker_source_does_not_retain_the_owner_or_its_cleaner() {
         // The GC's dependent-handle source can outlive the RCW during tracker walks.
         FakeReferenceTrackerHost.create().use { host ->
