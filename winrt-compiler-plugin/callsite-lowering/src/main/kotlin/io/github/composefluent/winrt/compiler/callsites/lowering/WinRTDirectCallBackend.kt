@@ -700,44 +700,6 @@ private class NativeCInteropSymbols private constructor(
         resultType = pluginContext.irBuiltIns.intType,
     )
 
-    private fun emitDirect(
-        builder: DeclarationIrBuilder,
-        pluginContext: IrPluginContext,
-        ownerFunction: IrSimpleFunction,
-        transport: NativeThunkTransport,
-        instance: IrExpression,
-        slot: IrExpression,
-        inputs: List<WinRTDirectCallInput>,
-        trailingWords: List<IrExpression> = emptyList(),
-        resultType: IrType,
-    ): IrExpression? {
-        val words = inputs.flatMap { input ->
-            when (input.kind) {
-                WinRTDirectCallInputKind.HSTRING -> listOf(
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
-                        ?: return null,
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
-                        ?: return null,
-                )
-                else -> listOf(
-                    scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null,
-                )
-            }
-        }
-        return emitThunkInvocation(
-            builder = builder,
-            pluginContext = pluginContext,
-            ownerFunction = ownerFunction,
-            transport = transport,
-            instance = instance,
-            slot = slot,
-            inputs = inputs,
-            words = words,
-            trailingWords = trailingWords,
-            resultType = resultType,
-        )
-    }
-
     fun emitScalarResult(
         builder: DeclarationIrBuilder,
         pluginContext: IrPluginContext,
@@ -770,19 +732,6 @@ private class NativeCInteropSymbols private constructor(
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
     ): IrExpression? {
-        val words = inputs.flatMap { input ->
-            when (input.kind) {
-                WinRTDirectCallInputKind.HSTRING -> listOf(
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
-                        ?: return null,
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
-                        ?: return null,
-                )
-                else -> listOf(
-                    scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null,
-                )
-            }
-        }
         return builder.irBlock(resultType = WINRT_RAW_ADDRESS_IR_TYPE(pluginContext)) {
             val record = irTemporary(
                 builder.irCall(scalarResultRecord),
@@ -791,7 +740,7 @@ private class NativeCInteropSymbols private constructor(
                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
             )
             val recordWord = builder.irCall(rawAddressToLong).apply { arguments[0] = builder.irGet(record) }
-            +(emitThunkInvocation(
+            +(emitDirect(
                 builder = builder,
                 pluginContext = pluginContext,
                 ownerFunction = ownerFunction,
@@ -799,8 +748,7 @@ private class NativeCInteropSymbols private constructor(
                 instance = instance,
                 slot = slot,
                 inputs = inputs,
-                words = words,
-                trailingWords = listOf(recordWord),
+                resultRecord = recordWord,
                 resultType = pluginContext.irBuiltIns.longType,
             ) ?: return null)
             +builder.irGet(record)
@@ -887,32 +835,16 @@ private class NativeCInteropSymbols private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
-    ): IrExpression? {
-        val words = inputs.flatMap { input ->
-            when (input.kind) {
-                WinRTDirectCallInputKind.HSTRING -> listOf(
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
-                        ?: return null,
-                    scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
-                        ?: return null,
-                )
-                else -> listOf(
-                    scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null,
-                )
-            }
-        }
-        return emitThunkInvocation(
-            builder = builder,
-            pluginContext = pluginContext,
-            ownerFunction = ownerFunction,
-            transport = NativeThunkTransport.PACKED_SCALAR_RESULT,
-            instance = instance,
-            slot = slot,
-            inputs = inputs,
-            words = words,
-            resultType = pluginContext.irBuiltIns.longType,
-        )
-    }
+    ): IrExpression? = emitDirect(
+        builder = builder,
+        pluginContext = pluginContext,
+        ownerFunction = ownerFunction,
+        transport = NativeThunkTransport.PACKED_SCALAR_RESULT,
+        instance = instance,
+        slot = slot,
+        inputs = inputs,
+        resultType = pluginContext.irBuiltIns.longType,
+    )
 
     private fun scalarWord(
         builder: DeclarationIrBuilder,
@@ -939,7 +871,7 @@ private class NativeCInteropSymbols private constructor(
 
     fun canInvokeWords(wordCount: Int): Boolean = invokesByArity.containsKey(wordCount + 2)
 
-    private fun emitThunkInvocation(
+    private fun emitDirect(
         builder: DeclarationIrBuilder,
         pluginContext: IrPluginContext,
         ownerFunction: IrSimpleFunction,
@@ -947,8 +879,7 @@ private class NativeCInteropSymbols private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
-        words: List<IrExpression>,
-        trailingWords: List<IrExpression> = emptyList(),
+        resultRecord: IrExpression? = null,
         resultType: IrType,
     ): IrExpression? {
         if (inputs.isEmpty()) {
@@ -965,10 +896,21 @@ private class NativeCInteropSymbols private constructor(
             }
         }
         if (inputs.size > MAX_NATIVE_RECIPE_THUNK_INPUT_COUNT) return null
-        val invokeArguments = listOf(
-            builder.irCall(rawComPtrValueGetter).apply { arguments[0] = instance },
-            builder.irCall(intToLong).apply { arguments[0] = slot },
-        ) + words + trailingWords
+        val invokeArguments = ArrayList<IrExpression>(inputs.size + 3)
+        invokeArguments += builder.irCall(rawComPtrValueGetter).apply { arguments[0] = instance }
+        invokeArguments += builder.irCall(intToLong).apply { arguments[0] = slot }
+        for (input in inputs) {
+            // An HSTRING occupies one ABI position, but its pinned view needs two transport words.
+            if (input.kind == WinRTDirectCallInputKind.HSTRING) {
+                invokeArguments += scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.ADDRESS, input.words[0])
+                    ?: return null
+                invokeArguments += scalarWord(builder, pluginContext, WinRTProjectionCallSiteAbiCarrier.INT32, input.words[1])
+                    ?: return null
+            } else {
+                invokeArguments += scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null
+            }
+        }
+        if (resultRecord != null) invokeArguments += resultRecord
         val invoke = invokesByArity[invokeArguments.size] ?: return null
         // Native serializes the inlined pointer call in each body. Emit that IR directly
         // and share only the thunk address. A body-only call shape must not add a public
