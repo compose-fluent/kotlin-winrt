@@ -1840,6 +1840,7 @@ class KotlinProjectionGenerator(
                     nativeInstanceMemberDemand = nativeInstanceMemberDemand,
                 )
                 if (emitSupportFiles) base.runtimeClassRegistration = runtimeClassRegistration
+                base.producerForType = renderer.producerForType
                 when (generationLayout) {
                     KotlinProjectionGenerationLayout.SingleSourceSet -> SingleSourceRenderer(base)
                     KotlinProjectionGenerationLayout.ExpectActualJvm -> KotlinExpectActualProjectionRenderer(base)

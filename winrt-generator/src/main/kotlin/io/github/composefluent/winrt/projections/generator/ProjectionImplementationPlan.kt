@@ -40,7 +40,11 @@ class ProjectionImplementationPlan(
             }
         }
     }.values.toList(), usage.instanceMembers,
-        usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly)
+        usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly) { owner ->
+        // Use the same winning producer as the member graph above. Dependency overlays
+        // must never rename protected methods in the owner they reference.
+        declarations.lastOrNull { owner in it.first.ownedTypes }?.first?.model
+    }
     private val names = NativeProjectionRecipe.implementationTypeNames(contracts, usage.types, demand, abiOnly)
 
     fun selectedTypes(recipe: NativeProjectionRecipe.Recipe): Set<String> = recipe.ownedTypes.intersect(names)

@@ -1,12 +1,14 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.ProjectionUsage
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.Guid
 import org.junit.Assert.*
 import org.junit.Test
+import java.nio.file.Files
 
 class NativeInstanceMemberDemandTest {
-    @Test fun protected_setter_and_authoring_bridge_use_the_same_kotlin_name() {
+    private fun setterModel(base: String?): WinRTMetadataModel {
         val setter = WinRTMethodDefinition("SetActive", "System.Void",
             parameters = listOf(WinRTParameterDefinition("enabled", "Boolean")), methodRowId = 31)
         val callbacks = reader.copy(name = "IReaderProtected", isProjectionInternal = true,
@@ -19,18 +21,53 @@ class NativeInstanceMemberDemandTest {
             properties = listOf(WinRTPropertyDefinition("IsActive", "Boolean",
                 getterMethodName = "get_IsActive", setterMethodName = "put_IsActive",
                 getterMethodRowId = 32, setterMethodRowId = 33)))
-        for (base in listOf(null, owner.qualifiedName)) {
-            val derived = runtimeClass.copy(name = "ActiveReader", baseTypeName = base, methods = emptyList(),
-                defaultInterfaceName = active.qualifiedName, properties = active.properties)
-            val graph = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(reader, callbacks, owner, active, derived))))
+        val derived = runtimeClass.copy(name = "ActiveReader", baseTypeName = base, methods = emptyList(),
+            defaultInterfaceName = active.qualifiedName, properties = active.properties)
+        return WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(reader, callbacks, owner, active, derived))))
+    }
+
+    private fun assertSetter(text: String, name: String) {
+        val source = text.replace(Regex("\\s+"), " ")
+        assertTrue(source, "protected fun $name(enabled: Boolean)" in source)
+        assertTrue(source, "fun __winrtAuthoringInvokeSetActive(enabled: Boolean) { $name(enabled) }" in source)
+    }
+
+    @Test fun protected_setter_and_authoring_bridge_use_the_same_kotlin_name() {
+        for (base in listOf(null, "App.Reader")) {
+            val graph = setterModel(base)
             val name = if (base == null) "setActive" else "winrtSetActive"
             val demand = NativeInstanceMemberDemand.create(graph, setOf("App.Reader\t$name"), emptySet(), emptySet())
             assertTrue(demand.retain("App.Reader", "setActive"))
             val text = KotlinProjectionGenerator(nativeInstanceMemberDemand = demand).generate(graph)
-                .single { it.relativePath == "app/Reader.kt" }.contents.replace(Regex("\\s+"), " ")
-            assertTrue(text, "protected fun $name(enabled: Boolean)" in text)
-            assertTrue(text, "fun __winrtAuthoringInvokeSetActive(enabled: Boolean) { $name(enabled) }" in text)
+                .single { it.relativePath == "app/Reader.kt" }.contents
+            assertSetter(text, name)
         }
+    }
+
+    @Test fun native_setter_names_follow_the_producer_even_when_descendants_are_trimmed_or_added() {
+        val full = NativeProjectionRecipe.Recipe(setterModel("App.Reader").normalized(),
+            WinRTMetadataProjectionContext(emptyList()), emptySet(), emptySet(), emptySet(), "app", 1)
+        fun verify(producers: List<NativeProjectionRecipe.Recipe>, name: String, exposed: Set<String> = emptySet()) {
+            val usage = ProjectionUsage(setOf("App.Reader"), emptySet(), setOf("App.Reader\t$name"), exposed, emptySet())
+            val plan = ProjectionImplementationPlan(producers, listOf(usage))
+            val owner = producers.first()
+            assertFalse("App.ActiveReader" in plan.selectedTypes(owner))
+            val output = Files.createTempDirectory("winrt-setter")
+            try {
+                plan.generate(owner, output)
+                val code = output.toFile().walk().filter { it.extension == "kt" }.joinToString("\n") { it.readText() }
+                assertSetter(code, name)
+            } finally {
+                output.toFile().deleteRecursively()
+            }
+        }
+        verify(listOf(full), "winrtSetActive")
+        verify(listOf(full), "winrtSetActive", setOf("App.Reader"))
+
+        // A subclass introduced in another SDK must not rename the base SDK's declaration.
+        val base = full.copy(model = full.model.selectProjectionDefinitions(setOf("App.IReader", "App.IReaderProtected", "App.Reader")))
+        val overlay = full.copy(owner = "overlay", suppressedTypes = base.ownedTypes)
+        verify(listOf(base, overlay), "setActive", setOf("App.ActiveReader"))
     }
 
     @Test fun component_dependencies_remain_registered_for_native_construction_discovery() {

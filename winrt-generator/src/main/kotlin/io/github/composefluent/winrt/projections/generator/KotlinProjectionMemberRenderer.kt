@@ -424,7 +424,7 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
     val directPlan = if (directDelegateCall) {
         composeTypedProjectionCallSite(callPlan, modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()).plan
     } else null
-    val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers)
+    val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
     return FunSpec.builder(functionName)
         .addProjectedAttributeAnnotations(binding.projectedAttributes)
         .addMethodGenericParameters(method, objectShape)
@@ -479,9 +479,12 @@ internal fun KotlinProjectionRenderer.matchingMethodBinding(
     } ?: candidates.firstOrNull()
 }
 
+internal typealias ProjectionProducerLookup = (String) -> WinRTMetadataModel?
+
 internal fun WinRTMethodDefinition.projectedRuntimeClassMethodName(
     plan: KotlinTypeProjectionPlan,
     modifiers: List<KModifier>,
+    producerForType: ProjectionProducerLookup? = null,
 ): String {
     val functionName = projectedMethodName()
     if (KModifier.OVERRIDE in modifiers ||
@@ -493,26 +496,31 @@ internal fun WinRTMethodDefinition.projectedRuntimeClassMethodName(
     ) {
         return functionName
     }
-    if (!plan.hasRuntimeClassPropertySetterJvmSignature(functionName)) {
+    // Trimming an unused subclass must not change an already compiled method name.
+    val owner = plan.type.qualifiedName
+    val types = producerForType?.invoke(owner)?.typesByQualifiedName ?: plan.typesByQualifiedName
+    if (!types.hasRuntimeClassPropertySetterJvmSignature(owner, functionName)) {
         return functionName
     }
     return "winrt${functionName.replaceFirstChar(Char::uppercase)}"
 }
 
-private fun KotlinTypeProjectionPlan.hasRuntimeClassPropertySetterJvmSignature(setterName: String): Boolean {
-    val owner = type.qualifiedName
+private fun Map<String, WinRTTypeDefinition>.hasRuntimeClassPropertySetterJvmSignature(
+    owner: String,
+    setterName: String,
+): Boolean {
     val visited = hashSetOf<String>()
-    for ((name, candidate) in typesByQualifiedName) {
+    for ((name, candidate) in this) {
         if (candidate.kind != WinRTTypeKind.RuntimeClass || candidate.properties.none { it.setterJvmName() == setterName }) continue
         // Only a class declaring a matching accessor can introduce the collision.
         // Shared base chains and malformed cycles need at most one visit per name.
         var current = name
         while (visited.add(current)) {
             if (current == owner) return true
-            val declaration = typesByQualifiedName[current] ?: break
+            val declaration = this[current] ?: break
             val base = declaration.baseTypeName ?: break
             if (isWinRTObjectTypeName(base)) break
-            current = resolveProjectionTypeName(base, declaration.namespace, typesByQualifiedName)
+            current = resolveProjectionTypeName(base, declaration.namespace, this)
         }
     }
     return false

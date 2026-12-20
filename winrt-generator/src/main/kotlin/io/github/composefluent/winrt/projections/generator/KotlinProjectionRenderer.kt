@@ -139,6 +139,7 @@ class KotlinProjectionRenderer(
 
     internal var fileIids: KotlinProjectionFileIids? = null
     internal var runtimeClassRegistration: MemberName? = null
+    internal var producerForType: ProjectionProducerLookup? = null
     // Redirects and mapping options belong to this renderer. Value and generic argument
     // nullability also depend on the current model, including names in declaration positions.
     internal val resolvedTypeNames = HashMap<String, ResolvedProjectionTypeName>()
@@ -176,7 +177,7 @@ class KotlinProjectionRenderer(
         nativeStaticMemberDemand = nativeStaticMemberDemand,
         nativeAbiOnlyInterfaces = nativeAbiOnlyInterfaces,
         nativeInstanceMemberDemand = nativeInstanceMemberDemand,
-    )
+    ).also { it.producerForType = producerForType }
 
     /**
      * Walks the declaration shape to prepare typed ABI call sites without creating a generated
@@ -1669,7 +1670,7 @@ class KotlinProjectionRenderer(
         val target = runtimeClassForwardTarget(plan, binding) ?: return null
         val objectShape = runtimeObjectMethodShape(method)
         val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
-        val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers)
+        val functionName = objectShape?.name ?: method.projectedRuntimeClassMethodName(plan, modifiers, producerForType)
         val targetFunctionName = objectShape?.name ?: method.projectedMethodName()
         val parameterSpecs = objectShape?.parameters ?: method.projectedKotlinParameters().map { parameter ->
             ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()

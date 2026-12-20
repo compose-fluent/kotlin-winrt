@@ -68,9 +68,15 @@ class NativeInstanceMemberDemand private constructor(
             abiOnlyInterfaces: Set<String> = emptySet()): NativeInstanceMemberDemand =
             create(KotlinProjectionPlanner().plan(model), members, exposedTypes, constructionTypes, staticMembers, abiOnlyInterfaces)
 
-        internal fun create(plans: List<KotlinTypeProjectionPlan>, members: Set<String>, exposedTypes: Set<String>,
-            constructionTypes: Set<String>?, staticMembers: Set<String>?,
-            abiOnlyInterfaces: Set<String>): NativeInstanceMemberDemand {
+        internal fun create(
+            plans: List<KotlinTypeProjectionPlan>,
+            members: Set<String>,
+            exposedTypes: Set<String>,
+            constructionTypes: Set<String>?,
+            staticMembers: Set<String>?,
+            abiOnlyInterfaces: Set<String>,
+            producerForType: ProjectionProducerLookup? = null,
+        ): NativeInstanceMemberDemand {
             val memberIds = members.map(Member::decode)
             val byName = plans.associateBy { it.type.qualifiedName }
             // Null is the complete-contract/legacy caller mode. Only a complete v4
@@ -123,7 +129,7 @@ class NativeInstanceMemberDemand private constructor(
                     if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
                         val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == slot } ?: continue
                         val modifiers = runtimeClassMemberModifiers(plan, binding)
-                        alias(name, method.projectedRuntimeClassMethodName(plan, modifiers))
+                        alias(name, method.projectedRuntimeClassMethodName(plan, modifiers, producerForType))
                         // Legacy manifests cannot distinguish protected callbacks from an exposed hierarchy.
                         if (constructionTypes == null && KModifier.PROTECTED in modifiers) families.keep(Member(owner, name))
                     }

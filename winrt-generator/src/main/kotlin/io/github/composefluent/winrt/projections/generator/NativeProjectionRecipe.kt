@@ -154,6 +154,7 @@ object NativeProjectionRecipe {
             selected: Set<String>, staticMembers: Set<String>?, abiOnlyInterfaces: Set<String>,
             instanceDemand: NativeInstanceMemberDemand?,
         ) = KotlinProjectionGenerator(
+                renderer = KotlinProjectionRenderer().apply { producerForType = { model } },
                 emitSupportFiles = true,
                 projectionContext = context,
                 suppressedProjectionTypeNames = selected - ownedTypes,
