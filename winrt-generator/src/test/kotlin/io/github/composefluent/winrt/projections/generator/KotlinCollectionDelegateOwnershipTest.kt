@@ -9,6 +9,32 @@ import org.junit.Test
 
 class KotlinCollectionDelegateOwnershipTest {
     @Test
+    fun delegate_collection_inputs_are_borrowed_and_results_transfer_the_closed_interface() {
+        val renderer = KotlinProjectionRenderer()
+        val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")
+        val collection = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedMap, "Windows.Foundation.Collections.IMap`2",
+            typeArguments = listOf(string, string), referenceNullable = true,
+        )
+        val shape = KotlinProjectionDelegateInvokeShape(
+            parameterBindings = listOf("first", "second").map { KotlinProjectionAbiParameterBinding(it, collection) },
+            returnBinding = collection,
+        )
+        val callback = renderer.delegateCallbackInvocationCode(shape).toString()
+        assertTrue(callback, callback.contains("WinRTDictionaryProjection.fromManaged(this("))
+        assertTrue(callback, callback.contains("WinRTDelegateBridge.borrowedInterfaceAbi(__args[0])"))
+        assertFalse(callback, callback.contains(".pointer.asRawAddress()"))
+        assertFalse(callback, callback.contains("acquireOwnedPointer()"))
+
+        val invoke = renderer.dynamicDelegateInvokeBodyCode(shape).toString()
+        val first = invoke.indexOf(".use { __firstMarshaler ->")
+        val second = invoke.indexOf("createMarshaler(second,")
+        assertTrue(invoke, first >= 0 && second > first)
+        assertTrue(invoke, invoke.contains("?.use { __collectionRef ->"))
+        assertTrue(invoke, invoke.contains("WinRTDelegateBridge.borrowedInterfaceAbi(__collectionRef)"))
+    }
+
+    @Test
     fun nested_collection_callbacks_use_the_runtime_ownership_adapter() {
         val renderer = KotlinProjectionRenderer()
         val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")

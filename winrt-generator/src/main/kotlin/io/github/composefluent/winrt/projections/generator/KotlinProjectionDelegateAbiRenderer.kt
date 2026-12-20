@@ -332,8 +332,10 @@ internal fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: K
 internal fun KotlinProjectionRenderer.dynamicDelegateInvokeBodyCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): CodeBlock {
-    val collectionMarshalerBindings = invokeShape.parameterBindings.mapIndexedNotNull { index, parameterBinding ->
-        delegateInvokeCollectionMarshalerCode(index, parameterBinding)
+    val marshalers = invokeShape.parameterBindings.mapNotNull { parameter ->
+        val initializer = collectionMarshalerCode(parameter.typeBinding, CodeBlock.of("%L", parameter.name))
+            ?: return@mapNotNull null
+        "__${parameter.name}Marshaler" to initializer
     }
     val argumentList = CodeBlock.builder()
         .add("listOf(")
@@ -348,30 +350,14 @@ internal fun KotlinProjectionRenderer.dynamicDelegateInvokeBodyCode(
         .add(")")
         .build()
     val nativeInvokeExpression = CodeBlock.of("this.nativeObject.invoke(%L)", argumentList)
-    val invokeCode = delegateInvokeReturnCode(invokeShape.returnBinding, nativeInvokeExpression)
-    if (collectionMarshalerBindings.isEmpty()) {
-        return invokeCode
+    // Each acquisition is inside the preceding scope, including throwing conversions.
+    val invoke = delegateInvokeReturnCode(invokeShape.returnBinding, nativeInvokeExpression)
+    return marshalers.foldRight(invoke) { (name, initializer), body ->
+        CodeBlock.builder()
+            .add("%L.use { %L ->\n", initializer, name)
+            .indent().add(body).unindent()
+            .add("}\n").build()
     }
-    return CodeBlock.builder()
-        .apply {
-            collectionMarshalerBindings.forEach { (name, initializer) ->
-                addStatement("val %L = %L", name, initializer)
-            }
-        }
-        .add("try {\n")
-        .indent()
-        .add("%L", invokeCode)
-        .unindent()
-        .add("} finally {\n")
-        .indent()
-        .apply {
-            collectionMarshalerBindings.asReversed().forEach { (name, _) ->
-                addStatement("%L?.close()", name)
-            }
-        }
-        .unindent()
-        .add("}\n")
-        .build()
 }
 
 private fun KotlinProjectionAbiTypeBinding.hasClosedGuidSignature(): Boolean =
@@ -437,19 +423,6 @@ internal fun KotlinProjectionRenderer.staticDelegateFromBorrowedAbiCode(
         returnType,
         invokeBody,
     )
-}
-
-private data class DelegateCollectionMarshalerBinding(
-    val name: String,
-    val initializer: CodeBlock,
-)
-
-private fun KotlinProjectionRenderer.delegateInvokeCollectionMarshalerCode(
-    index: Int,
-    parameterBinding: KotlinProjectionAbiParameterBinding,
-): DelegateCollectionMarshalerBinding? {
-    val initializer = collectionMarshalerCode(parameterBinding.typeBinding, CodeBlock.of("%L", parameterBinding.name)) ?: return null
-    return DelegateCollectionMarshalerBinding("__${parameterBinding.name}Marshaler", initializer)
 }
 
 internal fun KotlinProjectionRenderer.delegateInvokeArgumentCode(
@@ -570,24 +543,30 @@ internal fun KotlinProjectionRenderer.delegateInvokeReturnCode(
     else -> error("Unsupported projected delegate return ABI kind: ${returnBinding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateCallbackArgumentCodeList(
-    parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-): CodeBlock =
-    CodeBlock.builder()
-        .apply {
-            parameterBindings.forEachIndexed { index, parameterBinding ->
-                if (index > 0) {
-                    add(", ")
-                }
-                add("%L", delegateCallbackArgumentCode(index, parameterBinding.typeBinding))
-            }
-        }
-        .build()
+internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
+    shape: KotlinProjectionDelegateInvokeShape,
+): CodeBlock {
+    val call = CodeBlock.builder().add("this(")
+    shape.parameterBindings.forEachIndexed { index, parameter ->
+        if (index > 0) call.add(", ")
+        call.add("%L", delegateCallbackArgumentCode(index, parameter.typeBinding))
+    }
+    val invoke = call.add(")").build()
+    if (!isSupportedCollectionReturn(shape.returnBinding)) return invoke
+    // The boxed IUNKNOWN writer transfers a raw result. A Kotlin collection needs its closed ABI.
+    return collectionProjectionCall(shape.returnBinding, "fromManaged", invoke, hoistMetadata = true)
+        ?: error("Missing collection ABI for delegate result ${shape.returnBinding.describeAbiKind()}")
+}
 
 internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
     index: Int,
     typeBinding: KotlinProjectionAbiTypeBinding,
 ): CodeBlock {
+    if (isSupportedCollectionReturn(typeBinding)) {
+        val read = borrowedDelegateCollection(typeBinding, CodeBlock.of("__args[%L]", index))
+        return if (typeBinding.isNullableAbiTypeName) read
+        else CodeBlock.of("%L ?: error(%S)", read, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
+    }
     // CsWinRT Marshaler<T>.FromAbi preserves a null reference before wrapping it.
     if (typeBinding.isNullableAbiTypeName) {
         return CodeBlock.of("if (__args[%L] == null) null else %L", index,
@@ -692,11 +671,6 @@ private fun KotlinProjectionRenderer.delegateNonNullCallbackArgumentCode(
         val progressType = typeBinding.typeArguments.getOrNull(1)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
         CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(resultType, progressType))
     }
-    KotlinProjectionAbiValueKind.MappedIterable,
-    KotlinProjectionAbiValueKind.MappedVector,
-    KotlinProjectionAbiValueKind.MappedMap,
-    KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView -> delegateCollectionCallbackArgumentCode(index, typeBinding)
     KotlinProjectionAbiValueKind.Array -> CodeBlock.of("__args[%L] as %T", index, resolveValueTypeName(typeBinding))
     KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of("__args[%L] as %T", index, resolveValueTypeName(typeBinding))
     KotlinProjectionAbiValueKind.Object -> CodeBlock.of("__args[%L]", index)
@@ -712,35 +686,27 @@ internal fun KotlinProjectionRenderer.delegateArrayValueKindCode(typeBinding: Ko
     error("Unsupported delegate array ABI kind: ${typeBinding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateCollectionCallbackArgumentCode(
-    index: Int,
-    typeBinding: KotlinProjectionAbiTypeBinding,
+private fun KotlinProjectionRenderer.borrowedDelegateCollection(
+    binding: KotlinProjectionAbiTypeBinding,
+    reference: CodeBlock,
 ): CodeBlock {
-    val initializer =
-        readOnlyCollectionBindingForReturn(typeBinding)?.let(::renderReadOnlyCollectionDelegateInitializer)
-            ?: mutableCollectionBindingForReturn(typeBinding)?.let(::renderMutableCollectionDelegateInitializer)
-            ?: error("Delegate collection callback binding requires runtime collection projection for ${typeBinding.describeAbiKind()}")
-    return CodeBlock.of(
-        "run {\nval __collectionRef = __args[%L] as %T\n%L}",
-        index,
-        IUNKNOWN_REFERENCE_CLASS_NAME,
-        initializer,
-    )
+    val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(%L)", WINRT_DELEGATE_BRIDGE_CLASS_NAME, reference)
+    return collectionProjectionCall(binding, "fromBorrowedAbi", pointer, hoistMetadata = true)
+        ?: error("Missing collection ABI for delegate ${binding.describeAbiKind()}")
 }
 
 internal fun KotlinProjectionRenderer.delegateCollectionReturnCode(
     returnBinding: KotlinProjectionAbiTypeBinding,
     nativeInvokeExpression: CodeBlock,
 ): CodeBlock {
-    val initializer =
-        readOnlyCollectionBindingForReturn(returnBinding)?.let(::renderReadOnlyCollectionDelegateInitializer)
-            ?: mutableCollectionBindingForReturn(returnBinding)?.let(::renderMutableCollectionDelegateInitializer)
-            ?: error("Delegate collection return binding requires runtime collection projection for ${returnBinding.describeAbiKind()}")
+    // Invoke owns the temporary reference. The returned collection retains its own reference on a cache miss.
+    val read = borrowedDelegateCollection(returnBinding, CodeBlock.of("__collectionRef"))
     return CodeBlock.of(
-        "val __collectionRef = %L as %T\nreturn %L",
+        "return (%L as %T?)?.use { __collectionRef -> %L }%L\n",
         nativeInvokeExpression,
         IUNKNOWN_REFERENCE_CLASS_NAME,
-        initializer,
+        read,
+        if (returnBinding.isNullableAbiReturn) CodeBlock.of("") else CodeBlock.of(" ?: error(%S)", "WINRT_E_NULL_ABI_RETURN"),
     )
 }
 

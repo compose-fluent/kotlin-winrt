@@ -3622,11 +3622,11 @@ class KotlinProjectionRenderer(
                                 return %T.createDelegate(
                                     descriptor = Metadata.DESCRIPTOR,
                                 ) { __args ->
-                                    this(%L)
+                                    %L
                                 }
                                 """.trimIndent() + "\n",
                                 WINRT_DELEGATE_BRIDGE_CLASS_NAME,
-                                delegateCallbackArgumentCodeList(invokeShape.parameterBindings),
+                                delegateCallbackInvocationCode(invokeShape),
                             )
                         },
                     )
