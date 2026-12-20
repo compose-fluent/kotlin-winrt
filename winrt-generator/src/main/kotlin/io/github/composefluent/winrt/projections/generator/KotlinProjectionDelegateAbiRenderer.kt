@@ -388,7 +388,12 @@ internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
 internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
     index: Int,
     typeBinding: KotlinProjectionAbiTypeBinding,
+    ownerIdentity: String? = supportOwnerIdentity,
 ): CodeBlock {
+    if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+        val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(__args[%L])", WINRT_DELEGATE_BRIDGE_CLASS_NAME, index)
+        return borrowedProjectedInterfaceExpression(typeBinding, pointer, ownerIdentity)
+    }
     if (typeBinding.kind == KotlinProjectionAbiValueKind.UnknownReference ||
         mappedTypeByAbiKind(typeBinding.kind)?.callSiteAdapter?.outputUsesAsyncExpression == true ||
         isSupportedCollectionReturn(typeBinding)
@@ -397,7 +402,7 @@ internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
         return if (typeBinding.isNullableAbiTypeName) read
         else CodeBlock.of("%L ?: error(%S)", read, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
     }
-    // CsWinRT Marshaler<T>.FromAbi preserves a null reference before wrapping it.
+    // Preserve a null input before wrapping a decoded reference.
     if (typeBinding.isNullableAbiTypeName) {
         return CodeBlock.of("if (__args[%L] == null) null else %L", index,
             delegateNonNullCallbackArgumentCode(index, typeBinding.copy(
@@ -431,20 +436,6 @@ private fun KotlinProjectionRenderer.delegateNonNullCallbackArgumentCode(
         CodeBlock.of("__args[%L] as %T", index, structType)
     }
     KotlinProjectionAbiValueKind.Enum -> delegateEnumCallbackArgumentCode(index, typeBinding)
-    KotlinProjectionAbiValueKind.ProjectedInterface ->
-        typeBinding.closedGenericProjectionHelperClassName(supportOwnerIdentity)?.let { helperClass ->
-            CodeBlock.of(
-                "%T.wrap(__args[%L] as %T)",
-                helperClass,
-                index,
-                IUNKNOWN_REFERENCE_CLASS_NAME,
-            )
-        } ?: CodeBlock.of(
-            "%T.Metadata.wrap(__args[%L] as %T)",
-            resolveTypeName(typeBinding.resolvedTypeName),
-            index,
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-        )
     KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
         customObjectAbi(typeBinding)?.let { customAbi ->
             val projectedType = resolveTypeName(typeBinding.resolvedTypeName).copy(nullable = false)
@@ -516,9 +507,9 @@ private fun KotlinProjectionRenderer.delegateProjectedReturnCode(
     nativeInvokeExpression: CodeBlock,
 ): CodeBlock {
     // Invoke owns the temporary reference. The managed result must outlive that reference.
-    val read = borrowedDelegateProjection(returnBinding, CodeBlock.of("__collectionRef"))
+    val read = borrowedDelegateProjection(returnBinding, CodeBlock.of("__reference"))
     return CodeBlock.of(
-        "return (%L as %T?)?.use { __collectionRef -> %L }%L\n",
+        "return (%L as %T?)?.use { __reference -> %L }%L\n",
         nativeInvokeExpression,
         IUNKNOWN_REFERENCE_CLASS_NAME,
         read,

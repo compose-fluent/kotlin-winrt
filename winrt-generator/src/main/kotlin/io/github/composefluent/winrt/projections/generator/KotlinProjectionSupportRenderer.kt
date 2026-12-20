@@ -741,7 +741,7 @@ class KotlinProjectionSupportRenderer private constructor(
                     val typed = callSite != null &&
                         winRTEventHandlerKindForTypeName(delegatePlan.type.qualifiedName) == WinRTEventHandlerKind.TypedEventHandler
                     add(EventHelper(descriptor.sourceClassName, typed) { share ->
-                        eventSourceSubclassType(descriptor, delegatePlan, shape, plansByType, supportOwnerIdentity, callSite, share)
+                        eventSourceSubclassType(descriptor, delegatePlan, shape, supportOwnerIdentity, callSite, share)
                     })
                 }
             eventSourceEntries
@@ -3283,7 +3283,7 @@ class KotlinProjectionSupportRenderer private constructor(
         KotlinProjectionAbiValueKind.PropertyValue -> CodeBlock.of("%T.tryFromBorrowedAbi(rawArgs[%L] as %T)", WINRT_PROPERTY_VALUE_PROJECTION_CLASS_NAME, index, RAW_ADDRESS_CLASS_NAME)
         KotlinProjectionAbiValueKind.ProjectedInterface ->
             customObjectAbi(binding)?.let { authoringCcwDecodeCustomObjectArgumentCode(binding, it, index) }
-                ?: authoringCcwDecodeProjectedInterfaceArgumentCode(binding, index)
+                ?: typeRenderer.borrowedProjectedInterfaceExpression(binding, CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME))
         KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
             customObjectAbi(binding)?.let { authoringCcwDecodeCustomObjectArgumentCode(binding, it, index) }
                 ?: authoringCcwDecodeProjectedRuntimeClassArgumentCode(binding, index)
@@ -3327,34 +3327,6 @@ class KotlinProjectionSupportRenderer private constructor(
             else CodeBlock.of("%L ?: error(%S)", reference, "WINRT_E_NULL_AUTHORED_ABI_ARGUMENT")
         }
         else -> CodeBlock.of("error(%S)", "Unsupported authored ABI argument ${binding.describeAbiKind()}")
-    }
-
-    private fun authoringCcwDecodeProjectedInterfaceArgumentCode(
-        binding: KotlinProjectionAbiTypeBinding,
-        index: Int,
-    ): CodeBlock {
-        val helperClass = binding.closedGenericProjectionHelperClassName(typeRenderer.supportOwnerIdentity)
-        val projectedType = typeRenderer.resolveTypeName(binding.resolvedTypeName).copy(nullable = false)
-        val interfaceId = helperClass?.let { CodeBlock.of("%T.TYPE_HANDLE.interfaceId", it) }
-            ?: CodeBlock.of("%T.Metadata.IID", projectedType)
-        val acquiredReference = CodeBlock.of(
-            "%M(rawArgs[%L] as %T, %L)",
-            ACQUIRE_BORROWED_INTERFACE_REFERENCE_FUNCTION_NAME,
-            index,
-            RAW_ADDRESS_CLASS_NAME,
-            interfaceId,
-        )
-        val wrapped = helperClass?.let { CodeBlock.of("%T.wrap(requireNotNull(__reference))", it) }
-            ?: CodeBlock.of("%T.Metadata.wrap(requireNotNull(__reference))", projectedType)
-        return CodeBlock.of(
-            "run {\n·val __reference = %L\n·%L\n}",
-            acquiredReference,
-            if (binding.isNullableAbiTypeName) {
-                CodeBlock.of("if (__reference == null) null else %L", wrapped)
-            } else {
-                wrapped
-            },
-        )
     }
 
     private fun authoringCcwDecodeProjectedRuntimeClassArgumentCode(
@@ -4221,7 +4193,6 @@ ${invocation.toString().prependIndent("                        ")}
         descriptor: WinRTEventHelperSubclassDescriptor,
         delegatePlan: KotlinTypeProjectionPlan,
         invokeShape: KotlinProjectionDelegateInvokeShape,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
         supportOwnerIdentity: String?,
         inboundCallSite: EventInboundCallSite?,
         sharedState: Boolean,
@@ -4263,7 +4234,7 @@ ${invocation.toString().prependIndent("                        ")}
                     .addParameter("handler", delegateType)
                     .returns(ClassName("io.github.composefluent.winrt.runtime", "WinRTDelegateHandle"))
                     .addCode(
-                        if (inboundCallSite == null) eventSourceCreateMarshalerCode(invokeShape, plansByType, supportOwnerIdentity)
+                        if (inboundCallSite == null) eventSourceCreateMarshalerCode(invokeShape, supportOwnerIdentity)
                         else CodeBlock.of(
                             "return %T.createEventSourceDelegate(Marshaler.descriptor, handler, %M(::%L))\n",
                             WINRT_DELEGATE_BRIDGE_CLASS_NAME, WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME, inboundCallSite.functionName,
@@ -4287,7 +4258,6 @@ ${invocation.toString().prependIndent("                        ")}
 
     private fun eventSourceCreateMarshalerCode(
         invokeShape: KotlinProjectionDelegateInvokeShape,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
         supportOwnerIdentity: String?,
     ): CodeBlock {
         val callbackArguments = CodeBlock.builder()
@@ -4295,14 +4265,16 @@ ${invocation.toString().prependIndent("                        ")}
             if (index > 0) {
                 callbackArguments.add(", ")
             }
-            callbackArguments.add(
-                eventSourceCallbackArgumentCode(
-                    index,
-                    binding.typeBinding,
-                    plansByType,
-                    supportOwnerIdentity,
-                ),
-            )
+            val argument = binding.typeBinding
+            val mapped = mappedTypeByAbiName(argument.typeName)
+            val code = if (mapped != null && mapped.callSiteAdapter?.outputUsesAsyncExpression != true &&
+                !isSupportedCollectionReturn(argument)
+            ) {
+                CodeBlock.of("__args[%L] as %T", index, typeRenderer.resolveValueTypeName(argument))
+            } else {
+                typeRenderer.delegateCallbackArgumentCode(index, argument, supportOwnerIdentity)
+            }
+            callbackArguments.add(code)
         }
         return CodeBlock.builder()
             .add("if (handler is io.github.composefluent.winrt.runtime.WinRTProjectedDelegate) {\n")
@@ -4317,25 +4289,6 @@ ${invocation.toString().prependIndent("                        ")}
             .add("}\n")
             .build()
     }
-
-    private fun eventSourceCallbackArgumentCode(
-        index: Int,
-        binding: KotlinProjectionAbiTypeBinding,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
-        supportOwnerIdentity: String?,
-    ): CodeBlock =
-        if (mappedTypeByAbiName(binding.typeName) != null) {
-            CodeBlock.of("__args[%L] as %T", index, typeRenderer.resolveValueTypeName(binding))
-        } else if (binding.hasClosedGenericProjectionHelper(plansByType)) {
-            CodeBlock.of(
-                "%T.wrap(__args[%L] as %T)",
-                requireNotNull(binding.closedGenericProjectionHelperClassName(supportOwnerIdentity)),
-                index,
-                IUNKNOWN_REFERENCE_CLASS_NAME,
-            )
-        } else {
-            typeRenderer.delegateCallbackArgumentCode(index, binding)
-        }
 
     private fun eventSourceDelegateValueKindList(bindings: List<KotlinProjectionAbiTypeBinding>): String =
         bindings.joinToString(prefix = "listOf(", postfix = ")") { eventSourceDelegateValueKindName(it) }

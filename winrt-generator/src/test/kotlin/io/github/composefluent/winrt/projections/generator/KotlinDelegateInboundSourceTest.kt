@@ -10,6 +10,23 @@ import org.junit.Test
 
 class KotlinDelegateInboundSourceTest {
     @Test
+    fun interface_arguments_acquire_a_reference_before_publishing_the_projection() {
+        val widget = WinRTTypeDefinition(
+            "Sample", "IWidget", WinRTTypeKind.Interface, iid = Guid("11111111-2222-3333-4444-555555555581"),
+        )
+        val callback = WinRTTypeDefinition(
+            "Sample", "Receive", WinRTTypeKind.Delegate, iid = Guid("11111111-2222-3333-4444-555555555582"),
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit", listOf(WinRTParameterDefinition("item", "Sample.IWidget")))),
+        )
+        val source = KotlinProjectionGenerator(emitSupportFiles = true)
+            .generate(WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(widget, callback)))))
+            .single { it.relativePath.endsWith("/Receive.kt") }.contents.replace(Regex("\\s+"), "")
+        assertTrue(source, source.contains("acquireBorrowedInterfaceReference(WinRTDelegateBridge.borrowedInterfaceAbi(__args[0]),IWidget.Metadata.IID"))
+        assertTrue(source, source.contains("?.let{IWidget.Metadata.wrap(it)}"))
+        assertFalse(source, source.contains("wrap(__args[0]"))
+    }
+
+    @Test
     fun asynchronous_callback_inputs_keep_their_closed_metadata_without_an_outbound_result_codec() {
         val receiver = WinRTTypeDefinition(
             "Sample", "Receive", WinRTTypeKind.Delegate, iid = Guid("29472aee-eed5-437a-97f5-9ef4f900a81c"),

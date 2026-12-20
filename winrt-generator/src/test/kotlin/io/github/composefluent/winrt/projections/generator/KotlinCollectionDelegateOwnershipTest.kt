@@ -30,8 +30,8 @@ class KotlinCollectionDelegateOwnershipTest {
         val first = invoke.indexOf(".use { __firstMarshaler ->")
         val second = invoke.indexOf("createMarshaler(second,")
         assertTrue(invoke, first >= 0 && second > first)
-        assertTrue(invoke, invoke.contains("?.use { __collectionRef ->"))
-        assertTrue(invoke, invoke.contains("WinRTDelegateBridge.borrowedInterfaceAbi(__collectionRef)"))
+        assertTrue(invoke, invoke.contains("?.use { __reference ->"))
+        assertTrue(invoke, invoke.contains("WinRTDelegateBridge.borrowedInterfaceAbi(__reference)"))
     }
 
     @Test

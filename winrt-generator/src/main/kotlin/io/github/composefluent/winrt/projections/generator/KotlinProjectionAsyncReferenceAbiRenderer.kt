@@ -24,6 +24,20 @@ internal fun KotlinProjectionRenderer.borrowedReferenceExpression(
         ?.let(::retainProjectionMetadata)
 }
 
+internal fun KotlinProjectionRenderer.borrowedProjectedInterfaceExpression(
+    binding: KotlinProjectionAbiTypeBinding,
+    pointer: CodeBlock,
+    ownerIdentity: String? = supportOwnerIdentity,
+): CodeBlock {
+    val helper = binding.closedGenericProjectionHelperClassName(ownerIdentity)
+    val owner = helper?.let { CodeBlock.of("%T", it) }
+        ?: CodeBlock.of("%T.Metadata", resolveTypeName(binding.resolvedTypeName).copy(nullable = false))
+    val iid = if (helper != null) CodeBlock.of("%L.TYPE_HANDLE.interfaceId", owner) else CodeBlock.of("%L.IID", owner)
+    val reference = CodeBlock.of("%M(%L, %L)", ACQUIRE_BORROWED_INTERFACE_REFERENCE_FUNCTION_NAME, pointer, iid)
+    return if (binding.isNullableAbiTypeName) CodeBlock.of("%L?.let { %L.wrap(it) }", reference, owner)
+    else CodeBlock.of("%L.wrap(requireNotNull(%L))", owner, reference)
+}
+
 internal fun KotlinProjectionRenderer.asyncReferenceExpression(
     returnBinding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
