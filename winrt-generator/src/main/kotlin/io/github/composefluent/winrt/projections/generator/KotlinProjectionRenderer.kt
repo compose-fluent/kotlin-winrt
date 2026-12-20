@@ -2441,9 +2441,7 @@ class KotlinProjectionRenderer(
                 mappedType?.descriptionName == "INotifyDataErrorInfo" ||
                     mappedType?.descriptionName == "INotifyPropertyChanged" ||
                     mappedType?.descriptionName == "IClosable" ||
-                    mappedType?.abiValueKind == KotlinProjectionAbiValueKind.MappedBindableIterable ||
-                    mappedType?.abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVectorView ||
-                    mappedType?.abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVector
+                    mappedType?.isBindableCollectionMapping() == true
             }
             .filterNot { required -> required.interfaceName in existingCacheNames }
             .distinctBy { required -> required.interfaceName.substringBefore('<') }
@@ -3610,11 +3608,6 @@ class KotlinProjectionRenderer(
             elementSignature,
         )
     }
-
-    private fun KotlinProjectionMappedType.isBindableCollectionMapping(): Boolean =
-        abiValueKind == KotlinProjectionAbiValueKind.MappedBindableIterable ||
-            abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVector ||
-            abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVectorView
 
     internal fun renderDelegate(plan: KotlinTypeProjectionPlan): TypeSpec {
         val invokeMethod = requireDelegateInvokeMethod(plan.type)

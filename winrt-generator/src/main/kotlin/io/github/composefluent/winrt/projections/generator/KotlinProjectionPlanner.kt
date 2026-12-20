@@ -9,7 +9,6 @@ import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
-import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
@@ -300,8 +299,8 @@ class KotlinProjectionPlanner(
             abiSlotBindings = members?.abiSlotBindings.orEmpty(),
             instanceMemberBindings = members?.instanceBindings.orEmpty(),
             staticMemberBindings = members?.staticBindings.orEmpty(),
-            readOnlyCollectionBindings = planReadOnlyCollectionBindings(type, typesByQualifiedName, semanticHelpers),
-            mutableCollectionBindings = planMutableCollectionBindings(type, typesByQualifiedName, semanticHelpers),
+            readOnlyCollectionBindings = members?.readOnlyCollections.orEmpty(),
+            mutableCollectionBindings = members?.mutableCollections.orEmpty(),
             delegateInvokeShape =
                 if (type.kind == WinRTTypeKind.Delegate) {
                     classifyAbiTypeBinding(type.qualifiedName, type.namespace, typesByQualifiedName).delegateInvokeShape
@@ -332,11 +331,7 @@ class KotlinProjectionPlanner(
             } else {
                 null
             },
-            requiredInterfaceAugmentationDescriptor = if (type.kind in setOf(WinRTTypeKind.Interface, WinRTTypeKind.RuntimeClass)) {
-                semanticHelpers.requiredInterfaceAugmentationDescriptor(type)
-            } else {
-                null
-            },
+            requiredInterfaceAugmentationDescriptor = members?.augmentation,
             fastAbiClassDescriptor = when (type.kind) {
                 WinRTTypeKind.RuntimeClass -> semanticHelpers.getFastAbiClassForClass(type)
                 WinRTTypeKind.Interface -> semanticHelpers.getFastAbiClassForInterface(type)
@@ -391,355 +386,6 @@ class KotlinProjectionPlanner(
         }
         return true
     }
-
-    private fun planReadOnlyCollectionBindings(
-        type: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ): List<KotlinProjectionReadOnlyCollectionBinding> {
-        if (type.kind != WinRTTypeKind.RuntimeClass && type.kind != WinRTTypeKind.Interface) {
-            return emptyList()
-        }
-        val mutableBindings = planMutableCollectionBindings(type, typesByQualifiedName, semanticHelpers)
-        val candidateInterfaces = collectionInterfaceTraversalRoots(type, semanticHelpers)
-
-        val bindings = candidateInterfaces.flatMap { (ownerInterface, currentInterface) ->
-            collectReadOnlyCollectionBindings(
-                ownerInterface = ownerInterface,
-                defaultInterfaceName = type.defaultInterfaceName?.takeIf { type.kind == WinRTTypeKind.RuntimeClass },
-                currentInterfaceName = currentInterface,
-                currentNamespace = currentInterface.substringBeforeLast('.', type.namespace),
-                typesByQualifiedName = typesByQualifiedName,
-                visiting = mutableSetOf(),
-            )
-        }.distinctBy { binding ->
-            buildString {
-                append(binding.kind)
-                append('|')
-                append(binding.elementBinding?.resolvedTypeName)
-                append('|')
-                append(binding.keyBinding?.resolvedTypeName)
-                append('|')
-                append(binding.valueBinding?.resolvedTypeName)
-            }
-        }
-
-        val vectorElements = bindings
-            .filter { it.kind == KotlinProjectionReadOnlyCollectionKind.VectorView }
-            .mapNotNull { it.elementBinding?.resolvedTypeName }
-            .toSet()
-        val mapEntryPairs = bindings
-            .filter { it.kind == KotlinProjectionReadOnlyCollectionKind.MapView }
-            .map { it.keyBinding?.resolvedTypeName to it.valueBinding?.resolvedTypeName }
-            .toSet()
-
-        return bindings.filterNot { binding ->
-            when (binding.kind) {
-                KotlinProjectionReadOnlyCollectionKind.Iterable -> {
-                    val elementBinding = binding.elementBinding ?: return@filterNot false
-                    elementBinding.resolvedTypeName in vectorElements
-                }
-	    else -> false
-	}
-        }.filterNot { binding -> binding.isRedundantReadOnlyCollectionBinding(mutableBindings) }
-    }
-
-    private fun planMutableCollectionBindings(
-        type: WinRTTypeDefinition,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ): List<KotlinProjectionMutableCollectionBinding> {
-        if (type.kind != WinRTTypeKind.RuntimeClass && type.kind != WinRTTypeKind.Interface) {
-            return emptyList()
-        }
-        val candidateInterfaces = collectionInterfaceTraversalRoots(type, semanticHelpers)
-
-        return candidateInterfaces.flatMap { (ownerInterface, currentInterface) ->
-            collectMutableCollectionBindings(
-                ownerInterface = ownerInterface,
-                defaultInterfaceName = type.defaultInterfaceName?.takeIf { type.kind == WinRTTypeKind.RuntimeClass },
-                currentInterfaceName = currentInterface,
-                currentNamespace = currentInterface.substringBeforeLast('.', type.namespace),
-                typesByQualifiedName = typesByQualifiedName,
-                visiting = mutableSetOf(),
-            )
-        }.distinctBy { binding ->
-            buildString {
-                append(binding.kind)
-                append('|')
-                append(binding.elementBinding?.resolvedTypeName)
-                append('|')
-                append(binding.keyBinding?.resolvedTypeName)
-                append('|')
-                append(binding.valueBinding?.resolvedTypeName)
-            }
-        }
-    }
-
-    private fun collectionInterfaceTraversalRoots(
-        type: WinRTTypeDefinition,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ): List<Pair<String, String>> {
-        val ownerInterfaces = buildList {
-            if (type.kind == WinRTTypeKind.Interface) {
-                add(type.qualifiedName)
-            } else {
-                type.defaultInterfaceName?.let(::add)
-            }
-            type.implementedInterfaces
-                .filterNot { it.isDefault }
-                .mapTo(this) { it.interfaceName }
-        }.distinct()
-        val requiredInterfaces = semanticHelpers.requiredInterfaceAugmentationDescriptor(type).requiredInterfaceNames
-        return ownerInterfaces.flatMap { ownerInterface ->
-            buildList {
-                add(ownerInterface to ownerInterface)
-                requiredInterfaces.forEach { requiredInterface ->
-                    add(ownerInterface to requiredInterface)
-                }
-            }
-        }
-    }
-
-    private fun collectMutableCollectionBindings(
-        ownerInterface: String,
-        defaultInterfaceName: String?,
-        currentInterfaceName: String,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        visiting: MutableSet<String>,
-    ): List<KotlinProjectionMutableCollectionBinding> {
-        val rawInterfaceName = currentInterfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
-        if (!visiting.add("$ownerInterface->$currentInterfaceName")) {
-            return emptyList()
-        }
-        return try {
-            buildList {
-                mutableCollectionBindingFor(
-                    ownerInterface = ownerInterface,
-                    defaultInterfaceName = defaultInterfaceName,
-                    interfaceName = currentInterfaceName,
-                    currentNamespace = currentNamespace,
-                    typesByQualifiedName = typesByQualifiedName,
-                )?.let(::add)
-                val interfaceType = typesByQualifiedName[resolvedInterfaceName]
-                interfaceType?.implementedInterfaces?.forEach { implemented ->
-                    val implementedInterfaceName = substitutedImplementedInterfaceName(currentInterfaceName, implemented)
-                    addAll(
-                        collectMutableCollectionBindings(
-                            ownerInterface = ownerInterface,
-                            defaultInterfaceName = defaultInterfaceName,
-                            currentInterfaceName = implementedInterfaceName,
-                            currentNamespace = interfaceType.namespace,
-                            typesByQualifiedName = typesByQualifiedName,
-                            visiting = visiting,
-                        ),
-                    )
-                }
-            }
-        } finally {
-            visiting.remove("$ownerInterface->$currentInterfaceName")
-        }
-    }
-
-    private fun mutableCollectionBindingFor(
-        ownerInterface: String,
-        defaultInterfaceName: String?,
-        interfaceName: String,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): KotlinProjectionMutableCollectionBinding? {
-        val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
-        val mappedType = mappedTypeByAbiName(resolvedInterfaceName) ?: return null
-        if (isUninstantiatedGenericMappedCollectionDefinition(interfaceName, resolvedInterfaceName, typesByQualifiedName)) {
-            return null
-        }
-        val genericArguments = if ('<' in interfaceName && interfaceName.endsWith('>')) {
-            splitGenericArguments(interfaceName.substringAfter('<').substringBeforeLast('>'))
-                .map { argument -> classifyAbiTypeBinding(argument, currentNamespace, typesByQualifiedName) }
-        } else if (mappedType.abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVector) {
-            listOf(bindableObjectElementBinding())
-        } else {
-            emptyList()
-        }
-        val collectionKind = mappedType.mutableCollectionKind ?: return null
-        return buildMutableCollectionBinding(
-            collectionKind = collectionKind,
-            ownerInterfaceQualifiedName = ownerInterface,
-            ownerCachePropertyName = if (mappedType.isBindableCollectionMapping()) {
-                "_inner"
-            } else {
-                ownerCachePropertyName(interfaceName, defaultInterfaceName)
-            },
-            slotInterfaceQualifiedName = resolvedInterfaceName,
-            delegatePropertyName = collectionKind.ownerDelegatePropertyName(ownerInterface),
-            typeArguments = genericArguments,
-            errorContext = ownerInterface,
-            requireSupportedBinding = true,
-            bindingLocationLabel = "owner",
-        )
-    }
-
-    private fun collectReadOnlyCollectionBindings(
-        ownerInterface: String,
-        defaultInterfaceName: String?,
-        currentInterfaceName: String,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        visiting: MutableSet<String>,
-    ): List<KotlinProjectionReadOnlyCollectionBinding> {
-        val rawInterfaceName = currentInterfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
-        if (!visiting.add("$ownerInterface->$currentInterfaceName")) {
-            return emptyList()
-        }
-        return try {
-            val bindings = buildList {
-                readOnlyCollectionBindingFor(
-                    ownerInterface = ownerInterface,
-                    defaultInterfaceName = defaultInterfaceName,
-                    interfaceName = currentInterfaceName,
-                    currentNamespace = currentNamespace,
-                    typesByQualifiedName = typesByQualifiedName,
-                )?.let(::add)
-                val interfaceType = typesByQualifiedName[resolvedInterfaceName]
-                interfaceType?.implementedInterfaces?.forEach { implemented ->
-                    val implementedInterfaceName = substitutedImplementedInterfaceName(currentInterfaceName, implemented)
-                    addAll(
-                        collectReadOnlyCollectionBindings(
-                            ownerInterface = ownerInterface,
-                            defaultInterfaceName = defaultInterfaceName,
-                            currentInterfaceName = implementedInterfaceName,
-                            currentNamespace = interfaceType.namespace,
-                            typesByQualifiedName = typesByQualifiedName,
-                            visiting = visiting,
-                        ),
-                    )
-                }
-            }
-            bindings
-        } finally {
-            visiting.remove("$ownerInterface->$currentInterfaceName")
-        }
-    }
-
-    private fun readOnlyCollectionBindingFor(
-        ownerInterface: String,
-        defaultInterfaceName: String?,
-        interfaceName: String,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): KotlinProjectionReadOnlyCollectionBinding? {
-        val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
-        val mappedType = mappedTypeByAbiName(resolvedInterfaceName) ?: return null
-        if (isUninstantiatedGenericMappedCollectionDefinition(interfaceName, resolvedInterfaceName, typesByQualifiedName)) {
-            return null
-        }
-        val genericArguments = if ('<' in interfaceName && interfaceName.endsWith('>')) {
-            splitGenericArguments(interfaceName.substringAfter('<').substringBeforeLast('>'))
-                .map { argument -> classifyAbiTypeBinding(argument, currentNamespace, typesByQualifiedName) }
-        } else if (mappedType.abiValueKind == KotlinProjectionAbiValueKind.MappedBindableIterable ||
-            mappedType.abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVectorView
-        ) {
-            listOf(bindableObjectElementBinding())
-        } else {
-            emptyList()
-        }
-        val collectionKind = mappedType.readOnlyCollectionKind ?: return null
-        return buildReadOnlyCollectionBinding(
-            collectionKind = collectionKind,
-            ownerInterfaceQualifiedName = ownerInterface,
-            ownerCachePropertyName = if (mappedType.isBindableCollectionMapping()) {
-                "_inner"
-            } else {
-                ownerCachePropertyName(interfaceName, defaultInterfaceName)
-            },
-            slotInterfaceQualifiedName = resolvedInterfaceName,
-            delegatePropertyName = collectionKind.ownerDelegatePropertyName(ownerInterface),
-            typeArguments = genericArguments,
-            errorContext = ownerInterface,
-            requireSupportedBinding = true,
-            bindingLocationLabel = "owner",
-        )
-    }
-
-    private fun buildReadOnlyCollectionBinding(
-        collectionKind: KotlinProjectionReadOnlyCollectionKind,
-        ownerInterfaceQualifiedName: String,
-        ownerCachePropertyName: String,
-        slotInterfaceQualifiedName: String,
-        delegatePropertyName: String,
-        typeArguments: List<KotlinProjectionAbiTypeBinding>,
-        errorContext: String,
-        requireSupportedBinding: Boolean,
-        bindingLocationLabel: String = "",
-    ): KotlinProjectionReadOnlyCollectionBinding? =
-        createReadOnlyCollectionBindingPlan(
-            collectionKind = collectionKind,
-            ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-            ownerCachePropertyName = ownerCachePropertyName,
-            slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-            delegatePropertyName = delegatePropertyName,
-            typeArguments = typeArguments,
-            errorContext = errorContext,
-            requireSupportedBinding = requireSupportedBinding,
-            bindingLocationLabel = bindingLocationLabel,
-        )
-
-    private fun bindableObjectElementBinding(): KotlinProjectionAbiTypeBinding =
-        KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.Object,
-            typeName = "Any?",
-            resolvedTypeName = "System.Object",
-        )
-
-    private fun isUninstantiatedGenericMappedCollectionDefinition(
-        interfaceName: String,
-        resolvedInterfaceName: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): Boolean {
-        if ('<' in interfaceName) {
-            return false
-        }
-        val type = typesByQualifiedName[resolvedInterfaceName] ?: return false
-        return type.genericParameterCount > 0 && mappedTypeByAbiName(resolvedInterfaceName)?.isBindableCollectionMapping() != true
-    }
-
-    private fun KotlinProjectionMappedType.isBindableCollectionMapping(): Boolean =
-        abiValueKind == KotlinProjectionAbiValueKind.MappedBindableIterable ||
-            abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVectorView ||
-            abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVector
-
-    private fun buildMutableCollectionBinding(
-        collectionKind: KotlinProjectionMutableCollectionKind,
-        ownerInterfaceQualifiedName: String,
-        ownerCachePropertyName: String,
-        slotInterfaceQualifiedName: String,
-        delegatePropertyName: String,
-        typeArguments: List<KotlinProjectionAbiTypeBinding>,
-        errorContext: String,
-        requireSupportedBinding: Boolean,
-        bindingLocationLabel: String = "",
-    ): KotlinProjectionMutableCollectionBinding? =
-        createMutableCollectionBindingPlan(
-            collectionKind = collectionKind,
-            ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-            ownerCachePropertyName = ownerCachePropertyName,
-            slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-            delegatePropertyName = delegatePropertyName,
-            typeArguments = typeArguments,
-            errorContext = errorContext,
-            requireSupportedBinding = requireSupportedBinding,
-            bindingLocationLabel = bindingLocationLabel,
-        )
-
-    private fun substitutedImplementedInterfaceName(
-        currentInterfaceName: String,
-        implemented: WinRTInterfaceImplementationDefinition,
-    ): String = implemented.substitutedName(genericArgumentTypeRefs(currentInterfaceName))
 
     internal fun classifyAbiTypeBinding(
         typeName: String,
@@ -1506,18 +1152,10 @@ internal fun KotlinProjectionAbiTypeBinding.isSupportedProjectedDelegateReturnBi
     kind == KotlinProjectionAbiValueKind.Unit ||
         (kind != KotlinProjectionAbiValueKind.Array && isSupportedProjectedDelegateBinding())
 
-internal fun KotlinProjectionAbiTypeBinding.isMappedCollectionBinding(): Boolean =
-    mappedTypeByAbiKind(kind)?.let { mappedType ->
-        (mappedType.readOnlyCollectionKind != null || mappedType.mutableCollectionKind != null) &&
-            kind != KotlinProjectionAbiValueKind.MappedBindableIterable &&
-            kind != KotlinProjectionAbiValueKind.MappedBindableVector &&
-            kind != KotlinProjectionAbiValueKind.MappedBindableVectorView
-    } == true
-
-internal fun KotlinProjectionAbiTypeBinding.isMappedBindableCollectionBinding(): Boolean =
-    kind == KotlinProjectionAbiValueKind.MappedBindableIterable ||
-        kind == KotlinProjectionAbiValueKind.MappedBindableVector ||
-        kind == KotlinProjectionAbiValueKind.MappedBindableVectorView
+internal fun KotlinProjectionMappedType.isBindableCollectionMapping(): Boolean =
+    abiValueKind == KotlinProjectionAbiValueKind.MappedBindableIterable ||
+        abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVector ||
+        abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVectorView
 
 internal data class AbiMemberOrder(
     val rowId: Int,

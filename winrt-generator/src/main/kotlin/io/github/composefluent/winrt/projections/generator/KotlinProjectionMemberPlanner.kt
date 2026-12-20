@@ -27,6 +27,9 @@ internal class KotlinProjectionMemberPlanner(
     val instanceBindings get() = instances.values.toList()
     val staticBindings get() = statics.values.toList()
     val abiSlotBindings = slots(type)
+    val augmentation = semanticHelpers.requiredInterfaceAugmentationDescriptor(type)
+    val readOnlyCollections = mutableListOf<KotlinProjectionReadOnlyCollectionBinding>()
+    val mutableCollections = mutableListOf<KotlinProjectionMutableCollectionBinding>()
 
     private val instanceOwners = buildList {
         if (type.kind == WinRTTypeKind.Interface) add(type.qualifiedName)
@@ -43,6 +46,46 @@ internal class KotlinProjectionMemberPlanner(
         }
         if (type.kind == WinRTTypeKind.RuntimeClass && type.activation.staticInterfaceNames.isNotEmpty()) {
             bindStaticInterfaces(type.activation.staticInterfaceNames.distinct())
+        }
+        bindCollections()
+    }
+
+    // The primary interface supplies the pointer and wins duplicate collection shapes.
+    // Required interfaces also cover contracts supplied by secondary owners or another SDK.
+    private fun bindCollections() {
+        if (instanceOwners.isEmpty()) return
+        val default = type.defaultInterfaceName.takeIf { type.kind == WinRTTypeKind.RuntimeClass }
+
+        val shapes = hashSetOf<Pair<Enum<*>, List<String>>>()
+        forEachInterface(instanceOwners, augmentation.requiredInterfaceNames) { owner, name, namespace, raw, definition, _ ->
+            val mapping = mappedTypeByAbiName(raw) ?: return@forEachInterface
+            val kind = mapping.mutableCollectionKind ?: mapping.readOnlyCollectionKind ?: return@forEachInterface
+            val bindable = mapping.isBindableCollectionMapping()
+            val arguments = when {
+                '<' in name && name.endsWith('>') ->
+                    splitGenericArguments(name.substringAfter('<').substringBeforeLast('>')).map {
+                        planner.classifyAbiTypeBinding(it, namespace, typesByQualifiedName)
+                    }
+                bindable -> listOf(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Object, "Any?", "System.Object"))
+                (definition?.genericParameterCount ?: 0) > 0 -> return@forEachInterface
+                else -> emptyList()
+            }
+            if (!shapes.add(kind to arguments.map { it.resolvedTypeName })) return@forEachInterface
+            val cache = if (bindable) "_inner" else ownerCachePropertyName(name, default)
+            mapping.mutableCollectionKind?.let {
+                createMutableCollectionBindingPlan(it, owner, cache, raw, it.ownerDelegatePropertyName(owner),
+                    arguments, owner, requireSupportedBinding = true, bindingLocationLabel = "owner")?.let(mutableCollections::add)
+            }
+            mapping.readOnlyCollectionKind?.let {
+                createReadOnlyCollectionBindingPlan(it, owner, cache, raw, it.ownerDelegatePropertyName(owner),
+                    arguments, owner, requireSupportedBinding = true, bindingLocationLabel = "owner")?.let(readOnlyCollections::add)
+            }
+        }
+        val vectors = readOnlyCollections.filter { it.kind == KotlinProjectionReadOnlyCollectionKind.VectorView }
+        readOnlyCollections.removeAll { binding ->
+            binding.isRedundantReadOnlyCollectionBinding(mutableCollections) ||
+                (binding.kind == KotlinProjectionReadOnlyCollectionKind.Iterable &&
+                    vectors.any { it.elementBinding?.resolvedTypeName == binding.elementBinding?.resolvedTypeName })
         }
     }
 
@@ -81,22 +124,43 @@ internal class KotlinProjectionMemberPlanner(
         val attributes = declaration?.projectedAttributes().orEmpty().filter(WinRTProjectedAttributeDescriptor::isPlatformAttribute)
     }
 
-    private fun declaringInterfaces(owners: List<String>): List<DeclaringInterface> = buildList {
+    // Preserve the first pointer owner. A closed instance can be shared by many paths,
+    // while a recursive base may reappear with ever-growing generic arguments.
+    private fun forEachInterface(
+        owners: List<String>,
+        required: List<String> = emptyList(),
+        consume: (owner: String, name: String, namespace: String, raw: String,
+            definition: WinRTTypeDefinition?, arguments: List<WinRTTypeRef>) -> Unit,
+    ) {
         val seen = hashSetOf<String>()
         val path = hashSetOf<String>()
-        fun visit(owner: String, name: String) {
-            if (name in seen) return
-            val declaration = typesByQualifiedName[name] ?: typesByQualifiedName[name.substringBefore('<').removeSuffix("?")]
-                ?: return
-            // A cyclic base can reappear with ever-growing generic arguments.
-            if (declaration.kind != WinRTTypeKind.Interface || !path.add(declaration.qualifiedName)) return
-            seen.add(name)
+        fun visit(owner: String, name: String, namespace: String) {
+            val baseName = name.substringBefore('<').removeSuffix("?")
+            val raw = resolveProjectionTypeName(baseName, namespace, typesByQualifiedName)
+            val key = if (raw == baseName) name else raw + name.removePrefix(baseName)
+            if (raw in path || !seen.add(key)) return
+            val definition = typesByQualifiedName[name] ?: typesByQualifiedName[raw]
             val arguments = genericArgumentTypeRefs(name)
-            add(DeclaringInterface(owner, declaration.qualifiedName, declaration, arguments))
-            for (base in declaration.implementedInterfaces) visit(owner, base.substitutedName(arguments))
-            path.remove(declaration.qualifiedName)
+            consume(owner, name, namespace, raw, definition, arguments)
+            if (definition?.kind != WinRTTypeKind.Interface || definition.implementedInterfaces.isEmpty()) return
+            path.add(raw)
+            for (base in definition.implementedInterfaces) visit(owner, base.substitutedName(arguments), definition.namespace)
+            path.remove(raw)
         }
-        for (owner in owners) visit(owner, owner)
+        for ((index, owner) in owners.withIndex()) {
+            visit(owner, owner, owner.substringBefore('<').substringBeforeLast('.', type.namespace))
+            if (index == 0) for (name in required) {
+                visit(owner, name, name.substringBefore('<').substringBeforeLast('.', type.namespace))
+            }
+        }
+    }
+
+    private fun declaringInterfaces(owners: List<String>): List<DeclaringInterface> = buildList {
+        forEachInterface(owners) { owner, _, _, _, definition, arguments ->
+            if (definition?.kind == WinRTTypeKind.Interface) {
+                add(DeclaringInterface(owner, definition.qualifiedName, definition, arguments))
+            }
+        }
     }
 
     private fun bindMethod(

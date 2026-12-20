@@ -36,6 +36,40 @@ class KotlinSupportNodeSharingTest {
     }
 
     @Test
+    fun collection_planning_retains_closed_elements_and_the_first_owner_across_a_diamond() {
+        val iid = Guid("8140acb4-a90f-4bbb-b853-fbcb585a80f8")
+        fun contract(name: String, vararg bases: String) = WinRTTypeDefinition(
+            "Sample", name, WinRTTypeKind.Interface, iid = iid,
+            implementedInterfaces = bases.map { WinRTInterfaceImplementationDefinition(it) },
+        )
+        val prefix = "Windows.Foundation.Collections"
+        val item = contract("IItem", "$prefix.IIterable<T0>", "Sample.IItem<Array<T0>>")
+            .copy(genericParameterCount = 1)
+        val types = mutableListOf(item, contract("IBase", "Sample.IItem<String>", "$prefix.IVector<String>"))
+        repeat(7) { level ->
+            val base = types.last().qualifiedName
+            types += contract("IL$level", base)
+            types += contract("IR$level", base)
+            types += contract("IM$level", "Sample.IL$level", "Sample.IR$level")
+        }
+        val owner = contract("IOwner", types.last().qualifiedName, "Sample.IItem<Boolean>")
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample", types + owner))).normalized()
+        var reads = 0
+        val index = object : Map<String, WinRTTypeDefinition> by model.typesByQualifiedName {
+            override fun get(key: String) = model.typesByQualifiedName[key].also { reads++ }
+        }
+        val plan = KotlinProjectionPlanner().planNamespace(WinRTNamespace("Sample", listOf(owner)),
+            typesByQualifiedName = index, semanticHelpers = model.semanticHelpers()).single()
+        val vector = plan.mutableCollectionBindings.single()
+        assertEquals(owner.qualifiedName, vector.ownerInterfaceQualifiedName)
+        assertEquals("$prefix.IVector", vector.slotInterfaceQualifiedName)
+        assertEquals("String", vector.elementBinding?.resolvedTypeName)
+        // IVector<String> subsumes IIterable<String>, but not IIterable<Boolean>.
+        assertEquals("Boolean", plan.readOnlyCollectionBindings.single().elementBinding?.resolvedTypeName)
+        assertTrue("Unexpected metadata reads: $reads", reads < types.size * 12)
+    }
+
+    @Test
     fun native_projection_resolves_diamond_bases_once_per_instance() {
         val root = WinRTTypeDefinition("Sample", "IRoot", WinRTTypeKind.Interface,
             iid = Guid("b71a9a8e-72ad-4393-986d-2713f12340ec"))
