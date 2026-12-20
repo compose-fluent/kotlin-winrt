@@ -23,6 +23,7 @@ import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.irFlag
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
@@ -90,8 +91,6 @@ import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.platform.jvm.isJvm
 import org.jetbrains.kotlin.platform.konan.isNative
-import java.util.Collections
-import java.util.WeakHashMap
 
 @OptIn(ExperimentalCompilerApi::class)
 class WinRTProjectionCallSiteCompilerPluginRegistrar : CompilerPluginRegistrar() {
@@ -223,7 +222,7 @@ fun lowerWinRTProjectionCallSites(
     val symbols = symbolResolution.getOrNull()
     val symbolResolutionDetail = symbolResolution.exceptionOrNull()?.message
     for ((function, annotation) in annotatedFunctions) {
-        if (function in loweredCallSiteFunctions) continue
+        if (function.isProjectionCallLowered) continue
         val metadata = parseMetadata(annotation, function.regularParameters().drop(2), function, pluginContext) ?: continue
         val plan = runCatching { planner.plan(function, metadata) }.getOrElse { failure ->
             pluginContext.reportError(function, "cannot plan typed ABI lowering: ${failure.message}")
@@ -253,12 +252,12 @@ fun lowerWinRTProjectionCallSites(
             )
             continue
         }
-        loweredCallSiteFunctions += function
+        function.isProjectionCallLowered = true
     }
 
     for (callSite in inlineCallSites) {
         val result = callSite.result
-        if (result in loweredInlineCallSiteResults) continue
+        if (result.isInlineCallLowered) continue
         val metadata = parseMetadata(
             callSite.annotation,
             callSite.arguments.drop(2),
@@ -297,7 +296,7 @@ fun lowerWinRTProjectionCallSites(
         }
         val parent = result.parent as IrFunction
         result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = false)
-        loweredInlineCallSiteResults += result
+        result.isInlineCallLowered = true
     }
 }
 
@@ -546,12 +545,10 @@ private fun isWinRTEnumConstantAnnotation(annotation: IrFunctionAccessExpression
 private fun isProjectionParameterAnnotation(annotation: IrFunctionAccessExpression): Boolean =
     annotation.type.classFqName?.asString() == WINRT_PROJECTION_PARAMETER_ANNOTATION_FQ_NAME
 
-private val loweredCallSiteFunctions = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrSimpleFunction, Boolean>()),
-)
-private val loweredInlineCallSiteResults = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrVariable, Boolean>()),
-)
+// Mark only the successfully transformed IR node. A repeated visit sees the mark,
+// while a copy or a different compilation starts with independent state.
+private var IrSimpleFunction.isProjectionCallLowered by irFlag(copyByDefault = false)
+private var IrVariable.isInlineCallLowered by irFlag(copyByDefault = false)
 
 private fun validateCallSiteFunction(
     function: IrSimpleFunction,

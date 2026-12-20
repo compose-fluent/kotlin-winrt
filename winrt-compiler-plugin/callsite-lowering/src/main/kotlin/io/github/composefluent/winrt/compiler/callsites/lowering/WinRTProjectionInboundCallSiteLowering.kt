@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.backend.jvm.lower.getFileClassInfo
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.irFlag
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.builders.irAnnotation
@@ -68,8 +69,6 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.ClassId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
-import java.util.Collections
-import java.util.WeakHashMap
 
 internal fun lowerWinRTProjectionInboundCallSites(
     moduleFragment: IrModuleFragment,
@@ -138,7 +137,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
         it.arguments.firstOrNull()?.unboundInboundTarget()
     }.toSet()
     semanticFunctions.forEach { function ->
-        if (function in loweredInboundSemanticFunctions) return@forEach
+        if (function.isInboundCallLowered) return@forEach
         (if (function in nativeCaptureFunctions) null else validateDirectInboundCallSite(function, context.projectedTypes))?.let { detail ->
             pluginContext.reportInboundError(function, detail)
             return@forEach
@@ -152,7 +151,7 @@ internal fun lowerWinRTProjectionInboundCallSites(
             return@forEach
         }
         if (function !in nativeCaptureFunctions) lowerSemanticTodoToUnit(function, pluginContext)
-        loweredInboundSemanticFunctions += function
+        function.isInboundCallLowered = true
         if (function.symbol !in requestedEntries) return@forEach
         val entry = synthesizeDirectInboundEntry(
             semantic = function,
@@ -751,6 +750,4 @@ private val WINRT_INBOUND_RESULT_WRITER_NAMES = mapOf(
     WinRTProjectionCallSiteAbiCarrier.FLOAT64 to "winRTProjectionInboundWriteFloat64",
 )
 
-private val loweredInboundSemanticFunctions = Collections.synchronizedSet(
-    Collections.newSetFromMap(WeakHashMap<IrSimpleFunction, Boolean>()),
-)
+private var IrSimpleFunction.isInboundCallLowered by irFlag(copyByDefault = false)
