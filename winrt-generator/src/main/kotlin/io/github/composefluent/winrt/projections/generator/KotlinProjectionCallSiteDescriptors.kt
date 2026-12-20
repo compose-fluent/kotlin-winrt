@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ClassName
+import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
@@ -10,6 +11,7 @@ import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteH
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
+import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
 
 /**
  * Folds the recipes already produced by [buildAbiCallPlan] into one complete descriptor.
@@ -467,6 +469,7 @@ private fun KotlinProjectionRenderer.materializeOutputCallSiteRecipe(
             parameters = parameters,
             returnType = projectedType,
             body = renderClosedArrayOutputCodec(binding, recipe),
+            consumesOwnedAbi = true,
         )
         val cleanup = arrayElementCleanupPlan(recipe.children.single())
         val disposeAbiFunctionName = support.registerCodec(
@@ -700,88 +703,59 @@ private fun KotlinProjectionRenderer.renderClosedArrayOutputCodec(
     return CodeBlock.builder()
         .add("val __arrayLength = %T.readInt32(__resultLengthOut)\n", PLATFORM_ABI_CLASS_NAME)
         .add("val __arrayData = %T.readPointer(__resultDataOut)\n", PLATFORM_ABI_CLASS_NAME)
+        // Older lowering still calls the disposal codec after a consuming decoder.
+        .add("%T.writePointer(__resultDataOut, %T.Null)\n", PLATFORM_ABI_CLASS_NAME, RAW_ADDRESS_CLASS_NAME)
+        .apply {
+            if (transfersOwnership) add("var __transferredCount = 0\n")
+        }
+        .add("return try {\n")
+        .indent()
         .add("require(__arrayLength >= 0) { %S }\n", "WinRT returned a negative array length.")
         .add(
             "require(__arrayLength == 0 || !%T.isNull(__arrayData)) { %S }\n",
             PLATFORM_ABI_CLASS_NAME,
             "WinRT returned a null array buffer with a non-zero length.",
         )
-        .apply {
-            if (transfersOwnership) add("var __transferredCount = 0\n")
-        }
-        .add("return try {\n")
-        .indent()
         .add("Array(__arrayLength) { __index ->\n")
         .indent()
         .apply {
-            if (transfersOwnership) {
-                add("val __element = %L\n", decode)
-                add("__transferredCount = __index + 1\n")
-                add("__element\n")
-            } else {
-                add("%L\n", decode)
-            }
+            // The element codec takes over even if constructing the wrapper throws.
+            if (transfersOwnership) add("__transferredCount = __index + 1\n")
         }
+        .add("%L\n", decode)
         .unindent()
         .add("}\n")
         .unindent()
         .add("} finally {\n")
         .indent()
-        .apply {
-            if (cleanup != null) {
-                if (transfersOwnership) {
-                    add("for (__cleanupIndex in __transferredCount until __arrayLength) {\n")
-                } else {
-                    add("for (__cleanupIndex in 0 until __arrayLength) {\n")
-                }
-                indent()
-                add("val __index = __cleanupIndex\n")
-                add("%L\n", cleanup)
-                unindent()
-                add("}\n")
-            }
-            add("if (!%T.isNull(__arrayData)) %T.coTaskMemFreeRaw(__arrayData)\n", PLATFORM_ABI_CLASS_NAME, WINRT_PLATFORM_API_CLASS_NAME)
-        }
+        .add(arrayBufferCleanup(cleanup, if (transfersOwnership) "__transferredCount" else "0"))
         .unindent()
         .add("}\n")
         .build()
 }
 
 /** Disposes a failed owned array result by folding the same element recipe as the decode codec. */
-private fun renderClosedArrayDisposalCodec(
-    cleanup: CodeBlock?,
-): CodeBlock {
-    return CodeBlock.builder()
+private fun renderClosedArrayDisposalCodec(cleanup: CodeBlock?): CodeBlock =
+    CodeBlock.builder()
         .add("val __arrayLength = %T.readInt32(__resultLengthOut)\n", PLATFORM_ABI_CLASS_NAME)
         .add("val __arrayData = %T.readPointer(__resultDataOut)\n", PLATFORM_ABI_CLASS_NAME)
-        .add("try {\n")
-        .indent()
-        .apply {
-            if (cleanup != null) {
-                add("if (__arrayLength > 0 && !%T.isNull(__arrayData)) {\n", PLATFORM_ABI_CLASS_NAME)
-                indent()
-                add("for (__cleanupIndex in 0 until __arrayLength) {\n")
-                indent()
-                add("val __index = __cleanupIndex\n")
-                add("%L\n", cleanup)
-                unindent()
-                add("}\n")
-                unindent()
-                add("}\n")
-            }
-        }
-        .unindent()
-        .add("} finally {\n")
-        .indent()
-        .add(
-            "if (!%T.isNull(__arrayData)) %T.coTaskMemFreeRaw(__arrayData)\n",
-            PLATFORM_ABI_CLASS_NAME,
-            WINRT_PLATFORM_API_CLASS_NAME,
-        )
-        .unindent()
-        .add("}\n")
+        .add(arrayBufferCleanup(cleanup, "0"))
         .build()
-}
+
+private fun arrayBufferCleanup(cleanup: CodeBlock?, start: String): CodeBlock =
+    CodeBlock.builder().apply {
+        beginControlFlow("if (!%T.isNull(__arrayData))", PLATFORM_ABI_CLASS_NAME)
+        if (cleanup != null) {
+            beginControlFlow("try")
+            beginControlFlow("for (__index in %L until __arrayLength)", start)
+            add("%L\n", cleanup)
+            endControlFlow()
+            nextControlFlow("finally")
+        }
+        add("%T.coTaskMemFreeRaw(__arrayData)\n", WINRT_PLATFORM_API_CLASS_NAME)
+        if (cleanup != null) endControlFlow()
+        endControlFlow()
+    }.build()
 
 private fun KotlinProjectionRenderer.arrayElementDecodeExpression(
     binding: KotlinProjectionAbiTypeBinding,
@@ -843,18 +817,26 @@ private fun KotlinProjectionRenderer.arrayElementDecodeExpression(
         }
         WinRTProjectionCallSiteRecipeKind.PROJECTION -> {
             val callables = requireNotNull(recipe.callables)
-            val child = recipe.children.single()
-            val abiValue = if (isDirectMetadataProjection(binding, recipe)) {
-                arrayElementDecodeExpression(binding, child)
+            val owner = ClassName.bestGuess(callables.ownerFqName)
+            val pointer = arrayElementCarrierExpression(recipe.children.single())
+            if (isDirectMetadataProjection(binding, recipe)) {
+                val reference = if (binding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass) {
+                    CodeBlock.of(
+                        "%T(__abi.asRawComPtr(), %T.TYPE_HANDLE.interfaceId, %T.Unknown)",
+                        IINSPECTABLE_REFERENCE_CLASS_NAME, owner, WinRTObjectReferenceMarshalingType::class,
+                    )
+                } else {
+                    CodeBlock.of("%T(__abi.asRawComPtr(), %T.IID)", IUNKNOWN_REFERENCE_CLASS_NAME, owner)
+                }
+                val absent = if (recipe.nullable) CodeBlock.of("null")
+                    else CodeBlock.of("error(%S)", "WINRT_E_NULL_ABI_RETURN")
+                CodeBlock.of(
+                    "%L.let { __abi -> if (%T.isNull(__abi)) %L else %T.%L(%L) }",
+                    pointer, PLATFORM_ABI_CLASS_NAME, absent, owner, callables.fromAbi, reference,
+                )
             } else {
-                arrayElementCarrierExpression(child)
+                CodeBlock.of("%T.%L(%L)", owner, callables.fromAbi, pointer)
             }
-            CodeBlock.of(
-                "%T.%L(%L)",
-                com.squareup.kotlinpoet.ClassName.bestGuess(callables.ownerFqName),
-                callables.fromAbi,
-                abiValue,
-            )
         }
         WinRTProjectionCallSiteRecipeKind.ARRAY ->
             error("WinRT ABI arrays cannot contain nested array carriers: '${recipe.typeSignature}'.")
@@ -952,13 +934,7 @@ private fun arrayElementCleanupPlan(recipe: WinRTProjectionCallSiteRecipe): Arra
             val pointer = arrayElementCarrierExpression(recipe)
             ArrayElementCleanup(
                 KotlinProjectionArrayDisposalKey(KotlinArrayCleanupKind.COM_REFERENCE),
-                CodeBlock.of(
-                    "if (!%T.isNull(%L)) %T((%L).asRawComPtr()).close()",
-                    PLATFORM_ABI_CLASS_NAME,
-                    pointer,
-                    IUNKNOWN_REFERENCE_CLASS_NAME,
-                    pointer,
-                ),
+                CodeBlock.of("%M(%L)", MemberName(IUNKNOWN_REFERENCE_CLASS_NAME.packageName, "disposeComAbi"), pointer),
             )
         }
         WinRTProjectionCallSiteRecipeKind.PROJECTION -> {

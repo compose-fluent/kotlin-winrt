@@ -10163,7 +10163,12 @@ class KotlinProjectionGeneratorTest {
         assertFalse(generatedContents, generatedContents.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
         assertTrue(generatedContents, generatedContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
         assertTrue(generatedContents, generatedContents.contains("role = WinRTProjectionAbiCodecRole.DISPOSE_ABI"))
-        assertTrue(generatedContents.contains("Widget.Metadata.wrap"))
+        val arrayCode = generatedContents.normalizedSource()
+        assertTrue(arrayCode, arrayCode.contains("consumesOwnedAbi = true"))
+        assertTrue(arrayCode, arrayCode.contains("PlatformAbi.writePointer(__resultDataOut, RawAddress.Null)"))
+        assertTrue(arrayCode, arrayCode.contains("Widget.Metadata.wrap(IInspectableReference(__abi.asRawComPtr(),"))
+        assertTrue(arrayCode, arrayCode.contains("Widget.Metadata.TYPE_HANDLE.interfaceId"))
+        assertTrue(arrayCode, arrayCode.contains("disposeComAbi(PlatformAbi.readPointerAt(__arrayData, __index))"))
         assertFalse(generatedContents.contains("WinRTProjectionIntrinsic.staticGetArray"))
     }
 
@@ -27158,13 +27163,12 @@ class KotlinProjectionGeneratorTest {
             .combinedContents()
             .normalizedSource()
 
-        assertTrue(
-            generatedContents,
-            generatedContents.contains(
-                "IResult.Metadata.wrap(IUnknownReference((" +
-                    "PlatformAbi.readPointerAt(__arrayData, __index)).asRawComPtr()))",
-            ),
-        )
+        assertTrue(generatedContents, generatedContents.contains("PlatformAbi.isNull(__abi)) null else"))
+        assertTrue(generatedContents, generatedContents.contains(
+            "IResult.Metadata.wrap(IUnknownReference(__abi.asRawComPtr(), IResult.Metadata.IID))",
+        ))
+        val transfer = generatedContents.indexOf("__transferredCount = __index + 1")
+        assertTrue(generatedContents, transfer >= 0 && transfer < generatedContents.indexOf("IResult.Metadata.wrap("))
         assertFalse(
             generatedContents,
             generatedContents.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"),
