@@ -105,6 +105,13 @@ class KotlinDelegateInboundSourceTest {
         assertTrue(shared, shared.contains("override fun createEventInvoke(): TypedEventHandler<S, A> = this"))
         assertEquals(shared, 2, Regex("typedEventHandlerState\\(RawAddress\\(").findAll(shared).count())
         assertEquals(shared, 2, Regex("::invokeEvent_\\w+").findAll(shared).map { it.value }.toSet().size)
+        val borrowed = helpers(
+            "Windows.Foundation.Collections.IVectorView<Int32>",
+            "Windows.Foundation.IAsyncOperation<Int32>",
+            "Windows.Foundation.IAsyncAction",
+        )
+        assertEquals(borrowed, 3, Regex("::invokeEvent_\\w+").findAll(borrowed).map { it.value }.toSet().size)
+        assertFalse(borrowed, borrowed.contains("createProjectedDelegateHandle(handler)"))
     }
 
     @Test

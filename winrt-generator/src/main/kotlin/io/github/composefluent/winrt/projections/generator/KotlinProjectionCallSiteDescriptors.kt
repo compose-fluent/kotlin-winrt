@@ -224,41 +224,24 @@ internal data class KotlinDirectInboundCallSiteParameter(
     val abiType: String,
 )
 
-/**
- * Composes one borrowed inbound ABI value through the same closed WinMD recipe used for outbound
- * results. Unsupported or ownership-consuming shapes stay on the runtime compatibility path.
- */
-internal fun KotlinProjectionRenderer.composeDirectInboundCallSiteParameter(
-    binding: KotlinProjectionAbiTypeBinding,
+/** Validate the entire callback before registering codecs for any of its arguments. */
+internal fun KotlinProjectionRenderer.composeDirectInboundCallSiteParameters(
+    bindings: List<KotlinProjectionAbiTypeBinding>,
     callSiteSupport: KotlinModulePlatformAbiCallSupport? = modulePlatformAbiCalls,
-): KotlinDirectInboundCallSiteParameter? {
-    val recipePlan = runCatching {
-        buildCallSiteRecipe(binding, category = null)
-    }.getOrNull() ?: return null
-    val recipe = runCatching {
-        materializeOutputCallSiteRecipe(
-            binding = binding,
-            recipePlan = recipePlan,
-            callSiteSupport = callSiteSupport,
-            borrowed = true,
-        )
-    }.getOrNull() ?: return null
-    if (recipe.kind !in DIRECT_INBOUND_PARAMETER_RECIPE_KINDS || recipe.abiCarriers.size != 1) {
-        return null
+): List<KotlinDirectInboundCallSiteParameter>? {
+    val plans = bindings.map { binding ->
+        val plan = runCatching { borrowedParameterRecipe(binding) }.getOrNull() ?: return null
+        if (callSiteSupport == null && plan.recipe.kind != WinRTProjectionCallSiteRecipeKind.VALUE) return null
+        plan
     }
-    registerCallSiteAbiType(binding, recipe, callSiteSupport)
-    val projectedType = projectedCallSiteType(binding)
-    return KotlinDirectInboundCallSiteParameter(
-        projectedType = projectedType,
-        abiType = binding.callSiteAbiMetadataName(projectedType),
-    )
+    return plans.mapIndexed { index, plan ->
+        val binding = bindings[index]
+        val recipe = materializeOutputCallSiteRecipe(binding, plan, callSiteSupport)
+        registerCallSiteAbiType(binding, recipe, callSiteSupport)
+        val projectedType = projectedCallSiteType(binding)
+        KotlinDirectInboundCallSiteParameter(projectedType, binding.callSiteAbiMetadataName(projectedType))
+    }
 }
-
-private val DIRECT_INBOUND_PARAMETER_RECIPE_KINDS = setOf(
-    WinRTProjectionCallSiteRecipeKind.VALUE,
-    WinRTProjectionCallSiteRecipeKind.ENUM,
-    WinRTProjectionCallSiteRecipeKind.PROJECTION,
-)
 
 private fun KotlinProjectionRenderer.registerCallSiteAbiType(
     binding: KotlinProjectionAbiTypeBinding,
@@ -447,13 +430,11 @@ private fun KotlinProjectionRenderer.materializeOutputCallSiteRecipe(
     binding: KotlinProjectionAbiTypeBinding,
     recipePlan: KotlinProjectionCallSiteRecipePlan,
     callSiteSupport: KotlinModulePlatformAbiCallSupport?,
-    borrowed: Boolean = false,
 ): WinRTProjectionCallSiteRecipe {
     val recipe = materializeProjectionOutputCodecs(
         binding = binding,
         recipePlan = recipePlan,
         callSiteSupport = callSiteSupport,
-        borrowed = borrowed,
     ).let { materialized ->
         materializeDirectTypeCodecs(binding, materialized, callSiteSupport)
     }
@@ -657,7 +638,6 @@ private fun KotlinProjectionRenderer.materializeProjectionOutputCodecs(
     binding: KotlinProjectionAbiTypeBinding,
     recipePlan: KotlinProjectionCallSiteRecipePlan,
     callSiteSupport: KotlinModulePlatformAbiCallSupport?,
-    borrowed: Boolean,
 ): WinRTProjectionCallSiteRecipe {
     if (recipePlan.outputCodecs.isEmpty()) return recipePlan.recipe
     val support = callSiteSupport
@@ -673,39 +653,26 @@ private fun KotlinProjectionRenderer.materializeProjectionOutputCodecs(
         require(recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION) {
             "Only a projection recipe may own a closed output codec: '${recipe.typeSignature}'."
         }
-        val body = if (borrowed) {
-            codec.borrowedBody
-                ?: binding.failCallSitePlan("has no borrowed inbound decode codec")
-        } else {
-            codec.body
-        }
-        val role = if (borrowed) {
-            KotlinProjectionAbiCodecRole.FROM_BORROWED_ABI
-        } else {
-            KotlinProjectionAbiCodecRole.FROM_ABI
-        }
         val functionName = support.registerCodec(
-            operation = if (borrowed) "fromBorrowedAbi" else "fromAbi",
-            role = role,
+            operation = if (codec.role == KotlinProjectionAbiCodecRole.FROM_BORROWED_ABI) "fromBorrowedAbi" else "fromAbi",
+            role = codec.role,
             abiTypeName = codec.abiTypeName,
             signature = recipe.typeSignature,
             parameters = listOf(KotlinProjectionCallSiteCodecParameter("__abi", codec.parameterType)),
             returnType = codec.returnType,
-            body = body,
-            consumesOwnedAbi = if (borrowed) false else codec.consumesOwnedAbi,
+            body = codec.body,
+            consumesOwnedAbi = codec.consumesOwnedAbi,
         )
-        if (!borrowed) {
-            codec.scalarReferenceBody?.let { scalarBody ->
-                support.registerCodec(
-                    operation = "fromReferenceValue",
-                    role = KotlinProjectionAbiCodecRole.FROM_REFERENCE_VALUE,
-                    abiTypeName = codec.abiTypeName,
-                    signature = recipe.typeSignature,
-                    parameters = listOf(KotlinProjectionCallSiteCodecParameter("__bits", ClassName("kotlin", "Long"))),
-                    returnType = codec.returnType.copy(nullable = false),
-                    body = scalarBody,
-                )
-            }
+        codec.scalarReferenceBody?.let { scalarBody ->
+            support.registerCodec(
+                operation = "fromReferenceValue",
+                role = KotlinProjectionAbiCodecRole.FROM_REFERENCE_VALUE,
+                abiTypeName = codec.abiTypeName,
+                signature = recipe.typeSignature,
+                parameters = listOf(KotlinProjectionCallSiteCodecParameter("__bits", ClassName("kotlin", "Long"))),
+                returnType = codec.returnType.copy(nullable = false),
+                body = scalarBody,
+            )
         }
         return composed.copy(
             callables = WinRTProjectionCallSiteCallables(

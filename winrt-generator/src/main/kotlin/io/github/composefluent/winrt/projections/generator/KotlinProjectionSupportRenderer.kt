@@ -4416,9 +4416,9 @@ ${invocation.toString().prependIndent("                        ")}
         ) {
             return null
         }
-        val inboundParameters = invokeShape.parameterBindings.map { parameter ->
-            typeRenderer.composeDirectInboundCallSiteParameter(parameter.typeBinding) ?: return null
-        }
+        val inboundParameters = typeRenderer.composeDirectInboundCallSiteParameters(
+            invokeShape.parameterBindings.map { it.typeBinding },
+        ) ?: return null
         val functionName = sharedEventHandlerInboundCallSiteFunctionName(
             eventType = descriptor.eventTypeName,
             supportOwnerIdentity = supportOwnerIdentity,

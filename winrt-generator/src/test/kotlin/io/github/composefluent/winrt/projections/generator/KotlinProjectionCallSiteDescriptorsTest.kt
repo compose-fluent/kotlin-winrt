@@ -396,7 +396,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
-    fun direct_inbound_descriptor_composition_accepts_borrowed_scalars_and_rejects_consuming_mapped_outputs() {
+    fun direct_inbound_descriptors_only_publish_borrowed_codecs_for_supported_callbacks() {
         val planner = KotlinProjectionPlanner()
         val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ModulePlatformAbi"))
         val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
@@ -413,8 +413,18 @@ class KotlinProjectionCallSiteDescriptorsTest {
             typeArguments = listOf(intBinding),
         )
 
-        val objectParameter = renderer.composeDirectInboundCallSiteParameter(objectBinding)
-        val intParameter = renderer.composeDirectInboundCallSiteParameter(intBinding)
+        val string = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")
+        assertNull(renderer.composeDirectInboundCallSiteParameters(listOf(vectorViewBinding, string)))
+        assertTrue(support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).isEmpty())
+
+        val (objectParameter, intParameter) = requireNotNull(
+            renderer.composeDirectInboundCallSiteParameters(listOf(objectBinding, intBinding)),
+        )
+        val operation = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedAsyncOperation, "Windows.Foundation.IAsyncOperation<Int>",
+            typeArguments = listOf(intBinding.copy(guidSignature = "i4")),
+        )
+        assertNotNull(renderer.composeDirectInboundCallSiteParameters(listOf(vectorViewBinding, operation)))
         renderer.composeTypedProjectionCallSite(
             renderer.requireAbiCallPlan("sample.getObject", objectBinding, emptyList()),
             support,
@@ -422,11 +432,11 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val supportContents = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
             .joinToString("\n") { file -> file.contents }
 
-        assertNotNull(objectParameter)
-        assertEquals("System.Object", objectParameter?.abiType)
-        assertNotNull(intParameter)
-        assertEquals("kotlin.Int", intParameter?.abiType)
-        assertNull(renderer.composeDirectInboundCallSiteParameter(vectorViewBinding))
+        assertEquals("System.Object", objectParameter.abiType)
+        assertEquals("kotlin.Int", intParameter.abiType)
+        assertTrue(supportContents, supportContents.contains("WinRTReadOnlyListProjection.fromBorrowedAbi(__abi,"))
+        assertTrue(supportContents, supportContents.contains("WinRTAsyncProjectionInterop.fromBorrowedOperation<Int>("))
+        assertFalse(supportContents.contains("fromOwnedOperation<"))
         assertTrue(supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_BORROWED_ABI"))
         assertTrue(supportContents.contains("WinRTObjectMarshaller.fromAbi(__abi)"))
         assertTrue(supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))

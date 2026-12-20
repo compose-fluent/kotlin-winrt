@@ -72,8 +72,7 @@ internal data class KotlinProjectionCallSiteOutputCodec(
     val body: CodeBlock,
     /** The codec expects an owned COM value and therefore cannot decode a borrowed inbound argument. */
     val consumesOwnedAbi: Boolean,
-    /** Optional decode body for an inbound ABI argument whose reference is borrowed. */
-    val borrowedBody: CodeBlock? = null,
+    val role: KotlinProjectionAbiCodecRole = KotlinProjectionAbiCodecRole.FROM_ABI,
     /** Optional ownership-free scalar decode; the Native backend can consume the box in its call. */
     val scalarReferenceBody: CodeBlock? = null,
 )
@@ -785,25 +784,46 @@ internal fun KotlinProjectionRenderer.buildProjectionOutputCodec(
         scalarReferenceBody = referenceScalarValueReadCode(binding, CodeBlock.of("__bits"))?.let {
             CodeBlock.of("return %L\n", it)
         },
-        borrowedBody = if (projectionOutputCodecSupportsBorrowedAbi(binding)) {
-            renderProjectionOutputCodecBody(binding, recipe, returnType, owned = false)
-        } else {
-            null
-        },
     )
 }
 
-private fun KotlinProjectionRenderer.projectionOutputCodecSupportsBorrowedAbi(
+/** Event parameters borrow their references. Select only adapters with an explicit borrowed reader. */
+internal fun KotlinProjectionRenderer.borrowedParameterRecipe(
     binding: KotlinProjectionAbiTypeBinding,
-): Boolean {
-    val adapter = mappedCallSiteAdapter(binding) ?: return false
-    // Mapped collection/reference helpers consume their pointer even when their names match. The
-    // object and property-value adapters are the explicit borrowed counterparts of their owned
-    // output functions, so only adapters with a distinct output symbol opt into this contract.
-    return !adapter.usesClosedGenericHelper &&
-        !adapter.outputUsesAsyncExpression &&
-        !adapter.outputConsumesAbi &&
-        adapter.outputFromAbiFunctionName != adapter.fromAbiFunctionName
+): KotlinProjectionCallSiteRecipePlan? {
+    val recipe = buildStorageRecipe(binding)
+    if (recipe.abiCarriers.size != 1) return null
+    when (recipe.kind) {
+        WinRTProjectionCallSiteRecipeKind.VALUE, WinRTProjectionCallSiteRecipeKind.ENUM ->
+            return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = emptyMap())
+        WinRTProjectionCallSiteRecipeKind.PROJECTION -> if (isDirectMetadataProjection(binding, recipe)) {
+            return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = emptyMap())
+        }
+        else -> return null
+    }
+    val adapter = mappedCallSiteAdapter(binding) ?: return null
+    val type = resolveValueTypeName(binding)
+    val body = when {
+        isSupportedCollectionReturn(binding) -> {
+            val read = collectionProjectionCall(binding, "fromBorrowedAbi", CodeBlock.of("__abi"), hoistMetadata = true)
+                ?: return null
+            renderProjectionExpressionResult(binding, read)
+        }
+        adapter.outputUsesAsyncExpression ||
+            (!adapter.usesClosedGenericHelper && !adapter.outputConsumesAbi &&
+                adapter.outputFromAbiFunctionName != adapter.fromAbiFunctionName) ->
+            renderMappedProjectionOutputCodec(binding, recipe, type, adapter, owned = false)
+        else -> return null
+    }
+    val codec = KotlinProjectionCallSiteOutputCodec(
+        abiTypeName = binding.callSiteAbiMetadataName(type),
+        parameterType = RAW_ADDRESS_CLASS_NAME,
+        returnType = type,
+        body = body,
+        consumesOwnedAbi = false,
+        role = KotlinProjectionAbiCodecRole.FROM_BORROWED_ABI,
+    )
+    return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = mapOf(recipe to codec))
 }
 
 private fun KotlinProjectionRenderer.projectionOutputCodecConsumesOwnedAbi(
