@@ -9,6 +9,57 @@ import kotlin.test.assertTrue
 
 class WinRTCollectionProjectionTest {
     @Test
+    fun incoming_collection_arguments_keep_the_callers_reference_until_the_caller_releases_it() {
+        val strings = WinRTReferenceValueAdapters.string
+        fun checkInput(
+            pointer: RawAddress,
+            cached: Boolean = true,
+            project: (RawAddress) -> AutoCloseable?,
+        ) {
+            var releases = 0
+            checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction { releases++ }
+            fun count() = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+            try {
+                assertNull(project(RawAddress.Null))
+                assertEquals(1u, count())
+                checkNotNull(project(pointer)).use { received ->
+                    assertEquals(2u, count())
+                    if (cached) {
+                        assertSame(received, project(pointer))
+                        assertEquals(2u, count())
+                    }
+                }
+                assertEquals(0, releases)
+                assertEquals(1u, count())
+            } finally {
+                if (releases == 0) WinRTPlatformApi.releaseRaw(pointer)
+            }
+            assertEquals(1, releases)
+        }
+        val list = mutableListOf("value")
+        val map = mutableMapOf("key" to "value")
+        checkInput(WinRTIterableProjection.fromManaged(list, strings)) {
+            WinRTIterableProjection.fromBorrowedAbi(it, strings)
+        }
+        checkInput(WinRTListProjection.fromManaged(list, strings)) {
+            WinRTListProjection.fromBorrowedAbi(it, strings)
+        }
+        checkInput(WinRTReadOnlyListProjection.fromManaged(list, strings)) {
+            WinRTReadOnlyListProjection.fromBorrowedAbi(it, strings)
+        }
+        checkInput(WinRTDictionaryProjection.fromManaged(map, strings, strings)) {
+            WinRTDictionaryProjection.fromBorrowedAbi(it, strings, strings)
+        }
+        checkInput(WinRTReadOnlyDictionaryProjection.fromManaged(map, strings, strings)) {
+            WinRTReadOnlyDictionaryProjection.fromBorrowedAbi(it, strings, strings)
+        }
+        val bindable = mutableListOf<Any?>("value")
+        checkInput(WinRTBindableIterableProjection.fromManaged(bindable), cached = false) { WinRTBindableIterableProjection.fromBorrowedAbi(it) }
+        checkInput(WinRTBindableVectorProjection.fromManaged(bindable), cached = false) { WinRTBindableVectorProjection.fromBorrowedAbi(it) }
+        checkInput(WinRTBindableVectorViewProjection.fromManaged(bindable), cached = false) { WinRTBindableVectorViewProjection.fromBorrowedAbi(it) }
+    }
+
+    @Test
     fun vector_slots_distinguish_the_receiver_and_adapter_even_for_the_same_interface() {
         val strings = WinRTReferenceValueAdapters.string
         val decorated = object : WinRTReferenceValueAdapter<String>(

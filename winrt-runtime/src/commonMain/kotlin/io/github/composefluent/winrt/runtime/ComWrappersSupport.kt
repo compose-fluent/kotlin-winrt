@@ -868,22 +868,38 @@ object ComWrappersSupport {
         shape: ClosedProjectionShape,
         crossinline typeHandleFactory: () -> WinRTTypeHandle,
         crossinline factory: (ComPtr, WinRTTypeHandle) -> T,
+    ): T? = createRcwForInterfaceProjection(pointer, shape, false, typeHandleFactory, factory)
+
+    // A callback argument stays owned by its caller. On an identity hit the existing
+    // wrapper already owns a reference. Only a new wrapper must retain a borrowed input.
+    @PublishedApi
+    @WinRTProjectionLookup
+    internal inline fun <T : IWinRTObject> createRcwForInterfaceProjection(
+        pointer: RawAddress,
+        shape: ClosedProjectionShape,
+        borrowed: Boolean,
+        crossinline typeHandleFactory: () -> WinRTTypeHandle,
+        crossinline factory: (ComPtr, WinRTTypeHandle) -> T,
     ): T? {
         if (PlatformAbi.isNull(pointer)) return null
 
         val directKey = PlatformAbi.pointerKey(pointer)
         var key = directKey
-        val cached = withProjectionFailureCleanup(pointer) {
+        val cached = try {
             lookupClosedInterfaceRcw(pointer, directKey, shape) { key = it }
+        } catch (failure: Throwable) {
+            if (!borrowed) failOwnedProjection(pointer, failure)
+            throw failure
         }
         if (cached != null) {
-            WinRTPlatformApi.releaseRaw(pointer)
+            if (!borrowed) WinRTPlatformApi.releaseRaw(pointer)
             @Suppress("UNCHECKED_CAST")
             return cached as T
         }
 
-        // CsWinRT Attach transfers the ABI reference before a type-specific factory runs.
-        // A failing descriptor, constructor or publication must close the same owner as its cleaner.
+        // From here on, both paths transfer one owned reference. A failed constructor
+        // or publication closes the same owner as the cleaner.
+        if (borrowed) WinRTPlatformApi.addRefRaw(pointer)
         val owner = ComPtr.createForOwnedAbi(pointer.asRawComPtr(), shape.interfaceId)
         return withProjectionFailureCleanup(owner) {
             val candidate = factory(owner, typeHandleFactory())

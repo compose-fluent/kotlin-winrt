@@ -77,6 +77,11 @@ internal object WinRTBindableObjectMarshaller {
     }
 }
 
+private fun retainBindableInput(pointer: RawAddress): RawAddress {
+    if (!PlatformAbi.isNull(pointer)) WinRTPlatformApi.addRefRaw(pointer)
+    return pointer
+}
+
 object WinRTBindableIterableProjection {
     class FromAbiHelper internal constructor(
         private val iterable: WinRTBindableIterableReference,
@@ -112,17 +117,17 @@ object WinRTBindableIterableProjection {
             }
         }
 
-    fun fromAbi(pointer: RawAddress): FromAbiHelper? =
-        if (PlatformAbi.isNull(pointer)) {
-            null
-        } else {
-            FromAbiHelper(WinRTBindableIterableReference(pointer, WinRTBindableInterfaceIds.IBindableIterable))
-        }
+    fun fromBorrowedAbi(pointer: RawAddress): FromAbiHelper? =
+        fromAbi(retainBindableInput(pointer))
 
-    fun fromAbi(reference: IUnknownReference): FromAbiHelper {
-        val owned = reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableIterable)
-        return FromAbiHelper(ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTBindableIterableReference(owned) })
+    fun fromAbi(pointer: RawAddress): FromAbiHelper? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val owner = ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableIterableReference(pointer) }
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) { FromAbiHelper(owner) }
     }
+
+    fun fromAbi(reference: IUnknownReference): FromAbiHelper =
+        checkNotNull(fromAbi(reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableIterable)))
 }
 
 object WinRTBindableIteratorProjection {
@@ -230,17 +235,17 @@ object WinRTBindableVectorViewProjection {
             }
         }
 
-    fun fromAbi(pointer: RawAddress): FromAbiHelper? =
-        if (PlatformAbi.isNull(pointer)) {
-            null
-        } else {
-            FromAbiHelper(WinRTBindableVectorViewReference(pointer, WinRTBindableInterfaceIds.IBindableVectorView))
-        }
+    fun fromBorrowedAbi(pointer: RawAddress): FromAbiHelper? =
+        fromAbi(retainBindableInput(pointer))
 
-    fun fromAbi(reference: IUnknownReference): FromAbiHelper {
-        val owned = reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVectorView)
-        return FromAbiHelper(ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTBindableVectorViewReference(owned) })
+    fun fromAbi(pointer: RawAddress): FromAbiHelper? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val owner = ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableVectorViewReference(pointer) }
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) { FromAbiHelper(owner) }
     }
+
+    fun fromAbi(reference: IUnknownReference): FromAbiHelper =
+        checkNotNull(fromAbi(reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVectorView)))
 }
 
 object WinRTBindableVectorProjection {
@@ -312,17 +317,17 @@ object WinRTBindableVectorProjection {
             }
         }
 
-    fun fromAbi(pointer: RawAddress): FromAbiHelper? =
-        if (PlatformAbi.isNull(pointer)) {
-            null
-        } else {
-            FromAbiHelper(WinRTBindableVectorReference(pointer, WinRTBindableInterfaceIds.IBindableVector))
-        }
+    fun fromBorrowedAbi(pointer: RawAddress): FromAbiHelper? =
+        fromAbi(retainBindableInput(pointer))
 
-    fun fromAbi(reference: IUnknownReference): FromAbiHelper {
-        val owned = reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVector)
-        return FromAbiHelper(ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTBindableVectorReference(owned) })
+    fun fromAbi(pointer: RawAddress): FromAbiHelper? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val owner = ComWrappersSupport.withProjectionFailureCleanup(pointer) { WinRTBindableVectorReference(pointer) }
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) { FromAbiHelper(owner) }
     }
+
+    fun fromAbi(reference: IUnknownReference): FromAbiHelper =
+        checkNotNull(fromAbi(reference.queryOwnedInterfaceAbi(WinRTBindableInterfaceIds.IBindableVector)))
 }
 
 // A definition contains only ABI slots. Each COM identity supplies its own list or cursor.
