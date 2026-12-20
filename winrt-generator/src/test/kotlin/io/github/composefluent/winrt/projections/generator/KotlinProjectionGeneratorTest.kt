@@ -6217,7 +6217,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(ccwFactories, ccwFactories.contains("winRTKeyValuePairAdapter(WinRTReferenceValueAdapters.string"))
         assertTrue(ccwFactories, ccwFactories.contains(").projectAbi(rawArgs[2] as RawAddress)"))
         assertTrue(ccwFactories, ccwFactories.normalizedSource().contains("WinRTBindableVectorProjection.fromBorrowedAbi(rawArgs[3] as RawAddress)"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTAsyncProjectionInterop.operation<Int>"))
+        assertTrue(ccwFactories, ccwFactories.contains("WinRTAsyncProjectionInterop.fromBorrowedOperation<Int>"))
         assertTrue(ccwFactories, ccwFactories.contains("pointer = rawArgs[4] as RawAddress"))
         assertTrue(ccwFactories, ccwFactories.contains("value.__winrtAuthoringInvokeConfigure(__arg0, __arg1, __arg2, __arg3, __arg4)"))
         assertFalse(ccwFactories, ccwFactories.contains("uses unsupported authored ABI shape"))

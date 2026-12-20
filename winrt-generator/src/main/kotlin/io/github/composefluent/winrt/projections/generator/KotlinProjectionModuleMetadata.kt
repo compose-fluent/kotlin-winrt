@@ -114,15 +114,27 @@ internal fun KotlinProjectionRenderer.closedMapIterationArguments(binding: Kotli
     }
 }
 
-internal fun KotlinProjectionRenderer.hoistClosedProjectionIid(signature: String): CodeBlock =
-    hoistProjectionIid(ParameterizedInterfaceId.createFromSignature(signature), signature)
+// A codec may be discarded after planning. Only callers emitting a reference outside
+// a codec should retain its metadata independently of the codec dependency graph.
+internal fun KotlinProjectionRenderer.retainProjectionMetadata(expression: CodeBlock): CodeBlock {
+    modulePlatformAbiCalls?.retainMetadataReference(expression)
+    return expression
+}
 
-internal fun KotlinProjectionRenderer.hoistProjectionIid(iid: Guid, key: String = iid.toString()): CodeBlock {
+internal fun KotlinProjectionRenderer.hoistClosedProjectionIid(signature: String): CodeBlock =
+    retainProjectionMetadata(closedProjectionIid(signature))
+
+internal fun KotlinProjectionRenderer.closedProjectionIid(signature: String): CodeBlock =
+    projectionIid(ParameterizedInterfaceId.createFromSignature(signature), signature)
+
+internal fun KotlinProjectionRenderer.hoistProjectionIid(iid: Guid): CodeBlock =
+    retainProjectionMetadata(projectionIid(iid, iid.toString()))
+
+private fun KotlinProjectionRenderer.projectionIid(iid: Guid, key: String): CodeBlock {
     val initializer = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, iid.toString())
     val support = modulePlatformAbiCalls
     if (support?.sharesTypedInputs != true) return fileIids?.reference(iid, initializer) ?: initializer
     return support.registerMetadataExpression("closed-interface-id|$key", GUID_CLASS_NAME, initializer)
-        .also(support::retainMetadataReference)
 }
 
 internal fun KotlinProjectionRenderer.closedInterfaceIdOrDynamic(

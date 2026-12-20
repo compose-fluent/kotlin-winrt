@@ -3317,14 +3317,15 @@ class KotlinProjectionSupportRenderer private constructor(
         KotlinProjectionAbiValueKind.MappedAsyncAction,
         KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
         KotlinProjectionAbiValueKind.MappedAsyncOperation,
-        KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> authoringCcwDecodeAsyncReferenceArgumentCode(binding, index)
-        KotlinProjectionAbiValueKind.UnknownReference -> CodeBlock.of("%T(rawArgs[%L] as %T)", IUNKNOWN_REFERENCE_CLASS_NAME, index, RAW_ADDRESS_CLASS_NAME)
-        KotlinProjectionAbiValueKind.InspectableReference -> CodeBlock.of(
-            "%T((rawArgs[%L] as %T).asRawComPtr()).asInspectable()",
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            index,
-            RAW_ADDRESS_CLASS_NAME,
-        )
+        KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
+        KotlinProjectionAbiValueKind.UnknownReference,
+        KotlinProjectionAbiValueKind.InspectableReference -> {
+            val pointer = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME)
+            val reference = typeRenderer.borrowedReferenceExpression(binding, pointer)
+                ?: error("Unsupported authored ABI argument ${binding.describeAbiKind()}")
+            if (binding.isNullableAbiTypeName) reference
+            else CodeBlock.of("%L ?: error(%S)", reference, "WINRT_E_NULL_AUTHORED_ABI_ARGUMENT")
+        }
         else -> CodeBlock.of("error(%S)", "Unsupported authored ABI argument ${binding.describeAbiKind()}")
     }
 
@@ -3449,17 +3450,6 @@ class KotlinProjectionSupportRenderer private constructor(
             RAW_ADDRESS_CLASS_NAME,
             typeRenderer.resolveValueTypeName(binding),
         )
-    }
-
-    private fun authoringCcwDecodeAsyncReferenceArgumentCode(
-        binding: KotlinProjectionAbiTypeBinding,
-        index: Int,
-    ): CodeBlock {
-        val expression = typeRenderer.asyncReferenceExpression(
-            returnBinding = binding,
-            pointerExpression = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME),
-        ) ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI async argument ${binding.describeAbiKind()}")
-        return CodeBlock.of("%L", expression)
     }
 
     private fun authoringCcwDecodeCustomObjectArgumentCode(

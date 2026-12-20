@@ -4,7 +4,6 @@ import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.isWinRTValueType
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.runtime.Guid
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import io.github.composefluent.winrt.runtime.WinRTAsyncInterfaceIds
 import com.squareup.kotlinpoet.ClassName
@@ -12,16 +11,29 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.TypeName
 
+// Incoming COM references are borrowed. Only output codecs receive an owned ABI result.
+internal fun KotlinProjectionRenderer.borrowedReferenceExpression(
+    binding: KotlinProjectionAbiTypeBinding,
+    pointer: CodeBlock,
+): CodeBlock? = when (binding.kind) {
+    KotlinProjectionAbiValueKind.UnknownReference ->
+        CodeBlock.of("%M(%L, %T.IUnknown)", ACQUIRE_BORROWED_INTERFACE_REFERENCE_FUNCTION_NAME, pointer, IID_CLASS_NAME)
+    KotlinProjectionAbiValueKind.InspectableReference ->
+        CodeBlock.of("%M(%L)", ACQUIRE_BORROWED_INSPECTABLE_REFERENCE_FUNCTION_NAME, pointer)
+    else -> asyncReferenceExpression(binding, pointer, hoistMetadata = true, ownsAbi = false)
+        ?.let(::retainProjectionMetadata)
+}
+
 internal fun KotlinProjectionRenderer.asyncReferenceExpression(
     returnBinding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
     hoistMetadata: Boolean = false,
-    ownsAbi: Boolean = false,
+    ownsAbi: Boolean = true,
 ): CodeBlock? =
     when (returnBinding.kind) {
         KotlinProjectionAbiValueKind.MappedAsyncAction ->
             if (ownsAbi) CodeBlock.of("%T.fromOwnedAction(%L)", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, pointerExpression)
-            else CodeBlock.of("%T(%L)", WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME, pointerExpression)
+            else CodeBlock.of("%T.fromBorrowedAction(%L)", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, pointerExpression)
         KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress ->
             asyncActionWithProgressExpression(returnBinding, pointerExpression, hoistMetadata, ownsAbi)
         KotlinProjectionAbiValueKind.MappedAsyncOperation,
@@ -37,44 +49,25 @@ private fun KotlinProjectionRenderer.asyncActionWithProgressExpression(
     ownsAbi: Boolean,
 ): CodeBlock? {
     val progressBinding = returnBinding.typeArguments.singleOrNull() ?: return null
-    val progressTypeSignature = asyncOperationResultTypeSignature(progressBinding) ?: return null
-    val progressGuidSignature = progressBinding.guidSignature
-    val factory = if (ownsAbi && hoistMetadata && progressGuidSignature != null) "fromOwnedActionWithProgress" else "actionWithProgress"
+    val direct = !ownsAbi || (hoistMetadata && progressBinding.guidSignature != null)
+    val factory = when {
+        !ownsAbi -> "fromBorrowedActionWithProgress"
+        direct -> "fromOwnedActionWithProgress"
+        else -> "actionWithProgress"
+    }
     return CodeBlock.builder()
         .add("%T.%L<%T>(\n", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, factory, resolveValueTypeName(progressBinding))
         .indent()
         .add("pointer = %L,\n", pointerExpression)
         .apply {
-            if (hoistMetadata && progressGuidSignature != null) {
-                add(
-                    "interfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "interface-id",
-                        WinRTAsyncInterfaceIds.IAsyncActionWithProgressGeneric,
-                        progressGuidSignature,
-                    ),
-                )
-                add(
-                    "progressHandlerInterfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "progress-handler-interface-id",
-                        WinRTAsyncInterfaceIds.AsyncActionProgressHandlerGeneric,
-                        progressGuidSignature,
-                    ),
-                )
-                add(
-                    "completedHandlerInterfaceId = %L,\n",
-                    hoistAsyncInterfaceId(
-                        returnBinding,
-                        "completed-handler-interface-id",
-                        WinRTAsyncInterfaceIds.AsyncActionWithProgressCompletedHandlerGeneric,
-                        progressGuidSignature,
-                    ),
-                )
+            if (direct) {
+                add("interfaceId = %L,\n", asyncInterfaceId(returnBinding) ?: return null)
+                add("progressHandlerInterfaceId = %L,\n",
+                    asyncId(returnBinding, WinRTAsyncInterfaceIds.AsyncActionProgressHandlerGeneric) ?: return null)
+                add("completedHandlerInterfaceId = %L,\n",
+                    asyncId(returnBinding, WinRTAsyncInterfaceIds.AsyncActionWithProgressCompletedHandlerGeneric) ?: return null)
             } else {
-                add("progressSignature = %L,\n", progressTypeSignature)
+                add("progressSignature = %L,\n", asyncOperationResultTypeSignature(progressBinding) ?: return null)
             }
         }
         .unindent()
@@ -93,38 +86,27 @@ private fun KotlinProjectionRenderer.asyncOperationExpression(
     if (arguments.size != (if (withProgress) 2 else 1)) return null
     val result = arguments.first()
     val progress = arguments.getOrNull(1)
-    val closed = hoistMetadata && arguments.all { it.guidSignature != null }
+    val direct = !ownsAbi || (hoistMetadata && arguments.all { it.guidSignature != null })
+    val factory = when {
+        !ownsAbi -> "fromBorrowedOperation"
+        direct -> "fromOwnedOperation"
+        else -> "operation"
+    } + if (withProgress) "WithProgress" else ""
     return CodeBlock.builder().apply {
-        if (closed && !ownsAbi) {
-            val reference = if (withProgress) WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME
-                else WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME
-            add("%T(\n", reference.parameterizedBy(arguments.map { resolveValueTypeName(it) }))
-        } else {
-            val factory = when {
-                closed && withProgress -> "fromOwnedOperationWithProgress"
-                closed -> "fromOwnedOperation"
-                withProgress -> "operationWithProgress"
-                else -> "operation"
-            }
-            add("%T.%L<%T", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, factory, resolveValueTypeName(result))
-            if (progress != null) add(", %T", resolveValueTypeName(progress))
-            add(">(\n")
-        }
+        add("%T.%L<%T", WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME, factory, resolveValueTypeName(result))
+        if (progress != null) add(", %T", resolveValueTypeName(progress))
+        add(">(\n")
         indent()
         add("pointer = %L,\n", pointerExpression)
-        if (closed) {
-            val signatures = arguments.map { requireNotNull(it.guidSignature) }.toTypedArray()
-            fun id(role: String, generic: Guid) = hoistAsyncInterfaceId(returnBinding, role, generic, *signatures)
-            val operationId = if (withProgress) WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric
-                else WinRTAsyncInterfaceIds.IAsyncOperationGeneric
+        if (direct) {
             val completedId = if (withProgress) WinRTAsyncInterfaceIds.AsyncOperationWithProgressCompletedHandlerGeneric
                 else WinRTAsyncInterfaceIds.AsyncOperationCompletedHandlerGeneric
-            add("interfaceId = %L,\n", id("interface-id", operationId))
+            add("interfaceId = %L,\n", asyncInterfaceId(returnBinding) ?: return null)
             if (withProgress) {
                 add("progressHandlerInterfaceId = %L,\n",
-                    id("progress-handler-interface-id", WinRTAsyncInterfaceIds.AsyncOperationProgressHandlerGeneric))
+                    asyncId(returnBinding, WinRTAsyncInterfaceIds.AsyncOperationProgressHandlerGeneric) ?: return null)
             }
-            add("completedHandlerInterfaceId = %L,\n", id("completed-handler-interface-id", completedId))
+            add("completedHandlerInterfaceId = %L,\n", asyncId(returnBinding, completedId) ?: return null)
 
             // C++/WinRT consumes GetResults with the same typed ABI as an ordinary getter.
             // The generated reference can share one capture-free reader for this closed type.
@@ -148,18 +130,31 @@ private fun KotlinProjectionRenderer.asyncOperationExpression(
     }.build()
 }
 
-private fun KotlinProjectionRenderer.hoistAsyncInterfaceId(
+internal fun KotlinProjectionRenderer.asyncInterfaceId(binding: KotlinProjectionAbiTypeBinding): CodeBlock? {
+    val generic = when (binding.kind) {
+        KotlinProjectionAbiValueKind.MappedAsyncAction ->
+            return CodeBlock.of("%T.IAsyncAction", WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME)
+        KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> WinRTAsyncInterfaceIds.IAsyncActionWithProgressGeneric
+        KotlinProjectionAbiValueKind.MappedAsyncOperation -> WinRTAsyncInterfaceIds.IAsyncOperationGeneric
+        KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric
+        else -> return null
+    }
+    return asyncId(binding, generic)
+}
+
+private fun KotlinProjectionRenderer.asyncId(
     binding: KotlinProjectionAbiTypeBinding,
-    role: String,
     genericInterfaceId: Guid,
-    vararg argumentSignatures: String,
-): CodeBlock {
-    val signature = parameterizedProjectionSignature(genericInterfaceId, *argumentSignatures)
-    return hoistModuleMetadata(
-        identity = binding.moduleMetadataIdentity("async-$role"),
-        type = GUID_CLASS_NAME,
-        initializer = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, ParameterizedInterfaceId.createFromSignature(signature).toString()),
-    )
+): CodeBlock? {
+    val arguments = binding.typeArguments
+    if (arguments.any { it.guidSignature == null }) {
+        val id = CodeBlock.builder().add("%T.createFromParameterizedInterface(%T(%S)",
+            PARAMETERIZED_INTERFACE_ID_CLASS_NAME, GUID_CLASS_NAME, genericInterfaceId.toString())
+        for (argument in arguments) id.add(", %L", asyncOperationResultTypeSignature(argument) ?: return null)
+        return id.add(")").build()
+    }
+    val signature = parameterizedProjectionSignature(genericInterfaceId, *arguments.map { requireNotNull(it.guidSignature) }.toTypedArray())
+    return closedProjectionIid(signature)
 }
 
 internal fun KotlinProjectionRenderer.asyncOperationResultTypeSignature(

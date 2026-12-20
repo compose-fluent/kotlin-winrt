@@ -355,26 +355,15 @@ internal fun KotlinProjectionRenderer.delegateInvokeReturnCode(
         CodeBlock.of("return %L as %T\n", nativeInvokeExpression, resolveValueTypeName(returnBinding))
     KotlinProjectionAbiValueKind.InspectableReference ->
         CodeBlock.of("return %L as %T\n", nativeInvokeExpression, IINSPECTABLE_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncAction ->
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> {
-        val progressType = returnBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(progressType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperation -> {
-        val resultType = returnBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME.parameterizedBy(resultType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> {
-        val resultType = returnBinding.typeArguments.getOrNull(0)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        val progressType = returnBinding.typeArguments.getOrNull(1)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("return %L as %T\n", nativeInvokeExpression, WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(resultType, progressType))
-    }
+    KotlinProjectionAbiValueKind.MappedAsyncAction,
+    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
+    KotlinProjectionAbiValueKind.MappedAsyncOperation,
+    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
     KotlinProjectionAbiValueKind.MappedIterable,
     KotlinProjectionAbiValueKind.MappedVector,
     KotlinProjectionAbiValueKind.MappedMap,
     KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView -> delegateCollectionReturnCode(returnBinding, nativeInvokeExpression)
+    KotlinProjectionAbiValueKind.MappedMapView -> delegateProjectedReturnCode(returnBinding, nativeInvokeExpression)
     else -> error("Unsupported projected delegate return ABI kind: ${returnBinding.describeAbiKind()}")
 }
 
@@ -387,6 +376,9 @@ internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
         call.add("%L", delegateCallbackArgumentCode(index, parameter.typeBinding))
     }
     val invoke = call.add(")").build()
+    asyncInterfaceId(shape.returnBinding)?.let { iid ->
+        return CodeBlock.of("%T.detachCCWForObject(%L, %L)", COM_WRAPPERS_SUPPORT_CLASS_NAME, invoke, retainProjectionMetadata(iid))
+    }
     if (!isSupportedCollectionReturn(shape.returnBinding)) return invoke
     // The boxed IUNKNOWN writer transfers a raw result. A Kotlin collection needs its closed ABI.
     return collectionProjectionCall(shape.returnBinding, "fromManaged", invoke, hoistMetadata = true)
@@ -397,8 +389,11 @@ internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
     index: Int,
     typeBinding: KotlinProjectionAbiTypeBinding,
 ): CodeBlock {
-    if (isSupportedCollectionReturn(typeBinding)) {
-        val read = borrowedDelegateCollection(typeBinding, CodeBlock.of("__args[%L]", index))
+    if (typeBinding.kind == KotlinProjectionAbiValueKind.UnknownReference ||
+        mappedTypeByAbiKind(typeBinding.kind)?.callSiteAdapter?.outputUsesAsyncExpression == true ||
+        isSupportedCollectionReturn(typeBinding)
+    ) {
+        val read = borrowedDelegateProjection(typeBinding, CodeBlock.of("__args[%L]", index))
         return if (typeBinding.isNullableAbiTypeName) read
         else CodeBlock.of("%L ?: error(%S)", read, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
     }
@@ -491,21 +486,6 @@ private fun KotlinProjectionRenderer.delegateNonNullCallbackArgumentCode(
                 IINSPECTABLE_REFERENCE_CLASS_NAME,
             )
         }
-    KotlinProjectionAbiValueKind.UnknownReference -> CodeBlock.of("__args[%L] as %T", index, IUNKNOWN_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncAction -> CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> {
-        val progressType = typeBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(progressType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperation -> {
-        val resultType = typeBinding.typeArguments.singleOrNull()?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME.parameterizedBy(resultType))
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> {
-        val resultType = typeBinding.typeArguments.getOrNull(0)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        val progressType = typeBinding.typeArguments.getOrNull(1)?.let { resolveValueTypeName(it) } ?: ANY.copy(nullable = true)
-        CodeBlock.of("__args[%L] as %T", index, WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(resultType, progressType))
-    }
     KotlinProjectionAbiValueKind.Array -> CodeBlock.of("__args[%L] as %T", index, resolveValueTypeName(typeBinding))
     KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of("__args[%L] as %T", index, resolveValueTypeName(typeBinding))
     KotlinProjectionAbiValueKind.Object -> CodeBlock.of("__args[%L]", index)
@@ -521,21 +501,22 @@ internal fun KotlinProjectionRenderer.delegateArrayValueKindCode(typeBinding: Ko
     error("Unsupported delegate array ABI kind: ${typeBinding.describeAbiKind()}")
 }
 
-private fun KotlinProjectionRenderer.borrowedDelegateCollection(
+private fun KotlinProjectionRenderer.borrowedDelegateProjection(
     binding: KotlinProjectionAbiTypeBinding,
     reference: CodeBlock,
 ): CodeBlock {
     val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(%L)", WINRT_DELEGATE_BRIDGE_CLASS_NAME, reference)
-    return collectionProjectionCall(binding, "fromBorrowedAbi", pointer, hoistMetadata = true)
-        ?: error("Missing collection ABI for delegate ${binding.describeAbiKind()}")
+    return borrowedReferenceExpression(binding, pointer)
+        ?: collectionProjectionCall(binding, "fromBorrowedAbi", pointer, hoistMetadata = true)
+        ?: error("Missing projection ABI for delegate ${binding.describeAbiKind()}")
 }
 
-internal fun KotlinProjectionRenderer.delegateCollectionReturnCode(
+private fun KotlinProjectionRenderer.delegateProjectedReturnCode(
     returnBinding: KotlinProjectionAbiTypeBinding,
     nativeInvokeExpression: CodeBlock,
 ): CodeBlock {
-    // Invoke owns the temporary reference. The returned collection retains its own reference on a cache miss.
-    val read = borrowedDelegateCollection(returnBinding, CodeBlock.of("__collectionRef"))
+    // Invoke owns the temporary reference. The managed result must outlive that reference.
+    val read = borrowedDelegateProjection(returnBinding, CodeBlock.of("__collectionRef"))
     return CodeBlock.of(
         "return (%L as %T?)?.use { __collectionRef -> %L }%L\n",
         nativeInvokeExpression,

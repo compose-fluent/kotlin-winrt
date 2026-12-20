@@ -10,6 +10,29 @@ import org.junit.Test
 
 class KotlinDelegateInboundSourceTest {
     @Test
+    fun asynchronous_callback_inputs_keep_their_closed_metadata_without_an_outbound_result_codec() {
+        val receiver = WinRTTypeDefinition(
+            "Sample", "Receive", WinRTTypeKind.Delegate, iid = Guid("29472aee-eed5-437a-97f5-9ef4f900a81c"),
+            methods = listOf(WinRTMethodDefinition("Invoke", "Unit", listOf(
+                WinRTParameterDefinition("operation", "Windows.Foundation.IAsyncOperation<Int32>"),
+                WinRTParameterDefinition("action", "Windows.Foundation.IAsyncAction"),
+                WinRTParameterDefinition("unknown", "io.github.composefluent.winrt.runtime.IUnknownReference"),
+            ))),
+        )
+        val files = KotlinProjectionGenerator(emitSupportFiles = true)
+            .generate(WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(receiver)))))
+        val source = files.single { it.relativePath.endsWith("/Receive.kt") }.contents
+        assertTrue(source, source.contains("fromBorrowedOperation<Int>"))
+        assertTrue(source, source.contains("fromBorrowedAction("))
+        assertTrue(source, source.contains("acquireBorrowedInterfaceReference("))
+        assertFalse(source, source.contains("as WinRTAsyncOperationReference"))
+        val support = files.single { it.relativePath.endsWith("/WinRTModulePlatformAbiCall.kt") }.contents
+        val referenced = Regex("metadata_[a-f0-9]{16}").findAll(source).map { it.value }.toSet()
+        assertTrue(source, referenced.size >= 2)
+        for (name in referenced) assertTrue(name, support.contains("val $name"))
+    }
+
+    @Test
     fun typed_sources_share_only_the_managed_callback_when_multiple_closed_types_are_emitted() {
         val delegate = WinRTTypeDefinition(
             "Windows.Foundation", "TypedEventHandler", WinRTTypeKind.Delegate,
