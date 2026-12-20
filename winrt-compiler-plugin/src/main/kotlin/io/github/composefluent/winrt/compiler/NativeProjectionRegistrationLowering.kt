@@ -331,12 +331,13 @@ internal fun lowerNativeProjectionRegistrations(
             }
             if (selected.isEmpty() && !initializeTypeNames) return result
             val builder = DeclarationIrBuilder(context, scope, result.startOffset, result.endOffset)
-            // Only direct members can call a file-private helper. Inline and
-            // escaping bodies keep their own edges, as do one-off or short lists.
+            // A closure can escape, but its implementation stays in this file
+            // unless an inline ancestor copies it into another module. Keep
+            // initializer blocks local so constructor lowering can merge reads.
             val member = scope.owner as? IrFunction
             val file = enclosing as? IrFile
-            val sequence = if (selected.size >= 3 && file != null && enclosingEntries.isNotEmpty() &&
-                member?.parent is IrClass && !inlineScope && function !in privateGetters
+            val sequence = if (selected.size >= 3 && file != null && member?.body === result &&
+                !inlineScope && function !in privateGetters
             ) {
                 val groups = sequences.getOrPut(file) { mutableMapOf() }
                 groups.getOrPut(selected) { RegistrationSequence(file, selected, groups.size) }.also { it.uses++ }

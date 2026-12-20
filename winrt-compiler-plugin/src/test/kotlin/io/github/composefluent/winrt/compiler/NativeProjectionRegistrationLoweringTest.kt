@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi
 import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.ir.declarations.IrAnonymousInitializer
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrProperty
@@ -14,6 +15,7 @@ import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
 import org.jetbrains.kotlin.ir.expressions.IrCall
+import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
@@ -76,6 +78,12 @@ class NativeProjectionRegistrationLoweringTest {
                     fun again() = this.hashCode()
                     fun distinct(input: ConcurrentOnly) = this.hashCode() + input.hashCode()
                     inline fun inlineRead() = this.hashCode()
+                    fun capture(): () -> Int = { this.hashCode() }
+                    inline fun inlineCapture(): () -> Int = { this.hashCode() }
+                }
+                class AppControl : ChildContract, ReceiverContract {
+                    init { this.hashCode() }
+                    fun read() = this.hashCode()
                 }
                 open class ReceiverBase(val token: Int) {
                     init { observe() }
@@ -229,7 +237,10 @@ class NativeProjectionRegistrationLoweringTest {
                 assertFalse("Unused registration holders must stay lazy: $names", "ConcurrentOnly" in names)
                 val layered = loader.loadClass("demand.LayeredReceiver").getConstructor().newInstance()
                 fun counts() = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts").invoke(null) as Map<*, *>
+                val deferred = layered.javaClass.getMethod("capture").invoke(layered) as Function0<*>
                 assertFalse("RootContract" in counts())
+                assertEquals(layered.hashCode(), deferred())
+                assertEquals(1, counts()["RootContract"])
                 for (method in listOf("read", "again", "inlineRead")) {
                     assertEquals(layered.hashCode(), layered.javaClass.getMethod(method).invoke(layered))
                     assertEquals(1, counts()["RootContract"])
@@ -339,11 +350,23 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                     .statements.first() as IrCall).symbol.owner
                 val helper = shared("read")
                 check(helper == shared("again"))
+                fun closure(name: String): IrBlockBody {
+                    val factory = layered.single { it.name.asString() == name }.body as IrBlockBody
+                    val returned = factory.statements.single() as IrReturn
+                    return (returned.value as IrFunctionExpression).function.body as IrBlockBody
+                }
+                check((closure("capture").statements.first() as IrCall).symbol == helper.symbol)
+                val authored = classes.getValue("AppControl").declarations
+                val initializer = authored.filterIsInstance<IrAnonymousInitializer>().single()
+                val authoredRead = authored.filterIsInstance<IrSimpleFunction>().single { it.name.asString() == "read" }
+                check(((authoredRead.body as IrBlockBody).statements.first() as IrCall).symbol == helper.symbol)
                 val constants = classes.getValue("LayeredReceiver").declarations.filterIsInstance<IrClass>().single()
                 val slot = constants.declarations.filterIsInstance<IrProperty>().single { it.name.asString() == "SLOT" }
                 check((slot.getter!!.body as IrBlockBody).statements.single() is IrReturn)
                 val accesses = (helper.body as IrBlockBody).statements.filterIsInstance<IrGetObjectValue>().map { it.symbol }
                 check(accesses.size == 3 && accesses == roots("LayeredReceiver", "inlineRead"))
+                check(initializer.body.statements.filterIsInstance<IrGetObjectValue>().map { it.symbol } == accesses)
+                check(closure("inlineCapture").statements.filterIsInstance<IrGetObjectValue>().map { it.symbol } == accesses)
                 check(roots("LayeredReceiver", "distinct").size == 4)
                 val parameter = roots("PreparedReceiver", "argument").single()
                 check(parameter != inherited)
