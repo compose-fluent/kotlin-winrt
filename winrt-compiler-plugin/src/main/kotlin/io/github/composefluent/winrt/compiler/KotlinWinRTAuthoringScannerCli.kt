@@ -34,6 +34,8 @@ import io.github.composefluent.winrt.metadata.WinUIXamlApplicationTypeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTCollectionInterfaceKind
 import io.github.composefluent.winrt.compiler.xaml.writeXamlBindingSupportSource
 import io.github.composefluent.winrt.compiler.xaml.loadXamlReferenceTypeAssemblyNames
+import io.github.composefluent.winrt.compiler.xaml.isXamlValueType
+import io.github.composefluent.winrt.compiler.xaml.xamlValueTypeNames
 import io.github.composefluent.winrt.compiler.xaml.xamlKotlinTypeArguments
 import io.github.composefluent.winrt.compiler.xaml.xamlPropertyRegistrationSource
 import io.github.composefluent.winrt.compiler.xaml.xamlAttachedRegistrationSources
@@ -220,8 +222,7 @@ object KotlinWinRTAuthoringScannerCli {
         WinRTPortableExecutableMetadataWriter.writeXamlSchemaWinmd(
             options.xamlAssemblyName?.let { "$it.KotlinXaml" } ?: "KotlinXaml", descriptors, members, options.output,
             loadXamlReferenceTypeAssemblyNames(options.references),
-            index.values.filter { it.kind == WinRTTypeKind.Enum.name || it.kind == WinRTTypeKind.Struct.name }
-                .mapTo(mutableSetOf()) { it.qualifiedName },
+            index.xamlValueTypeNames(),
             framework = options.xamlFramework,
         )
         options.xamlApplicationItems?.let { output ->
@@ -883,7 +884,7 @@ object KotlinWinRTAuthoringScannerCli {
                 }
                 val result = WinRTTypeRef.named(metadataName, arguments)
                 val isValue = primitive?.isWinRTValueType == true ||
-                    indexed?.kind in setOf(WinRTTypeKind.Enum.name, WinRTTypeKind.Struct.name) || local in applicationEnumNames
+                    indexed?.isXamlValueType == true || local in applicationEnumNames
                 return if (nullable && isValue)
                     WinRTTypeRef.named("Windows.Foundation.IReference`1", listOf(result)) else result
             }

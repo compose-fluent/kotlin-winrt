@@ -264,8 +264,7 @@ internal class XamlSemanticExport(
             applicationHeader?.let { WinRTMetadataLoader.loadTypeAssemblyNames(listOf(it)).values.distinct().singleOrNull() }
                 ?: "KotlinXaml", authored, applicationMembers, output.resolveSibling("KotlinXaml.winmd"),
             loadXamlReferenceTypeAssemblyNames(references),
-            types.values.filter { it.kind == WinRTTypeKind.Enum.name || it.kind == WinRTTypeKind.Struct.name }
-                .mapTo(mutableSetOf()) { it.qualifiedName },
+            types.xamlValueTypeNames(),
             framework = declarations.framework,
         )
         Files.writeString(output, symbols.toString())

@@ -14,6 +14,13 @@ import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.expressions.IrConst
 
+internal val IndexedWinRTType.isXamlValueType: Boolean
+    get() = kind == WinRTTypeKind.Enum.name || kind == WinRTTypeKind.Struct.name
+
+internal fun Map<String, IndexedWinRTType>.xamlValueTypeNames(): Set<String> = buildSet {
+    for (type in values) if (type.isXamlValueType) add(type.qualifiedName)
+}
+
 /** One metadata mapping for property signatures, attached accessors and collection bases. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun xamlApplicationTypeReference(type: IrType, types: Map<String, IndexedWinRTType>, applicationTypes: Set<String>, framework: XamlFramework = XamlFramework.WinUI): WinRTTypeRef {
@@ -40,7 +47,7 @@ internal fun xamlApplicationTypeReference(type: IrType, types: Map<String, Index
     }
     val result = WinRTTypeRef.named(metadataName, arguments)
     val isValueType = primitive?.isWinRTValueType == true ||
-        indexed?.kind in setOf(WinRTTypeKind.Enum.name, WinRTTypeKind.Struct.name) ||
+        indexed?.isXamlValueType == true ||
         type.classOrNull?.owner?.kind == org.jetbrains.kotlin.descriptors.ClassKind.ENUM_CLASS
     return if (type.isNullable() && isValueType) WinRTTypeRef.named("Windows.Foundation.IReference`1", listOf(result)) else result
 }
