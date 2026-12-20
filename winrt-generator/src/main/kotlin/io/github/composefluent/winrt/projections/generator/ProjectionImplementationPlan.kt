@@ -23,8 +23,14 @@ class ProjectionImplementationPlan(
     // Keep the producer's complete dependency shapes (including hidden vtable slots) for
     // rendering. Resolve a shared member family against its owning declaration only.
     private val declarations = recipes.map { recipe ->
+        val declarations = if (recipes.size == 1) {
+            // The closure already contains this owner's complete declarations and resolved layouts.
+            contracts.withWindowsSdkSelections(recipe.model.windowsSdkSelections)
+        } else {
+            recipe.model.selectProjectionDefinitions(contractNames)
+        }
         recipe to recipe.implementationGenerator(contractNames, usage.staticMembers, abiOnly, null)
-            .declarations(recipe.model.selectProjectionDefinitions(contractNames))
+            .declarations(declarations)
     }
     private val demand = NativeInstanceMemberDemand.create(buildMap<String, KotlinTypeProjectionPlan> {
         declarations.forEach { (recipe, plan) ->
