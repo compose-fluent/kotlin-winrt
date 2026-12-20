@@ -227,6 +227,7 @@ private class AuthoringMetadataIndex(
 ) : AbstractMap<String, IndexedWinRTType>() {
     override val entries: Set<Map.Entry<String, IndexedWinRTType>> get() = types.entries
     override fun get(key: String): IndexedWinRTType? = types[key]
+    override fun containsKey(key: String): Boolean = types.containsKey(key)
 
     private val insensitive = java.util.TreeMap<String, IndexedValue<IndexedWinRTType>>(String.CASE_INSENSITIVE_ORDER).apply {
         types.values.forEachIndexed { index, type ->
