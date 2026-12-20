@@ -2044,13 +2044,11 @@ private fun createCollectionHost(
     managedValue: Any,
     defaultInterfaceId: Guid,
     interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
-): WinRTInspectableComObject {
-    val definition = InteropRuntimeHooks.augmentInspectableDefinition(
-        definition = WinRTCcwDefinition(
-            interfaceDefinitions = interfaceDefinitions,
-            defaultInterfaceId = defaultInterfaceId,
-        ),
-    )
+): WinRTInspectableComObject =
+    createCollectionHost(managedValue, WinRTCcwDefinition(interfaceDefinitions, defaultInterfaceId))
+
+internal fun createCollectionHost(managedValue: Any, layout: WinRTCcwDefinition): WinRTInspectableComObject {
+    val definition = InteropRuntimeHooks.augmentFixedInterfaceDefinition(layout)
     return WinRTInspectableComObject(
         interfaceDefinitions = definition.interfaceDefinitions,
         hiddenInterfaceDefinitions = definition.hiddenInterfaceDefinitions,
@@ -2078,7 +2076,7 @@ private fun collectionMethod(signature: ComMethodSignature, callback: ComRawWord
         }
     }
 
-private fun managedCollectionMethod(signature: ComMethodSignature, callback: ManagedComRawWordCallback): WinRTInspectableMethodDefinition =
+internal fun managedCollectionMethod(signature: ComMethodSignature, callback: ManagedComRawWordCallback): WinRTInspectableMethodDefinition =
     if (signature.supportsRawWordCallback() && !FeatureSwitches.traceCcw) {
         WinRTInspectableMethodDefinition(signature, managedRawWordHandler = callback)
     } else {
@@ -2120,10 +2118,6 @@ private fun managedIterableInterfaceDefinition(
             },
         ),
     )
-
-private fun RawAddress.writeReturnedPointer(pointer: RawAddress) {
-    PlatformAbi.writePointer(this, pointer)
-}
 
 private fun <T> vectorGetManyMethod(values: List<T>, adapter: WinRTReferenceValueAdapter<T>) =
     collectionMethod(ComMethodSignatures.HResult_Int32_Int32_Ptr_Ptr) { startWord, capacityWord, itemsOut, countOut, _, _, _ ->
@@ -2169,15 +2163,6 @@ private fun <T> RawAddress.writeManagedValue(
 ) {
     adapter.writeElement(value, adapter.elementAt(this, index))
 }
-
-private fun RawAddress.writeBoolean(value: Boolean) {
-    PlatformAbi.writeInt8(this, if (value) 1 else 0)
-}
-
-private fun RawAddress.writeUInt32(value: UInt) {
-    PlatformAbi.writeInt32(this, value.toInt())
-}
-
 
 private class ProjectionEntrySnapshot<K, V>(
     override val key: K,

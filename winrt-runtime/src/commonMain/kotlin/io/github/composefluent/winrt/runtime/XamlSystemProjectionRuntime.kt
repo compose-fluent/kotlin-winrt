@@ -1955,7 +1955,3 @@ private fun invokeExecute(
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
 }
-
-private fun RawAddress.writeReturnedPointer(pointer: RawAddress) {
-    PlatformAbi.writePointer(this, pointer)
-}

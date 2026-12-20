@@ -95,16 +95,8 @@ object WinRTBindableIterableProjection {
         }
     }
 
-    internal class ToAbiHelper(
-        private val managed: Iterable<Any?>,
-    ) {
-        private val host = createBindableHost(
-            managedValue = managed,
-            defaultInterfaceId = WinRTBindableInterfaceIds.IBindableIterable,
-            interfaceDefinitions = listOf(
-                bindableIterableDefinition(),
-            ),
-        )
+    internal class ToAbiHelper(managed: Iterable<Any?>) {
+        private val host = createCollectionHost(managed, BindableCollectionAbi.iterableLayout)
 
         fun createMarshaler(): WinRTBindableProjectionMarshaler =
             WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableIterable)
@@ -161,49 +153,32 @@ object WinRTBindableIteratorProjection {
         }
     }
 
-    internal class ToAbiHelper(
-        managed: Iterator<Any?>,
-    ) {
-        private val state = ManagedIteratorState(managed)
-        private val host = createBindableHost(
-            managedValue = state,
-            defaultInterfaceId = WinRTBindableInterfaceIds.IBindableIterator,
-            interfaceDefinitions = listOf(
-                WinRTInspectableInterfaceDefinition(
-                    interfaceId = WinRTBindableInterfaceIds.IBindableIterator,
-                    methods = listOf(
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { rawArgs ->
-                            val resultOut = rawArgs[0] as RawAddress
-                            if (!state.hasCurrent) {
-                                return@WinRTInspectableMethodDefinition KnownHResults.E_BOUNDS.value
-                            }
-                            resultOut.writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(state.currentValue))
-                            KnownHResults.S_OK.value
-                        },
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { rawArgs ->
-                            (rawArgs[0] as RawAddress).writeBoolean(state.hasCurrent)
-                            KnownHResults.S_OK.value
-                        },
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { rawArgs ->
-                            state.moveNext()
-                            (rawArgs[0] as RawAddress).writeBoolean(state.hasCurrent)
-                            KnownHResults.S_OK.value
-                        },
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                        ) {
-                            KnownHResults.E_NOTIMPL.value
-                        },
-                    ),
-                ),
-            ),
-        )
+    private val iteratorDefinition = WinRTInspectableInterfaceDefinition(
+        interfaceId = WinRTBindableInterfaceIds.IBindableIterator,
+        methods = listOf(
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
+                val state = target as ManagedIteratorState
+                if (!state.hasCurrent) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
+                RawAddress(result).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(state.currentValue))
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
+                RawAddress(result).writeBoolean((target as ManagedIteratorState).hasCurrent)
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
+                RawAddress(result).writeBoolean((target as ManagedIteratorState).moveNext())
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr_Ptr) { _, _, _, _, _, _, _ ->
+                KnownHResults.E_NOTIMPL.value
+            },
+        ),
+    )
+    private val iteratorLayout = WinRTCcwDefinition(listOf(iteratorDefinition), iteratorDefinition.interfaceId)
+
+    internal class ToAbiHelper(managed: Iterator<Any?>) {
+        private val host = createCollectionHost(ManagedIteratorState(managed), iteratorLayout)
 
         fun createMarshaler(): WinRTBindableProjectionMarshaler =
             WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableIterator)
@@ -280,50 +255,8 @@ object WinRTBindableVectorViewProjection {
         }
     }
 
-    internal class ToAbiHelper(
-        private val managed: List<Any?>,
-    ) {
-        private val host = createBindableHost(
-            managedValue = managed,
-            defaultInterfaceId = WinRTBindableInterfaceIds.IBindableVectorView,
-            interfaceDefinitions = listOf(
-                bindableIterableDefinition(),
-                WinRTInspectableInterfaceDefinition(
-                    interfaceId = WinRTBindableInterfaceIds.IBindableVectorView,
-                    methods = listOf(
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-                        ) { rawArgs ->
-                            val index = (rawArgs[0] as Int).toUInt()
-                            val resultOut = rawArgs[1] as RawAddress
-                            if (index.toInt() !in managed.indices) {
-                                return@WinRTInspectableMethodDefinition KnownHResults.E_BOUNDS.value
-                            }
-                            val value = managed[index.toInt()]
-                            resultOut.writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(value))
-                            KnownHResults.S_OK.value
-                        },
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { rawArgs ->
-                            (rawArgs[0] as RawAddress).writeUInt32(managed.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
-                        WinRTInspectableMethodDefinition(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                        ) { rawArgs ->
-                            val value = WinRTBindableObjectMarshaller.fromBorrowedAbi(rawArgs[0] as RawAddress)
-                            val indexOut = rawArgs[1] as RawAddress
-                            val foundOut = rawArgs[2] as RawAddress
-                            val index = managed.indexOf(value)
-                            foundOut.writeBoolean(index >= 0)
-                            indexOut.writeUInt32(if (index >= 0) index.toUInt() else 0u)
-                            KnownHResults.S_OK.value
-                        },
-                    ),
-                ),
-            ),
-        )
+    internal class ToAbiHelper(managed: List<Any?>) {
+        private val host = createCollectionHost(managed, BindableCollectionAbi.viewLayout)
 
         fun createMarshaler(): WinRTBindableProjectionMarshaler =
             WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableVectorView)
@@ -411,18 +344,8 @@ object WinRTBindableVectorProjection {
         }
     }
 
-    internal class ToAbiHelper(
-        private val managed: MutableList<Any?>,
-    ) {
-        private val host = createBindableHost(
-            managedValue = managed,
-            defaultInterfaceId = WinRTBindableInterfaceIds.IBindableVector,
-            interfaceDefinitions = listOf(
-                bindableIterableDefinition(),
-                bindableVectorDefinition(),
-            ),
-        )
-
+    internal class ToAbiHelper(managed: MutableList<Any?>) {
+        private val host = createCollectionHost(managed, BindableCollectionAbi.vectorLayout)
         fun createMarshaler(): WinRTBindableProjectionMarshaler =
             WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableVector)
 
@@ -457,113 +380,98 @@ object WinRTBindableVectorProjection {
     }
 }
 
-internal fun bindableVectorDefinition(): WinRTInspectableInterfaceDefinition = managedBindableVectorDefinition
+// A definition contains only ABI slots. Each COM identity supplies its own list or cursor.
+internal fun bindableVectorDefinition(): WinRTInspectableInterfaceDefinition = BindableCollectionAbi.vector
+internal fun bindableIterableDefinition(): WinRTInspectableInterfaceDefinition = BindableCollectionAbi.iterable
 
-@Suppress("UNCHECKED_CAST")
-private val managedBindableVectorDefinition =
-    WinRTInspectableInterfaceDefinition(
-        interfaceId = WinRTBindableInterfaceIds.IBindableVector,
+private object BindableCollectionAbi {
+    val iterable = WinRTInspectableInterfaceDefinition(
+        interfaceId = WinRTBindableInterfaceIds.IBindableIterable,
         methods = listOf(
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                val index = (rawArgs[0] as Int).toUInt()
-                val resultOut = rawArgs[1] as RawAddress
-                if (index.toInt() !in managed.indices) {
-                    return@WinRTInspectableMethodDefinition KnownHResults.E_BOUNDS.value
-                }
-                val value = managed[index.toInt()]
-                resultOut.writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(value))
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                (rawArgs[0] as RawAddress).writeUInt32(managed.size.toUInt())
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                val resultOut = rawArgs[0] as RawAddress
-                resultOut.writeReturnedPointer(WinRTBindableVectorViewProjection.ToAbiHelper(managed).detachReference())
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                val value = WinRTBindableObjectMarshaller.fromBorrowedAbi(rawArgs[0] as RawAddress)
-                val indexOut = rawArgs[1] as RawAddress
-                val foundOut = rawArgs[2] as RawAddress
-                val index = managed.indexOf(value)
-                foundOut.writeBoolean(index >= 0)
-                indexOut.writeUInt32(if (index >= 0) index.toUInt() else 0u)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                val index = (rawArgs[0] as Int).toUInt()
-                if (index.toInt() !in managed.indices) {
-                    return@WinRTInspectableMethodDefinition KnownHResults.E_BOUNDS.value
-                }
-                managed[index.toInt()] = WinRTBindableObjectMarshaller.fromBorrowedAbi(rawArgs[1] as RawAddress)
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                val index = (rawArgs[0] as Int).toUInt()
-                if (index.toInt() > managed.size) {
-                    return@WinRTInspectableMethodDefinition KnownHResults.E_BOUNDS.value
-                }
-                managed.add(index.toInt(), WinRTBindableObjectMarshaller.fromBorrowedAbi(rawArgs[1] as RawAddress))
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Int32),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                val index = (rawArgs[0] as Int).toUInt()
-                if (index.toInt() !in managed.indices) {
-                    return@WinRTInspectableMethodDefinition KnownHResults.E_BOUNDS.value
-                }
-                managed.removeAt(index.toInt())
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { managedValue: Any?, rawArgs: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                managed.add(WinRTBindableObjectMarshaller.fromBorrowedAbi(rawArgs[0] as RawAddress))
-                KnownHResults.S_OK.value
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(),
-            ) { managedValue: Any?, _: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                if (managed.isEmpty()) {
-                    KnownHResults.E_BOUNDS.value
-                } else {
-                    managed.removeAt(managed.lastIndex)
-                    KnownHResults.S_OK.value
-                }
-            },
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(),
-            ) { managedValue: Any?, _: List<Any?> ->
-                val managed = managedValue as MutableList<Any?>
-                managed.clear()
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
+                val cursor = (target as Iterable<*>).iterator()
+                RawAddress(result).writeReturnedPointer(WinRTBindableIteratorProjection.detachReference(cursor))
                 KnownHResults.S_OK.value
             },
         ),
     )
+    val iterableLayout = WinRTCcwDefinition(listOf(iterable), iterable.interfaceId)
+
+    private val getAt = managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr) { target, index, result, _, _, _, _ ->
+        val list = target as List<*>
+        val position = index.toInt()
+        if (position !in list.indices) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
+        RawAddress(result).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(list[position]))
+        KnownHResults.S_OK.value
+    }
+    private val size = managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
+        RawAddress(result).writeUInt32((target as List<*>).size.toUInt())
+        KnownHResults.S_OK.value
+    }
+    private val indexOf = managedCollectionMethod(ComMethodSignatures.HResult_Ptr_Ptr_Ptr) { target, raw, index, found, _, _, _ ->
+        val value = WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw))
+        val position = (target as List<*>).indexOf(value)
+        RawAddress(found).writeBoolean(position >= 0)
+        RawAddress(index).writeUInt32(position.coerceAtLeast(0).toUInt())
+        KnownHResults.S_OK.value
+    }
+    private val view = WinRTInspectableInterfaceDefinition(
+        interfaceId = WinRTBindableInterfaceIds.IBindableVectorView,
+        methods = listOf(getAt, size, indexOf),
+    )
+    val viewLayout = WinRTCcwDefinition(listOf(iterable, view), view.interfaceId)
+
+    @Suppress("UNCHECKED_CAST")
+    val vector = WinRTInspectableInterfaceDefinition(
+        interfaceId = WinRTBindableInterfaceIds.IBindableVector,
+        methods = listOf(
+            getAt,
+            size,
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
+                val reference = WinRTBindableVectorViewProjection.ToAbiHelper(target as List<*>).detachReference()
+                RawAddress(result).writeReturnedPointer(reference)
+                KnownHResults.S_OK.value
+            },
+            indexOf,
+            managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr) { target, index, raw, _, _, _, _ ->
+                val list = target as MutableList<Any?>
+                val position = index.toInt()
+                if (position !in list.indices) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
+                list[position] = WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw))
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr) { target, index, raw, _, _, _, _ ->
+                val list = target as MutableList<Any?>
+                val position = index.toInt()
+                if (position !in 0..list.size) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
+                list.add(position, WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw)))
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult_Int32) { target, index, _, _, _, _, _ ->
+                val list = target as MutableList<*>
+                val position = index.toInt()
+                if (position !in list.indices) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
+                list.removeAt(position)
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, raw, _, _, _, _, _ ->
+                (target as MutableList<Any?>).add(WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw)))
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult) { target, _, _, _, _, _, _ ->
+                val list = target as MutableList<*>
+                if (list.isEmpty()) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
+                list.removeAt(list.lastIndex)
+                KnownHResults.S_OK.value
+            },
+            managedCollectionMethod(ComMethodSignatures.HResult) { target, _, _, _, _, _, _ ->
+                (target as MutableList<*>).clear()
+                KnownHResults.S_OK.value
+            },
+        ),
+    )
+    val vectorLayout = WinRTCcwDefinition(listOf(iterable, vector), vector.interfaceId)
+}
 
 private val bindableInspectableTypeHandle =
     WinRTTypeHandle("kotlin.Any?", IID.IInspectable)
@@ -579,51 +487,3 @@ private val bindableVectorViewTypeHandle =
 
 private val bindableVectorTypeHandle =
     WinRTTypeHandle("kotlin.collections.MutableList<kotlin.Any?>", WinRTBindableInterfaceIds.IBindableVector)
-
-private fun createBindableHost(
-    managedValue: Any,
-    defaultInterfaceId: Guid,
-    interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
-): WinRTInspectableComObject {
-    val definition = InteropRuntimeHooks.augmentInspectableDefinition(
-        definition = WinRTCcwDefinition(
-            interfaceDefinitions = interfaceDefinitions,
-            defaultInterfaceId = defaultInterfaceId,
-        ),
-    )
-    return WinRTInspectableComObject(
-        interfaceDefinitions = definition.interfaceDefinitions,
-        hiddenInterfaceDefinitions = definition.hiddenInterfaceDefinitions,
-        defaultInterfaceId = definition.defaultInterfaceId,
-        managedValue = managedValue,
-        shapeCacheKey = definition,
-    )
-}
-
-internal fun bindableIterableDefinition(): WinRTInspectableInterfaceDefinition = managedBindableIterableDefinition
-
-private val managedBindableIterableDefinition =
-    WinRTInspectableInterfaceDefinition(
-        interfaceId = WinRTBindableInterfaceIds.IBindableIterable,
-        methods = listOf(
-            WinRTInspectableMethodDefinition(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { managed: Any?, rawArgs: List<Any?> ->
-                val resultOut = rawArgs[0] as RawAddress
-                resultOut.writeReturnedPointer(WinRTBindableIteratorProjection.detachReference((managed as Iterable<*>).iterator()))
-                KnownHResults.S_OK.value
-            },
-        ),
-    )
-
-private fun RawAddress.writeReturnedPointer(pointer: RawAddress) {
-    PlatformAbi.writePointer(this, pointer)
-}
-
-private fun RawAddress.writeBoolean(value: Boolean) {
-    PlatformAbi.writeInt8(this, if (value) 1 else 0)
-}
-
-private fun RawAddress.writeUInt32(value: UInt) {
-    PlatformAbi.writeInt32(this, value.toInt())
-}

@@ -20,6 +20,12 @@ private inline fun readOwnedInterfaceOut(invoke: (RawAddress) -> Int): RawAddres
         result
     }
 
+internal fun RawAddress.writeReturnedPointer(pointer: RawAddress) = PlatformAbi.writePointer(this, pointer)
+
+internal fun RawAddress.writeBoolean(value: Boolean) = PlatformAbi.writeInt8(this, if (value) 1 else 0)
+
+internal fun RawAddress.writeUInt32(value: UInt) = PlatformAbi.writeInt32(this, value.toInt())
+
 internal object RawObjectAbiSupport {
     inline fun nullableAbiResult(
         invoke: (RawAddress) -> Int,

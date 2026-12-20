@@ -115,6 +115,67 @@ class WinRTBindableProjectionTest {
     }
 
     @Test
+    fun shared_bindable_slots_use_the_receiving_view_and_cursor_until_final_release() {
+        var released = 0
+        fun track(reference: ComObjectReference) {
+            val binding = checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(reference.pointer.asRawAddress()))
+            binding.host.addCleanupAction { released++ }
+        }
+        val first = mutableListOf<Any?>(null, "one")
+        val second = mutableListOf<Any?>("two")
+        WinRTBindableVectorReference(WinRTBindableVectorProjection.fromManaged(first)).use { left ->
+            track(left)
+            WinRTBindableVectorReference(WinRTBindableVectorProjection.fromManaged(second)).use { right ->
+                track(right)
+                left.getView().use { a ->
+                    track(a)
+                    right.getView().use { b ->
+                        track(b)
+                        assertEquals(2u, a.size())
+                        assertEquals(1u, b.size())
+                        assertEquals(true to 0u, a.indexOf(PlatformAbi.nullPointer))
+                        assertEquals(false to 0u, b.indexOf(PlatformAbi.nullPointer))
+                        assertEquals("two", WinRTBindableObjectMarshaller.fromOwnedReference(b.getAtOrNull(0u)))
+                        left.asIterable().use { iterable ->
+                            iterable.first().use { cursor ->
+                                track(cursor)
+                                iterable.first().use { other ->
+                                    track(other)
+                                    assertTrue(cursor.moveNext())
+                                    assertEquals("one", WinRTBindableObjectMarshaller.fromOwnedReference(cursor.currentOrNull()))
+                                    assertEquals(null, other.currentOrNull())
+                                    assertTrue(!cursor.moveNext())
+                                    assertTrue(other.hasCurrent())
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assertEquals(6, released)
+    }
+
+    @Test
+    fun unsigned_insert_index_cannot_reach_the_managed_list_as_a_negative_position() {
+        val backing = mutableListOf<Any?>()
+        var calls = 0
+        val list = object : MutableList<Any?> by backing {
+            override fun add(index: Int, element: Any?) {
+                calls++
+                backing.add(index, element)
+            }
+        }
+        WinRTBindableVectorReference(WinRTBindableVectorProjection.fromManaged(list)).use { vector ->
+            assertFailsWith<WinRTIndexOutOfBoundsException> { vector.insertAt(UInt.MAX_VALUE, PlatformAbi.nullPointer) }
+            assertEquals(0, calls)
+            vector.insertAt(0u, PlatformAbi.nullPointer)
+            assertEquals(1, calls)
+            assertEquals(1u, vector.size())
+        }
+    }
+
+    @Test
     fun bindable_vector_hosts_expose_reference_ccw_suffix_interfaces() {
         val abi = WinRTBindableVectorProjection.fromManaged(mutableListOf<Any?>("one"))
         try {
