@@ -3885,67 +3885,6 @@ class KotlinProjectionRenderer(
         )
     }
 
-    private fun TypeSpec.Builder.addObjectReferenceCacheProperty(
-        name: String,
-        type: TypeName,
-        createReference: CodeBlock,
-    ) {
-        val cacheName = "${name}Cache"
-        val makeName = "${name}Make"
-        addProperty(
-            PropertySpec.builder(cacheName, type.copy(nullable = true))
-                .addModifiers(KModifier.PRIVATE)
-                .mutable(true)
-                .addAnnotation(KOTLIN_VOLATILE_CLASS_NAME)
-                .initializer("null")
-                .build(),
-        )
-        addFunction(
-            FunSpec.builder(makeName)
-                .addModifiers(KModifier.PRIVATE)
-                .returns(type)
-                .addCode(
-                    CodeBlock.builder()
-                        .add("val candidate: %T = kotlin.run·{\n", type)
-                        .indent()
-                        .add(createReference)
-                        .unindent()
-                        .add("}\n")
-                        .add("return %M(\n", PUBLISH_GENERATED_WINRT_OBJECT_REFERENCE_FUNCTION_NAME)
-                        .indent()
-                        .add("candidate,\n")
-                        .add("{ %L },\n", cacheName)
-                        .add("{ value ->\n")
-                        .indent()
-                        .add("%L = value\n", cacheName)
-                        .unindent()
-                        .add("},\n")
-                        .unindent()
-                        .add(")\n")
-                        .build(),
-                )
-                .build(),
-        )
-        addProperty(
-            PropertySpec.builder(name, type)
-                .addModifiers(KModifier.PRIVATE)
-                .getter(
-                    FunSpec.getterBuilder()
-                        .addCode(
-                            CodeBlock.builder()
-                                .add(
-                                    "return %L ?: %L()\n",
-                                    cacheName,
-                                    makeName,
-                                )
-                                .build(),
-                        )
-                        .build(),
-                )
-                .build(),
-        )
-    }
-
     private fun runtimeClassInterfaceIdCode(
         interfaceName: String,
         plan: KotlinTypeProjectionPlan,

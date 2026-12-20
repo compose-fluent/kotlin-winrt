@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.projections.generator
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.PropertySpec
 import com.squareup.kotlinpoet.TypeName
 import com.squareup.kotlinpoet.TypeSpec
@@ -15,6 +16,24 @@ internal fun TypeSpec.Builder.addManagedValueCacheProperty(
     type: TypeName,
     createValue: CodeBlock,
     property: PropertySpec.Builder = PropertySpec.builder(name, type).addModifiers(KModifier.PRIVATE),
+) = addPublishedCache(name, type, createValue, property, PUBLISH_GENERATED_WINRT_VALUE_FUNCTION_NAME)
+
+internal fun TypeSpec.Builder.addObjectReferenceCacheProperty(
+    name: String,
+    type: TypeName,
+    createReference: CodeBlock,
+) = addPublishedCache(
+    name, type, createReference, PropertySpec.builder(name, type).addModifiers(KModifier.PRIVATE),
+    PUBLISH_GENERATED_WINRT_OBJECT_REFERENCE_FUNCTION_NAME,
+)
+
+// Both caches publish a single winner. Only an owned COM reference releases losing candidates.
+private fun TypeSpec.Builder.addPublishedCache(
+    name: String,
+    type: TypeName,
+    createValue: CodeBlock,
+    property: PropertySpec.Builder,
+    publish: MemberName,
 ) {
     val cacheName = "${name}Cache"
     val makeName = "${name}Make"
@@ -37,7 +56,7 @@ internal fun TypeSpec.Builder.addManagedValueCacheProperty(
                     .add(createValue)
                     .unindent()
                     .add("}\n")
-                    .add("return %M(\n", PUBLISH_GENERATED_WINRT_VALUE_FUNCTION_NAME)
+                    .add("return %M(\n", publish)
                     .indent()
                     .add("candidate,\n")
                     .add("{ %L },\n", cacheName)
