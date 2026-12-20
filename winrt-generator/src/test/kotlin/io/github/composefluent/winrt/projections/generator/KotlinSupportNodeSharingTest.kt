@@ -135,7 +135,8 @@ class KotlinSupportNodeSharingTest {
             types[type.qualifiedName] = type
             return type
         }
-        var parent = add("IBase")
+        var parent = root.copy(name = "IBase", methods = listOf(WinRTMethodDefinition("Read", "Int", methodRowId = 1)))
+        types[parent.qualifiedName] = parent
         repeat(8) { level ->
             parent = add("IMerge$level", add("ILeft$level", parent), add("IRight$level", parent))
         }
@@ -146,9 +147,8 @@ class KotlinSupportNodeSharingTest {
         val plan = initial.copy(type = parent, typesByQualifiedName = index)
         val renderer = KotlinProjectionRenderer()
         val projection = renderer.renderInterfaceNativeProjection(plan)
-        assertEquals(1, projection.propertySpecs.count { it.name == "_iBase" })
-        // The owner and proxy passes can each read a base. Walking every path takes
-        // over a thousand reads even for this small graph of 25 declarations.
+        assertEquals(listOf("_iBaseCache", "_iBase"), projection.propertySpecs.map { it.name })
+        // The 24 intervening marker interfaces have no slots to call.
         assertTrue("Unexpected metadata reads: $reads", reads <= types.size * 8)
         assertEquals(types.keys, renderer.collectInterfaceProxyTypes(plan).map { it.qualifiedName }.toSet())
     }

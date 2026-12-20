@@ -568,14 +568,12 @@ class KotlinProjectionRenderer(
                 builder.addTypeVariable(TypeVariableName("T$index"))
             }
         }
-        addInterfaceNativeProjectionCollectionCaches(builder, plan, mutableCollectionBindings, readOnlyCollectionBindings)
-        val owners = addInterfaceNativeProjectionMemberCaches(
-            builder = builder,
-            plan = plan,
-            genericArguments = genericArguments,
-            mutableCollectionBindings = mutableCollectionBindings,
-            readOnlyCollectionBindings = readOnlyCollectionBindings,
-        )
+        val references = InterfaceProjectionReferences(builder, plan)
+        for (binding in collectionSlotBindings(mutableCollectionBindings, readOnlyCollectionBindings)) {
+            if (binding.requiresInterfaceNativeProjectionCache(plan)) {
+                references.cache(binding.slotInterfaceInstanceName, binding.ownerCachePropertyName)
+            }
+        }
         mutableCollectionBindings.forEach { binding ->
             val nativeBinding = interfaceNativeProjectionCollectionBinding(plan, binding)
             addMutableCollectionDelegateSupport(builder, nativeBinding)
@@ -624,7 +622,7 @@ class KotlinProjectionRenderer(
             genericTypeArguments = genericTypeArguments,
         ).forEach { proxyBinding ->
             val interfaceType = proxyBinding.interfaceType
-            val invokeTarget = owners[proxyBinding.interfaceInstanceName] ?: "nativeObject"
+            fun invokeTarget() = references.receiver(proxyBinding.interfaceInstanceName)
             interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
                 .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { method ->
                 val renderedMethod = if (method.genericParameterCount > 0) {
@@ -635,7 +633,7 @@ class KotlinProjectionRenderer(
                         method = method,
                         typesByQualifiedName = plan.typesByQualifiedName,
                         genericTypeArguments = proxyBinding.genericTypeArguments,
-                        invokeTargetExpression = invokeTarget,
+                        invokeTargetExpression = invokeTarget(),
                     )
                 }
                 builder.addFunction(renderedMethod)
@@ -647,7 +645,7 @@ class KotlinProjectionRenderer(
                     property = property,
                     typesByQualifiedName = plan.typesByQualifiedName,
                     genericTypeArguments = proxyBinding.genericTypeArguments,
-                    invokeTargetExpression = invokeTarget,
+                    invokeTargetExpression = invokeTarget(),
                 )
                 if (!property.hasNativeProjectionGetterAccessor() &&
                     findNativeProjectionGetterInterface(interfaceType, property, plan.typesByQualifiedName)
@@ -674,7 +672,7 @@ class KotlinProjectionRenderer(
                     override = true,
                     eventSourceOwnerTypeName = eventSourceBinding.ownerTypeName,
                     eventSourceEventTypeName = instantiatedEvent.delegateTypeName,
-                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget),
+                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget()),
                     eventSourceAddSlot = metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                     fallbackToAddRemove = false,
                     xamlLifetime = interfaceType.hasXamlEventLifetime,
@@ -685,76 +683,34 @@ class KotlinProjectionRenderer(
         return builder.build()
     }
 
-    private fun addInterfaceNativeProjectionCollectionCaches(
-        builder: TypeSpec.Builder,
-        plan: KotlinTypeProjectionPlan,
-        mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
-        readOnlyCollectionBindings: List<KotlinProjectionReadOnlyCollectionBinding>,
+    // The proxy owns its primary pointer. Resolve secondary vtables on first
+    // emitted use, after member filtering, for both Kotlin projection layouts.
+    internal inner class InterfaceProjectionReferences(
+        private val builder: TypeSpec.Builder,
+        private val plan: KotlinTypeProjectionPlan,
     ) {
-        interfaceNativeProjectionCollectionCacheBindings(
-            plan,
-            mutableCollectionBindings,
-            readOnlyCollectionBindings,
-        ).forEach { binding ->
-            builder.addObjectReferenceCacheProperty(
-                name = binding.ownerCachePropertyName,
-                type = IUNKNOWN_REFERENCE_CLASS_NAME,
-                createReference = CodeBlock.builder()
-                    .addStatement(
-                        "%M(nativeObject, %L)",
-                        ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME,
-                        runtimeClassInterfaceIdCode(binding.slotInterfaceInstanceName, plan),
-                    )
-                    .build(),
-            )
-        }
-    }
+        private val emitted = mutableSetOf<String>()
 
-    private fun interfaceNativeProjectionCollectionCacheBindings(
-        plan: KotlinTypeProjectionPlan,
-        mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
-        readOnlyCollectionBindings: List<KotlinProjectionReadOnlyCollectionBinding>,
-    ): List<KotlinProjectionCollectionSlotBinding> =
-        collectionSlotBindings(mutableCollectionBindings, readOnlyCollectionBindings)
-            .filter { binding -> binding.requiresInterfaceNativeProjectionCache(plan) }
-            .distinctBy { binding -> binding.ownerCachePropertyName }
+        fun receiver(instance: String): String =
+            if (instance.substringBefore('<') == plan.type.qualifiedName) "nativeObject"
+            else cache(instance, plan.referenceNames.property(instance))
 
-    // Required interfaces have their own vtables. Resolve the declaring instance once
-    // for all methods, accessors and event sources on this projection.
-    internal fun addInterfaceNativeProjectionMemberCaches(
-        builder: TypeSpec.Builder,
-        plan: KotlinTypeProjectionPlan,
-        genericArguments: List<WinRTTypeRef>,
-        mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
-        readOnlyCollectionBindings: List<KotlinProjectionReadOnlyCollectionBinding>,
-    ): Map<String, String> {
-        val emitted = interfaceNativeProjectionCollectionCacheBindings(plan, mutableCollectionBindings, readOnlyCollectionBindings)
-            .mapTo(mutableSetOf()) { it.ownerCachePropertyName }
-        // The primary interface already owns nativeObject. Only required interfaces need QI.
-        val owners = interfaceNativeProjectionOwnerBindings(plan, genericArguments)
-        for ((instance, name) in owners) {
-            if (!emitted.add(name)) continue
-            builder.addObjectReferenceCacheProperty(
-                name = name,
-                type = IUNKNOWN_REFERENCE_CLASS_NAME,
-                createReference = CodeBlock.builder()
-                    .addStatement("%M(nativeObject, %L)", ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME, runtimeClassInterfaceIdCode(instance, plan))
-                    .build(),
-            )
+        fun cache(instance: String, name: String): String {
+            if (emitted.add(name)) {
+                builder.addObjectReferenceCacheProperty(
+                    name = name,
+                    type = IUNKNOWN_REFERENCE_CLASS_NAME,
+                    createReference = CodeBlock.builder()
+                        .addStatement(
+                            "%M(nativeObject, %L)",
+                            ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME,
+                            runtimeClassInterfaceIdCode(instance, plan),
+                        )
+                        .build(),
+                )
+            }
+            return name
         }
-        return owners
-    }
-
-    private fun interfaceNativeProjectionOwnerBindings(
-        plan: KotlinTypeProjectionPlan,
-        genericArguments: List<WinRTTypeRef>,
-    ): Map<String, String> {
-        if (plan.type.implementedInterfaces.isEmpty()) return emptyMap()
-        val owners = mutableMapOf<String, String>()
-        plan.type.visitRequiredInterfaces(plan, genericArguments, includeMapped = false) { instance, _, _, _ ->
-            owners[instance] = plan.referenceNames.property(instance)
-        }
-        return owners
     }
 
     private fun collectionSlotBindings(

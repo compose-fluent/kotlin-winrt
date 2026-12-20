@@ -703,22 +703,22 @@ internal class KotlinExpectActualProjectionRenderer(
             .addSuperclassConstructorParameter("nativeObject")
             .addSuperclassConstructorParameter(primaryTypeHandleExpression)
 
-        val owners = baseRenderer.addInterfaceNativeProjectionMemberCaches(builder, plan, emptyList(), emptyList(), emptyList())
+        val references = baseRenderer.InterfaceProjectionReferences(builder, plan)
         val emittedMethods = mutableSetOf<String>()
         val emittedProperties = mutableSetOf<String>()
         val emittedEvents = mutableSetOf<String>()
         baseRenderer.collectInterfaceProxyTypes(plan).forEach { interfaceType ->
-            val invokeTarget = owners[interfaceType.qualifiedName] ?: "nativeObject"
+            fun invokeTarget() = references.receiver(interfaceType.qualifiedName)
             interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
                 val key = projectedMethodSignatureKey(method)
                 if (emittedMethods.add(key)) {
-                    builder.addFunction(renderJvmInterfaceProxyMethod(interfaceType, method, plan.typesByQualifiedName, invokeTarget))
+                    builder.addFunction(renderJvmInterfaceProxyMethod(interfaceType, method, plan.typesByQualifiedName, invokeTarget()))
                 }
             }
             interfaceType.properties.filterNot(WinRTPropertyDefinition::isStatic).filter { it.hasNativeProjectionPropertyAccessor() }.forEach { property ->
                 val propertyName = property.name.replaceFirstChar(Char::lowercase)
                 if (emittedProperties.add(propertyName)) {
-                    builder.addProperty(renderJvmInterfaceProxyProperty(interfaceType, property, plan.typesByQualifiedName, invokeTarget))
+                    builder.addProperty(renderJvmInterfaceProxyProperty(interfaceType, property, plan.typesByQualifiedName, invokeTarget()))
                 }
             }
             interfaceType.events.filterNot(WinRTEventDefinition::isStatic).forEach { event ->
@@ -735,7 +735,7 @@ internal class KotlinExpectActualProjectionRenderer(
                             ?.events
                             ?.firstOrNull { rawEvent -> rawEvent.name == event.name }
                             ?.delegateTypeName,
-                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget),
+                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget()),
                         eventSourceAddSlot = baseRenderer.metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                         fallbackToAddRemove = false,
                         xamlLifetime = interfaceType.hasXamlEventLifetime,
