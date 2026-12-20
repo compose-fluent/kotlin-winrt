@@ -29,6 +29,8 @@ internal class KotlinProjectionMemberPlanner(
     val abiSlotBindings = slots(type)
     val augmentation = semanticHelpers.requiredInterfaceAugmentationDescriptor(type)
     private val referenceNames = InterfaceReferenceNames(augmentation.requiredInterfaceNames)
+    private val staticNames = type.activation.staticInterfaceNames.takeIf { it.isNotEmpty() }
+        ?.let { InterfaceReferenceNames(it, static = true) }
     val readOnlyCollections = mutableListOf<KotlinProjectionReadOnlyCollectionBinding>()
     val mutableCollections = mutableListOf<KotlinProjectionMutableCollectionBinding>()
 
@@ -314,7 +316,7 @@ internal class KotlinProjectionMemberPlanner(
         }
         if (static) {
             val key = "STATIC_$name"
-            val accessor = site.owner.substringAfterLast('.').replaceFirstChar(Char::lowercase)
+            val accessor = checkNotNull(staticNames).accessor(site.owner)
             statics.putIfAbsent(key, KotlinProjectionStaticMemberBinding(
                 bindingName = key,
                 ownerInterfaceQualifiedName = site.owner,
@@ -425,18 +427,31 @@ internal class KotlinProjectionMemberPlanner(
 
 // Names are local to a projected type. Interfaces in different namespaces and
 // distinct closed instances can have the same short name but different vtables.
-internal class InterfaceReferenceNames(owners: List<String>) {
+internal class InterfaceReferenceNames(owners: List<String>, static: Boolean) {
+    constructor(owners: List<String>) : this(owners, static = false)
+
     private val names = if (owners.size < 2) emptyMap() else buildMap {
-        val used = mutableSetOf<String>()
-        for (owner in owners) {
-            if (containsKey(owner)) continue
+        val used = hashSetOf<String>()
+        fun claim(owner: String, property: String): Boolean {
+            val key = if (static) property.uppercase() else property
+            val field = key + if (static) "_IID" else "Cache"
+            if (key in used || field in used) return false
+            used += key
+            used += field
+            put(owner, property)
+            return true
+        }
+        // Give existing spellings priority over synthesized suffixes (e.g. IOrigin_2).
+        for (owner in owners) if (owner !in this) claim(owner, baseName(owner))
+        if (size < owners.size) for (owner in owners) {
+            if (owner in this) continue
             val base = baseName(owner)
-            var name = base
             var suffix = 2
-            while (!used.add(name)) name = "${base}_${suffix++}"
-            put(owner, name)
+            while (!claim(owner, "${base}_$suffix")) suffix++
         }
     }
+
+    fun accessor(owner: String): String = property(owner).removePrefix("_")
 
     fun property(owner: String, defaultInterface: String? = null): String =
         if (owner == defaultInterface) "_defaultInterface" else names[owner] ?: baseName(owner)

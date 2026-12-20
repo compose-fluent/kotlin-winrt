@@ -586,10 +586,10 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
     KotlinProjectionCompanionKind.StaticInterfaces ->
         TypeSpec.objectBuilder("StaticInterfaces")
             .apply {
+                val names = InterfaceReferenceNames(plan.staticInterfaceNames, static = true)
                 plan.staticInterfaceBindings.forEach { binding ->
-                    val interfaceConstantName = binding.qualifiedName.substringAfterLast('.').uppercase()
-                    val ownerAccessorName = binding.qualifiedName.substringAfterLast('.').replaceFirstChar(Char::lowercase)
-                    val ownerCachePropertyName = "_$ownerAccessorName"
+                    val interfaceConstantName = names.accessor(binding.qualifiedName).uppercase()
+                    val ownerCachePropertyName = names.property(binding.qualifiedName)
                     addProperty(
                         PropertySpec.builder(interfaceConstantName, String::class)
                             .addModifiers(KModifier.CONST)
@@ -620,7 +620,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                 plan.staticInterfaceBindings
                     .filter { it.iid != null }
                     .forEach { binding ->
-                        val ownerAccessorName = binding.qualifiedName.substringAfterLast('.').replaceFirstChar(Char::lowercase)
+                        val ownerAccessorName = names.accessor(binding.qualifiedName)
                         // Only the winner returned by PUBLICATION may escape. The lazy keeps
                         // that same owner even after close, so the fast read never reactivates it.
                         val published = "__published_$ownerAccessorName"

@@ -15,14 +15,16 @@ class KotlinSupportNodeSharingTest {
             iid = Guid(id), methods = listOf(WinRTMethodDefinition("Read$side", "Int", methodRowId = 10)))
         val left = origin("Left", "11223344-5566-7788-99aa-bbccddeeff01")
         val right = origin("Right", "11223344-5566-7788-99aa-bbccddeeff02")
+        val cached = origin("Zed", "11223344-5566-7788-99aa-bbccddeeff04").copy(name = "IOriginCache")
         val reader = WinRTTypeDefinition("Sample", "IReader", WinRTTypeKind.Interface,
             iid = Guid("11223344-5566-7788-99aa-bbccddeeff03"),
-            implementedInterfaces = listOf(left, right).map { WinRTInterfaceImplementationDefinition(it.qualifiedName) })
+            implementedInterfaces = listOf(left, right, cached).map { WinRTInterfaceImplementationDefinition(it.qualifiedName) })
         val wrapper = WinRTTypeDefinition("Sample", "Reader", WinRTTypeKind.RuntimeClass,
             defaultInterfaceName = reader.qualifiedName,
             implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(reader.qualifiedName, isDefault = true)))
         val model = WinRTMetadataModel(listOf(
             WinRTNamespace(left.namespace, listOf(left)), WinRTNamespace(right.namespace, listOf(right)),
+            WinRTNamespace(cached.namespace, listOf(cached)),
             WinRTNamespace("Sample", listOf(reader, wrapper)),
         ))
         val files = KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
@@ -35,6 +37,29 @@ class KotlinSupportNodeSharingTest {
             assertTrue(source, source.contains("nativeObject,RightIOrigin.Metadata.IID"))
             assertTrue(source, source.contains("_iOrigin,LeftIOrigin.Metadata.READLEFT_SLOT"))
             assertTrue(source, source.contains("_iOrigin_2,RightIOrigin.Metadata.READRIGHT_SLOT"))
+            assertTrue(source, source.contains("_iOriginCache_2,IOriginCache.Metadata.READZED_SLOT"))
+        }
+    }
+
+    @Test
+    fun static_interfaces_reserve_iid_constants_and_keep_existing_numbered_accessors() {
+        fun factory(namespace: String, name: String, index: Int) = WinRTTypeDefinition(
+            "Sample.$namespace", name, WinRTTypeKind.Interface, iid = Guid("11223344-5566-7788-99aa-bbccddeeff0$index"),
+            methods = listOf(WinRTMethodDefinition("Open$namespace", "Int", methodRowId = index)),
+        )
+        val owners = listOf(factory("A", "IOrigin", 1), factory("B", "IOrigin", 2),
+            factory("C", "IOrigin_IID", 3), factory("D", "IOrigin_2", 4))
+        val type = WinRTTypeDefinition("Sample", "StaticReader", WinRTTypeKind.RuntimeClass,
+            activation = WinRTActivationShape(staticInterfaceNames = owners.map { it.qualifiedName }),
+            methods = owners.flatMap { it.methods }.map { it.copy(isStatic = true) })
+        val model = WinRTMetadataModel((owners + type).map { WinRTNamespace(it.namespace, listOf(it)) })
+        val source = KotlinProjectionGenerator().generate(model).single { it.relativePath == "sample/StaticReader.kt" }
+            .contents.replace(Regex("\\s+"), "")
+        owners.zip(listOf("iOrigin", "iOrigin_3", "iOrigin_IID_2", "iOrigin_2")).forEach { (owner, accessor) ->
+            val constant = accessor.uppercase()
+            assertTrue(source, source.contains("val$constant:String=\"${owner.qualifiedName}\""))
+            assertTrue(source, source.contains("val${constant}_IID:Guid=Guid(\"${owner.iid}\")"))
+            assertTrue(source, source.contains("StaticInterfaces.$accessor()"))
         }
     }
 
