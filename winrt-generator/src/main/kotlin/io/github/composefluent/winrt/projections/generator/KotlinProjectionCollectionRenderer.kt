@@ -145,7 +145,9 @@ private fun KotlinProjectionRenderer.collectionProjectionCall(
     if (arguments.size != count) return null
     val call = CodeBlock.builder().add("%T.%L(%L", owner, operation, value)
     for (element in arguments) {
-        call.add(", %L", collectionReferenceAdapterCode(element, hoistMetadata) ?: return null)
+        val codec = collectionReferenceAdapterCode(element, hoistMetadata) ?: return null
+        if (hoistMetadata) modulePlatformAbiCalls?.retainMetadataReference(codec)
+        call.add(", %L", codec)
     }
     if (operation == adapter.fromAbiFunctionName && count == 2) {
         val generic = if (mapping.mutableCollectionKind != null) WinRTCollectionInterfaceIds.iMap

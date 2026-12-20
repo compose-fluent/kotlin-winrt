@@ -28,6 +28,7 @@ private val WINRT_PROJECTION_ABI_VALUE_TRANSFORM_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionAbiValueTransform")
 private val WINRT_PROJECTION_ABI_REFERENCE_KIND_CLASS_NAME =
     ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionAbiReferenceKind")
+private val metadataReferencePattern = Regex("metadata_[0-9a-f]{16}")
 
 /** Selects ownership and placement for an already-composed typed WinRT call site. */
 class KotlinModulePlatformAbiCallSupport internal constructor(
@@ -53,9 +54,12 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     private val metadata = linkedMapOf<String, KotlinProjectionModuleMetadata>()
     private val externalMetadataReferences = linkedSetOf<String>()
 
-    /** Closed projection helpers consume module metadata without going through a codec body. */
+    /** Generated declarations can consume metadata directly, without a retained codec. */
     internal fun retainMetadataReference(expression: CodeBlock) {
-        externalMetadataReferences += expression.toString()
+        if (metadata.isEmpty()) return
+        for (match in metadataReferencePattern.findAll(expression.toString())) {
+            externalMetadataReferences += match.value
+        }
     }
 
     init {
@@ -445,15 +449,14 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         val byName = values.associateBy(KotlinProjectionModuleMetadata::name)
         // Generated names have a fixed-width hash. Scan each expression once instead of
         // formatting and searching it separately for every registered metadata value.
-        val referencePattern = Regex("metadata_[0-9a-f]{16}")
         fun references(text: String): List<KotlinProjectionModuleMetadata> =
-            referencePattern.findAll(text)
+            metadataReferencePattern.findAll(text)
                 .mapNotNull { byName[it.value] }
                 .distinctBy(KotlinProjectionModuleMetadata::name)
                 .sortedBy(KotlinProjectionModuleMetadata::name)
                 .toList()
         val roots = codecs.values.flatMap { references(it.body.toString()) } +
-            externalMetadataReferences.flatMap(::references)
+            externalMetadataReferences.mapNotNull(byName::get)
         if (roots.isEmpty()) return emptyList()
 
         val reachable = linkedSetOf<String>()
