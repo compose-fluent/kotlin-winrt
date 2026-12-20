@@ -10,9 +10,48 @@ import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
+import io.github.composefluent.winrt.metadata.WinRTVtableLayout
 import io.github.composefluent.winrt.metadata.metadataParameterCategoryFor
 import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
+
+// Keep the projected name and its source row together for both consumers and CCWs.
+private fun WinRTTypeDefinition.forEachLocalSlot(
+    visit: (constant: String, row: Int?, name: String?, method: WinRTMethodDefinition?) -> Unit,
+) {
+    for (method in methods) {
+        if (method.isOrdinaryProjectedMethod()) {
+            visit(method.abiSlotConstantName(methods), method.methodRowId, method.name, method)
+        }
+    }
+    for (property in properties) {
+        if (property.isStatic) continue
+        if (property.hasNativeProjectionGetterAccessor()) {
+            visit("${property.name.uppercase()}_GETTER_SLOT", property.getterMethodRowId, property.getterMethodName, null)
+        }
+        if (property.hasNativeProjectionSetterAccessor()) {
+            visit("${property.name.uppercase()}_SETTER_SLOT", property.setterMethodRowId, property.setterMethodName, null)
+        }
+    }
+    for (event in events) {
+        if (event.isStatic) continue
+        if (event.hasNativeProjectionAddAccessor()) {
+            visit("${event.name.uppercase()}_ADD_SLOT", event.addMethodRowId, event.addMethodName, null)
+        }
+        if (event.hasNativeProjectionRemoveAccessor()) {
+            visit("${event.name.uppercase()}_REMOVE_SLOT", event.removeMethodRowId, event.removeMethodName, null)
+        }
+    }
+}
+
+// A synthetic order is useful for consuming an in-memory model, but a published
+// COM vtable requires explicit MethodDef rows for every local member.
+internal fun KotlinTypeProjectionPlan.authoredSlotOrder(): Map<String, Int?> = buildMap {
+    for (binding in abiSlotBindings) put(binding.constantName, binding.slot)
+    type.forEachLocalSlot { constant, row, _, _ ->
+        if (row == null || constant !in this) put(constant, null)
+    }
+}
 
 internal class StaticMethodSignature(private val method: WinRTMethodDefinition) {
     override fun hashCode(): Int = 31 * method.name.hashCode() + method.parameters.size
@@ -396,37 +435,18 @@ internal class KotlinProjectionMemberPlanner(
     }
 
     private fun planAbiSlotBindings(type: WinRTTypeDefinition): List<KotlinProjectionAbiSlotBinding> {
-        val methodSlotNamesByRowId = type.methods
-            .mapNotNull { method -> method.methodRowId?.let { it to method.abiSlotConstantName(type.methods) } }
-            .toMap()
-        val methodDescriptorsByConstant = semanticHelpers.methodVtableDescriptors(type)
-            .associateBy { descriptor ->
-                descriptor.methodRowId?.let(methodSlotNamesByRowId::get) ?: descriptor.methodName.methodSlotConstantName()
-            }
-        val fastAbiSlotStart = semanticHelpers.getFastAbiClassForInterface(type)
+        val layout = WinRTVtableLayout(type)
+        val start = semanticHelpers.getFastAbiClassForInterface(type)
             ?.interfaceSlots
-            ?.firstOrNull { slot -> slot.interfaceName == type.qualifiedName }
-            ?.vtableStartIndex
-        val localMembers = type.localAbiMemberOrders()
-        // The local row list is sorted. A method and its accessor can name the same slot.
-        var lastRow: Int? = null
-        var index = -1
-        return localMembers.map { member ->
-            if (member.rowId != lastRow) {
-                lastRow = member.rowId
-                index++
+            ?.firstOrNull { it.interfaceName == type.qualifiedName }
+            ?.vtableStartIndex ?: WinRTVtableLayout.FIRST_METHOD_SLOT
+        return buildList {
+            type.forEachLocalSlot { constant, row, name, method ->
+                val descriptor = method?.let(layout::descriptor)
+                val index = descriptor?.vmethodIndex ?: layout.accessorIndex(name, row) ?: return@forEachLocalSlot
+                add(KotlinProjectionAbiSlotBinding(constant, start + index, descriptor))
             }
-            val constantName = member.constantName
-            val descriptor = methodDescriptorsByConstant[constantName]
-            KotlinProjectionAbiSlotBinding(
-                constantName = constantName,
-                slot = fastAbiSlotStart?.plus(index)
-                    ?: descriptor?.slotIndex
-                    // WinRT required interfaces augment the projected surface but remain separate
-                    // COM interfaces. Only local ABI members follow IInspectable's six slots.
-                    ?: 6 + index,
-                descriptor = descriptor,
-            )
+            sortBy(KotlinProjectionAbiSlotBinding::slot)
         }
     }
 

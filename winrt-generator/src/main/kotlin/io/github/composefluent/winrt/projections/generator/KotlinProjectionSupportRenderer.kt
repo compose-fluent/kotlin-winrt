@@ -1764,9 +1764,9 @@ class KotlinProjectionSupportRenderer private constructor(
         if (interfacePlan.instanceMemberBindings.isEmpty()) {
             return CodeBlock.of("emptyList()")
         }
-        val slotOrder = interfacePlan.abiSlotBindings.associate { it.constantName to it.slot }
+        val slotOrder = interfacePlan.authoredSlotOrder()
         interfacePlan.instanceMemberBindings.forEach { binding ->
-            require(slotOrder.containsKey(binding.slotConstantName)) {
+            require(slotOrder[binding.slotConstantName] != null) {
                 "Support renderer requires authored factory binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to carry ABI slot metadata before rendering server activation factory definitions."
             }
             require(
@@ -2729,9 +2729,9 @@ class KotlinProjectionSupportRenderer private constructor(
         if (interfacePlan.instanceMemberBindings.isEmpty()) {
             return CodeBlock.of("emptyList()")
         }
-        val slotOrder = interfacePlan.abiSlotBindings.associate { it.constantName to it.slot }
+        val slotOrder = interfacePlan.authoredSlotOrder()
         interfacePlan.instanceMemberBindings.forEach { binding ->
-            require(slotOrder.containsKey(binding.slotConstantName)) {
+            require(slotOrder[binding.slotConstantName] != null) {
                 "Support renderer requires authored CCW binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to carry ABI slot metadata before rendering authoring CCW definitions."
             }
             require(

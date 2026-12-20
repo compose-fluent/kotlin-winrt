@@ -723,32 +723,15 @@ class KotlinProjectionGenerator(
         interfacePlan: KotlinTypeProjectionPlan,
     ) {
         val interfaceType = interfacePlan.type
-        interfaceType.methods
-            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .forEach { method ->
-                val bindingName = method.abiSlotConstantName(interfaceType.methods)
-                validateAuthoredCcwSlotMetadataContract(authoredPlan, interfacePlan, bindingName)
+        val members = interfacePlan.instanceMemberBindings.mapTo(hashSetOf()) { it.bindingName }
+        for ((bindingName, slot) in interfacePlan.authoredSlotOrder()) {
+            require(bindingName in members) {
+                "Generator requires authored runtime class ${authoredPlan.type.qualifiedName} CCW binding ${interfaceType.qualifiedName}.$bindingName to be present before support rendering."
             }
-        interfaceType.properties
-            .filterNot(WinRTPropertyDefinition::isStatic)
-            .forEach { property ->
-                if (property.hasNativeProjectionGetterAccessor()) {
-                    validateAuthoredCcwSlotMetadataContract(authoredPlan, interfacePlan, "${property.name.uppercase()}_GETTER_SLOT")
-                }
-                if (property.hasNativeProjectionSetterAccessor()) {
-                    validateAuthoredCcwSlotMetadataContract(authoredPlan, interfacePlan, "${property.name.uppercase()}_SETTER_SLOT")
-                }
+            require(slot != null) {
+                "Generator requires authored runtime class ${authoredPlan.type.qualifiedName} CCW binding ${interfaceType.qualifiedName}.$bindingName to carry ABI slot metadata before support rendering."
             }
-        interfaceType.events
-            .filterNot(WinRTEventDefinition::isStatic)
-            .forEach { event ->
-                if (event.hasNativeProjectionAddAccessor()) {
-                    validateAuthoredCcwSlotMetadataContract(authoredPlan, interfacePlan, "${event.name.uppercase()}_ADD_SLOT")
-                }
-                if (event.hasNativeProjectionRemoveAccessor()) {
-                    validateAuthoredCcwSlotMetadataContract(authoredPlan, interfacePlan, "${event.name.uppercase()}_REMOVE_SLOT")
-                }
-            }
+        }
         interfacePlan.instanceMemberBindings.forEach { binding ->
             val event = interfaceType.events.firstOrNull { event ->
                 binding.bindingName == "${event.name.uppercase()}_ADD_SLOT" ||
@@ -762,20 +745,6 @@ class KotlinProjectionGenerator(
                     "Generator requires authored runtime class ${authoredPlan.type.qualifiedName} CCW binding ${interfaceType.qualifiedName}.${binding.bindingName} to use supported authored ABI metadata before support rendering; unsupported $reason.",
                 )
             }
-        }
-    }
-
-    private fun validateAuthoredCcwSlotMetadataContract(
-        authoredPlan: KotlinTypeProjectionPlan,
-        interfacePlan: KotlinTypeProjectionPlan,
-        bindingName: String,
-    ) {
-        val interfaceType = interfacePlan.type
-        require(interfacePlan.instanceMemberBindings.any { it.bindingName == bindingName }) {
-            "Generator requires authored runtime class ${authoredPlan.type.qualifiedName} CCW binding ${interfaceType.qualifiedName}.$bindingName to be present before support rendering."
-        }
-        require(interfacePlan.abiSlotBindings.any { it.constantName == bindingName }) {
-            "Generator requires authored runtime class ${authoredPlan.type.qualifiedName} CCW binding ${interfaceType.qualifiedName}.$bindingName to carry ABI slot metadata before support rendering."
         }
     }
 

@@ -1908,6 +1908,36 @@ class WinRTMetadataModelTest {
     }
 
     @Test
+    fun fast_abi_counts_overloads_once_per_slot_and_merges_accessor_aliases() {
+        fun read(argument: String, row: Int?) = WinRTMethodDefinition(
+            "Read", "Int", listOf(WinRTParameterDefinition("value", argument)), methodRowId = row,
+        )
+        val owner = WinRTTypeDefinition(
+            "Sample", "IStore", WinRTTypeKind.Interface, isExclusiveTo = true,
+            methods = listOf(read("Long", 15), read("Int", 11), read("Boolean", null), read("String", null),
+                WinRTMethodDefinition("get_Size", "Int", isSpecialName = true, methodRowId = 12)),
+            properties = listOf(WinRTPropertyDefinition("Size", "Int", getterMethodName = "get_Size", getterMethodRowId = 12)),
+        )
+        val next = WinRTTypeDefinition(
+            "Sample", "IStore2", WinRTTypeKind.Interface, isExclusiveTo = true,
+            properties = listOf(WinRTPropertyDefinition("Count", "Int", getterMethodRowId = 22)),
+        )
+        val store = WinRTTypeDefinition(
+            "Sample", "Store", WinRTTypeKind.RuntimeClass, isFastAbi = true,
+            defaultInterfaceName = owner.qualifiedName, implementedInterfaces = listOf(
+                WinRTInterfaceImplementationDefinition(owner.qualifiedName, isDefault = true),
+                WinRTInterfaceImplementationDefinition(next.qualifiedName),
+            ),
+        )
+        val helpers = WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(owner, next, store)))).semanticHelpers()
+        val fast = checkNotNull(helpers.getFastAbiClassForClass(store))
+        assertEquals(listOf(5, 1), fast.interfaceSlots.map { it.methodCount })
+        assertEquals(listOf(7, 11), fast.propertySlots.map { it.getterVtableIndex })
+        assertEquals((6..10).toList(), helpers.methodVtableDescriptors(owner).map { it.slotIndex })
+        assertEquals(listOf(8, 6, 9, 10, 7), owner.methods.map { helpers.methodVtableDescriptor(owner, it).slotIndex })
+    }
+
+    @Test
     fun fast_abi_slots_count_normalized_property_accessors() {
         val defaultInterface = WinRTTypeDefinition(
             namespace = "Sample.FastAbi",

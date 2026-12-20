@@ -579,11 +579,6 @@ internal fun KotlinProjectionMappedType.isBindableCollectionMapping(): Boolean =
         abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVector ||
         abiValueKind == KotlinProjectionAbiValueKind.MappedBindableVectorView
 
-internal data class AbiMemberOrder(
-    val rowId: Int,
-    val constantName: String,
-)
-
 // Static interface methods project as class methods. Projection nullability also
 // does not participate in the WinMD signature; parameter direction does.
 internal fun WinRTMethodDefinition.matchesMethodSignature(other: WinRTMethodDefinition): Boolean {
@@ -597,9 +592,6 @@ internal fun WinRTMethodDefinition.matchesMethodSignature(other: WinRTMethodDefi
         left.direction == right.direction && left.typeName.removeSuffix("?") == right.typeName.removeSuffix("?")
     }
 }
-
-internal fun String.methodSlotConstantName(): String =
-    "${uppercase()}_SLOT"
 
 internal fun WinRTMethodDefinition.abiSlotConstantName(methods: List<WinRTMethodDefinition>): String {
     val baseName = "${name.uppercase()}_SLOT"
@@ -667,31 +659,6 @@ private fun WinRTMappedTypeDescriptor.requiresKotlinMappedSupportDeclaration(typ
     hasCustomMembersOutput ||
         type.kind == WinRTTypeKind.Delegate ||
         abiQualifiedName == "Windows.Foundation.Collections.IKeyValuePair"
-
-internal fun WinRTTypeDefinition.localAbiMemberOrders(): List<AbiMemberOrder> =
-    buildList<AbiMemberOrder> {
-        properties.forEach { property ->
-            property.getterMethodRowId?.let { rowId ->
-                add(AbiMemberOrder(rowId, "${property.name.uppercase()}_GETTER_SLOT"))
-            }
-            property.setterMethodRowId?.let { rowId ->
-                add(AbiMemberOrder(rowId, "${property.name.uppercase()}_SETTER_SLOT"))
-            }
-        }
-        events.forEach { event ->
-            event.addMethodRowId?.let { rowId ->
-                add(AbiMemberOrder(rowId, "${event.name.uppercase()}_ADD_SLOT"))
-            }
-            event.removeMethodRowId?.let { rowId ->
-                add(AbiMemberOrder(rowId, "${event.name.uppercase()}_REMOVE_SLOT"))
-            }
-        }
-        for (method in methods) {
-            val rowId = method.methodRowId ?: continue
-            if (method.isOrdinaryProjectedMethod()) add(AbiMemberOrder(rowId, method.abiSlotConstantName(methods)))
-        }
-        sortBy(AbiMemberOrder::rowId)
-    }
 
 internal fun splitGenericArguments(arguments: String): List<String> {
     if (arguments.isBlank()) {

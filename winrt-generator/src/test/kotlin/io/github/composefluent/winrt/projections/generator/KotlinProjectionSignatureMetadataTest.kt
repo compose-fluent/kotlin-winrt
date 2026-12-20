@@ -80,8 +80,25 @@ class KotlinProjectionSignatureMetadataTest {
             val bindings = store.methods.map { checkNotNull(plan.staticMethodBinding(it)) }
             assertEquals(owners.map { it.qualifiedName }, bindings.map { it.slotInterfaceQualifiedName })
             assertEquals(2, bindings.map { it.bindingName }.distinct().size)
-            assertTrue(bindings.all { it.slotConstantName == "READ_SLOT" })
+            assertTrue(bindings.all { it.slotConstantName == "READ_SLOT" && it.slot == 6 })
         }
+    }
+
+    @Test
+    fun rowless_methods_and_accessors_follow_ranked_rows_in_the_same_local_vtable() {
+        val source = WinRTTypeDefinition(
+            "Sample", "ISource", WinRTTypeKind.Interface,
+            methods = listOf(WinRTMethodDefinition("Read", "Int"), WinRTMethodDefinition("Reset", "Unit", methodRowId = 20)),
+            properties = listOf(WinRTPropertyDefinition("Size", "Int", getterMethodName = "get_Size")),
+            events = listOf(WinRTEventDefinition("Changed", "Sample.Handler", addMethodName = "add_Changed", removeMethodRowId = 30)),
+        )
+        val plan = KotlinProjectionPlanner().planNamespace(
+            WinRTNamespace("Sample", listOf(source)), typesByQualifiedName = mapOf(source.qualifiedName to source),
+        ).single()
+        val slots = plan.abiSlotBindings.associate { it.constantName to it.slot }
+        assertEquals(mapOf("RESET_SLOT" to 6, "CHANGED_REMOVE_SLOT" to 7, "SIZE_GETTER_SLOT" to 8,
+            "CHANGED_ADD_SLOT" to 9, "READ_SLOT" to 10), slots)
+        assertTrue(plan.instanceMemberBindings.all { it.slot == slots.getValue(it.slotConstantName) })
     }
 
     @Test

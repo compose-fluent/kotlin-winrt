@@ -1043,12 +1043,36 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         val closure = closureResolver.resolveRuntimeClass(type)
         val defaultInterface = closure.fastAbiInterfaces.firstOrNull { it.isDefault }
         val otherInterfaces = closure.fastAbiInterfaces.filterNot { it.isDefault }
+        var start = WinRTVtableLayout.FIRST_METHOD_SLOT
+        val properties = mutableListOf<WinRTFastAbiPropertySlot>()
+        val interfaces = closure.fastAbiInterfaces.mapIndexed { index, owner ->
+            val declaration = owner.definitionType
+            val layout = declaration?.let(::WinRTVtableLayout)
+            for (property in declaration?.properties.orEmpty()) {
+                properties += WinRTFastAbiPropertySlot(
+                    propertyName = property.name,
+                    getterMethodName = property.getterMethodName,
+                    setterMethodName = property.setterMethodName,
+                    vtableStartIndex = start,
+                    getterVtableIndex = layout?.accessorIndex(property.getterMethodName, property.getterMethodRowId)?.plus(start),
+                    setterVtableIndex = layout?.accessorIndex(property.setterMethodName, property.setterMethodRowId)?.plus(start),
+                )
+            }
+            WinRTFastAbiInterfaceSlot(
+                interfaceName = owner.interfaceName,
+                interfaceType = owner.interfaceType,
+                isDefault = owner.isDefault,
+                vtableStartIndex = start,
+                methodCount = layout?.methodCount ?: 0,
+                hierarchyOffsetAfterDefault = if (index == 0) closure.classHierarchyIndex else 0,
+            ).also { start = it.nextVtableStartIndex }
+        }
         return WinRTFastAbiClassDescriptor(
             classType = type,
             defaultInterface = defaultInterface,
             otherInterfaces = otherInterfaces,
-            interfaceSlots = fastAbiInterfaceSlots(closure),
-            propertySlots = fastAbiPropertySlots(closure),
+            interfaceSlots = interfaces,
+            propertySlots = properties,
         )
     }
 
@@ -1591,61 +1615,10 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
     }
 
     fun methodVtableDescriptors(type: WinRTTypeDefinition): List<WinRTMethodVtableDescriptor> =
-        VtableLayout(type).descriptors()
+        WinRTVtableLayout(type).descriptors()
 
     fun methodVtableDescriptor(type: WinRTTypeDefinition, method: WinRTMethodDefinition): WinRTMethodVtableDescriptor =
-        VtableLayout(type).descriptor(method)
-
-    // Accessors may also appear as methods. Rank distinct WinMD rows once for the whole
-    // declaration. Synthetic members without a row share the first slot for their name.
-    private class VtableLayout(type: WinRTTypeDefinition) {
-        private val declaration = type.normalized()
-        private val rowIndex: Map<Int, Int>
-        val nameIndex: Map<String, Int>
-
-        init {
-            val members = buildList {
-                fun addAccessor(name: String?, rowId: Int?) {
-                    if (name != null) add(name to (declaration.methods.firstOrNull { it.name == name }?.methodRowId ?: rowId))
-                }
-                declaration.properties.forEach {
-                    addAccessor(it.getterMethodName, it.getterMethodRowId)
-                    addAccessor(it.setterMethodName, it.setterMethodRowId)
-                }
-                declaration.events.forEach {
-                    addAccessor(it.addMethodName, it.addMethodRowId)
-                    addAccessor(it.removeMethodName, it.removeMethodRowId)
-                }
-                declaration.methods.forEach { add(it.name to it.methodRowId) }
-            }
-            rowIndex = members.mapNotNull { it.second }.distinct().sorted().withIndex().associate { it.value to it.index }
-            var next = rowIndex.size
-            nameIndex = buildMap {
-                for ((name, row) in members) {
-                    getOrPut(name) { row?.let(rowIndex::getValue) ?: next++ }
-                }
-            }
-        }
-
-        private fun indexOf(method: WinRTMethodDefinition): Int =
-            method.methodRowId?.let(rowIndex::get) ?: nameIndex[method.name] ?: 0
-
-        fun vmethodName(method: WinRTMethodDefinition): String = "${method.name}_${indexOf(method)}"
-
-        fun descriptors(): List<WinRTMethodVtableDescriptor> = declaration.methods.map(::descriptor)
-
-        fun descriptor(method: WinRTMethodDefinition): WinRTMethodVtableDescriptor {
-            val index = indexOf(method)
-            return WinRTMethodVtableDescriptor(
-                ownerTypeName = declaration.qualifiedName,
-                methodName = method.name,
-                methodRowId = method.methodRowId,
-                vmethodIndex = index,
-                vmethodName = "${method.name}_$index",
-                slotIndex = INSPECTABLE_METHOD_COUNT + index,
-            )
-        }
-    }
+        WinRTVtableLayout(type).descriptor(method)
 
     fun signatureWriterDescriptor(method: WinRTMethodDefinition): WinRTSignatureWriterDescriptor {
         val signature = methodSignature(method)
@@ -1790,7 +1763,7 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         type: WinRTTypeDefinition,
         context: WinRTMetadataProjectionContext = WinRTMetadataProjectionContext(sources = emptyList()),
     ): WinRTVtableWriterDescriptor {
-        val layout = VtableLayout(type)
+        val layout = WinRTVtableLayout(type)
         return WinRTVtableWriterDescriptor(
             typeName = type.qualifiedName,
             methods = layout.descriptors(),
@@ -2149,48 +2122,6 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
             )
     }
 
-    private fun fastAbiInterfaceSlots(closure: WinRTRuntimeClassClosureDescriptor): List<WinRTFastAbiInterfaceSlot> {
-        var vtableStartIndex = 6
-        return closure.fastAbiInterfaces.mapIndexed { index, interfaceDescriptor ->
-            // MethodDef rows include property/event accessors in WinMD. The normalized model also
-            // exposes those accessors through properties/events and may omit them from `methods`,
-            // so count the merged ABI method order rather than only ordinary methods.
-            val methodCount = interfaceDescriptor.definitionType?.let(::VtableLayout)?.nameIndex?.size ?: 0
-            val slot = WinRTFastAbiInterfaceSlot(
-                interfaceName = interfaceDescriptor.interfaceName,
-                interfaceType = interfaceDescriptor.interfaceType,
-                isDefault = interfaceDescriptor.isDefault,
-                vtableStartIndex = vtableStartIndex,
-                methodCount = methodCount,
-                hierarchyOffsetAfterDefault = if (index == 0) closure.classHierarchyIndex else 0,
-            )
-            vtableStartIndex = slot.nextVtableStartIndex
-            slot
-        }
-    }
-
-    private fun fastAbiPropertySlots(closure: WinRTRuntimeClassClosureDescriptor): List<WinRTFastAbiPropertySlot> {
-        val slots = mutableListOf<WinRTFastAbiPropertySlot>()
-        fastAbiInterfaceSlots(closure).forEach { interfaceSlot ->
-            val interfaceDescriptor = closure.fastAbiInterfaces.first { it.interfaceName == interfaceSlot.interfaceName }
-            val interfaceType = interfaceDescriptor.definitionType
-            val methodOrder = interfaceType?.let(::VtableLayout)?.nameIndex.orEmpty()
-            interfaceType?.properties.orEmpty().forEach { property ->
-                val getterOffset = property.getterMethodName?.let { methodOrder[it] }
-                val setterOffset = property.setterMethodName?.let { methodOrder[it] }
-                slots += WinRTFastAbiPropertySlot(
-                    propertyName = property.name,
-                    getterMethodName = property.getterMethodName,
-                    setterMethodName = property.setterMethodName,
-                    vtableStartIndex = interfaceSlot.vtableStartIndex,
-                    getterVtableIndex = getterOffset?.let { interfaceSlot.vtableStartIndex + it },
-                    setterVtableIndex = setterOffset?.let { interfaceSlot.vtableStartIndex + it },
-                )
-            }
-        }
-        return slots
-    }
-
     private fun WinRTTypeRef.containsGenericTypeParameter(): Boolean {
         val normalized = normalized()
         return normalized.kind == WinRTTypeRefKind.GenericTypeParameter ||
@@ -2456,7 +2387,6 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         )
         private const val SYSTEM_FLAGS_ATTRIBUTE = "System.FlagsAttribute"
         private const val WINDOWS_FOUNDATION_METADATA_EXCLUSIVE_TO_ATTRIBUTE = "Windows.Foundation.Metadata.ExclusiveToAttribute"
-        private const val INSPECTABLE_METHOD_COUNT = 6
         private val PROJECTION_AFFECTING_AUXILIARY_TABLES = setOf("FieldMarshal", "ImplMap", "FieldRVA", "DeclSecurity", "ModuleRef")
         private val KOTLIN_KEYWORDS = setOf(
             "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface",
