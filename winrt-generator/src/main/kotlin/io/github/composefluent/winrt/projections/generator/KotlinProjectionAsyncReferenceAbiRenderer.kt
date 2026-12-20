@@ -636,7 +636,6 @@ internal fun KotlinProjectionRenderer.customObjectAsyncOperationResultReadbackEx
 ): CodeBlock? {
     val customAbi = customObjectAbi(resultBinding) ?: return null
     val projectedType = resolveTypeName(resultBinding.resolvedTypeName)
-    val projectedClassLiteralType = projectedType.copy(nullable = false)
     val nullReadback = if (resultBinding.isNullableAbiReturn) {
         CodeBlock.of("if (%T.isNull(__operationResultPointer)) null else ", PLATFORM_ABI_CLASS_NAME)
     } else {
@@ -646,31 +645,10 @@ internal fun KotlinProjectionRenderer.customObjectAsyncOperationResultReadbackEx
             "WINRT_E_NULL_ASYNC_ABI_RESULT",
         )
     }
-    val readback = if (customAbi.fromAbiFunctionName == "objectFromAbi") {
-        CodeBlock.of(
-            "%T.%L(__operationResultPointer, %T(%S, %T(%S)), %T::class) ?: error(%S)",
-            WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-            customAbi.fromAbiFunctionName,
-            WINRT_TYPE_HANDLE_CLASS_NAME,
-            customAbi.typeHandleName,
-            GUID_CLASS_NAME,
-            customAbi.interfaceId.toString(),
-            projectedType,
-            "WINRT_E_NULL_ASYNC_PROJECTED_RESULT",
-        )
-    } else {
-        CodeBlock.of(
-            "%T.%L(__operationResultPointer) ?: error(%S)",
-            WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-            customAbi.fromAbiFunctionName,
-            "WINRT_E_NULL_ASYNC_PROJECTED_RESULT",
-        )
-    }
+    val readback = customObjectRead(customAbi, CodeBlock.of("__operationResultPointer"), projectedType, owned = true)
     return CodeBlock.of(
-        "run {\nval __operationResultPointer = %T.readPointer(__operationResultOut)\n%L%L\n}",
-        PLATFORM_ABI_CLASS_NAME,
-        nullReadback,
-        readback,
+        "run {\nval __operationResultPointer = %T.readPointer(__operationResultOut)\n%L%L ?: error(%S)\n}",
+        PLATFORM_ABI_CLASS_NAME, nullReadback, readback, "WINRT_E_NULL_ASYNC_PROJECTED_RESULT",
     )
 }
 

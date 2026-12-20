@@ -3406,27 +3406,10 @@ class KotlinProjectionSupportRenderer private constructor(
         index: Int,
     ): CodeBlock {
         val pointerExpression = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME)
-        val projectedType = typeRenderer.resolveTypeName(binding.resolvedTypeName).copy(nullable = false)
-        val expression = if (customAbi.fromAbiFunctionName == "objectFromAbi") {
-            CodeBlock.of(
-                "%T.%L(%L, %T(%S, %T(%S)), %T::class)",
-                WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                customAbi.fromAbiFunctionName,
-                pointerExpression,
-                WINRT_TYPE_HANDLE_CLASS_NAME,
-                customAbi.typeHandleName,
-                GUID_CLASS_NAME,
-                customAbi.interfaceId.toString(),
-                projectedType,
-            )
-        } else {
-            CodeBlock.of(
-                "%T.%L(%L)",
-                WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                customAbi.fromAbiFunctionName,
-                pointerExpression,
-            )
-        }
+        val type = typeRenderer.resolveTypeName(binding.resolvedTypeName)
+        val expression = typeRenderer.retainProjectionMetadata(
+            typeRenderer.customObjectRead(customAbi, pointerExpression, type, owned = false),
+        )
         return if (binding.isNullableAbiTypeName) {
             expression
         } else {
@@ -3635,7 +3618,7 @@ class KotlinProjectionSupportRenderer private constructor(
         KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> authoringCcwWriteAsyncReferenceReturnCode(binding, outExpression, valueExpression)
         KotlinProjectionAbiValueKind.ProjectedInterface,
         KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
-            customObjectAbi(binding)?.let { authoringCcwWriteCustomObjectReturnCode(binding, it, outExpression, valueExpression) }
+            customObjectAbi(binding)?.let { authoringCcwWriteCustomObjectReturnCode(it, outExpression, valueExpression) }
                 ?: authoringCcwWriteObjectReturnCode(binding, outExpression, valueExpression)
         KotlinProjectionAbiValueKind.Reference -> authoringCcwWriteReferenceReturnCode(
             binding = binding,
@@ -3715,21 +3698,13 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun authoringCcwWriteCustomObjectReturnCode(
-        binding: KotlinProjectionAbiTypeBinding,
         customAbi: KotlinProjectionCustomObjectAbi,
         outExpression: String,
         valueExpression: String,
-    ): CodeBlock =
-        CodeBlock.of(
-            "%T.%L(%L, %T(%S)).use { __returnReference -> %T.writePointer(%L, __returnReference.acquireOwnedPointer().asRawAddress()) }",
-            WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-            if (binding.isNullableAbiReturn) "createObjectReferenceOrNull" else customAbi.createReferenceFunctionName,
-            valueExpression,
-            GUID_CLASS_NAME,
-            customAbi.interfaceId.toString(),
-            PLATFORM_ABI_CLASS_NAME,
-            outExpression,
-        )
+    ): CodeBlock = CodeBlock.of(
+        "%T.writePointer(%L, %L)", PLATFORM_ABI_CLASS_NAME, outExpression,
+        typeRenderer.detachCustomObject(customAbi, CodeBlock.of("%L", valueExpression)),
+    )
 
     private fun authoringCcwWriteArrayReturnCode(
         binding: KotlinProjectionAbiTypeBinding,
@@ -3847,12 +3822,6 @@ class KotlinProjectionSupportRenderer private constructor(
         "queryInterfaceFor" + plan.type.qualifiedName
             .replace(".", "_")
             .replace("`", "_")
-
-    private fun delegateValueKindList(bindings: List<KotlinProjectionAbiTypeBinding>): String =
-        bindings.joinToString(prefix = "listOf(", postfix = ")") { delegateValueKindName(it) }
-
-    private fun delegateValueKindName(binding: KotlinProjectionAbiTypeBinding): String =
-        typeRenderer.delegateInvokeValueKindCode(binding).toString()
 
     private fun defaultValueExpression(binding: KotlinProjectionAbiTypeBinding): String =
         when (binding.kind) {
@@ -4152,8 +4121,8 @@ ${invocation.toString().prependIndent("                        ")}
                         WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME,
                         GUID_CLASS_NAME,
                         (descriptor.interfaceId ?: invokeShape.interfaceId).toString(),
-                        eventSourceDelegateValueKindList(invokeShape.parameterBindings.map { it.typeBinding }),
-                        delegateValueKindName(invokeShape.returnBinding),
+                        typeRenderer.delegateInvokeParameterKindsCode(invokeShape.parameterBindings),
+                        typeRenderer.delegateInvokeReturnKindCode(invokeShape.returnBinding),
                     )
                     .build(),
             )
@@ -4210,7 +4179,8 @@ ${invocation.toString().prependIndent("                        ")}
             }
             val argument = binding.typeBinding
             val mapped = mappedTypeByAbiName(argument.typeName)
-            val code = if (mapped != null && mapped.callSiteAdapter?.outputUsesAsyncExpression != true &&
+            val code = if (mapped != null && mapped.customObjectAbi == null &&
+                mapped.callSiteAdapter?.outputUsesAsyncExpression != true &&
                 !isSupportedCollectionReturn(argument)
             ) {
                 CodeBlock.of("__args[%L] as %T", index, typeRenderer.resolveValueTypeName(argument))
@@ -4232,17 +4202,6 @@ ${invocation.toString().prependIndent("                        ")}
             .add("}\n")
             .build()
     }
-
-    private fun eventSourceDelegateValueKindList(bindings: List<KotlinProjectionAbiTypeBinding>): String =
-        bindings.joinToString(prefix = "listOf(", postfix = ")") { eventSourceDelegateValueKindName(it) }
-
-    private fun eventSourceDelegateValueKindName(binding: KotlinProjectionAbiTypeBinding): String =
-        when (binding.kind) {
-            KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
-            KotlinProjectionAbiValueKind.InspectableReference,
-            -> "io.github.composefluent.winrt.runtime.WinRTDelegateValueKind.IINSPECTABLE"
-            else -> delegateValueKindName(binding)
-        }
 
     private fun eventSourceTypeVariables(descriptor: WinRTEventHelperSubclassDescriptor): List<TypeVariableName> =
         descriptor.genericArgumentTypeNames
@@ -4520,7 +4479,7 @@ ${invocation.toString().prependIndent("                        ")}
             ?: return null
         val interfaceId = typeRenderer.delegateInterfaceIdCode(typeBinding, invokeShape) ?: return null
         val interfaceIdExpression = interfaceIdPropertyName?.let { CodeBlock.of("%L", it) } ?: interfaceId
-        val argumentKind = typeRenderer.delegateInvokeValueKindCode(argumentBinding)
+        val argumentKind = typeRenderer.delegateParameterKindCode(argumentBinding)
         val argumentType = typeRenderer.resolveValueTypeName(argumentBinding)
         return CodeBlock.builder()
             .add(
@@ -4592,7 +4551,7 @@ ${invocation.toString().prependIndent("                        ")}
         val argumentBinding = typeBinding.typeArguments.singleOrNull()
             ?: invokeShape.parameterBindings.getOrNull(1)?.typeBinding
             ?: return null
-        val argumentKind = typeRenderer.delegateInvokeValueKindCode(argumentBinding)
+        val argumentKind = typeRenderer.delegateParameterKindCode(argumentBinding)
         return CodeBlock.of(
             "%T(interfaceId = %L, parameterKinds = listOf(%T.OBJECT, %L), returnKind = %T.UNIT)",
             WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME,

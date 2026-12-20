@@ -6623,11 +6623,15 @@ class KotlinProjectionGeneratorTest {
             ),
         )
         assertTrue(ccwFactories, ccwFactories.contains("value.__winrtAuthoringInvokeNormalizeCommand(__arg0)"))
-        assertTrue(ccwFactories, ccwFactories.contains("createObjectReference(__result"))
-        assertTrue(ccwFactories, ccwFactories.contains("E5AF3542-CA67-4081-995B-709DD13792DF"))
+        val commandType = Regex("""detachCCWForObject\(__result,\s*WinRTModulePlatformAbiCall\.(metadata_[a-f0-9]{16})\.interfaceId\)""")
+        val handle = requireNotNull(commandType.find(ccwFactories)) { ccwFactories }.groupValues[1]
+        val support = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents.normalizedSource()
+        assertTrue(support, support.contains(
+            """val $handle: WinRTTypeHandle = WinRTTypeHandle("microsoft.ui.xaml.input.ICommand", Guid("E5AF3542-CA67-4081-995B-709DD13792DF"))""",
+        ))
         assertTrue(ccwFactories, ccwFactories.contains("PlatformAbi.writePointer(rawArgs[1] as RawAddress"))
         assertFalse(ccwFactories, ccwFactories.contains("ICommand.Metadata.wrap"))
-        assertFalse(ccwFactories, ccwFactories.contains("ComWrappersSupport.detachCCWForObject(__result"))
+        assertFalse(ccwFactories, ccwFactories.contains("__returnReference.acquireOwnedPointer()"))
         assertFalse(ccwFactories, ccwFactories.contains("ICommand uses unsupported authored ABI shape"))
         assertFalse(ccwFactories, ccwFactories.contains("Unsupported authored ABI argument"))
         assertFalse(ccwFactories, ccwFactories.contains("Unsupported authored ABI return"))
@@ -15399,7 +15403,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(property, property.normalizedSource().contains("val __winrtCallSiteResult: microsoft.ui.xaml.input.ICommand = io.github.composefluent.winrt.runtime.winRTProjectionCallSiteArguments("))
         assertTrue(supportContents, supportContents.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
         assertTrue(supportContents, supportContents.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
-        assertTrue(supportContents, supportContents.contains("WinRTSystemProjectionMarshalers.objectFromAbi"))
+        assertTrue(supportContents, supportContents.contains("WinRTSystemProjectionMarshalers.objectFromOwnedAbi"))
         assertFalse(property, property.contains("WinRTInstanceProjectionInterop.getProjectedInterface"))
         assertFalse(property, property.contains("WinRTCommand.Metadata"))
     }

@@ -148,11 +148,10 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
         return KotlinProjectionCallSiteFactory(
             returnType = COM_OBJECT_REFERENCE_CLASS_NAME.copy(nullable = nullable),
             body = CodeBlock.of(
-                "return %T.%L(__value, %T(%S))\n",
+                "return %T.%L(__value, %L.interfaceId)\n",
                 WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
                 if (nullable) "createObjectReferenceOrNull" else customAbi.createReferenceFunctionName,
-                GUID_CLASS_NAME,
-                customAbi.interfaceId.toString(),
+                customObjectType(customAbi),
             ),
             carrierProperties = listOf("pointer"),
         )
@@ -801,9 +800,11 @@ internal fun KotlinProjectionRenderer.borrowedParameterRecipe(
         }
         else -> return null
     }
-    val adapter = mappedCallSiteAdapter(binding) ?: return null
+    val adapter = mappedCallSiteAdapter(binding)
     val type = resolveValueTypeName(binding)
     val body = when {
+        customObjectAbi(binding) != null -> renderProjectionOutputCodecBody(binding, recipe, type, owned = false)
+        adapter == null -> return null
         isSupportedCollectionReturn(binding) -> {
             val read = collectionProjectionCall(binding, "fromBorrowedAbi", CodeBlock.of("__abi"), hoistMetadata = true)
                 ?: return null
@@ -825,6 +826,37 @@ internal fun KotlinProjectionRenderer.borrowedParameterRecipe(
     )
     return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = mapOf(recipe to codec))
 }
+
+// An ABI handle identifies a mapped Kotlin object independently of the direction
+// of the call. Call-site planning keeps only the metadata that reaches a codec.
+internal fun KotlinProjectionRenderer.customObjectType(abi: KotlinProjectionCustomObjectAbi): CodeBlock =
+    hoistModuleMetadata(
+        "mapped-object|${abi.typeHandleName}|${abi.interfaceId}",
+        WINRT_TYPE_HANDLE_CLASS_NAME,
+        CodeBlock.of(
+            "%T(%S, %T(%S))", WINRT_TYPE_HANDLE_CLASS_NAME, abi.typeHandleName, GUID_CLASS_NAME, abi.interfaceId.toString(),
+        ),
+    )
+
+internal fun KotlinProjectionRenderer.customObjectRead(
+    abi: KotlinProjectionCustomObjectAbi,
+    pointer: CodeBlock,
+    projectedType: TypeName,
+    owned: Boolean,
+): CodeBlock = CodeBlock.of(
+    "%T.%L(%L, %L, %T::class)",
+    WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
+    if (owned) "objectFromOwnedAbi" else abi.fromAbiFunctionName,
+    pointer,
+    customObjectType(abi),
+    projectedType.copy(nullable = false),
+)
+
+internal fun KotlinProjectionRenderer.detachCustomObject(abi: KotlinProjectionCustomObjectAbi, value: CodeBlock): CodeBlock =
+    CodeBlock.of(
+        "%T.detachCCWForObject(%L, %L.interfaceId)",
+        COM_WRAPPERS_SUPPORT_CLASS_NAME, value, retainProjectionMetadata(customObjectType(abi)),
+    )
 
 private fun KotlinProjectionRenderer.projectionOutputCodecConsumesOwnedAbi(
     binding: KotlinProjectionAbiTypeBinding,
@@ -849,20 +881,10 @@ private fun KotlinProjectionRenderer.renderProjectionOutputCodecBody(
     owned: Boolean,
 ): CodeBlock {
     customObjectAbi(binding)?.let { customAbi ->
-        val projectedClass = returnType.copy(nullable = false)
+        val read = customObjectRead(customAbi, CodeBlock.of("__abi"), returnType, owned)
         return CodeBlock.builder()
             .add("%L", projectionNullGuard(binding))
-            .add(
-                "return %T.%L(__abi, %T(%S, %T(%S)), %T::class) ?: error(%S)\n",
-                WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                customAbi.fromAbiFunctionName,
-                WINRT_TYPE_HANDLE_CLASS_NAME,
-                customAbi.typeHandleName,
-                GUID_CLASS_NAME,
-                customAbi.interfaceId.toString(),
-                projectedClass,
-                "WINRT_E_NULL_ABI_PROJECTED_RETURN",
-            )
+            .add("return %L ?: error(%S)\n", read, "WINRT_E_NULL_ABI_PROJECTED_RETURN")
             .build()
     }
     mappedCallSiteAdapter(binding)?.let { adapter ->

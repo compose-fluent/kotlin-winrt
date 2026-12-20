@@ -113,11 +113,20 @@ internal fun KotlinProjectionRenderer.delegateInvokeParameterKindsCode(
                 if (index > 0) {
                     add(", ")
                 }
-                add("%L", delegateInvokeValueKindCode(parameterBinding.typeBinding))
+                add("%L", delegateParameterKindCode(parameterBinding.typeBinding))
             }
         }
         .add(")")
         .build()
+
+// An IINSPECTABLE argument queries and owns an extra interface. Runtime-mapped
+// objects are already decoded from the caller's exact borrowed ABI pointer.
+internal fun KotlinProjectionRenderer.delegateParameterKindCode(binding: KotlinProjectionAbiTypeBinding): CodeBlock =
+    if (binding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass && customObjectAbi(binding) != null) {
+        CodeBlock.of("%T.IUNKNOWN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
+    } else {
+        delegateInvokeValueKindCode(binding)
+    }
 
 internal fun KotlinProjectionRenderer.delegateInvokeReturnKindCode(
     returnBinding: KotlinProjectionAbiTypeBinding,
@@ -127,7 +136,7 @@ internal fun KotlinProjectionRenderer.delegateEnumValueKindCode(typeBinding: Kot
     typeBinding.enumUnderlyingType?.let(::integralDelegateValueKindCode)
         ?: error("Delegate enum ABI kind requires enum underlying type for ${typeBinding.resolvedTypeName}")
 
-internal fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock = when (typeBinding.kind) {
+private fun KotlinProjectionRenderer.delegateInvokeValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock = when (typeBinding.kind) {
     KotlinProjectionAbiValueKind.Unit -> CodeBlock.of("%T.UNIT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
     KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.HSTRING", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
     KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.BOOLEAN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
@@ -377,6 +386,7 @@ internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
     }
     val invoke = call.add(")").build()
     detachAsyncResult(shape.returnBinding, invoke)?.let { return it }
+    customObjectAbi(shape.returnBinding)?.let { return detachCustomObject(it, invoke) }
     if (!isSupportedCollectionReturn(shape.returnBinding)) return invoke
     // The boxed IUNKNOWN writer transfers a raw result. A Kotlin collection needs its closed ABI.
     return collectionProjectionCall(shape.returnBinding, "fromManaged", invoke, hoistMetadata = true)
@@ -389,9 +399,19 @@ internal fun KotlinProjectionRenderer.delegateCallbackArgumentCode(
     typeBinding: KotlinProjectionAbiTypeBinding,
     ownerIdentity: String? = supportOwnerIdentity,
 ): CodeBlock {
-    if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+    if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface ||
+        typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedRuntimeClass
+    ) {
         val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(__args[%L])", WINRT_DELEGATE_BRIDGE_CLASS_NAME, index)
-        return borrowedProjectedInterfaceExpression(typeBinding, pointer, ownerIdentity)
+        customObjectAbi(typeBinding)?.let { abi ->
+            val type = resolveTypeName(typeBinding.resolvedTypeName)
+            val read = retainProjectionMetadata(customObjectRead(abi, pointer, type, owned = false))
+            return if (typeBinding.isNullableAbiTypeName) read
+            else CodeBlock.of("%L ?: error(%S)", read, "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT")
+        }
+        if (typeBinding.kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+            return borrowedProjectedInterfaceExpression(typeBinding, pointer, ownerIdentity)
+        }
     }
     if (typeBinding.kind == KotlinProjectionAbiValueKind.UnknownReference ||
         mappedTypeByAbiKind(typeBinding.kind)?.callSiteAdapter?.outputUsesAsyncExpression == true ||
@@ -436,33 +456,7 @@ private fun KotlinProjectionRenderer.delegateNonNullCallbackArgumentCode(
     }
     KotlinProjectionAbiValueKind.Enum -> delegateEnumCallbackArgumentCode(index, typeBinding)
     KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
-        customObjectAbi(typeBinding)?.let { customAbi ->
-            val projectedType = resolveTypeName(typeBinding.resolvedTypeName).copy(nullable = false)
-            if (customAbi.fromAbiFunctionName == "objectFromAbi") {
-                CodeBlock.of(
-                    "%T.%L(((__args[%L] as %T).acquireOwnedPointer()).asRawAddress(), %T(%S, %T(%S)), %T::class) ?: error(%S)",
-                    WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                    customAbi.fromAbiFunctionName,
-                    index,
-                    IINSPECTABLE_REFERENCE_CLASS_NAME,
-                    WINRT_TYPE_HANDLE_CLASS_NAME,
-                    customAbi.typeHandleName,
-                    GUID_CLASS_NAME,
-                    customAbi.interfaceId.toString(),
-                    projectedType,
-                    "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT",
-                )
-            } else {
-                CodeBlock.of(
-                    "%T.%L(((__args[%L] as %T).acquireOwnedPointer()).asRawAddress()) ?: error(%S)",
-                    WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-                    customAbi.fromAbiFunctionName,
-                    index,
-                    IINSPECTABLE_REFERENCE_CLASS_NAME,
-                    "WINRT_E_NULL_ABI_DELEGATE_ARGUMENT",
-                )
-            }
-        } ?: if (mappedTypeByAbiName(typeBinding.resolvedTypeName)?.descriptionName == "PropertyChangedEventArgs") {
+        if (mappedTypeByAbiName(typeBinding.resolvedTypeName)?.descriptionName == "PropertyChangedEventArgs") {
             CodeBlock.of(
                 "%M(__args[%L])",
                 WINRT_PROPERTY_CHANGED_EVENT_ARGS_FROM_ABI_FUNCTION_NAME,
