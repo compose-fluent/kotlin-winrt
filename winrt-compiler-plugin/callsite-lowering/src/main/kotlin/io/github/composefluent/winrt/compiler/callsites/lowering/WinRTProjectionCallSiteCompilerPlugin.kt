@@ -295,7 +295,8 @@ fun lowerWinRTProjectionCallSites(
             continue
         }
         val parent = result.parent as IrFunction
-        result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = false)
+        // This local function was built solely for this marker and is never emitted.
+        result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = true)
         result.isInlineCallLowered = true
     }
 }
