@@ -4,6 +4,7 @@ import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefini
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
+import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
 
 internal fun genericArgumentTypeRefs(typeName: String): List<WinRTTypeRef> {
@@ -30,9 +31,10 @@ internal fun WinRTInterfaceImplementationDefinition.substitutedName(arguments: L
 
 // Retain the typed arguments on each edge. Re-parsing a display name loses array,
 // reference and modifier details when resolving a closed base of another interface.
-internal fun WinRTTypeDefinition.forEachProjectedBase(
+internal fun WinRTTypeDefinition.forEachInterfaceBase(
     plan: KotlinTypeProjectionPlan,
     arguments: List<WinRTTypeRef>,
+    includeMapped: Boolean = false,
     visit: (rawName: String, baseArguments: List<WinRTTypeRef>, implementation: WinRTInterfaceImplementationDefinition) -> Unit,
 ) {
     for (implementation in implementedInterfaces) {
@@ -40,9 +42,56 @@ internal fun WinRTTypeDefinition.forEachProjectedBase(
         val base = if (arguments.isEmpty()) reference else reference.substituteTypeParameters(arguments)
         val name = base.qualifiedName?.removeSuffix("?") ?: base.typeName.substringBefore('<')
         val rawName = resolveImplementedInterfaceRawName(name, namespace, plan.typesByQualifiedName)
-        val mapping = mappedTypeByAbiName(rawName) ?: mappedTypeByAbiName(name)
-        if (mapping != null && (mapping.isRuntimeOwnedProjection() || mapping.isCollectionOrIterator)) continue
+        if (!includeMapped) {
+            val mapping = mappedTypeByAbiName(rawName) ?: mappedTypeByAbiName(name)
+            if (mapping != null && (mapping.isRuntimeOwnedProjection() || mapping.isCollectionOrIterator)) continue
+        }
         visit(rawName, base.typeArguments, implementation)
+    }
+}
+
+// Runtime classes need mapped bases for collection and iterator forwarding. Interface
+// proxies already delegate those to the runtime. Both select owners in first-use order.
+internal fun KotlinTypeProjectionPlan.visitRequiredInterfaces(
+    arguments: List<WinRTTypeRef>,
+    includeMapped: Boolean,
+    consume: (name: String, rawName: String, declaration: WinRTTypeDefinition?, arguments: List<WinRTTypeRef>) -> Unit,
+) {
+    if (type.implementedInterfaces.isEmpty()) return
+    val visited = hashSetOf<String>()
+    val path = hashSetOf<String>()
+    fun visit(owner: WinRTTypeDefinition, ownerArguments: List<WinRTTypeRef>) {
+        path.add(owner.qualifiedName)
+        owner.forEachInterfaceBase(this, ownerArguments, includeMapped) { rawName, baseArguments, _ ->
+            if (rawName in path) return@forEachInterfaceBase
+            val instance = if (baseArguments.isEmpty()) rawName else {
+                baseArguments.joinToString(prefix = "$rawName<", postfix = ">") { it.typeName }
+            }
+            if (!visited.add(instance)) return@forEachInterfaceBase
+            val base = typesByQualifiedName[rawName]
+            consume(instance, rawName, base, baseArguments)
+            if (base != null && base.implementedInterfaces.isNotEmpty()) visit(base, baseArguments)
+        }
+        path.remove(owner.qualifiedName)
+    }
+    visit(type, arguments)
+}
+
+internal class RequiredForwardInterfaceType(
+    val interfaceName: String,
+    val type: WinRTTypeDefinition,
+    val genericArguments: List<WinRTTypeRef>,
+) {
+    fun substitute(method: WinRTMethodDefinition) = method.substituteInterfaceArguments(genericArguments)
+    fun substitute(property: WinRTPropertyDefinition) = property.substituteInterfaceArguments(genericArguments)
+}
+
+internal fun KotlinTypeProjectionPlan.requiredForwardInterfaces(): List<RequiredForwardInterfaceType> {
+    if (type.kind != WinRTTypeKind.RuntimeClass || type.implementedInterfaces.isEmpty()) return emptyList()
+    return buildList {
+        visitRequiredInterfaces(emptyList(), includeMapped = true) { instance, _, base, arguments ->
+            if (base != null) add(RequiredForwardInterfaceType(instance, base, arguments))
+        }
     }
 }
 

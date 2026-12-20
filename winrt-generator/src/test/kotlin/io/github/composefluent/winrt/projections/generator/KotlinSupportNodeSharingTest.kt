@@ -10,6 +10,32 @@ import org.junit.Test
 
 class KotlinSupportNodeSharingTest {
     @Test
+    fun required_interfaces_close_each_edge_once_and_stop_recursive_generic_expansion() {
+        val base = WinRTTypeDefinition("Sample", "IBase", WinRTTypeKind.Interface,
+            iid = Guid("9df7d137-0cfa-40a2-a326-b3fde3dedf59"),
+            genericParameterCount = 1, methods = listOf(WinRTMethodDefinition("Read", "T0")))
+        val plan = KotlinProjectionPlanner().plan(
+            WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(base))))
+        ).single()
+        val left = base.copy(name = "ILeft", implementedInterfaces = listOf(
+            WinRTInterfaceImplementationDefinition("IBase<T0>")))
+        // Insert a malformed cycle after planning. Each turn would have a unique closed name.
+        val cycle = base.copy(name = "ICycle", implementedInterfaces = listOf(
+            WinRTInterfaceImplementationDefinition("ICycle<Array<T0>>")))
+        val owner = WinRTTypeDefinition("Sample", "Widget", WinRTTypeKind.RuntimeClass,
+            implementedInterfaces = listOf("ILeft<Int32>", "Sample.IBase<Int32>", "IBase<String>", "ICycle<String>")
+                .map { WinRTInterfaceImplementationDefinition(it) })
+        val closed = plan.copy(
+            type = owner,
+            typesByQualifiedName = listOf(base, left, cycle).associateBy { it.qualifiedName },
+        ).requiredForwardInterfaces()
+        assertEquals(listOf("Sample.ILeft<Int32>", "Sample.IBase<Int32>", "Sample.IBase<String>", "Sample.ICycle<String>"),
+            closed.map { it.interfaceName })
+        assertEquals(listOf("Int32", "String"), closed.filter { it.type == base }
+            .map { it.substitute(base.methods.single()).returnTypeName })
+    }
+
+    @Test
     fun native_projection_resolves_diamond_bases_once_per_instance() {
         val root = WinRTTypeDefinition("Sample", "IRoot", WinRTTypeKind.Interface,
             iid = Guid("b71a9a8e-72ad-4393-986d-2713f12340ec"))

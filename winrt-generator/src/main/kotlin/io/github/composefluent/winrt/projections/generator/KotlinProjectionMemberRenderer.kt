@@ -27,8 +27,6 @@ import io.github.composefluent.winrt.metadata.WinRTRequiredInterfaceAugmentation
 import io.github.composefluent.winrt.metadata.WinRTSignatureWriterDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDeclarationDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
-import io.github.composefluent.winrt.metadata.WinRTTypeRef
-import io.github.composefluent.winrt.metadata.WinRTTypeRefKind
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
 import io.github.composefluent.winrt.metadata.WinRTMetadataValidationOptions
@@ -845,21 +843,24 @@ private fun KotlinProjectionRenderer.writeTimeSlotCodeBlock(
         CodeBlock.of("%L", binding.bindingName)
     }
 
-internal fun KotlinProjectionRenderer.renderRequiredInterfaceForwardMembers(
+internal fun KotlinProjectionRenderer.addRequiredInterfaceForwardMembers(
+    builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
+    interfaces: List<RequiredForwardInterfaceType>,
     suppressedMemberNames: Set<String>,
-): List<Any> = buildList {
-    visitRequiredInterfaceForwardMembers(plan, suppressedMemberNames,
-        methodConsumer = { owner, type, method -> renderRequiredForwardMethod(plan, owner, type, method)?.let(::add) },
-        propertyConsumer = { property -> renderRequiredForwardProperty(plan, property)?.let(::add) },
+) {
+    visitRequiredInterfaceForwardMembers(plan, interfaces, suppressedMemberNames,
+        methodConsumer = { owner, type, method -> renderRequiredForwardMethod(plan, owner, type, method)?.let(builder::addFunction) },
+        propertyConsumer = { property -> renderRequiredForwardProperty(plan, property)?.let(builder::addProperty) },
     )
 }
 
 internal fun KotlinProjectionRenderer.collectRequiredInterfaceForwardCallSites(
     plan: KotlinTypeProjectionPlan,
+    interfaces: List<RequiredForwardInterfaceType>,
     suppressedMemberNames: Set<String>,
 ) {
-    visitRequiredInterfaceForwardMembers(plan, suppressedMemberNames,
+    visitRequiredInterfaceForwardMembers(plan, interfaces, suppressedMemberNames,
         methodConsumer = { _, type, method -> prepareRequiredForwardMethodCall(plan, type, method)?.let(::collectCallSite) },
         propertyConsumer = { property ->
             property.getter?.let { prepareRequiredForwardPropertyCall(plan, it, setter = false)?.let(::collectCallSite) }
@@ -870,68 +871,61 @@ internal fun KotlinProjectionRenderer.collectRequiredInterfaceForwardCallSites(
 
 private fun KotlinProjectionRenderer.visitRequiredInterfaceForwardMembers(
     plan: KotlinTypeProjectionPlan,
+    interfaces: List<RequiredForwardInterfaceType>,
     suppressedMemberNames: Set<String>,
     methodConsumer: (String, WinRTTypeDefinition, WinRTMethodDefinition) -> Unit,
     propertyConsumer: (RequiredForwardProperty) -> Unit,
 ) {
-    if (plan.type.kind != WinRTTypeKind.RuntimeClass) {
-        return
-    }
+    if (interfaces.isEmpty()) return
     val existingMethodNames = plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).mapTo(mutableSetOf(), WinRTMethodDefinition::name)
     val existingPropertyNames = plan.type.properties.filterNot(WinRTPropertyDefinition::isStatic).mapTo(mutableSetOf()) {
         it.name.replaceFirstChar(Char::lowercase)
     }
     val emittedMethods = mutableSetOf<String>()
     val propertyForwards = linkedMapOf<String, RequiredForwardProperty>()
-    plan.type.implementedInterfaces.forEach { implemented ->
-        if (isRuntimeClassDelegatedInterface(plan, implemented.interfaceName)) {
+    interfaces.forEach { requiredInterface ->
+        if (isRuntimeOwnedMappedTypeName(requiredInterface.interfaceName)) {
             return@forEach
         }
-        val ownerInterface = implemented.interfaceName
-        collectRequiredForwardInterfaceTypes(ownerInterface, plan, mutableSetOf()).forEach { requiredInterface ->
-            if (isRuntimeOwnedMappedTypeName(requiredInterface.interfaceName)) {
-                return@forEach
+        val interfaceType = requiredInterface.type
+        interfaceType.methods
+            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
+            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
+            .filterNot {
+                requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
+                    it.name in existingMethodNames
             }
-            val interfaceType = requiredInterface.type
-            interfaceType.methods
-                .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-                .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
-                .filterNot {
-                    requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
-                        it.name in existingMethodNames
+            .forEach { method ->
+                val substitutedMethod = requiredInterface.substitute(method)
+                val key = "${substitutedMethod.name}:${substitutedMethod.parameters.joinToString(",") { it.typeName }}"
+                if (emittedMethods.add(key)) {
+                    methodConsumer(requiredInterface.interfaceName, interfaceType, substitutedMethod)
                 }
-                .forEach { method ->
-                    val substitutedMethod = requiredInterface.substitute(method)
-                    val key = "${substitutedMethod.name}:${substitutedMethod.parameters.joinToString(",") { it.typeName }}"
-                    if (emittedMethods.add(key)) {
-                        methodConsumer(requiredInterface.interfaceName, interfaceType, substitutedMethod)
-                    }
-                }
-            interfaceType.properties
-                .filterNot(WinRTPropertyDefinition::isStatic)
-                .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
-                .filterNot {
-                    requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
-                        it.name.replaceFirstChar(Char::lowercase) in existingPropertyNames
-                }
-                .forEach { property ->
-                    val substitutedProperty = requiredInterface.substitute(property)
-                    val propertyName = property.name.replaceFirstChar(Char::lowercase)
-                    val propertyTypeName = substitutedProperty.projectedPropertyTypeName(requiredInterface.interfaceName, plan.typesByQualifiedName)
-                    propertyForwards[propertyName] = propertyForwards[propertyName]
-                        ?.merge(requiredInterface.interfaceName, interfaceType, substitutedProperty, plan.typesByQualifiedName)
-                        ?: RequiredForwardProperty(
-                            propertyName = propertyName,
-                            propertyTypeName = propertyTypeName,
-                            getter = substitutedProperty.takeIf { it.hasNativeProjectionGetterAccessor() }?.let {
-                                RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
-                            },
-                            setter = substitutedProperty.takeIf { !it.isReadOnly && it.hasNativeProjectionSetterAccessor() }?.let {
-                                RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
-                            },
-                        )
-                }
-        }
+            }
+        interfaceType.properties
+            .filterNot(WinRTPropertyDefinition::isStatic)
+            .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
+            .filterNot {
+                requiredInterface.isMappedCollectionOrIteratorInterface && it.name in suppressedMemberNames ||
+                    it.name.replaceFirstChar(Char::lowercase) in existingPropertyNames
+            }
+            .forEach { property ->
+                val substitutedProperty = requiredInterface.substitute(property)
+                val propertyName = property.name.replaceFirstChar(Char::lowercase)
+                val propertyTypeName = substitutedProperty.projectedPropertyTypeName(requiredInterface.interfaceName, plan.typesByQualifiedName)
+                propertyForwards[propertyName] = propertyForwards[propertyName]
+                    ?.merge(requiredInterface.interfaceName, interfaceType, substitutedProperty, plan.typesByQualifiedName)
+                    ?: RequiredForwardProperty(
+                        propertyName = propertyName,
+                        propertyTypeName = propertyTypeName,
+                        getter = substitutedProperty.takeIf { it.hasNativeProjectionGetterAccessor() }?.let {
+                            RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
+                        },
+                        setter = substitutedProperty.takeIf { !it.isReadOnly && it.hasNativeProjectionSetterAccessor() }?.let {
+                            RequiredForwardPropertyAccessor(requiredInterface.interfaceName, interfaceType, it)
+                        },
+                    )
+            }
     }
     propertyForwards.values.forEach(propertyConsumer)
 }
@@ -944,15 +938,6 @@ private data class RequiredForwardPropertyAccessor(
     val slotInterfaceType: WinRTTypeDefinition,
     val property: WinRTPropertyDefinition,
 )
-
-internal data class RequiredForwardInterfaceType(
-    val interfaceName: String,
-    val type: WinRTTypeDefinition,
-    val genericArguments: List<WinRTTypeRef>,
-) {
-    fun substitute(method: WinRTMethodDefinition) = method.substituteInterfaceArguments(genericArguments)
-    fun substitute(property: WinRTPropertyDefinition) = property.substituteInterfaceArguments(genericArguments)
-}
 
 private data class RequiredForwardProperty(
     val propertyName: String,
@@ -980,39 +965,6 @@ private data class RequiredForwardProperty(
         )
     }
 }
-
-internal fun KotlinProjectionRenderer.collectRequiredForwardInterfaceTypes(
-    interfaceName: String,
-    plan: KotlinTypeProjectionPlan,
-    visiting: MutableSet<String>,
-    currentNamespace: String = plan.type.namespace,
-): List<RequiredForwardInterfaceType> {
-    val rawName = interfaceName.substringBefore('<').removeSuffix("?")
-    val resolvedRawName = resolveImplementedInterfaceRawName(rawName, currentNamespace, plan.typesByQualifiedName)
-    val resolvedInterfaceName = interfaceName.replacePrefix(rawName, resolvedRawName)
-    val interfaceType = plan.typesByQualifiedName[resolvedRawName] ?: return emptyList()
-    val genericArguments = genericArgumentTypeRefs(resolvedInterfaceName)
-    if (!visiting.add(resolvedInterfaceName)) {
-        return emptyList()
-    }
-    return try {
-        buildList {
-            add(RequiredForwardInterfaceType(resolvedInterfaceName, interfaceType, genericArguments))
-            interfaceType.implementedInterfaces.forEach { implemented ->
-                val substitutedInterfaceName = implemented.interfaceType
-                    .substituteTypeParameters(genericArguments)
-                    .normalized()
-                    .typeName
-                addAll(collectRequiredForwardInterfaceTypes(substitutedInterfaceName, plan, visiting, interfaceType.namespace))
-            }
-        }
-    } finally {
-        visiting.remove(resolvedInterfaceName)
-    }
-}
-
-private fun String.replacePrefix(oldPrefix: String, newPrefix: String): String =
-    if (startsWith(oldPrefix)) newPrefix + removePrefix(oldPrefix) else this
 
 private fun KotlinProjectionRenderer.prepareRequiredForwardMethodCall(
     plan: KotlinTypeProjectionPlan,

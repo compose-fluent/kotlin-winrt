@@ -378,13 +378,9 @@ class KotlinProjectionRenderer(
             }
             .forEach(::renderReadOnlyCollectionDelegateInitializer)
 
-        val requiredIteratorBinding = requiredIteratorBinding(plan)
-        val requiredForwardSuppressedMemberNames = if (requiredIteratorBinding != null) {
-            mappedCollectionMemberNames + requiredIteratorMemberNames
-        } else {
-            mappedCollectionMemberNames
-        }
-        collectRequiredInterfaceForwardCallSites(plan, requiredForwardSuppressedMemberNames)
+        val interfaces = plan.requiredForwardInterfaces()
+        val iterator = requiredIteratorBinding(plan, interfaces)
+        collectRequiredInterfaceForwardCallSites(plan, interfaces, mappedCollectionMemberNames.suppressIteratorMembers(iterator))
 
         forEachRuntimeMethod(plan, mappedCollectionMemberNames) { method, binding ->
             if (runtimeClassForwardTarget(plan, binding) == null) {
@@ -718,7 +714,7 @@ class KotlinProjectionRenderer(
         mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
         readOnlyCollectionBindings: List<KotlinProjectionReadOnlyCollectionBinding>,
     ): List<KotlinProjectionCollectionSlotBinding> =
-        interfaceNativeProjectionCollectionSlotBindings(mutableCollectionBindings, readOnlyCollectionBindings)
+        collectionSlotBindings(mutableCollectionBindings, readOnlyCollectionBindings)
             .filter { binding -> binding.requiresInterfaceNativeProjectionCache(plan) }
             .distinctBy { binding -> binding.ownerCachePropertyName }
 
@@ -760,25 +756,13 @@ class KotlinProjectionRenderer(
     ): Map<String, String> {
         if (plan.type.implementedInterfaces.isEmpty()) return emptyMap()
         val owners = mutableMapOf<String, String>()
-        val path = hashSetOf<String>()
-        fun visit(type: WinRTTypeDefinition, arguments: List<WinRTTypeRef>) {
-            path.add(type.qualifiedName)
-            type.forEachProjectedBase(plan, arguments) { rawName, baseArguments, _ ->
-                if (rawName in path) return@forEachProjectedBase
-                val instance = if (baseArguments.isEmpty()) rawName else {
-                    baseArguments.joinToString(prefix = "$rawName<", postfix = ">") { it.typeName }
-                }
-                if (instance in owners) return@forEachProjectedBase
-                owners[instance] = "_${rawName.substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
-                plan.typesByQualifiedName[rawName]?.let { visit(it, baseArguments) }
-            }
-            path.remove(type.qualifiedName)
+        plan.visitRequiredInterfaces(genericArguments, includeMapped = false) { instance, rawName, _, _ ->
+            owners[instance] = "_${rawName.substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
         }
-        visit(plan.type, genericArguments)
         return owners
     }
 
-    private fun interfaceNativeProjectionCollectionSlotBindings(
+    private fun collectionSlotBindings(
         mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
         readOnlyCollectionBindings: List<KotlinProjectionReadOnlyCollectionBinding>,
     ): List<KotlinProjectionCollectionSlotBinding> =
@@ -1182,8 +1166,8 @@ class KotlinProjectionRenderer(
             // without repeating a closed name, so guard the current path by declaration.
             if (type.qualifiedName in path || !visited.add(instance)) return
             path.add(type.qualifiedName)
-            type.forEachProjectedBase(plan, arguments) { rawName, baseArguments, implemented ->
-                val base = plan.typesByQualifiedName[rawName] ?: return@forEachProjectedBase
+            type.forEachInterfaceBase(plan, arguments) { rawName, baseArguments, implemented ->
+                val base = plan.typesByQualifiedName[rawName] ?: return@forEachInterfaceBase
                 val binding = renderAbiTypeBinding(implemented.interfaceName, plan.typesByQualifiedName, type.namespace)
                     .substituteGenericTypeArguments(abiArguments)
                 val name = if (binding.typeArguments.isEmpty()) rawName else {
@@ -1204,7 +1188,7 @@ class KotlinProjectionRenderer(
         val visited = hashSetOf<String>()
         fun visit(type: WinRTTypeDefinition, arguments: List<WinRTTypeRef>) {
             if (!visited.add(type.qualifiedName)) return
-            type.forEachProjectedBase(plan, arguments) { rawName, baseArguments, _ ->
+            type.forEachInterfaceBase(plan, arguments) { rawName, baseArguments, _ ->
                 plan.typesByQualifiedName[rawName]?.let { visit(it, baseArguments) }
             }
             add(type.substituteInterfaceMembers(arguments))
@@ -1456,34 +1440,16 @@ class KotlinProjectionRenderer(
             )
         }
         addMarshalingInterfaceResolver(builder, plan, cachedImplementedInterfaces)
-        requiredInterfaceCacheBindings(plan)
-            .filter { it.iid != null }
-            .filterNot { isRuntimeOwnedMappedTypeName(it.qualifiedName) }
-            .forEach { binding ->
-                builder.addObjectReferenceCacheProperty(
-                    name = binding.referencePropertyName(),
-                    type = IUNKNOWN_REFERENCE_CLASS_NAME,
-                    createReference = CodeBlock.builder()
-                        .addStatement(
-                            "Metadata.acquireInterface(nativeObject, %L)",
-                            runtimeClassInterfaceIdCode(binding.qualifiedName, plan),
-                        )
-                        .build(),
-                )
-            }
-        addRuntimeClassCollectionInterfaceCaches(builder, plan)
-        val delegatedInterfaceTargets = runtimeClassDelegatedInterfaceTargets(plan)
+        val requiredInterfaces = plan.requiredForwardInterfaces()
+        addRuntimeClassOwnerCaches(
+            builder, plan, requiredInterfaces, hasDefaultInterfaceObjectReference, cachedImplementedInterfaces,
+        )
         plan.defaultInterfaceName
             ?.takeUnless(::isMappedCollectionInterfaceName)
             ?.takeUnless(::isRuntimeOwnedMappedTypeName)
             ?.takeUnless(String::isMappedRuntimeHelperInterfaceName)
             ?.takeIf { interfaceName -> plan.isPublicRuntimeClassInterface(interfaceName) }
-            ?.let { defaultInterfaceName ->
-            builder.addRuntimeClassSuperinterface(
-                defaultInterfaceName,
-                delegatedInterfaceTargets[defaultInterfaceName.substringBefore('<').removeSuffix("?")],
-            )
-        }
+            ?.let { builder.addSuperinterface(resolveTypeName(it)) }
         plan.type.implementedInterfaces
             .filterNot { it.isDefault }
             .filter { implemented -> plan.isPublicRuntimeClassInterface(implemented.interfaceName) }
@@ -1496,12 +1462,7 @@ class KotlinProjectionRenderer(
             .filterNot { implemented ->
                 implemented.interfaceName.isMappedRuntimeHelperInterfaceName()
             }
-            .forEach { implemented ->
-                builder.addRuntimeClassSuperinterface(
-                    implemented.interfaceName,
-                    delegatedInterfaceTargets[implemented.interfaceName.substringBefore('<').removeSuffix("?")],
-                )
-            }
+            .forEach { builder.addSuperinterface(resolveTypeName(it.interfaceName)) }
         plan.mutableCollectionBindings.forEach { binding ->
             addMutableCollectionDelegateSupport(builder, binding)
             builder.addSuperinterface(mutableCollectionProjectedType(binding))
@@ -1520,8 +1481,6 @@ class KotlinProjectionRenderer(
         }
         if (plan.usesMappedDataErrorInfoAugmentation) {
             builder.addSuperinterface(plan.dataErrorInfoClassName)
-        }
-        if (plan.usesMappedDataErrorInfoAugmentation) {
             addMappedDataErrorInfoForwardMembers(builder, plan)
         }
         if (plan.usesMappedPropertyChangedAugmentation) {
@@ -1531,24 +1490,11 @@ class KotlinProjectionRenderer(
         if (plan.usesMappedDisposableAugmentation) {
             builder.addSuperinterface(AUTO_CLOSEABLE_CLASS_NAME)
         }
-        val requiredIteratorBinding = requiredIteratorBinding(plan)
-        requiredIteratorBinding?.let { iteratorBinding ->
-            addRequiredIteratorForwardMembers(builder, iteratorBinding)
-        }
+        val mappedCollectionMemberNames = mappedCollectionMemberNames(plan)
+        val iterator = requiredIteratorBinding(plan, requiredInterfaces)
+        if (iterator != null) addRequiredIteratorForwardMembers(builder, iterator)
         addRuntimeClassInterfaceProjectionCaches(builder, plan)
-        val requiredForwardSuppressedMemberNames = if (requiredIteratorBinding != null) {
-            mappedCollectionMemberNames(plan) + requiredIteratorMemberNames
-        } else {
-            mappedCollectionMemberNames(plan)
-        }
-        renderRequiredInterfaceForwardMembers(plan, requiredForwardSuppressedMemberNames).forEach { member ->
-            when (member) {
-                is TypeSpec -> error("Nested required-interface members are not supported.")
-                is FunSpec -> builder.addFunction(member)
-                is PropertySpec -> builder.addProperty(member)
-                else -> Unit
-            }
-        }
+        addRequiredInterfaceForwardMembers(builder, plan, requiredInterfaces, mappedCollectionMemberNames.suppressIteratorMembers(iterator))
         if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds && retainsFactories(plan)) {
             builder.addFunction(
                 FunSpec.constructorBuilder()
@@ -1558,7 +1504,6 @@ class KotlinProjectionRenderer(
             renderFactoryConstructors(plan).forEach(builder::addFunction)
         }
         renderComposableConstructors(plan).forEach(builder::addFunction)
-        val mappedCollectionMemberNames = mappedCollectionMemberNames(plan)
         val bridges = mutableListOf<FunSpec>()
         forEachRuntimeMethod(plan, mappedCollectionMemberNames) { method, binding ->
             val forward = binding?.let { renderRuntimeClassInterfaceForwardMethod(plan, method, it) }
@@ -1579,7 +1524,7 @@ class KotlinProjectionRenderer(
             if (plan.usesMappedDataErrorInfoAugmentation && event.name == "ErrorsChanged") continue
             if (plan.usesMappedPropertyChangedAugmentation && event.name == "PropertyChanged") continue
             val addBinding = plan.instanceMemberBindings.firstOrNull { it.bindingName == "${event.name.uppercase()}_ADD_SLOT" }
-            if (addBinding.isProvidedByRuntimeOrDelegate(plan)) continue
+            if (addBinding.isProvidedByRuntime()) continue
             val forwardEvent = renderRuntimeClassInterfaceForwardEvent(plan, event)
             if (forwardEvent != null) {
                 builder.addProperty(forwardEvent.property)
@@ -1637,7 +1582,7 @@ class KotlinProjectionRenderer(
             if (plan.usesMappedDataErrorInfoAugmentation && method.name == "GetErrors") continue
             val slot = method.abiSlotConstantName(plan.type.methods)
             val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == slot }
-            if (!binding.isProvidedByRuntimeOrDelegate(plan)) emit(method, binding)
+            if (!binding.isProvidedByRuntime()) emit(method, binding)
         }
     }
 
@@ -1652,13 +1597,12 @@ class KotlinProjectionRenderer(
             if (plan.usesMappedDataErrorInfoAugmentation && property.name == "HasErrors") continue
             val getter = "${property.name.uppercase()}_GETTER_SLOT"
             val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == getter }
-            if (!binding.isProvidedByRuntimeOrDelegate(plan)) emit(property)
+            if (!binding.isProvidedByRuntime()) emit(property)
         }
     }
 
-    private fun KotlinProjectionInstanceMemberBinding?.isProvidedByRuntimeOrDelegate(plan: KotlinTypeProjectionPlan): Boolean =
-        this != null && (isRuntimeOwnedMappedBinding || isMappedRuntimeHelperBinding ||
-            isRuntimeClassDelegatedInterface(plan, ownerInterfaceQualifiedName))
+    private fun KotlinProjectionInstanceMemberBinding?.isProvidedByRuntime(): Boolean =
+        this != null && (isRuntimeOwnedMappedBinding || isMappedRuntimeHelperBinding)
 
     private fun renderRuntimeClassAuthoringInvokeBridge(
         method: WinRTMethodDefinition,
@@ -1693,9 +1637,7 @@ class KotlinProjectionRenderer(
         if (suppressProjectedMemberSlotConstants) {
             return
         }
-        val delegatedTargets = runtimeClassDelegatedInterfaceTargets(plan).keys
         runtimeClassInterfaceProjectionForwardTargets(plan).values
-            .filterNot { it.interfaceName in delegatedTargets }
             // CsWinRT creates interface caches on demand. An entirely unused forwarding
             // surface needs no lazy initializer that roots its proxy in Native codegen.
             .filter { nativeInstanceMemberDemand?.requiresInstanceSurface(it.rawInterfaceName) != false }
@@ -1726,27 +1668,6 @@ class KotlinProjectionRenderer(
                     createValue = initializer,
                 )
             }
-    }
-
-    private fun runtimeClassInterfaceProjectionDelegate(
-        target: RuntimeClassInterfaceProjectionForwardTarget,
-    ): CodeBlock =
-        CodeBlock.of(
-            "%T.Metadata.wrap(%L)",
-            resolveTypeName(target.rawInterfaceName),
-            target.ownerCachePropertyName,
-        )
-
-    private fun TypeSpec.Builder.addRuntimeClassSuperinterface(
-        interfaceName: String,
-        target: RuntimeClassInterfaceProjectionForwardTarget?,
-    ) {
-        val typeName = resolveTypeName(interfaceName)
-        if (target == null) {
-            addSuperinterface(typeName)
-        } else {
-            addSuperinterface(typeName, runtimeClassInterfaceProjectionDelegate(target))
-        }
     }
 
     private fun runtimeClassForwardTarget(
@@ -1895,24 +1816,6 @@ class KotlinProjectionRenderer(
         val projectionPropertyName: String,
         val usesFastAbiDefaultInterface: Boolean = false,
     )
-
-    private fun runtimeClassDelegatedInterfaceTargets(
-        plan: KotlinTypeProjectionPlan,
-    ): Map<String, RuntimeClassInterfaceProjectionForwardTarget> =
-        if (plan.canUseRuntimeClassInterfaceDelegation()) {
-            runtimeClassInterfaceProjectionForwardTargets(plan)
-                .filterKeys { interfaceName -> plan.isPublicRuntimeClassInterface(interfaceName) }
-        } else {
-            emptyMap()
-        }
-
-    private fun KotlinTypeProjectionPlan.canUseRuntimeClassInterfaceDelegation(): Boolean = false
-
-    internal fun isRuntimeClassDelegatedInterface(
-        plan: KotlinTypeProjectionPlan,
-        interfaceName: String,
-    ): Boolean =
-        interfaceName.substringBefore('<').removeSuffix("?") in runtimeClassDelegatedInterfaceTargets(plan)
 
     private fun runtimeClassInterfaceProjectionForwardTargets(
         plan: KotlinTypeProjectionPlan,
@@ -2406,12 +2309,14 @@ class KotlinProjectionRenderer(
 
     private val requiredIteratorMemberNames = setOf("Current", "HasCurrent", "MoveNext")
 
-    private fun requiredIteratorBinding(plan: KotlinTypeProjectionPlan): RequiredIteratorBinding? {
-        if (plan.type.kind != WinRTTypeKind.RuntimeClass) {
-            return null
-        }
-        return plan.type.implementedInterfaces
-            .flatMap { implemented -> collectRequiredForwardInterfaceTypes(implemented.interfaceName, plan, mutableSetOf()) }
+    private fun Set<String>.suppressIteratorMembers(iterator: RequiredIteratorBinding?): Set<String> =
+        if (iterator != null) this + requiredIteratorMemberNames else this
+
+    private fun requiredIteratorBinding(
+        plan: KotlinTypeProjectionPlan,
+        interfaces: List<RequiredForwardInterfaceType>,
+    ): RequiredIteratorBinding? =
+        interfaces
             .firstOrNull { required ->
                 mappedTypeByAbiName(required.interfaceName.substringBefore('<').removeSuffix("?"))?.isIterator == true &&
                     required.genericArguments.size == 1
@@ -2429,7 +2334,6 @@ class KotlinProjectionRenderer(
                         )
                     }
             }
-    }
 
     private fun addRequiredIteratorForwardMembers(
         builder: TypeSpec.Builder,
@@ -2538,18 +2442,16 @@ class KotlinProjectionRenderer(
         )
     }
 
-    private fun requiredInterfaceCacheBindings(plan: KotlinTypeProjectionPlan): List<KotlinProjectionInterfaceBinding> {
-        if (plan.type.kind != WinRTTypeKind.RuntimeClass) {
-            return emptyList()
-        }
+    private fun requiredInterfaceCacheBindings(
+        plan: KotlinTypeProjectionPlan,
+        interfaces: List<RequiredForwardInterfaceType>,
+    ): List<KotlinProjectionInterfaceBinding> {
+        if (interfaces.isEmpty()) return emptyList()
         val existingCacheNames = buildSet {
             plan.defaultInterfaceName?.let(::add)
             plan.implementedInterfaceBindings.mapTo(this) { it.qualifiedName }
         }
-        return plan.type.implementedInterfaces
-            .flatMap { implemented ->
-                collectRequiredForwardInterfaceTypes(implemented.interfaceName, plan, mutableSetOf())
-            }
+        return interfaces
             .filterNot { required ->
                 val mappedType = mappedTypeByAbiName(required.interfaceName.substringBefore('<').removeSuffix("?"))
                 mappedType?.descriptionName == "INotifyDataErrorInfo" ||
@@ -2569,106 +2471,50 @@ class KotlinProjectionRenderer(
             }
     }
 
-    private fun addRuntimeClassCollectionInterfaceCaches(
+    private fun addRuntimeClassOwnerCaches(
         builder: TypeSpec.Builder,
         plan: KotlinTypeProjectionPlan,
+        interfaces: List<RequiredForwardInterfaceType>,
+        hasDefaultReference: Boolean,
+        implemented: List<KotlinProjectionInterfaceBinding>,
     ) {
-        val objectReferencePlansByInterface = plan.objectReferenceSurfaceDescriptor
-            ?.objectReferencePlans
-            .orEmpty()
-            .associateBy { it.interfaceName.substringBefore('<') }
-        val defaultObjectReferencePlan = plan.defaultInterfaceName
-            ?.substringBefore('<')
-            ?.let(objectReferencePlansByInterface::get)
-        val existingCacheNames = buildSet {
-            val defaultInterfaceIsRuntimeOwnedMapped = plan.defaultInterfaceName
-                ?.let(::isRuntimeOwnedMappedTypeName) == true
-            if (!defaultInterfaceIsRuntimeOwnedMapped &&
-                (plan.defaultInterfaceIid != null ||
-                    (defaultObjectReferencePlan != null && defaultObjectReferencePlan.skippedReason == null) ||
-                    isMappedCollectionInterfaceName(plan.defaultInterfaceName.orEmpty()))
+        val emitted = implemented.mapTo(mutableSetOf()) { it.referencePropertyName() }
+        if (hasDefaultReference) emitted.add("_defaultInterface")
+
+        fun addCache(name: String, owner: String, slot: String? = null) {
+            if (!emitted.add(name)) return
+            val target = if (slot != null && plan.composableFactoryBindings.isNotEmpty() &&
+                plan.isOverridableRuntimeClassInterface(slot)
             ) {
-                plan.defaultInterfaceName?.let { add(requiredForwardOwnerCache(it, plan.defaultInterfaceName)) }
+                "winRTComposableObjectReference?.inner ?: nativeObject"
+            } else {
+                "nativeObject"
             }
-            plan.implementedInterfaceBindings
-                .filter { it.iid != null }
-                .filterNot { isRuntimeOwnedMappedTypeName(it.qualifiedName) }
-                .filter { binding ->
-                    objectReferencePlansByInterface[binding.qualifiedName.substringBefore('<')]?.skippedReason == null
-                }
-                .mapTo(this) { requiredForwardOwnerCache(it.qualifiedName, plan.defaultInterfaceName) }
-            requiredInterfaceCacheBindings(plan)
-                .filter { it.iid != null }
-                .filterNot { isRuntimeOwnedMappedTypeName(it.qualifiedName) }
-                .mapTo(this) { requiredForwardOwnerCache(it.qualifiedName, plan.defaultInterfaceName) }
-        }
-        val collectionCacheBindings =
-            (plan.mutableCollectionBindings.map(::KotlinProjectionCollectionSlotBinding) +
-                plan.readOnlyCollectionBindings
-                    .filterNot { readOnlyBinding ->
-                        plan.mutableCollectionBindings.any { mutableBinding -> mutableBinding.covers(readOnlyBinding) }
-                    }
-                    .map(::KotlinProjectionCollectionSlotBinding))
-                .filterNot { it.ownerCachePropertyName in existingCacheNames }
-                .distinctBy { it.ownerCachePropertyName }
-
-        val instanceMemberOwnerCacheBindings = plan.instanceMemberBindings
-            .asSequence()
-            .map { binding ->
-                InstanceMemberOwnerCacheBinding(
-                    ownerCachePropertyName = binding.ownerCachePropertyName,
-                    ownerInterfaceName = binding.ownerInterfaceQualifiedName,
-                    slotInterfaceName = binding.slotInterfaceQualifiedName,
-                )
-            }
-            .filterNot { binding -> binding.ownerCachePropertyName == "nativeObject" }
-            .filterNot { binding -> binding.ownerCachePropertyName in existingCacheNames }
-            .filterNot { ownerBinding ->
-                collectionCacheBindings.any { collectionBinding ->
-                    collectionBinding.ownerCachePropertyName == ownerBinding.ownerCachePropertyName
-                }
-            }
-            .distinctBy { binding -> binding.ownerCachePropertyName }
-            .toList()
-
-        collectionCacheBindings.forEach { binding ->
             builder.addObjectReferenceCacheProperty(
-                name = binding.ownerCachePropertyName,
+                name = name,
                 type = IUNKNOWN_REFERENCE_CLASS_NAME,
                 createReference = CodeBlock.builder()
-                    .addStatement(
-                        "Metadata.acquireInterface(nativeObject, %L)",
-                        runtimeClassInterfaceIdCode(binding.slotInterfaceInstanceName, plan),
-                    )
+                    .addStatement("Metadata.acquireInterface(%L, %L)", target, runtimeClassInterfaceIdCode(owner, plan))
                     .build(),
             )
         }
-        instanceMemberOwnerCacheBindings.forEach { binding ->
-            val acquisitionTarget =
-                if (plan.composableFactoryBindings.isNotEmpty() && plan.isOverridableRuntimeClassInterface(binding.slotInterfaceName)) {
-                    CodeBlock.of("winRTComposableObjectReference?.inner ?: nativeObject")
-                } else {
-                    CodeBlock.of("nativeObject")
-                }
-            builder.addObjectReferenceCacheProperty(
-                name = binding.ownerCachePropertyName,
-                type = IUNKNOWN_REFERENCE_CLASS_NAME,
-                createReference = CodeBlock.builder()
-                    .addStatement(
-                        "Metadata.acquireInterface(%L, %L)",
-                        acquisitionTarget,
-                        runtimeClassInterfaceIdCode(binding.ownerInterfaceName, plan),
-                    )
-                    .build(),
-            )
+
+        // A collection and an ordinary member can refer to the same required interface.
+        // Publish each cache once, in the same order as the corresponding declarations.
+        for (binding in requiredInterfaceCacheBindings(plan, interfaces)) {
+            if (binding.iid != null && !isRuntimeOwnedMappedTypeName(binding.qualifiedName)) {
+                addCache(binding.referencePropertyName(), binding.qualifiedName)
+            }
+        }
+        for (binding in collectionSlotBindings(plan.mutableCollectionBindings, plan.readOnlyCollectionBindings)) {
+            addCache(binding.ownerCachePropertyName, binding.slotInterfaceInstanceName)
+        }
+        for (binding in plan.instanceMemberBindings) {
+            if (binding.ownerCachePropertyName != "nativeObject") {
+                addCache(binding.ownerCachePropertyName, binding.ownerInterfaceQualifiedName, binding.slotInterfaceQualifiedName)
+            }
         }
     }
-
-    private data class InstanceMemberOwnerCacheBinding(
-        val ownerCachePropertyName: String,
-        val ownerInterfaceName: String,
-        val slotInterfaceName: String,
-    )
 
     internal fun renderAttributeClassShell(plan: KotlinTypeProjectionPlan): TypeSpec =
         TypeSpec.annotationBuilder(plan.type.name)
