@@ -2,10 +2,54 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WinRTCollectionInteropTest {
+    @Test
+    fun split_releases_both_owned_results_when_the_call_or_either_factory_fails() {
+        val strings = WinRTReferenceValueAdapters.string
+        val iid = WinRTCollectionInterfaceIds.mapView(strings.typeSignature, strings.typeSignature)
+        val owner = WinRTReadOnlyDictionaryProjection.fromManaged(mapOf("a" to "one"), strings, strings)
+        WinRTMapViewReference(owner, iid).use { witness ->
+            val initial = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(owner))
+            val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult) { _ -> error("unused") }
+            var written = 0
+            var success = false
+            val split = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+                repeat(written) { index ->
+                    PlatformAbi.writePointer(args[index] as RawAddress, witness.acquireOwnedPointer().asRawAddress())
+                }
+                if (success) KnownHResults.S_OK.value else KnownHResults.E_FAIL.value
+            }
+            val view = WinRTInspectableInterfaceDefinition(iid, methods = listOf(unused, unused, unused, split))
+            WinRTInspectableComObject(interfaceDefinitions = listOf(view), defaultInterfaceId = iid).use { host ->
+                fun checkFailure(outputs: Int, failAt: Int? = null) {
+                    success = failAt != null
+                    written = outputs
+                    var calls = 0
+                    val reader = object : WinRTMapViewReference(host.acquireReference(iid), iid) {
+                        override fun createMapViewReference(pointer: RawAddress, interfaceId: Guid): WinRTMapViewReference {
+                            if (++calls == failAt) error("factory failed")
+                            return super.createMapViewReference(pointer, interfaceId)
+                        }
+                    }
+                    reader.use {
+                        if (!success) assertFailsWith<WinRTRuntimeException> { it.split(iid) }
+                        else assertFailsWith<IllegalStateException> { it.split(iid) }
+                        assertEquals(failAt ?: 0, calls)
+                        assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(owner))
+                    }
+                }
+                checkFailure(outputs = 1)
+                checkFailure(outputs = 2)
+                checkFailure(outputs = 2, failAt = 1)
+                checkFailure(outputs = 2, failAt = 2)
+            }
+        }
+    }
+
     @Test
     fun iterable_and_iterator_wrappers_use_expected_slots() {
         PlatformAbi.confinedScope().use { scope ->

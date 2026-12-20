@@ -20,6 +20,30 @@ private inline fun readOwnedInterfaceOut(invoke: (RawAddress) -> Int): RawAddres
         result
     }
 
+internal fun ComObjectReference.readOwnedInterfacePair(slot: Int): Pair<RawAddress, RawAddress> =
+    acquireNativeScalarScratchFrame().use { first ->
+        acquireNativeScalarScratchFrame().use { second ->
+            try {
+                comPtr.withCallPointer { receiver ->
+                    val hr = ComVtableInvoker.invokeArgs(receiver, slot, first.pointer, second.pointer)
+                    WinRTPlatformApi.checkSucceededRaw(hr)
+                }
+                first.readPointer() to second.readPointer()
+            } catch (failure: Throwable) {
+                failure.releaseInterfaceResult(second.readPointer())
+                failure.releaseInterfaceResult(first.readPointer())
+                throw failure
+            }
+        }
+    }
+
+// The factory adopts the transferred reference only when it returns successfully.
+internal fun Throwable.releaseInterfaceResult(pointer: RawAddress, owner: ComObjectReference? = null) {
+    if (!PlatformAbi.isNull(pointer)) attemptRelease {
+        if (owner == null) WinRTPlatformApi.releaseRaw(pointer) else owner.close()
+    }
+}
+
 internal fun RawAddress.writeReturnedPointer(pointer: RawAddress) = PlatformAbi.writePointer(this, pointer)
 
 internal fun RawAddress.writeBoolean(value: Boolean) = PlatformAbi.writeInt8(this, if (value) 1 else 0)
@@ -108,17 +132,6 @@ internal object RawObjectAbiSupport {
             }
         }
     }
-
-    fun pointerPairResult(
-        invoke: (firstOut: RawAddress, secondOut: RawAddress) -> Int,
-    ): Pair<RawAddress, RawAddress> =
-        PlatformAbi.confinedScope().use { scope ->
-            val firstOut = PlatformAbi.allocatePointerSlot(scope)
-            val secondOut = PlatformAbi.allocatePointerSlot(scope)
-            val hResult = invoke(firstOut, secondOut)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            return PlatformAbi.readPointer(firstOut) to PlatformAbi.readPointer(secondOut)
-        }
 }
 
 // Keep the original published signature for projections compiled before the missing-key sentinel.

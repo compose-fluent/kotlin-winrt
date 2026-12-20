@@ -254,10 +254,10 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         if (failure != null) throw failure
     }
 
-    protected fun invokeMapViewSplitPointers(slot: Int): Pair<RawAddress, RawAddress> =
-        RawObjectAbiSupport.pointerPairResult { firstOut, secondOut ->
-            invokeSlot(slot, firstOut, secondOut)
-        }
+    protected fun invokeMapViewSplitPointers(slot: Int): Pair<RawAddress, RawAddress> {
+        throwIfDisposed()
+        return readOwnedInterfacePair(slot)
+    }
 
     protected fun invokeSlot(slot: Int): Int {
         throwIfDisposed()
@@ -675,9 +675,17 @@ open class WinRTMapViewReference : WinRTCollectionReferenceBase {
         mapViewInterfaceId: Guid,
     ): Pair<WinRTMapViewReference?, WinRTMapViewReference?> {
         val (firstPointer, secondPointer) = invokeMapViewSplitPointers(slot)
-        val first = if (PlatformAbi.isNull(firstPointer)) null else createMapViewReference(firstPointer, mapViewInterfaceId)
-        val second = if (PlatformAbi.isNull(secondPointer)) null else createMapViewReference(secondPointer, mapViewInterfaceId)
-        return first to second
+        var first: WinRTMapViewReference? = null
+        var second: WinRTMapViewReference? = null
+        try {
+            if (!PlatformAbi.isNull(firstPointer)) first = createMapViewReference(firstPointer, mapViewInterfaceId)
+            if (!PlatformAbi.isNull(secondPointer)) second = createMapViewReference(secondPointer, mapViewInterfaceId)
+            return first to second
+        } catch (failure: Throwable) {
+            failure.releaseInterfaceResult(secondPointer, second)
+            failure.releaseInterfaceResult(firstPointer, first)
+            throw failure
+        }
     }
 }
 
