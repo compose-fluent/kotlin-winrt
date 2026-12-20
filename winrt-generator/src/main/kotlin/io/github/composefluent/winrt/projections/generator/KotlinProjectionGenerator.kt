@@ -2034,8 +2034,8 @@ private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
 // formatting a series of oversized parent shards that would immediately be discarded.
 private const val MAX_NATIVE_SHARD_SOURCES = 24
 
-// Count the same UTF-16 code units that FileSpec.toString() emits. Reference
-// declarations only need the decision, never the discarded implementation.
+// Count the UTF-16 units emitted by FileSpec.toString(). When the implementation
+// determines the reference layout, we only need its size decision.
 private class ShardOverflow : RuntimeException(null, null, false, false)
 
 private class ShardOutput(retain: Boolean) : Appendable {
@@ -2115,7 +2115,6 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
     if ((layout != PackageLayout.NativeImplementation || size <= MAX_NATIVE_SHARD_SOURCES) &&
         fitsInStableShard(packageDeclaredNames)
     ) {
-        val referenceProjection = layout == PackageLayout.Reference
         val merged = FileSpec.builder(packageName, fileName)
             .apply { first().file.comment.takeUnless { it.isEmpty() }?.let { addFileComment("%L", it) } }
             .addAnnotations(flatMap { it.file.annotations }.distinct())
@@ -2126,14 +2125,17 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
                 for (file in this@renderStablePackageShards) file.file.addMembersTo(this)
             }
             .build()
-        // Inline clients link top-level adapters by JVM file facade. Choose the partition
-        // from the implementation first, then strip bodies from the retained declaration tree.
-        val contents = if (size == 1) null else merged.renderBoundedShard(retain = !referenceProjection)
-        if (size == 1 || contents != null || merged.fitsPublishedFacade()) {
+        // JVM top-level owners and Native inline IR both record source file identity.
+        // Remaining references need only the size of the declarations we will write.
+        val reference = layout == PackageLayout.Reference
+        val stripAfterSizing = reference && merged.requiresImplementationLayout()
+        val source = if (reference && !stripAfterSizing) merged.referenceDeclarations() else merged
+        val contents = if (size == 1) null else source.renderBoundedShard(retain = !stripAfterSizing)
+        if (size == 1 || contents != null || source.fitsPublishedFacade()) {
             return listOf(KotlinProjectionFile(
                 relativePath = packageName.replace('.', '/') + "/$fileName.kt",
                 packageName = packageName,
-                contents = if (referenceProjection) merged.referenceDeclarations().toString() else contents ?: merged.toString(),
+                contents = if (stripAfterSizing) source.referenceDeclarations().toString() else contents ?: source.toString(),
             ))
         }
     }

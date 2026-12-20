@@ -28,6 +28,21 @@ fun FileSpec.referenceDeclarations(): FileSpec = toBuilder().apply {
     if (body === stubCall) addFunction(referenceStub)
 }.build()
 
+internal fun FileSpec.requiresImplementationLayout(): Boolean =
+    members.any { it !is TypeSpec || it.hasInlineDeclarations() }
+
+private fun TypeSpec.hasInlineDeclarations(): Boolean =
+    KModifier.INLINE in modifiers ||
+        funSpecs.any { KModifier.INLINE in it.modifiers } ||
+        propertySpecs.any { it.hasInlineAccessor() } ||
+        typeSpecs.any { it.hasInlineDeclarations() } ||
+        enumConstants.values.any { it.hasInlineDeclarations() }
+
+private fun PropertySpec.hasInlineAccessor(): Boolean =
+    KModifier.INLINE in modifiers ||
+        getter?.modifiers?.contains(KModifier.INLINE) == true ||
+        setter?.modifiers?.contains(KModifier.INLINE) == true
+
 private val referenceBody = CodeBlock.of("throw %T(%S)", ClassName("kotlin", "UnsupportedOperationException"), "WinRT reference projection")
 
 private val referenceStub = FunSpec.builder("__winrtStub").addModifiers(KModifier.PRIVATE)
@@ -69,9 +84,7 @@ private fun FunSpec.referenceDeclaration(stub: CodeBlock): FunSpec =
 private fun PropertySpec.referenceDeclaration(constructorParameters: Set<String>, inInterface: Boolean, stub: CodeBlock): PropertySpec {
     // Preserve primary-constructor property promotion, data/value classes and constants.
     // Delegation is encoded in Kotlin metadata; retaining only accessor signatures is insufficient.
-    if (delegated || KModifier.CONST in modifiers || KModifier.INLINE in modifiers ||
-        getter?.modifiers?.contains(KModifier.INLINE) == true ||
-        setter?.modifiers?.contains(KModifier.INLINE) == true ||
+    if (delegated || KModifier.CONST in modifiers || hasInlineAccessor() ||
         name in constructorParameters && initializer?.toString()?.let {
             it == name || it == CodeBlock.of("%N", name).toString()
         } == true) return this

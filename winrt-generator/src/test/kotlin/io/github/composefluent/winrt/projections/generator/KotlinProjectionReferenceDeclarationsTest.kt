@@ -7,6 +7,38 @@ import org.junit.Test
 import java.nio.file.Files
 
 class KotlinProjectionReferenceDeclarationsTest {
+    @Test fun type_only_references_may_regroup_unless_inline_ir_needs_the_original_paths() {
+        fun file(type: TypeSpec): KotlinProjectionFile {
+            val name = requireNotNull(type.name)
+            return KotlinProjectionFile("probe/$name.kt", "probe", "",
+                FileSpec.builder("probe", name).addType(type).build())
+        }
+        val payload = file(TypeSpec.classBuilder("Payload").addFunction(
+            FunSpec.builder("body").addCode("/* %L */", "x".repeat(221_000)).build()
+        ).build())
+        val plain = listOf(payload, file(TypeSpec.classBuilder("Widget").build()))
+        assertEquals(2, plain.groupByPackage().size)
+        val reference = plain.groupByPackage(PackageLayout.Reference).single()
+        assertTrue(reference.contents, "class Payload" in reference.contents && "class Widget" in reference.contents)
+        assertFalse("xxx" in reference.contents)
+
+        val nestedFunction = TypeSpec.companionObjectBuilder().addFunction(
+            FunSpec.builder("version").addModifiers(KModifier.INLINE).returns(INT).addStatement("return 1").build()
+        ).build()
+        val nestedGetter = TypeSpec.companionObjectBuilder().addProperty(
+            PropertySpec.builder("version", INT).getter(
+                FunSpec.getterBuilder().addModifiers(KModifier.INLINE).addStatement("return 1").build()
+            ).build()
+        ).build()
+        for (companion in listOf(nestedFunction, nestedGetter)) {
+            val files = listOf(payload, file(TypeSpec.classBuilder("Widget").addType(companion).build()))
+            val full = files.groupByPackage()
+            val references = files.reversed().groupByPackage(PackageLayout.Reference)
+            assertEquals(full.map { it.relativePath }, references.map { it.relativePath })
+            assertEquals(full.single { "class Widget" in it.contents }, references.single { "class Widget" in it.contents })
+        }
+    }
+
     @Test fun repeated_reference_bodies_share_one_private_stub_unless_a_member_shadows_it() {
         fun file(count: Int, shadow: Boolean = false): FileSpec {
             val type = TypeSpec.classBuilder("Api")
