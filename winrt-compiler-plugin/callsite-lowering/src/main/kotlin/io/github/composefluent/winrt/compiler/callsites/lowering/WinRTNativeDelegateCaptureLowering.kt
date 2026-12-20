@@ -205,7 +205,7 @@ internal class NativeDelegateCapturePlan private constructor(
             semantic.parameters.map { it.type } + semantic.returnType,
         )
         val entry = builder.irCall(requireNotNull(runtimeFunction("winRTProjectionInboundEntryPoint"))).apply {
-            arguments[0] = nativeFunctionReference(pluginContext, field, semantic, semanticType)
+            arguments[0] = projectionFunctionReference(pluginContext, field, semantic, semanticType)
         }
         field.initializer = pluginContext.irFactory.createExpressionBody(builder.irCall(constructor.symbol).apply {
             arguments[0] = descriptorValue
@@ -214,7 +214,7 @@ internal class NativeDelegateCapturePlan private constructor(
             // proved that per-call state is entirely contained in captureBits.
             arguments[2] = builder.irTrue()
             arguments[3] = builder.irInt(captureReturnByteWidth(proof))
-            arguments[4] = nativeFunctionReference(pluginContext, field, materializer, materializerType)
+            arguments[4] = projectionFunctionReference(pluginContext, field, materializer, materializerType)
         })
         val property = staticDelegateProperty(pluginContext, sourceFile, field)
         factoryGetter = requireNotNull(property.getter).symbol

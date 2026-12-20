@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.compiler.xaml
 
+import io.github.composefluent.winrt.compiler.callsites.lowering.projectionFunctionReference
 import io.github.composefluent.winrt.metadata.WinUIXamlDeclarationIndex
 import io.github.composefluent.winrt.metadata.xamlTypeName
 import io.github.composefluent.winrt.runtime.XamlFramework
@@ -12,7 +13,6 @@ import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetField
 import org.jetbrains.kotlin.ir.expressions.IrSetField
-import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionReferenceImpl
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.types.isNullable
@@ -228,7 +228,7 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
             initialize.body = DeclarationIrBuilder(pluginContext, initialize.symbol).irBlockBody {
                 +irCall(stateLoad.symbol).apply {
                     dispatchReceiver = irGetField(irGet(requireNotNull(initialize.dispatchReceiverParameter)), state)
-                    arguments[1] = boundReference(pluginContext, load, irGet(requireNotNull(initialize.dispatchReceiverParameter)))
+                    arguments[1] = xamlFunctionReference(pluginContext, load, irGet(requireNotNull(initialize.dispatchReceiverParameter)))
                 }
             }
             val complete = function(xamlConstructionName)
@@ -236,7 +236,7 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
             complete.body = DeclarationIrBuilder(pluginContext, complete.symbol).irBlockBody {
                 +irCall(stateLoad.symbol).apply {
                     dispatchReceiver = irGetField(irGet(requireNotNull(complete.dispatchReceiverParameter)), constructionState)
-                    arguments[1] = boundReference(pluginContext, userInitialize, irGet(requireNotNull(complete.dispatchReceiverParameter)))
+                    arguments[1] = xamlFunctionReference(pluginContext, userInitialize, irGet(requireNotNull(complete.dispatchReceiverParameter)))
                 }
             }
             val binding = function(xamlBindingName)
@@ -341,7 +341,7 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                             xamlReloadableEvent(pluginContext, this@irBlock, klass, requireNotNull(connect.dispatchReceiverParameter),
                                                 target, delegateType, handler, page.className, page.resourcePath, page.sourceHash,
                                                 requireNotNull(connection.elementName), event.name)
-                                        else irSamConversion(boundReference(pluginContext, handler,
+                                        else irSamConversion(xamlFunctionReference(pluginContext, handler,
                                             irGet(requireNotNull(connect.dispatchReceiverParameter))), delegateType)
                                     }
                                     val remove = (classes[event.declaringTypeName] ?: projection(event.declaringTypeName)).functions.single {
@@ -430,18 +430,16 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
         }
     }
 
-    private fun boundReference(context: IrPluginContext, function: IrSimpleFunction, receiver: IrExpression) =
-        xamlFunctionReference(context, function, receiver)
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-internal fun xamlFunctionReference(context: IrPluginContext, function: IrSimpleFunction, receiver: IrExpression? = null): IrExpression {
+internal fun IrBuilderWithScope.xamlFunctionReference(
+    context: IrPluginContext, function: IrSimpleFunction, receiver: IrExpression? = null,
+): IrExpression {
     val signature = (if (receiver == null) listOfNotNull(function.dispatchReceiverParameter?.type) else emptyList()) +
         function.parameters.filter { it.kind == IrParameterKind.Regular }.map { it.type } + function.returnType
-    return IrFunctionReferenceImpl(function.startOffset, function.endOffset,
-        context.irBuiltIns.functionN(signature.size - 1).symbol.typeWith(signature), function.symbol, function.typeParameters.size).apply {
-        dispatchReceiver = receiver
-    }
+    val type = context.irBuiltIns.functionN(signature.size - 1).symbol.typeWith(signature)
+    return projectionFunctionReference(context, scope.getLocalDeclarationParent(), function, type, receiver)
 }
 
 /** CsWinRT owns ABI tokens; mapped INPC/INCC events remove the original handler. */

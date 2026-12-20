@@ -494,7 +494,7 @@ private class InboundRuntimeSymbols private constructor(
                 .functionN(signatureTypes.size - 1)
                 .symbol
                 .typeWith(signatureTypes)
-            val functionReference = nativeFunctionReference(pluginContext, builder.scope.getLocalDeclarationParent(), entry, functionType)
+            val functionReference = projectionFunctionReference(pluginContext, builder.scope.getLocalDeclarationParent(), entry, functionType)
             val staticFunctionPointer = builder.irCallWithSubstitutedType(
                 callee = staticCFunction,
                 typeArguments = signatureTypes,

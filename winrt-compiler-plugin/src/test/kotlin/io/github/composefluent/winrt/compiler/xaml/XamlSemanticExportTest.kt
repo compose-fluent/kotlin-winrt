@@ -121,6 +121,95 @@ class XamlSemanticExportTest {
     }
 
     @Test
+    fun final_page_verifies_bound_handlers_and_unbound_event_removal_without_xamlc() {
+        val root = Files.createTempDirectory("xaml-final-callbacks").toFile()
+        try {
+            val location = WinUIXamlSourceLocation(1, 1)
+            val control = "Microsoft.UI.Xaml.Controls.Page"
+            val event = WinUIXamlEventDeclaration("Changed", "onChanged", control, "Microsoft.UI.Xaml.Handler", location)
+            val page = WinUIXamlPageDeclaration("probe.MainPage", "MainPage.xaml", control, false,
+                listOf("events", "named-elements"), listOf(
+                    WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child")))
+            val schema = WinUIXamlDeclarations.SCHEMA_VERSION
+            val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema, listOf(page), emptyList()))
+            val input = File(root, "declarations.json").apply { writeText(declarations) }
+            val plan = File(root, "final.json").apply {
+                writeText(buildJsonObject {
+                    put("KotlinDeclarations", Json.parseToJsonElement(declarations))
+                    putJsonObject("KotlinImplementation") {
+                        put("SchemaVersion", schema)
+                        put("DeclarationFingerprint", WinUIXamlDeclarations.canonicalFingerprint(declarations))
+                    }
+                }.toString())
+            }
+            File(root, "Uri.kt").writeText("package windows.foundation; class Uri(val value: String)")
+            File(root, "Definitions.kt").writeText("""
+                package io.github.composefluent.winrt.generated.xaml
+                object KotlinXamlApplicationDefinitionsProbe { fun registerAll() {} }
+            """.trimIndent())
+            File(root, "Connector.kt").writeText("""
+                package microsoft.ui.xaml.markup
+                interface IComponentConnector {
+                    fun connect(connectionId: Int, target: Any?)
+                    fun getBindingConnector(connectionId: Int, target: Any?): IComponentConnector?
+                }
+            """.trimIndent())
+            File(root, "App.kt").writeText("""
+                package microsoft.ui.xaml
+                fun interface Handler { fun invoke(sender: Any?, args: Any?) }
+                class Application { companion object Metadata {
+                    fun loadComponent(page: Any, uri: windows.foundation.Uri) {
+                        (page as microsoft.ui.xaml.markup.IComponentConnector).connect(1, microsoft.ui.xaml.controls.Page())
+                    }
+                } }
+            """.trimIndent())
+            File(root, "Page.kt").writeText("""
+                package microsoft.ui.xaml.controls
+                import microsoft.ui.xaml.Handler
+                open class Page {
+                    var callback: Handler? = null
+                    fun addChanged(value: Handler): Long { check(callback == null); callback = value; return 42L }
+                    fun removeChanged(token: Long) { check(token == 42L && callback != null); callback = null }
+                }
+            """.trimIndent())
+            File(root, "MainPage.kt").writeText("""
+                package probe
+                import microsoft.ui.xaml.controls.Page
+                class MainPage : Page() {
+                    var starts = 0
+                    var calls = 0
+                    override fun initializeComponent() { starts++; super.initializeComponent(); super.initializeComponent() }
+                    private fun onChanged(sender: Any?, args: Any?) { check(sender === child); calls++ }
+                }
+                fun exercise() {
+                    val page = MainPage()
+                    page._kotlinXamlCompleteConstruction()
+                    check(page.starts == 1)
+                    val original = page.child
+                    original.callback!!.invoke(original, null)
+                    page.connect(1, Page())
+                    check(original.callback == null)
+                    page.child.callback!!.invoke(page.child, null)
+                    check(page.calls == 2)
+                }
+            """.trimIndent())
+            val output = File(root, "classes")
+            val args = listOf("-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", compilerRuntimeClasspath(),
+                "-Xplugin=${System.getProperty("winrt.test.fullPluginJar")}", "-d", output.absolutePath,
+                "-P", "plugin:io.github.composefluent.winrt.compiler:xamlDeclarations=$input",
+                "-P", "plugin:io.github.composefluent.winrt.compiler:xamlImplementation=$plan", root.absolutePath)
+            val diagnostics = ByteArrayOutputStream()
+            val result = PrintStream(diagnostics).use { K2JVMCompiler().exec(it, *args.toTypedArray()) }
+            assertEquals(diagnostics.toString(), ExitCode.OK, result)
+            URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use { loader ->
+                loader.loadClass("probe.MainPageKt").getMethod("exercise").invoke(null)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun semantic_pass_reports_nullable_delegate_mismatch_as_a_source_error() {
         val root = Files.createTempDirectory("xaml-handler-nullability").toFile()
         try {

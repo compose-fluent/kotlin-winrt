@@ -38,6 +38,7 @@ internal fun xamlReloadableEvent(context: IrPluginContext, builder: IrBuilderWit
         val route = irTemporary(irCallConstructor(routeClass.constructors.single().symbol, emptyList()).apply {
             arguments[0] = irString(handler.name.asString())
             arguments[1] = irCall(context.referenceFunctions(CallableId(FqName("kotlin"), Name.identifier("arrayOf"))).single()).apply {
+                type = context.irBuiltIns.arrayClass.typeWith(context.irBuiltIns.stringType)
                 typeArguments[0] = context.irBuiltIns.stringType
                 arguments[0] = irVararg(context.irBuiltIns.stringType, candidates.map { irString(it.name.asString()) })
             }
