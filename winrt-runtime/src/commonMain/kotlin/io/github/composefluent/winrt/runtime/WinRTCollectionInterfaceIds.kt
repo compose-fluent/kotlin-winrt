@@ -19,57 +19,54 @@ object WinRTCollectionInterfaceIds {
     fun keyValuePair(
         key: WinRTTypeSignature,
         value: WinRTTypeSignature,
-    ): Guid = parameterized(iKeyValuePair, key, value)
+    ): Guid = ParameterizedInterfaceId.createFromSignature(keyValuePairSignature(key, value))
 
-    fun iterable(element: WinRTTypeSignature): Guid = parameterized(iIterable, element)
+    fun iterable(element: WinRTTypeSignature): Guid =
+        ParameterizedInterfaceId.createFromSignature(iterableSignature(element))
 
-    fun iterator(element: WinRTTypeSignature): Guid = parameterized(iIterator, element)
+    fun iterator(element: WinRTTypeSignature): Guid =
+        ParameterizedInterfaceId.createFromSignature(iteratorSignature(element))
 
-    fun vectorView(element: WinRTTypeSignature): Guid = parameterized(iVectorView, element)
+    fun vectorView(element: WinRTTypeSignature): Guid =
+        ParameterizedInterfaceId.createFromSignature(vectorViewSignature(element))
 
-    fun vector(element: WinRTTypeSignature): Guid = parameterized(iVector, element)
+    fun vector(element: WinRTTypeSignature): Guid =
+        ParameterizedInterfaceId.createFromSignature(vectorSignature(element))
 
     fun map(
         key: WinRTTypeSignature,
         value: WinRTTypeSignature,
-    ): Guid = parameterized(iMap, key, value)
+    ): Guid = ParameterizedInterfaceId.createFromSignature(mapSignature(key, value))
 
     fun mapView(
         key: WinRTTypeSignature,
         value: WinRTTypeSignature,
-    ): Guid = parameterized(iMapView, key, value)
+    ): Guid = ParameterizedInterfaceId.createFromSignature(mapViewSignature(key, value))
 
     fun keyValuePairSignature(
         key: WinRTTypeSignature,
         value: WinRTTypeSignature,
-    ): WinRTTypeSignature = WinRTTypeSignature.parameterizedInterface(iKeyValuePair, key, value)
+    ): WinRTTypeSignature = WinRTTypeSignature.ParameterizedInterfaceType(iKeyValuePair, listOf(key, value))
 
     fun iterableSignature(element: WinRTTypeSignature): WinRTTypeSignature =
-        WinRTTypeSignature.parameterizedInterface(iIterable, element)
+        WinRTTypeSignature.ParameterizedInterfaceType(iIterable, listOf(element))
 
     fun iteratorSignature(element: WinRTTypeSignature): WinRTTypeSignature =
-        WinRTTypeSignature.parameterizedInterface(iIterator, element)
+        WinRTTypeSignature.ParameterizedInterfaceType(iIterator, listOf(element))
 
     fun vectorViewSignature(element: WinRTTypeSignature): WinRTTypeSignature =
-        WinRTTypeSignature.parameterizedInterface(iVectorView, element)
+        WinRTTypeSignature.ParameterizedInterfaceType(iVectorView, listOf(element))
 
     fun vectorSignature(element: WinRTTypeSignature): WinRTTypeSignature =
-        WinRTTypeSignature.parameterizedInterface(iVector, element)
+        WinRTTypeSignature.ParameterizedInterfaceType(iVector, listOf(element))
 
     fun mapSignature(
         key: WinRTTypeSignature,
         value: WinRTTypeSignature,
-    ): WinRTTypeSignature = WinRTTypeSignature.parameterizedInterface(iMap, key, value)
+    ): WinRTTypeSignature = WinRTTypeSignature.ParameterizedInterfaceType(iMap, listOf(key, value))
 
     fun mapViewSignature(
         key: WinRTTypeSignature,
         value: WinRTTypeSignature,
-    ): WinRTTypeSignature = WinRTTypeSignature.parameterizedInterface(iMapView, key, value)
-
-    private fun parameterized(
-        genericInterface: Guid,
-        vararg arguments: WinRTTypeSignature,
-    ): Guid = ParameterizedInterfaceId.createFromSignature(
-        WinRTTypeSignature.parameterizedInterface(genericInterface, *arguments),
-    )
+    ): WinRTTypeSignature = WinRTTypeSignature.ParameterizedInterfaceType(iMapView, listOf(key, value))
 }
