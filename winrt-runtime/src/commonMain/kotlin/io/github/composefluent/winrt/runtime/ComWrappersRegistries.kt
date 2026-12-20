@@ -267,14 +267,17 @@ internal object RuntimeTypeLookupRegistry {
     }
 }
 
-internal class CcwRegistrationSource internal constructor(
-    internal val factory: ((Any) -> WinRTCcwDefinition)? = null,
-    internal val staticDefinition: WinRTCcwDefinition? = null,
-) {
-    init {
-        require((factory == null) != (staticDefinition == null)) {
-            "A CCW registration must contain exactly one source."
-        }
+internal sealed class CcwRegistrationSource {
+    internal open val factory: ((Any) -> WinRTCcwDefinition)? get() = null
+    internal open val staticDefinition: WinRTCcwDefinition? get() = null
+
+    class PerValue(override val factory: (Any) -> WinRTCcwDefinition) : CcwRegistrationSource()
+    class Fixed(override val staticDefinition: WinRTCcwDefinition) : CcwRegistrationSource()
+
+    // Only value-independent layouts may be shared. Registration itself must stay
+    // cheap even when a process never uses most of the available projections.
+    class Deferred(create: () -> WinRTCcwDefinition, val retainIdleHost: Boolean) : CcwRegistrationSource() {
+        override val staticDefinition: WinRTCcwDefinition by winRTProjectionLazy(create)
     }
 }
 
@@ -283,6 +286,9 @@ internal class CcwRegistrationResolution internal constructor(
     value: Any,
     val implementationType: KClass<*>,
 ) {
+    // Sharing dispatch code does not require keeping native storage alive until a managed GC.
+    // A merged host must honor every registration that requires immediate final release.
+    internal val retainIdleHost = sources.none { it is CcwRegistrationSource.Deferred && !it.retainIdleHost }
     private val syntheticInterfaces = syntheticInterfaceDefinitions(value)
     @kotlin.concurrent.Volatile
     private var unregisteredInterfaceLayout: WinRTCcwDefinition? = null
@@ -373,31 +379,24 @@ internal object CcwFactoryRegistry {
     fun registerFactory(
         implementationType: KClass<*>,
         factory: (Any) -> WinRTCcwDefinition,
-    ): Boolean {
-        traceCcw { "register CCW factory type=${implementationType.qualifiedName}" }
-        val registered = ccwRegistrations.putIfAbsent(
-            implementationType,
-            CcwRegistrationSource(factory = factory),
-        ) == null
-        if (registered) {
-            resolvedRegistrations.invalidate()
-        }
-        return registered
-    }
+    ): Boolean = register(implementationType, CcwRegistrationSource.PerValue(factory))
 
     fun registerStaticDefinition(
         implementationType: KClass<*>,
         definition: WinRTCcwDefinition,
-    ): Boolean {
-        traceCcw { "register static CCW definition type=${implementationType.qualifiedName}" }
-        val registered = ccwRegistrations.putIfAbsent(
-            implementationType,
-            CcwRegistrationSource(staticDefinition = definition),
-        ) == null
-        if (registered) {
-            resolvedRegistrations.invalidate()
-        }
-        return registered
+    ): Boolean = register(implementationType, CcwRegistrationSource.Fixed(definition))
+
+    fun registerSharedDefinition(
+        implementationType: KClass<*>,
+        create: () -> WinRTCcwDefinition,
+        retainIdleHost: Boolean = false,
+    ): Boolean = register(implementationType, CcwRegistrationSource.Deferred(create, retainIdleHost))
+
+    private fun register(implementationType: KClass<*>, source: CcwRegistrationSource): Boolean {
+        traceCcw { "register CCW type=${implementationType.qualifiedName} source=${source::class.simpleName}" }
+        if (ccwRegistrations.putIfAbsent(implementationType, source) != null) return false
+        resolvedRegistrations.invalidate()
+        return true
     }
 
     fun findRegistration(value: Any): CcwRegistrationResolution {
@@ -439,11 +438,9 @@ internal object CcwFactoryRegistry {
     }
 
     private fun registerBuiltInFactories() {
-        ccwRegistrations[WinRTActivationFactory::class] = CcwRegistrationSource(
-            factory = { value ->
-                WinRTActivationFactorySupport.createCcwDefinition(value as WinRTActivationFactory)
-            },
-        )
+        ccwRegistrations[WinRTActivationFactory::class] = CcwRegistrationSource.PerValue { value ->
+            WinRTActivationFactorySupport.createCcwDefinition(value as WinRTActivationFactory)
+        }
     }
 }
 

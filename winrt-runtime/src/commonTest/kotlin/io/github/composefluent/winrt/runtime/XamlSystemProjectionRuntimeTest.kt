@@ -331,6 +331,34 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun shared_xaml_argument_getters_use_the_receiver_of_each_abi_call() {
+        val first = NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Add, newStartingIndex = 17)
+        val second = first.copy(newStartingIndex = 39)
+        fun index(owner: ComObjectReference) = owner.comPtr.withCallPointer { pointer ->
+            RawAbiResultSupport.int32Result { out -> ComVtableInvoker.invokeArgs(pointer, 9, out) }
+        }
+        var released = 0
+        fun observe(reference: ComObjectReference) {
+            val binding = checkNotNull(winRTProjectionInboundBinding(reference.pointer.asRawAddress().value))
+            binding.host.addCleanupAction { released++ }
+        }
+        ComWrappersSupport.createCCWForObject(first, IID.MUX_INotifyCollectionChangedEventArgs).use { a ->
+            ComWrappersSupport.createCCWForObject(second, IID.WUX_INotifyCollectionChangedEventArgs).use { b ->
+                observe(a)
+                observe(b)
+                val layout = CcwFactoryRegistry.findStaticDefinitions(first).single()
+                kotlin.test.assertSame(layout, CcwFactoryRegistry.findStaticDefinitions(second).single())
+                assertTrue(layout.supportsWeakManagedValue)
+                assertEquals(listOf(17, 39, 17), listOf(index(a), index(b), index(a)))
+            }
+            assertEquals(1, released)
+        }
+        assertEquals(2, released)
+        winRTKeepAlive(first)
+        winRTKeepAlive(second)
+    }
+
+    @Test
     fun runtime_class_event_args_project_from_runtime_name() {
         val propertyChanged = PropertyChangedEventArgs("Name")
         val collectionChanged =

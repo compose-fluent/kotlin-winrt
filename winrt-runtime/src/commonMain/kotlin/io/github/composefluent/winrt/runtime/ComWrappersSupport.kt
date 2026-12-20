@@ -1790,15 +1790,15 @@ object ComWrappersSupport {
 
     private fun createCachedCcwHost(
         value: Any,
-        declaredReferenceArrayElementType: KClass<*>?,
+        definition: WinRTCcwDefinition,
+        retainIdleHost: Boolean,
         removeFromCache: ((Any?) -> Unit)? = null,
-        definition: WinRTCcwDefinition = createCcwDefinition(value, declaredReferenceArrayElementType),
     ): WinRTInspectableComObject {
         val composableInnerReference = (value as? WinRTComposableObject)
             ?.winRTComposableObjectReference
             ?.inner
         val retainCacheRoot =
-            composableInnerReference == null &&
+            retainIdleHost && composableInnerReference == null &&
                 definition.supportsWeakManagedValue
         val host = WinRTInspectableComObject(
             interfaceDefinitions = definition.interfaceDefinitions,
@@ -2281,8 +2281,8 @@ object ComWrappersSupport {
     private fun createCcwDefinition(
         value: Any,
         declaredReferenceArrayElementType: KClass<*>? = null,
+        registration: CcwRegistrationResolution = CcwFactoryRegistry.findRegistration(value),
     ): WinRTCcwDefinition {
-        val registration = CcwFactoryRegistry.findRegistration(value)
         registration.augmentedStaticDefinition?.let { definition ->
             traceCcw { "create CCW definition value=${value::class.qualifiedName} source=static-definition" }
             return definition
@@ -2362,13 +2362,14 @@ object ComWrappersSupport {
         private var slowState: CachedCcwSlowState? = null
 
         init {
-            val compactDefinition = if (useCompactManagedCcwOwner && allowCompact &&
+            val registration = CcwFactoryRegistry.findRegistration(value)
+            val compactDefinition = if (useCompactManagedCcwOwner && allowCompact && registration.retainIdleHost &&
                 initialMetadataKey.isDefault && value is WinRTManagedProjectionLifetimeOwner &&
                 value !is WinRTComposableObject
-            ) createCcwDefinition(value) else null
+            ) createCcwDefinition(value, registration = registration) else null
             compactOwner = compactDefinition?.let { createCompactManagedCcwOwner(value, it, firstInterfaceId) }
             if (compactOwner == null) {
-                val initialHost = createHost(initialMetadataKey, value, compactDefinition)
+                val initialHost = createHost(initialMetadataKey, value, registration, compactDefinition)
                 if (initialMetadataKey.isDefault) {
                     defaultHost.value = initialHost
                 } else {
@@ -2456,21 +2457,20 @@ object ComWrappersSupport {
         private fun createHost(
             metadataKey: CcwMetadataKey,
             value: Any,
-            definition: WinRTCcwDefinition? = null,
-        ): WinRTInspectableComObject =
-            // CsWinRT 3 constructs the CCW at the identity-cache miss. Pass the target
-            // directly instead of capturing it in factories on every lookup. Only the
-            // host's inbound binding owns its lifetime; this cleanup captures no target.
-            if (metadataKey.isDefault) {
+            registration: CcwRegistrationResolution = CcwFactoryRegistry.findRegistration(value),
+            prepared: WinRTCcwDefinition? = null,
+        ): WinRTInspectableComObject {
+            val definition = prepared ?: createCcwDefinition(value, metadataKey.declaredReferenceArrayElementType, registration)
+            return if (metadataKey.isDefault) {
                 // The ordinary cache key is fixed. Reuse the host's existing cleanup
                 // state slot instead of allocating one capturing callback per CCW.
-                createCachedCcwHost(value, null, definition = definition ?: createCcwDefinition(value)).also { host ->
+                createCachedCcwHost(value, definition, registration.retainIdleHost).also { host ->
                     host.setCleanupState(this, removeDefaultHost)
                 }
             } else {
-                createCachedCcwHost(value, metadataKey.declaredReferenceArrayElementType,
-                    removeFromCache = { remove(metadataKey) })
+                createCachedCcwHost(value, definition, registration.retainIdleHost) { remove(metadataKey) }
             }
+        }
 
         fun remove(metadataKey: CcwMetadataKey) {
             projectionState?.invalidateBorrowedAbi(this)
