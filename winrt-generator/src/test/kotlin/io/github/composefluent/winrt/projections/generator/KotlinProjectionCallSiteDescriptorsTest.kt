@@ -573,6 +573,10 @@ class KotlinProjectionCallSiteDescriptorsTest {
             "Windows.Foundation.IAsyncOperation<Int>",
             typeArguments = listOf(result),
         )
+        val parameter = renderer.buildCallSiteRecipe(operation)
+        assertTrue(parameter.outputCodecs.isEmpty())
+        assertEquals(0, support.observedCallCount)
+        assertTrue(parameter === renderer.buildCallSiteRecipe(operation))
         renderer.buildCallSiteRecipe(operation, category = null)
         val first = support.observedCallCount
         assertTrue(first > 0)

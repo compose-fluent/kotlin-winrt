@@ -38,16 +38,17 @@ private fun KotlinProjectionRenderer.createCallSiteRecipe(
         "Closed WinMD call-site shape '${binding.typeName}' still contains a generic parameter."
     }
     val recipe = buildStorageRecipe(binding)
-    val outputCodecs = linkedMapOf<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>()
-    collectProjectionOutputCodecs(binding, recipe, outputCodecs)
-    val inputFactory = category?.let {
-        buildCallSiteInputFactory(binding, recipe, it)
+    if (category == null || !category.acceptsProjectedInput()) {
+        return KotlinProjectionCallSiteRecipePlan(recipe, outputCodecs = projectionOutputCodecs(binding, recipe))
     }
+    // Only the input factory owns copy-back for FillArray. Building a second, unused
+    // output decoder here would also register GetResults calls for async inputs.
+    val inputFactory = buildCallSiteInputFactory(binding, recipe, category)
     return KotlinProjectionCallSiteRecipePlan(
         recipe = recipe,
         inputFactory = inputFactory,
-        inputCodec = category?.let { buildCallSiteInputCodec(binding, recipe, inputFactory != null, it) },
-        outputCodecs = outputCodecs,
+        inputCodec = if (inputFactory == null) buildCallSiteInputCodec(binding, recipe) else null,
+        outputCodecs = emptyMap(),
     )
 }
 
@@ -102,7 +103,6 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
     recipe: WinRTProjectionCallSiteRecipe,
     category: WinRTMetadataParameterCategory,
 ): KotlinProjectionCallSiteFactory? {
-    if (!category.acceptsProjectedInput()) return null
     if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
         val elementRecipe = recipe.children.singleOrNull()
             ?: error("Closed WinMD array '${binding.typeName}' has no element recipe.")
@@ -272,11 +272,7 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
 private fun KotlinProjectionRenderer.buildCallSiteInputCodec(
     binding: KotlinProjectionAbiTypeBinding,
     recipe: WinRTProjectionCallSiteRecipe,
-    hasInputFactory: Boolean,
-    category: WinRTMetadataParameterCategory,
 ): KotlinProjectionCallSiteInputCodec? {
-    if (!category.acceptsProjectedInput()) return null
-    if (hasInputFactory) return null
     if (isDirectMetadataProjection(binding, recipe)) return null
     if (recipe.kind != WinRTProjectionCallSiteRecipeKind.PROJECTION) return null
     val child = recipe.children.singleOrNull() ?: return null
@@ -359,35 +355,25 @@ private fun KotlinProjectionRenderer.arrayElementMarshalerFromRecipe(
         error("WinRT ABI arrays cannot contain nested array carriers: '${recipe.typeSignature}'.")
 }
 
-private fun KotlinProjectionRenderer.collectProjectionOutputCodecs(
+private fun KotlinProjectionRenderer.projectionOutputCodecs(
     binding: KotlinProjectionAbiTypeBinding,
     recipe: WinRTProjectionCallSiteRecipe,
-    output: MutableMap<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec>,
-) {
-    when (recipe.kind) {
-        WinRTProjectionCallSiteRecipeKind.PROJECTION -> {
-            if (!isDirectMetadataProjection(binding, recipe)) {
-                output[recipe] = buildProjectionOutputCodec(binding, recipe)
-            }
+): Map<WinRTProjectionCallSiteRecipe, KotlinProjectionCallSiteOutputCodec> = when (recipe.kind) {
+    WinRTProjectionCallSiteRecipeKind.PROJECTION ->
+        if (isDirectMetadataProjection(binding, recipe)) emptyMap()
+        else mapOf(recipe to buildProjectionOutputCodec(binding, recipe))
+    WinRTProjectionCallSiteRecipeKind.ARRAY ->
+        projectionOutputCodecs(binding.typeArguments.single(), recipe.children.single())
+    WinRTProjectionCallSiteRecipeKind.STRUCT -> buildMap {
+        binding.structFieldBindings.zip(recipe.fields).forEach { (field, plan) ->
+            putAll(projectionOutputCodecs(field, plan.recipe))
         }
-        WinRTProjectionCallSiteRecipeKind.ARRAY -> {
-            collectProjectionOutputCodecs(
-                binding = binding.typeArguments.single(),
-                recipe = recipe.children.single(),
-                output = output,
-            )
-        }
-        WinRTProjectionCallSiteRecipeKind.STRUCT -> {
-            binding.structFieldBindings.zip(recipe.fields).forEach { (fieldBinding, field) ->
-                collectProjectionOutputCodecs(fieldBinding, field.recipe, output)
-            }
-        }
-        WinRTProjectionCallSiteRecipeKind.ENUM,
-        WinRTProjectionCallSiteRecipeKind.VALUE,
-        WinRTProjectionCallSiteRecipeKind.HSTRING,
-        WinRTProjectionCallSiteRecipeKind.GUID,
-        WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> Unit
     }
+    WinRTProjectionCallSiteRecipeKind.ENUM,
+    WinRTProjectionCallSiteRecipeKind.VALUE,
+    WinRTProjectionCallSiteRecipeKind.HSTRING,
+    WinRTProjectionCallSiteRecipeKind.GUID,
+    WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> emptyMap()
 }
 
 /** Plain projections use their own typed Metadata.wrap entry point in the IR plugin. */

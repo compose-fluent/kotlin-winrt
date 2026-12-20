@@ -28,7 +28,7 @@ class KotlinProjectionReferenceReadbackTest {
         // only erased values need dynamic projection discovery.
         val renderer = KotlinProjectionRenderer()
         val binding = reference(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int"))
-        val codec = renderer.buildCallSiteRecipe(binding).outputCodecs.values.single()
+        val codec = renderer.buildCallSiteRecipe(binding, category = null).outputCodecs.values.single()
         val source = codec.body.toString()
         assertTrue(source, source.contains("fromOwnedScalarAbi(__abi)"))
         assertTrue(source, source.contains("__bits.toInt()"))
@@ -91,7 +91,7 @@ class KotlinProjectionReferenceReadbackTest {
                 enumUnderlyingType = WinRTIntegralType.UInt32),
             KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Struct, "Windows.Foundation.TimeSpan"),
         )) {
-            assertNotNull(renderer.buildCallSiteRecipe(reference(value)).outputCodecs.values.single().scalarReferenceBody)
+            assertNotNull(renderer.buildCallSiteRecipe(reference(value), category = null).outputCodecs.values.single().scalarReferenceBody)
         }
         for (value in listOf(
             KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String"),
@@ -102,7 +102,7 @@ class KotlinProjectionReferenceReadbackTest {
                 structFieldBindings = listOf(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")),
                 structFieldOffsets = listOf(0)),
         )) {
-            assertNull(renderer.buildCallSiteRecipe(reference(value)).outputCodecs.values.single().scalarReferenceBody)
+            assertNull(renderer.buildCallSiteRecipe(reference(value), category = null).outputCodecs.values.single().scalarReferenceBody)
         }
     }
 
@@ -125,7 +125,7 @@ class KotlinProjectionReferenceReadbackTest {
             structFieldBindings = listOf(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Float, "Single"),
                 KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.UInt32, "UInt32")),
             structFieldOffsets = listOf(4, 0))
-        val codec = KotlinProjectionRenderer().buildCallSiteRecipe(reference(value)).outputCodecs.values.single()
+        val codec = KotlinProjectionRenderer().buildCallSiteRecipe(reference(value), category = null).outputCodecs.values.single()
         val bits = requireNotNull(codec.scalarReferenceBody).toString()
         assertTrue(bits, bits.contains("Float.fromBits((__bits ushr 32).toInt()), __bits.toInt().toUInt()"))
         assertTrue(bits, bits.contains("PairValue.Metadata.run"))

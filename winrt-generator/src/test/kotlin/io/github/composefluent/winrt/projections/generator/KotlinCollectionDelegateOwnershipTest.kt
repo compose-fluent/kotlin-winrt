@@ -75,8 +75,8 @@ class KotlinCollectionDelegateOwnershipTest {
         val view = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.MappedVectorView,
             "Windows.Foundation.Collections.IVectorView<String>", typeArguments = listOf(string))
         val substituted = view.substituteGenericTypeArguments(listOf(string))
-        val direct = renderer.buildCallSiteRecipe(view).outputCodecs.values.single().body
-        assertTrue(renderer.buildCallSiteRecipe(substituted).outputCodecs.values.single().body == direct)
+        val direct = renderer.buildCallSiteRecipe(view, category = null).outputCodecs.values.single().body
+        assertTrue(renderer.buildCallSiteRecipe(substituted, category = null).outputCodecs.values.single().body == direct)
         // A discarded recipe must not pin its IID. An IR provider, however, names the
         // same reader from outside the generated Kotlin source and needs its dependencies.
         val layout = KotlinProjectionGenerationLayout.SingleSourceSet

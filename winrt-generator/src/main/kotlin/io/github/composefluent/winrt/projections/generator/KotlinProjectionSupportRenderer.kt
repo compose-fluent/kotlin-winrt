@@ -2826,7 +2826,7 @@ class KotlinProjectionSupportRenderer private constructor(
         val callPlan = typeRenderer.buildAbiCallPlan(binding) ?: return null
         if (callPlan.parameterSlots.size != parameterShapes.size ||
             callPlan.parameterSlots.zip(parameterShapes).any { (slot, shape) ->
-                !slot.recipePlan.supportsDirectInboundArgument(shape.kind)
+                !slot.supportsDirectInboundArgument(shape.kind)
             }
         ) {
             return null
@@ -2850,9 +2850,11 @@ class KotlinProjectionSupportRenderer private constructor(
         val parameterShapes: List<WinRTDirectInboundShapeDescriptor>,
     )
 
-    private fun KotlinProjectionCallSiteRecipePlan.supportsDirectInboundArgument(
+    private fun KotlinProjectionAbiSlotPlan.supportsDirectInboundArgument(
         shapeKind: WinRTDirectInboundShapeKind,
-    ): Boolean = recipe.supportsDirectInboundStorage(shapeKind) && outputCodecs.isEmpty()
+    ): Boolean = recipePlan.recipe.supportsDirectInboundStorage(shapeKind) &&
+        (shapeKind != WinRTDirectInboundShapeKind.Projection ||
+            typeRenderer.isDirectMetadataProjection(binding.typeBinding, recipePlan.recipe))
 
     private fun KotlinProjectionCallSiteRecipePlan.supportsDirectInboundResult(
         shapeKind: WinRTDirectInboundShapeKind,
