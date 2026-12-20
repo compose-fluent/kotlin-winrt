@@ -2955,13 +2955,8 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     private fun WinRTProjectionCallSiteSlot.isSingleConsumingOwnedProjection(
         descriptor: WinRTProjectionCallSiteDescriptor,
     ): Boolean =
-        descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK && consumesOwnedProjection()
-
-    private fun WinRTProjectionCallSiteSlot.consumesOwnedProjection(): Boolean =
-        ownership == WinRTProjectionCallSiteOwnership.OWNED &&
-            recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&
-            recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE &&
-            recipe.callables?.fromAbiConsumesOwnedReference == true
+        descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK &&
+            recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION && decoderConsumesOwnedOutput
 
     private fun assembleCallerOutputs(
         builder: DeclarationIrBuilder,
@@ -3265,14 +3260,14 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         +builder.irGet(value)
     }
 
-    /** A consuming codec owns the reference even when decoding or later result assembly throws. */
+    /** Claim before invoking a consuming decoder so the failure path cannot dispose its input twice. */
     private fun claimConsumingOutput(
         builder: DeclarationIrBuilder,
         slot: WinRTProjectionCallSiteSlot,
         storage: OutputStorage,
         ownedOutputs: List<OwnedOutputState>,
     ): IrExpression {
-        if (!slot.consumesOwnedProjection()) return builder.irUnit()
+        if (!slot.decoderConsumesOwnedOutput) return builder.irUnit()
         val output = ownedOutputs.singleOrNull { it.output.storage === storage } ?: return builder.irUnit()
         return builder.irSet(output.claimed.symbol, builder.irBoolean(true))
     }
@@ -3285,7 +3280,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ownedOutputs: List<OwnedOutputState>,
         pluginContext: IrPluginContext,
     ): IrExpression? {
-        if (slot.consumesOwnedProjection()) return builder.irUnit()
+        if (slot.decoderConsumesOwnedOutput) return builder.irUnit()
         val ownedOutput = ownedOutputs.singleOrNull { output -> output.output.storage === storage }
             ?: return builder.irUnit()
         return builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {

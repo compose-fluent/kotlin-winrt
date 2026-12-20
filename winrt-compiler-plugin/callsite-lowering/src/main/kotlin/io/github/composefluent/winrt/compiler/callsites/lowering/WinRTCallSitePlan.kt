@@ -78,6 +78,14 @@ internal val WinRTProjectionCallSiteRecipe.inboundDecodeConsumesOwnedComReferenc
     get() = kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&
         callables?.fromAbiConsumesOwnedReference == true
 
+/** A consuming decoder takes over after the ABI call succeeds, including when decoding throws. */
+internal val WinRTProjectionCallSiteSlot.decoderConsumesOwnedOutput: Boolean
+    get() = ownership == WinRTProjectionCallSiteOwnership.OWNED &&
+        recipe.callables?.fromAbiConsumesOwnedReference == true &&
+        (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY ||
+            recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&
+            recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE)
+
 private val WinRTProjectionCallSiteRecipe.hasExactInputFactory: Boolean
     get() = kind == WinRTProjectionCallSiteRecipeKind.PROJECTION &&
         callables?.createMarshaler?.isNotBlank() == true &&

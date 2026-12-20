@@ -27,7 +27,7 @@ data class WinRTProjectionCallSiteCallables<S>(
     val carrierProperty: String = "",
     val extraCarrierProperties: List<String> = emptyList(),
     val closeMarshaler: String = "close",
-    /** The exact fromAbi signature accepts an owning COM-reference wrapper, not a borrowed address. */
+    /** The exact fromAbi entry point consumes its owned COM pointer or array buffer on every exit. */
     val fromAbiConsumesOwnedReference: Boolean = false,
     /** Exact generated IR entry point when overload resolution cannot be represented by name/arity. */
     val fromAbiSymbol: S? = null,

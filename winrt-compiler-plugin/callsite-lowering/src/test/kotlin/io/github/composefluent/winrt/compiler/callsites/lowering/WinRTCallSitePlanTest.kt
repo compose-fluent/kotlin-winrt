@@ -88,11 +88,26 @@ class WinRTCallSitePlanTest {
     }
 
     @Test
+    fun only_consuming_array_codecs_claim_the_buffer_before_decode() {
+        val codec = WinRTProjectionCallSiteCallables(
+            ownerFqName = "sample.Array", fromAbi = "read", disposeAbi = "dispose",
+            fromAbiConsumesOwnedReference = true,
+        )
+        val result = WinRTProjectionCallSiteSlot(
+            direction = Direction.RECEIVE_ARRAY, recipe = array.copy(callables = codec), ownership = OWNED,
+        ).requireLowerable()
+        assertTrue(result.decoderConsumesOwnedOutput)
+        assertFalse(result.copy(recipe = array).decoderConsumesOwnedOutput)
+        assertFalse(result.copy(recipe = array.copy(callables = codec.copy(fromAbiConsumesOwnedReference = false)))
+            .decoderConsumesOwnedOutput)
+    }
+
+    @Test
     fun malformed_array_carriers_directions_and_output_positions_are_rejected() {
         assertFailsWith<IllegalArgumentException> { array.copy(abiCarriers = listOf(ADDRESS)) }
         assertFailsWith<IllegalArgumentException> { fill.copy(abiCarriers = listOf(ADDRESS, INT32)) }
         assertFailsWith<IllegalArgumentException> {
-            WinRTProjectionCallSiteSlot(direction = Direction.FILL_ARRAY, recipe = array, ownership = OWNED)
+            WinRTProjectionCallSiteSlot(direction = Direction.FILL_ARRAY, recipe = array, ownership = OWNED).requireLowerable()
         }
         val result = WinRTProjectionCallSiteSlot(direction = Direction.RETURN, recipe = text, ownership = OWNED)
         assertFailsWith<IllegalArgumentException> { WinRTProjectionCallSiteDescriptor(slots = listOf(result, result)) }
