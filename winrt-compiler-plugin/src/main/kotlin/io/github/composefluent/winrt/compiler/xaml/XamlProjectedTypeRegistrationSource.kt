@@ -15,9 +15,10 @@ internal fun writeXamlMemberConversionSource(root: Path, framework: XamlFramewor
         package io.github.composefluent.winrt.generated.xaml
         internal inline fun <reified T> kotlinWinUIXamlMemberValue(value: Any?): T {
           if (value is T || value !is String) return value as T
-          return io.github.composefluent.winrt.runtime.convertWinUIXamlLiteral(T::class, value) { type, text ->
-            ${framework.xamlKotlinNamespace}.markup.XamlBindingHelper.convertValue(type, text)
-          } as T
+          return io.github.composefluent.winrt.runtime.convertWinUIXamlLiteral(T::class, value, kotlinWinUIXamlSdkConvert) as T
+        }
+        internal val kotlinWinUIXamlSdkConvert: (kotlin.reflect.KClass<*>, String) -> Any? = { type, text ->
+          ${framework.xamlKotlinNamespace}.markup.XamlBindingHelper.convertValue(type, text)
         }
     """.trimIndent() + "\n")
 }
@@ -71,6 +72,8 @@ internal fun writeXamlProjectedTypeRegistrationSource(root: Path, model: WinRTMe
         appendLine("@file:Suppress(\"UNCHECKED_CAST\", \"DEPRECATION\")")
         appendLine("@file:OptIn(kotlin.ExperimentalUnsignedTypes::class, io.github.composefluent.winrt.runtime.InternalWinRTApi::class)")
         appendLine("package $packageName")
+        val sdkPackage = framework.xamlKotlinNamespace
+        var usesLocalValues = false
         fun emit(type: WinRTTypeDefinition, development: Boolean) {
             val name = type.qualifiedName
             val owner = xamlTypeClassId(name).asSingleFqName().asString()
@@ -93,17 +96,9 @@ internal fun writeXamlProjectedTypeRegistrationSource(root: Path, model: WinRTMe
                 if (!development) return null
                 val declaring = closure.xamlDependencyPropertyOwner(type, property) ?: return null
                 val declaringOwner = xamlTypeClassId(declaring.qualifiedName).asSingleFqName().asString()
-                val sdk = framework.xamlKotlinNamespace
                 val accessor = (property + "Property").replaceFirstChar(Char::lowercase)
-                return """{ instance ->
-                    val target = instance as $sdk.DependencyObject
-                    val property = requireNotNull($declaringOwner.`$accessor`)
-                    val previous = target.readLocalValue(property)
-                    val unset = previous == $sdk.DependencyProperty.unsetValue
-                    io.github.composefluent.winrt.runtime.WinUIXamlLocalValue(
-                        clear = { target.clearValue(property) },
-                        restore = { if (unset) target.clearValue(property) else target.setValue(property, previous) })
-                }""".trimIndent()
+                usesLocalValues = true
+                return "{ captureLocalValue(it as $sdkPackage.DependencyObject, requireNotNull($declaringOwner.`$accessor`)) }"
             }
             val inherited = definitions[type.baseTypeName]?.let { semantics.classMemberMergeDescriptor(it).mergedProperties }
                 .orEmpty().associateBy { it.propertyName }
@@ -154,6 +149,17 @@ internal fun writeXamlProjectedTypeRegistrationSource(root: Path, model: WinRTMe
             emit(type, sdk(type))
             appendLine("}")
         }
+        // Only the property lookup varies by member. Share the snapshot logic
+        // and the two closure classes, never the captured value or its target.
+        if (usesLocalValues) appendLine("""
+            private fun captureLocalValue(target: $sdkPackage.DependencyObject, property: $sdkPackage.DependencyProperty): io.github.composefluent.winrt.runtime.WinUIXamlLocalValue {
+              val previous = target.readLocalValue(property)
+              val unset = previous == $sdkPackage.DependencyProperty.unsetValue
+              return io.github.composefluent.winrt.runtime.WinUIXamlLocalValue(
+                clear = { target.clearValue(property) },
+                restore = { if (unset) target.clearValue(property) else target.setValue(property, previous) })
+            }
+        """.trimIndent())
         appendLine("@Suppress(\"UNUSED_EXPRESSION\")")
         appendLine("internal fun $register() {")
         // XAML creates SDK objects without a Kotlin constructor. Like Runtime2's

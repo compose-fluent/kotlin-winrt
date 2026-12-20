@@ -209,6 +209,7 @@ class XamlSemanticExportTest {
                 val source = root.walkTopDown().single { it.extension == "kt" }.readText()
                 val member = source.substringAfter("name = \"RowDefinitions\"").substringBefore("    ),")
                 assertTrue(source, member.contains("isCollection = true"))
+                assertFalse(source.contains("captureLocalValue"))
             } finally { root.deleteRecursively() }
         }
     }
@@ -220,10 +221,13 @@ class XamlSemanticExportTest {
         val ns = "Microsoft.UI.Xaml.Controls"
         val target = WinRTParameterDefinition("target", "Microsoft.UI.Xaml.DependencyObject")
         val type = WinRTTypeDefinition(ns, "Layout", WinRTTypeKind.RuntimeClass, baseTypeName = "System.Object",
-            properties = listOf(WinRTPropertyDefinition("RowProperty", "Microsoft.UI.Xaml.DependencyProperty", isStatic = true)),
-            methods = listOf(
-                WinRTMethodDefinition("GetRow", "Int32", listOf(target), isStatic = true),
-                WinRTMethodDefinition("SetRow", "Void", listOf(target, WinRTParameterDefinition("value", "Int32")), isStatic = true)))
+            properties = listOf("Row", "Column").map {
+                WinRTPropertyDefinition("${it}Property", "Microsoft.UI.Xaml.DependencyProperty", isStatic = true)
+            },
+            methods = listOf("Row", "Column").flatMap {
+                listOf(WinRTMethodDefinition("Get$it", "Int32", listOf(target), isStatic = true),
+                    WinRTMethodDefinition("Set$it", "Void", listOf(target, WinRTParameterDefinition("value", "Int32")), isStatic = true))
+            })
         val model = WinRTMetadataModel(listOf(WinRTNamespace(ns, listOf(type))))
         val root = Files.createTempDirectory("xaml-attached-accessors").toFile()
         try {
@@ -233,9 +237,11 @@ class XamlSemanticExportTest {
             assertTrue(source, source.contains("`getRow`"))
             assertTrue(source, source.contains("`setRow`"))
             assertTrue(source, source.contains("isAttachable = true"))
-            assertTrue(source, source.contains("target.readLocalValue(property)"))
+            assertEquals(1, source.lineSequence().count { "target.readLocalValue(property)" in it })
+            assertEquals(2, source.lineSequence().count { "localValue = { captureLocalValue(" in it })
             assertTrue(source, source.contains("target.clearValue(property)"))
             assertTrue(source, source.contains("Layout.`rowProperty`"))
+            assertTrue(source, source.contains("Layout.`columnProperty`"))
         } finally { root.deleteRecursively() }
     }
 
