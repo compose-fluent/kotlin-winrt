@@ -641,8 +641,15 @@ internal fun <T> constructWinUIXamlDesignSource(activate: () -> T): T {
     }
 }
 
+// Keep the artifact policy ahead of the mutable session lookup. Native Release
+// can then eliminate callers' development-only SDK accessors and event routes.
+private fun activeXamlHotReloadRegistry(): WinUIXamlHotReloadRegistry? {
+    if (!isWinUIXamlDevelopmentBuild()) return null
+    return WinUIXamlHotReloadConfiguration.lock.withLock { WinUIXamlHotReloadConfiguration.registry }
+}
+
 internal fun promoteWinUIXamlDesignSource(owner: Any) {
-    WinUIXamlHotReloadConfiguration.lock.withLock { WinUIXamlHotReloadConfiguration.registry }?.promoteDesignSource(owner)
+    activeXamlHotReloadRegistry()?.promoteDesignSource(owner)
 }
 
 /** Generated application metadata supplies typed SDK conversion and an owning-thread dispatcher. */
@@ -666,7 +673,7 @@ fun configureWinUIXamlHotReload(dispatcherFactory: () -> ((() -> Unit) -> Boolea
 
 @InternalWinRTApi
 fun registerWinUIXamlHotReloadElement(owner: Any, className: String, path: String, sourceHash: String, name: String, target: Any, compiledBindings: String = "") {
-    WinUIXamlHotReloadConfiguration.lock.withLock { WinUIXamlHotReloadConfiguration.registry }
+    activeXamlHotReloadRegistry()
         ?.observe(owner, className, path, sourceHash, name, target, compiledBindings = compiledBindings.split('\n').filter { it.isNotEmpty() }.toSet())
 }
 
@@ -677,13 +684,12 @@ fun registerWinUIXamlHotReloadAccessors(definition: WinUIXamlTypeDefinition) {
 }
 
 @InternalWinRTApi
-fun isWinUIXamlHotReloadEnabled(): Boolean = WinUIXamlHotReloadConfiguration.lock.withLock {
-    WinUIXamlHotReloadConfiguration.registry != null
-}
+fun isWinUIXamlHotReloadEnabled(): Boolean = activeXamlHotReloadRegistry() != null
+
 @InternalWinRTApi
 fun completeWinUIXamlHotReloadComponent(owner: Any, className: String, path: String, sourceHash: String,
     lifetime: WinUIXamlConnectionState? = null) {
-    WinUIXamlHotReloadConfiguration.lock.withLock { WinUIXamlHotReloadConfiguration.registry }
+    activeXamlHotReloadRegistry()
         ?.observe(owner, className, path, sourceHash, null, null, lifetime)
 }
 
@@ -693,6 +699,6 @@ internal expect fun platformStartWinUIXamlHotReload(registry: WinUIXamlHotReload
 @InternalWinRTApi
 fun registerWinUIXamlHotReloadEvent(owner: Any, className: String, path: String, sourceHash: String,
     element: String, target: Any, event: String, route: WinUIXamlEventRoute) {
-    WinUIXamlHotReloadConfiguration.lock.withLock { WinUIXamlHotReloadConfiguration.registry }
+    activeXamlHotReloadRegistry()
         ?.observeEvent(owner, className, path, sourceHash, element, target, event, route)
 }
