@@ -3367,11 +3367,11 @@ class KotlinProjectionSupportRenderer private constructor(
         KotlinProjectionAbiValueKind.MappedVector,
         KotlinProjectionAbiValueKind.MappedVectorView,
         KotlinProjectionAbiValueKind.MappedMap,
-        KotlinProjectionAbiValueKind.MappedMapView -> authoringCcwDecodeMappedCollectionArgumentCode(binding, index)
-        KotlinProjectionAbiValueKind.MappedKeyValuePair -> authoringCcwDecodeMappedKeyValuePairArgumentCode(binding, index)
+        KotlinProjectionAbiValueKind.MappedMapView,
         KotlinProjectionAbiValueKind.MappedBindableIterable,
         KotlinProjectionAbiValueKind.MappedBindableVector,
-        KotlinProjectionAbiValueKind.MappedBindableVectorView -> authoringCcwDecodeBindableCollectionArgumentCode(binding, index)
+        KotlinProjectionAbiValueKind.MappedBindableVectorView -> authoringCcwDecodeMappedCollectionArgumentCode(binding, index)
+        KotlinProjectionAbiValueKind.MappedKeyValuePair -> authoringCcwDecodeMappedKeyValuePairArgumentCode(binding, index)
         KotlinProjectionAbiValueKind.MappedAsyncAction,
         KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
         KotlinProjectionAbiValueKind.MappedAsyncOperation,
@@ -3484,21 +3484,10 @@ class KotlinProjectionSupportRenderer private constructor(
         binding: KotlinProjectionAbiTypeBinding,
         index: Int,
     ): CodeBlock {
-        val projectionClass = when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedIterable -> WINRT_ITERABLE_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedVector -> WINRT_LIST_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedVectorView -> WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedMap -> WINRT_DICTIONARY_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedMapView -> WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME
-            else -> return CodeBlock.of("error(%S)", "Unsupported authored ABI collection argument ${binding.describeAbiKind()}")
-        }
-        val adapterArguments = authoringCcwMappedCollectionAdapterArguments(binding)
+        val pointer = CodeBlock.of("rawArgs[%L] as %T", index, RAW_ADDRESS_CLASS_NAME)
+        val projected = typeRenderer.collectionProjectionCall(binding, "fromBorrowedAbi", pointer)
             ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI collection argument ${binding.describeAbiKind()}")
-        return CodeBlock.builder()
-            .add("%T.fromAbi(rawArgs[%L] as %T", projectionClass, index, RAW_ADDRESS_CLASS_NAME)
-            .apply { adapterArguments.forEach { adapter -> add(", %L", adapter) } }
-            .add(") as %T", typeRenderer.resolveValueTypeName(binding))
-            .build()
+        return CodeBlock.of("%L as %T", projected, typeRenderer.resolveValueTypeName(binding))
     }
 
     private fun authoringCcwDecodeMappedKeyValuePairArgumentCode(
@@ -3514,25 +3503,6 @@ class KotlinProjectionSupportRenderer private constructor(
             WINRT_KEY_VALUE_PAIR_ADAPTER_FUNCTION_NAME,
             keyAdapter,
             valueAdapter,
-            index,
-            RAW_ADDRESS_CLASS_NAME,
-            typeRenderer.resolveValueTypeName(binding),
-        )
-    }
-
-    private fun authoringCcwDecodeBindableCollectionArgumentCode(
-        binding: KotlinProjectionAbiTypeBinding,
-        index: Int,
-    ): CodeBlock {
-        val projectionClass = when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedBindableIterable -> WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedBindableVector -> WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedBindableVectorView -> WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME
-            else -> return CodeBlock.of("error(%S)", "Unsupported authored ABI bindable collection argument ${binding.describeAbiKind()}")
-        }
-        return CodeBlock.of(
-            "%T.fromAbi(rawArgs[%L] as %T) as %T",
-            projectionClass,
             index,
             RAW_ADDRESS_CLASS_NAME,
             typeRenderer.resolveValueTypeName(binding),
@@ -3774,10 +3744,10 @@ class KotlinProjectionSupportRenderer private constructor(
         KotlinProjectionAbiValueKind.MappedVector,
         KotlinProjectionAbiValueKind.MappedVectorView,
         KotlinProjectionAbiValueKind.MappedMap,
-        KotlinProjectionAbiValueKind.MappedMapView -> authoringCcwWriteMappedCollectionReturnCode(binding, outExpression, valueExpression)
+        KotlinProjectionAbiValueKind.MappedMapView,
         KotlinProjectionAbiValueKind.MappedBindableIterable,
         KotlinProjectionAbiValueKind.MappedBindableVector,
-        KotlinProjectionAbiValueKind.MappedBindableVectorView -> authoringCcwWriteBindableCollectionReturnCode(binding, outExpression, valueExpression)
+        KotlinProjectionAbiValueKind.MappedBindableVectorView -> authoringCcwWriteMappedCollectionReturnCode(binding, outExpression, valueExpression)
         KotlinProjectionAbiValueKind.MappedKeyValuePair -> authoringCcwWriteMappedKeyValuePairReturnCode(binding, outExpression, valueExpression)
         KotlinProjectionAbiValueKind.MappedAsyncAction,
         KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
@@ -3811,39 +3781,10 @@ class KotlinProjectionSupportRenderer private constructor(
         outExpression: String,
         valueExpression: String,
     ): CodeBlock {
-        val projectionClass = when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedIterable -> WINRT_ITERABLE_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedVector -> WINRT_LIST_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedVectorView -> WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedMap -> WINRT_DICTIONARY_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedMapView -> WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME
-            else -> return CodeBlock.of("error(%S)", "Unsupported authored ABI collection return ${binding.describeAbiKind()}")
-        }
-        val adapterArguments = authoringCcwMappedCollectionAdapterArguments(binding)
+        val result = typeRenderer.collectionProjectionCall(binding, "fromManaged", CodeBlock.of("%L", valueExpression))
             ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI collection return ${binding.describeAbiKind()}")
-        return CodeBlock.builder()
-            .add("%T.writePointer(%L, %T.fromManaged(%L", PLATFORM_ABI_CLASS_NAME, outExpression, projectionClass, valueExpression)
-            .apply { adapterArguments.forEach { adapter -> add(", %L", adapter) } }
-            .add("))")
-            .build()
+        return CodeBlock.of("%T.writePointer(%L, %L)", PLATFORM_ABI_CLASS_NAME, outExpression, result)
     }
-
-    private fun authoringCcwMappedCollectionAdapterArguments(
-        binding: KotlinProjectionAbiTypeBinding,
-    ): List<CodeBlock>? =
-        when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedIterable,
-            KotlinProjectionAbiValueKind.MappedVector,
-            KotlinProjectionAbiValueKind.MappedVectorView ->
-                listOf(typeRenderer.collectionReferenceAdapterCode(binding.typeArguments.singleOrNull() ?: return null) ?: return null)
-            KotlinProjectionAbiValueKind.MappedMap,
-            KotlinProjectionAbiValueKind.MappedMapView ->
-                listOf(
-                    typeRenderer.collectionReferenceAdapterCode(binding.typeArguments.getOrNull(0) ?: return null) ?: return null,
-                    typeRenderer.collectionReferenceAdapterCode(binding.typeArguments.getOrNull(1) ?: return null) ?: return null,
-                )
-            else -> null
-        }
 
     private fun authoringCcwWriteMappedKeyValuePairReturnCode(
         binding: KotlinProjectionAbiTypeBinding,
@@ -3925,26 +3866,6 @@ class KotlinProjectionSupportRenderer private constructor(
             }
             else -> null
         }
-
-    private fun authoringCcwWriteBindableCollectionReturnCode(
-        binding: KotlinProjectionAbiTypeBinding,
-        outExpression: String,
-        valueExpression: String,
-    ): CodeBlock {
-        val projectionClass = when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedBindableIterable -> WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedBindableVector -> WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME
-            KotlinProjectionAbiValueKind.MappedBindableVectorView -> WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME
-            else -> return CodeBlock.of("error(%S)", "Unsupported authored ABI bindable collection return ${binding.describeAbiKind()}")
-        }
-        return CodeBlock.of(
-            "%T.writePointer(%L, %T.fromManaged(%L))",
-            PLATFORM_ABI_CLASS_NAME,
-            outExpression,
-            projectionClass,
-            valueExpression,
-        )
-    }
 
     private fun authoringCcwWriteCustomObjectReturnCode(
         binding: KotlinProjectionAbiTypeBinding,

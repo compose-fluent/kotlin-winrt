@@ -6212,11 +6212,11 @@ class KotlinProjectionGeneratorTest {
         val customQiPlan = filesByName.getValue("WinRTAuthoringCustomQueryInterfacePlan.kt").contents
 
         assertTrue(customQiPlan.contains("overridableInterfaceNames = listOf(\"Sample.Foundation.IResourceMap\")"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTIterableProjection.fromAbi(rawArgs[0] as RawAddress"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTReadOnlyDictionaryProjection.fromAbi(rawArgs[1] as RawAddress"))
+        assertTrue(ccwFactories, ccwFactories.normalizedSource().contains("WinRTIterableProjection.fromBorrowedAbi(rawArgs[0] as RawAddress"))
+        assertTrue(ccwFactories, ccwFactories.normalizedSource().contains("WinRTReadOnlyDictionaryProjection.fromBorrowedAbi(rawArgs[1] as RawAddress"))
         assertTrue(ccwFactories, ccwFactories.contains("winRTKeyValuePairAdapter(WinRTReferenceValueAdapters.string"))
         assertTrue(ccwFactories, ccwFactories.contains(").projectAbi(rawArgs[2] as RawAddress)"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTBindableVectorProjection.fromAbi(rawArgs[3] as RawAddress)"))
+        assertTrue(ccwFactories, ccwFactories.normalizedSource().contains("WinRTBindableVectorProjection.fromBorrowedAbi(rawArgs[3] as RawAddress)"))
         assertTrue(ccwFactories, ccwFactories.contains("WinRTAsyncProjectionInterop.operation<Int>"))
         assertTrue(ccwFactories, ccwFactories.contains("pointer = rawArgs[4] as RawAddress"))
         assertTrue(ccwFactories, ccwFactories.contains("value.__winrtAuthoringInvokeConfigure(__arg0, __arg1, __arg2, __arg3, __arg4)"))
@@ -6685,7 +6685,7 @@ class KotlinProjectionGeneratorTest {
         val customQiPlan = filesByName.getValue("WinRTAuthoringCustomQueryInterfacePlan.kt").contents
 
         assertTrue(customQiPlan.contains("overridableInterfaceNames = listOf(\"Sample.Foundation.IWidget\")"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTBindableVectorProjection.fromAbi(rawArgs[0] as RawAddress)"))
+        assertTrue(ccwFactories, ccwFactories.normalizedSource().contains("WinRTBindableVectorProjection.fromBorrowedAbi(rawArgs[0] as RawAddress)"))
         assertTrue(ccwFactories, ccwFactories.contains("value.__winrtAuthoringInvokeSnapshot(__arg0)"))
         assertTrue(ccwFactories, ccwFactories.contains("WinRTBindableVectorViewProjection.fromManaged(__result)"))
         assertTrue(ccwFactories, ccwFactories.contains("PlatformAbi.writePointer(rawArgs[1] as RawAddress"))

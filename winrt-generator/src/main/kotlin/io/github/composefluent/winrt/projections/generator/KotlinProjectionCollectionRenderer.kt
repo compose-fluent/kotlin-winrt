@@ -287,3 +287,27 @@ internal fun KotlinProjectionRenderer.closedMapProjectionArguments(
     val iid = closedMapInterfaceId(genericIid, key, value) ?: return CodeBlock.of("%L, %L", keyAdapter, valueAdapter)
     return CodeBlock.of("%L, %L, %L", keyAdapter, valueAdapter, iid)
 }
+
+// Both directions of the authored ABI use the same collection owner and closed
+// element adapters. The caller selects the operation that matches pointer ownership.
+internal fun KotlinProjectionRenderer.collectionProjectionCall(
+    binding: KotlinProjectionAbiTypeBinding,
+    operation: String,
+    value: CodeBlock,
+    hoistMetadata: Boolean = false,
+): CodeBlock? {
+    val mapping = mappedTypeByAbiKind(binding.kind)
+        ?: mappedTypeByAbiName(binding.resolvedTypeName.removeSuffix("?"))?.takeIf { it.abiValueKind == binding.kind }
+        ?: return null
+    if (mapping.readOnlyCollectionKind == null && mapping.mutableCollectionKind == null) return null
+    val adapter = mapping.callSiteAdapter ?: return null
+    val owner = adapter.runtimeProjectionClassName ?: return null
+    val count = adapter.inputTypeArgumentAdapterCount
+    if (count == 0) return CodeBlock.of("%T.%L(%L)", owner, operation, value)
+    if (binding.typeArguments.size != count) return null
+    val call = CodeBlock.builder().add("%T.%L(%L", owner, operation, value)
+    for (element in binding.typeArguments) {
+        call.add(", %L", collectionReferenceAdapterCode(element, hoistMetadata) ?: return null)
+    }
+    return call.add(")").build()
+}
