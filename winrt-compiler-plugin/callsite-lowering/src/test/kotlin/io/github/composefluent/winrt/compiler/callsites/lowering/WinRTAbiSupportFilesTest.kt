@@ -31,9 +31,9 @@ class WinRTAbiSupportFilesTest {
         assertEquals(3, module.files.size)
         // The descriptor is required by the Native KLIB serializer, even for synthesized files.
         assertEquals(bootstrap.packageFqName, bootstrap.symbol.descriptor.fqName)
-        val native = WinRTAbiSupportFiles(useExistingFile = true).file(source, "native|HRESULT|ADDRESS")
+        val native = WinRTAbiSupportFiles().nativeFile(source)
         assertSame(source, native)
-        assertSame(native, WinRTAbiSupportFiles(useExistingFile = true).file(source, "native|HRESULT|ADDRESS"))
+        assertSame(native, WinRTAbiSupportFiles().nativeFile(source))
         // Without a frontend-owned safe file, another caller must keep its own file-local
         // storage rather than borrowing the first caller's initialization context.
         val otherSource = compilerIrFile(
@@ -42,8 +42,8 @@ class WinRTAbiSupportFilesTest {
             packageName,
             module,
         ).also { module.files += it }
-        val fallback = WinRTAbiSupportFiles(useExistingFile = true)
-        assertSame(source, fallback.file(source, "native|HRESULT|ADDRESS"))
-        assertSame(otherSource, fallback.file(otherSource, "native|HRESULT|ADDRESS"))
+        val fallback = WinRTAbiSupportFiles()
+        assertSame(source, fallback.nativeFile(source))
+        assertSame(otherSource, fallback.nativeFile(otherSource))
     }
 }
