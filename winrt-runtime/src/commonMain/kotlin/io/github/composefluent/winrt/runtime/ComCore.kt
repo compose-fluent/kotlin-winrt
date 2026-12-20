@@ -522,18 +522,18 @@ internal object ComPtrTrackerSourceInitialization {
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 private class ScopedComReferenceCleanup(
     private val pointer: RawAddress,
-) : AutoCloseable {
+) : AutoCloseable, FinalizerRelease {
     private val closed = kotlin.concurrent.atomics.AtomicInt(0)
 
     override fun close() {
         // Also guards a register() failure after a Cleaner was already created.
         if (!closed.compareAndSet(0, 1)) return
         // The owned QI +1 alone keeps the native object alive until this release runs.
-        val release: () -> Unit = { WinRTPlatformApi.releaseRaw(pointer) }
-        // Preserve the existing ComPtr cleanup rule during a XAML reference-tracker walk.
-        if (!ReferenceTrackerManager.deferFinalizerRelease(release)) {
-            release()
-        }
+        if (!ReferenceTrackerManager.deferFinalizerRelease(this)) releaseAfterBarrier()
+    }
+
+    override fun releaseAfterBarrier() {
+        WinRTPlatformApi.releaseRaw(pointer)
     }
 }
 
@@ -542,14 +542,10 @@ internal fun closeComPtrSupport(support: RawComObjectReferenceSupport) {
 }
 
 internal fun closeComPtrSupportFromFinalizer(support: RawComObjectReferenceSupport) {
-    if (ReferenceTrackerManager.deferFinalizerRelease { closeComPtrSupportFromFinalizer(support) }) {
-        return
-    }
+    if (ReferenceTrackerManager.deferFinalizerRelease(support)) return
     // A context-bound support already posts its release to the owner. Holding it
     // for the last global GC waiter could strand it past a different STA's exit.
-    if (support.objectContext == null && WaitedFinalizerReleases.defer { closeComPtrSupportFromFinalizer(support) }) {
-        return
-    }
+    if (support.objectContext == null && WaitedFinalizerReleases.defer(support)) return
     support.close(ComReleaseOrigin.Finalizer)
 }
 

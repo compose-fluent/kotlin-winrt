@@ -405,7 +405,7 @@ private class JvmTrackerLink(source: ReferenceTrackerSource, val owner: JvmComPt
 
 internal actual fun enqueueCollectedTrackerOwners(
     entry: ReferenceTrackerGraph.Entry,
-    releases: MutableList<() -> Unit>,
+    releases: FinalizerReleaseBatch,
 ) {
     entry.forEachRegistration { registration ->
         val owner = (registration.source as? JvmTrackerLink)?.owner ?: return@forEachRegistration
@@ -413,7 +413,7 @@ internal actual fun enqueueCollectedTrackerOwners(
         // phantom permits the walk to compete with explicit close and the worker.
         if (!owner.refersTo(null)) return@forEachRegistration
         val support = owner.takeSupport() ?: return@forEachRegistration
-        releases += { closeComPtrSupportFromFinalizer(support) }
+        releases.add(support)
     }
 }
 

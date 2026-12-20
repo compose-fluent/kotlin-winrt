@@ -1320,6 +1320,27 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun a_nested_apartment_flush_cannot_take_work_from_a_replacement_queue_or_another_context() {
+        // Synthetic context keys are never dereferenced.
+        val current = RawAddress(0x41100L)
+        val other = RawAddress(0x41200L)
+        val key = PlatformAbi.pointerKey(current)
+        val order = mutableListOf<Int>()
+        DeferredContextActions.enqueue(key) {
+            order += 1
+            DeferredContextActions.drainReady(current, reportFailure = true)
+            DeferredContextActions.enqueue(key) { order += 4 }
+        }
+        DeferredContextActions.enqueue(PlatformAbi.pointerKey(other)) { order += 3 }
+        DeferredContextActions.enqueue(key) { order += 2 }
+        DeferredContextActions.drainReady(current, reportFailure = true)
+        assertEquals(listOf(1, 2), order)
+        DeferredContextActions.drainReady(other, reportFailure = true)
+        DeferredContextActions.drainReady(current, reportFailure = true)
+        assertEquals(listOf(1, 2, 3, 4), order)
+    }
+
+    @Test
     fun early_host_walk_delays_one_review_without_accumulating_or_rewarding_a_failed_walk() {
         RuntimeScope.initializeSingleThreaded().use {
             FakeReferenceTrackerHost.create().use { host ->

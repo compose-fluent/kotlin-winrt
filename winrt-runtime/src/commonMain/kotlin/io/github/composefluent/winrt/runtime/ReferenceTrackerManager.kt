@@ -19,7 +19,7 @@ internal object ReferenceTrackerManager {
 
     // Each registration represents one generation. Two pending owners can have the same COM address.
     private var disconnectedReleases = linkedMapOf<ReferenceTrackerRegistration, RawComObjectReferenceSupport>()
-    private var finalizerReleases = mutableListOf<() -> Unit>()
+    private val finalizerReleases = FinalizerReleaseQueue(lock)
     internal val isCollecting: Boolean get() = PlatformFinalization.tracking
     private var currentSource: ReferenceTrackerSource? = null
     private var managerPointer: RawComPtr = PlatformAbi.nullComPtr
@@ -115,7 +115,7 @@ internal object ReferenceTrackerManager {
     }
 
     private fun deferDisconnectedRelease(owner: RawComObjectReferenceSupport): Boolean =
-        enqueueRelease { { owner.completeDisconnectedRelease() } }
+        enqueueRelease { it.add { owner.completeDisconnectedRelease() } }
 
     fun releaseDisconnectedReferenceSources() {
         val releases = lock.withLock {
@@ -127,31 +127,23 @@ internal object ReferenceTrackerManager {
         failure?.let { throw it }
     }
 
-    private fun releaseAll(releases: List<() -> Unit>) {
-        var failure: Throwable? = null
-        releases.forEach { release ->
-            runCatching(release).onFailure { error ->
-                failure?.addSuppressed(error) ?: run { failure = error }
-            }
-        }
-        failure?.let { throw it }
-    }
+    internal fun deferFinalizerRelease(release: FinalizerRelease): Boolean = enqueueRelease { it.add(release) }
 
-    internal fun deferFinalizerRelease(release: () -> Unit): Boolean = enqueueRelease { release }
+    internal fun deferAgilePointer(pointer: RawAddress): Boolean = enqueueRelease { it.add(pointer) }
 
     internal fun deferOwnerRelease(
         owner: RawComObjectReferenceSupport,
         origin: ComReleaseOrigin,
-    ): Boolean = enqueueRelease { { owner.releaseInContext(origin) } }
+    ): Boolean = enqueueRelease { it.add { owner.releaseInContext(origin) } }
 
-    private inline fun enqueueRelease(createAction: () -> () -> Unit): Boolean {
+    private inline fun enqueueRelease(enqueue: (FinalizerReleaseBatch) -> Unit): Boolean {
         // The decision linearizes at this read, just as the old locked false read
         // did: actual Release always runs outside the manager lock. Most objects
         // close outside a XAML tracking walk and need not serialize here at all.
         if (!isCollecting) return false
         return lock.withLock {
             if (!isCollecting) return@withLock false
-            finalizerReleases += createAction()
+            enqueue(finalizerReleases.batch())
             true
         }
     }
@@ -182,15 +174,16 @@ internal object ReferenceTrackerManager {
         try {
             val candidate = queryTrackerManager(trackerPointer)
             try {
-                referenceTrackerHost.createReference(IID.IReferenceTrackerHost).use { host ->
-                    checkSucceeded(
-                        ComVtableInvoker.invokeArgs(
-                            candidate,
-                            ReferenceTrackerManagerVftblSlots.SetReferenceTrackerHost,
-                            host.pointer,
-                        ),
-                    )
-                }
+                // The manager owns this host's baseline for the process lifetime.
+                // A COM consumer retaining this input takes its own reference.
+                val host = referenceTrackerHost.borrowCachedInterfacePointer(IID.IReferenceTrackerHost)
+                checkSucceeded(
+                    ComVtableInvoker.invokeArgs(
+                        candidate,
+                        ReferenceTrackerManagerVftblSlots.SetReferenceTrackerHost,
+                        host,
+                    ),
+                )
             } catch (failure: Throwable) {
                 failure.attemptRelease { WinRTPlatformApi.releaseRaw(candidate.asRawAddress()) }
                 throw failure
@@ -285,12 +278,11 @@ internal object ReferenceTrackerManager {
             val releases = lock.withLock {
                 graph.finish(walk, completedWalk)
                 PlatformFinalization.tracking = false
-                if (finalizerReleases.isEmpty()) emptyList()
-                else finalizerReleases.also { finalizerReleases = mutableListOf() }
+                finalizerReleases.detach()
             }
             // A failed release must not strand the other references queued by this collection.
             try {
-                releaseAll(releases)
+                finalizerReleases.drain(releases)
             } finally {
                 // Finalizers avoid crossing apartments while Native GC waits for them.
                 // Host requests flush synchronously. Only a UI retirement may yield after
@@ -308,33 +300,35 @@ internal object ReferenceTrackerManager {
 
     private fun walkTrackerSources(): Boolean {
         val snapshot = lock.withLock { graph.connectedSnapshot() }
+        if (snapshot.isEmpty()) return true
         // Scratch storage belongs to this walk only. The graph retains weak source links,
         // never the targets discovered by the callback.
         val scratch = ReferenceTrackerSource()
-        findReferenceTargetsCallback.createReference(IID.IFindReferenceTargetsCallback).use { callback ->
-            for (entry in snapshot) {
-                val claimed = lock.withLock {
-                    if (!graph.isConnected(entry)) return@withLock false
-                    val primary = entry.liveSource()
-                    scratch.reset(primary)
-                    currentSource = if (primary == null) null else scratch
-                    true
+        // The process-owned callback is a borrowed COM input throughout this walk.
+        // Projecting it would enqueue its own cleanup in every collection.
+        val callback = findReferenceTargetsCallback.borrowCachedInterfacePointer(IID.IFindReferenceTargetsCallback)
+        for (entry in snapshot) {
+            val claimed = lock.withLock {
+                if (!graph.isConnected(entry)) return@withLock false
+                val primary = entry.liveSource()
+                scratch.reset(primary)
+                currentSource = if (primary == null) null else scratch
+                true
+            }
+            if (!claimed) continue
+            try {
+                if (ComVtableInvoker.invokeArgs(
+                        entry.pointer,
+                        ReferenceTrackerVftblSlots.FindTrackerTargets,
+                        callback,
+                    ) < 0
+                ) return false
+                if (currentSource != null) lock.withLock {
+                    if (graph.isConnected(entry)) entry.publish(scratch)
                 }
-                if (!claimed) continue
-                try {
-                    if (ComVtableInvoker.invokeArgs(
-                            entry.pointer,
-                            ReferenceTrackerVftblSlots.FindTrackerTargets,
-                            callback.pointer,
-                        ) < 0
-                    ) return false
-                    if (currentSource != null) lock.withLock {
-                        if (graph.isConnected(entry)) entry.publish(scratch)
-                    }
-                } finally {
-                    currentSource = null
-                    scratch.reset()
-                }
+            } finally {
+                currentSource = null
+                scratch.reset()
             }
         }
         // No local owning source or target may remain in the collecting stack frame.
@@ -344,7 +338,7 @@ internal object ReferenceTrackerManager {
     private fun disconnectCollectedSources() {
         disconnectSources { entry ->
             if (entry.liveSource() != null) return@disconnectSources false
-            enqueueCollectedTrackerOwners(entry, finalizerReleases)
+            enqueueCollectedTrackerOwners(entry, finalizerReleases.batch())
             true
         }
     }

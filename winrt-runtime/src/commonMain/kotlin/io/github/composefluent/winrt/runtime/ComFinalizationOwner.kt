@@ -29,5 +29,5 @@ internal expect fun createProjectedResultOwner(
 /** Called under the graph lock. Transfer only confirmed finalizers, without running any COM work. */
 internal expect fun enqueueCollectedTrackerOwners(
     entry: ReferenceTrackerGraph.Entry,
-    releases: MutableList<() -> Unit>,
+    releases: FinalizerReleaseBatch,
 )

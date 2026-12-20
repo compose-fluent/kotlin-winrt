@@ -17,6 +17,7 @@ import kotlin.native.concurrent.waitWorkerTermination
 import kotlin.native.runtime.GC
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.cinterop.*
 import platform.windows.GetCurrentThreadId
 
@@ -236,6 +237,30 @@ class NativePointerFinalizationTest {
         }
         assertEquals(1, pointerReleases.load())
         assertEquals(GetCurrentThreadId().toInt(), pointerReleaseThread.load())
+    }
+
+    @Test
+    fun tracker_barrier_keeps_callbacks_and_agile_releases_ordered_across_reuse() = withPointer { pointer ->
+        ReferenceTrackerInteropTest.FakeReferenceTrackerHost.create().use { host ->
+            val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+            assertTrue(reference.tryInitializeReferenceTracker())
+            val observed = mutableListOf<Int>()
+            try {
+                host.onReferenceTrackingStarted = {
+                    check(ReferenceTrackerManager.deferFinalizerRelease { observed += pointerReleases.load() })
+                    repeat(17) { WaitedFinalizerReleases.releaseAgilePointer(pointer) }
+                    check(ReferenceTrackerManager.deferFinalizerRelease { observed += pointerReleases.load() })
+                    repeat(2) { WaitedFinalizerReleases.releaseAgilePointer(pointer) }
+                }
+                repeat(2) { ReferenceTrackerManager.collect() }
+                assertEquals(listOf(0, 17, 19, 36), observed)
+                assertEquals(38, pointerReleases.load())
+                assertEquals(GetCurrentThreadId().toInt(), pointerReleaseThread.load())
+            } finally {
+                reference.close()
+                host.releaseDisconnectedReferenceSources()
+            }
+        }
     }
 
     @Test

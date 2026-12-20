@@ -25,16 +25,16 @@ class ComPtrReclamationJvmTest {
             owner
         }
         try {
-            val pending = mutableListOf<() -> Unit>()
+            val pending = FinalizerReleaseBatch()
             enqueueCollectedTrackerOwners(entry, pending)
-            assertTrue(pending.isEmpty())
+            assertTrue(pending.isEmpty)
             // Model the GC clearing just the alias before its queue notification.
             owners[1].clear()
             repeat(2) { enqueueCollectedTrackerOwners(entry, pending) }
-            assertEquals(1, pending.size)
+            assertTrue(!pending.isEmpty)
             closeComPtrFinalizationRegistration(owners[1], supports[1])
             assertTrue(released.isEmpty())
-            pending.single().invoke()
+            pending.drain()
             assertEquals(listOf(1), released)
         } finally {
             owners.forEachIndexed { i, owner -> closeComPtrFinalizationRegistration(owner, supports[i]) }

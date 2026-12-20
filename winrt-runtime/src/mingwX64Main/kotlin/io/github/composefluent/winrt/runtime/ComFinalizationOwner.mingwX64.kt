@@ -253,7 +253,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
 // GC.collect() already waited for the cleaners to join this walk's release queue.
 internal actual fun enqueueCollectedTrackerOwners(
     entry: ReferenceTrackerGraph.Entry,
-    releases: MutableList<() -> Unit>,
+    releases: FinalizerReleaseBatch,
 ) = Unit
 
 // A fixed native delegate is the exact no-IID ComObjectReference that

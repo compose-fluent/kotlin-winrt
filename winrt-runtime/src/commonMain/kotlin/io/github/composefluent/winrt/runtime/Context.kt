@@ -192,7 +192,7 @@ internal class ObjectReferenceContext private constructor(
         )
     }
 
-    fun deferToOriginalContext(action: () -> Unit) {
+    fun deferToOriginalContext(action: ApartmentRelease) {
         DeferredContextActions.enqueue(PlatformAbi.pointerKey(token), action)
     }
 
@@ -325,16 +325,31 @@ internal class ForeignContextReferences(
     }
 }
 
+/** Runs only after the owning COM context has claimed the queued release. */
+internal fun interface ApartmentRelease {
+    fun releaseInApartment()
+}
+
 internal object DeferredContextActions {
     internal const val BATCH_SIZE = 64
     private val lock = PlatformLock()
     private val actionsByContext = mutableMapOf<Long, Queue>()
     private val pending = atomic(false)
+    // Consecutive owners normally return to one apartment. Keep its queue under
+    // the same lock as the map and forget it on removal, even during a nested flush.
+    private var recent: Queue? = null
+    private var spareActions: ArrayDeque<ApartmentRelease>? = null
 
-    private class Queue {
-        val actions = ArrayDeque<() -> Unit>()
+    private class Queue(val key: Long, val actions: ArrayDeque<ApartmentRelease>) {
+        var reusable = true
         var draining = false
         var scheduled: Turn? = null
+    }
+
+    private fun lookup(key: Long): Queue? {
+        val cached = recent
+        if (cached != null && cached.key == key) return cached
+        return actionsByContext[key]?.also { recent = it }
     }
 
     /** One dispatch for one generation of the apartment queue. Never keep a host in a stale callback. */
@@ -362,7 +377,7 @@ internal object DeferredContextActions {
                     ranInline = true
                     return
                 }
-                val queue = actionsByContext[key] ?: return
+                val queue = lookup(key) ?: return
                 if (queue.scheduled !== this) return
                 queue.scheduled = null
                 dispatch.also { dispatch = null }
@@ -372,9 +387,15 @@ internal object DeferredContextActions {
         }
     }
 
-    fun enqueue(contextKey: Long, action: () -> Unit) {
+    fun enqueue(contextKey: Long, action: ApartmentRelease) {
         lock.withLock {
-            actionsByContext.getOrPut(contextKey, ::Queue).actions.addLast(action)
+            val queue = lookup(contextKey) ?: Queue(contextKey, spareActions ?: ArrayDeque()).also {
+                spareActions = null
+                actionsByContext[contextKey] = it
+                recent = it
+            }
+            queue.actions.addLast(action)
+            if (queue.actions.size > ReferenceTrackerSchedule.GROWTH_BUDGET) queue.reusable = false
             pending.value = true
         }
     }
@@ -397,7 +418,7 @@ internal object DeferredContextActions {
     private fun drain(key: Long, reportFailure: Boolean, dispatch: ((() -> Unit) -> Boolean)?) {
         val flush = reportFailure && dispatch == null
         val queue = lock.withLock {
-            val queue = actionsByContext[key] ?: return
+            val queue = lookup(key) ?: return
             // A normal capture or retirement cannot steal a pending dispatch or recurse
             // through a Release. Host flush and apartment exit must finish even reentrantly.
             if (!flush && (queue.draining || queue.scheduled != null)) return
@@ -413,13 +434,17 @@ internal object DeferredContextActions {
             val action = lock.withLock {
                 // Claim one action at a time so a reentrant shutdown can still see every
                 // outstanding owner. A nested flush may already have retired this queue.
-                if (actionsByContext[key] !== queue) return@withLock null
+                if (lookup(key) !== queue) return@withLock null
                 if (queue.actions.isNotEmpty() && !ReferenceTrackerManager.isCollecting && (flush || budget-- > 0)) {
                     return@withLock queue.actions.removeFirst()
                 }
                 queue.draining = false
                 if (queue.actions.isEmpty()) {
                     actionsByContext.remove(key)
+                    if (recent === queue) recent = null
+                    // A nested flush may still have this generation on its stack.
+                    // Reuse only the empty deque, never its key or scheduling state.
+                    if (queue.reusable && spareActions == null) spareActions = queue.actions
                     pending.value = actionsByContext.isNotEmpty()
                 } else if (dispatch != null) {
                     next = Turn(key, dispatch)
@@ -427,8 +452,8 @@ internal object DeferredContextActions {
                 }
                 null
             } ?: break
-            if (reportFailure) failure = failure.attemptRelease(action)
-            else runCatching(action)
+            if (reportFailure) failure = failure.attemptRelease { action.releaseInApartment() }
+            else runCatching { action.releaseInApartment() }
         }
         failure.attemptRelease { next?.post() }?.let { throw it }
     }

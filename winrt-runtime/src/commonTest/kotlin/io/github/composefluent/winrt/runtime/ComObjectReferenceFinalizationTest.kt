@@ -9,6 +9,28 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class ComObjectReferenceFinalizationTest {
+    @Test
+    fun deferred_owners_report_failures_after_all_releases_and_the_gc_callback_remains_isolated() {
+        val released = mutableListOf<Int>()
+        val failure = IllegalStateException("release")
+        fun owner(id: Int) = RawComObjectReferenceSupport.create(
+            RawComPtr(1), IID.IUnknown.abiLowBits, IID.IUnknown.abiHighBits, IID.IUnknown,
+            preventReleaseOnDispose = true, trackContext = false, afterRelease = {
+                released += id
+                if (id < 3) throw failure
+            },
+        )
+        owner(0).invoke()
+        val error = assertFailsWith<IllegalStateException> {
+            WaitedFinalizerReleases.runAfter {
+                for (id in 1..3) closeComPtrSupportFromFinalizer(owner(id))
+                assertEquals(listOf(0), released)
+            }
+        }
+        assertEquals(failure, error)
+        assertEquals(listOf(0, 1, 2, 3), released)
+    }
+
     @Suppress("DEPRECATION")
     @Test
     fun exported_interface_survives_close_and_transfers_exactly_one_reference() {

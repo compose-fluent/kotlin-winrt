@@ -163,8 +163,8 @@ private class NativeRcwIdentityStorage {
         if (!tryEnter()) AcquireSRWLockExclusive(lockStorage)
     }
 
-    private val spareReleaseBatch = atomic<WaitedFinalizerReleases.PendingReleases?>(null)
-    private var retiredPointers: WaitedFinalizerReleases.PendingReleases? = null
+    private val spareReleaseBatch = atomic<FinalizerReleaseBatch?>(null)
+    private var retiredPointers: FinalizerReleaseBatch? = null
 
     private inline fun exit() {
         if (retiredPointers == null) releaseRcwStorageLock(lockWord) else unlockAndReleasePointers()
@@ -182,7 +182,7 @@ private class NativeRcwIdentityStorage {
     }
 
     private fun deferPointer(key: Long) {
-        val batch = retiredPointers ?: (spareReleaseBatch.getAndSet(null) ?: WaitedFinalizerReleases.PendingReleases())
+        val batch = retiredPointers ?: (spareReleaseBatch.getAndSet(null) ?: FinalizerReleaseBatch())
             .also { retiredPointers = it }
         batch.add(RawAddress(key))
     }
@@ -195,11 +195,11 @@ private class NativeRcwIdentityStorage {
         releaseRetiredPointers(batch)
     }
 
-    private fun releaseRetiredPointers(batch: WaitedFinalizerReleases.PendingReleases) {
+    private fun releaseRetiredPointers(batch: FinalizerReleaseBatch) {
         if (!WaitedFinalizerReleases.deferForTrackingOrWait { finishReleaseBatch(batch) }) finishReleaseBatch(batch)
     }
 
-    private fun finishReleaseBatch(batch: WaitedFinalizerReleases.PendingReleases) {
+    private fun finishReleaseBatch(batch: FinalizerReleaseBatch) {
         try {
             batch.drain()
         } catch (_: Throwable) {
@@ -684,7 +684,7 @@ private class NativeRcwIdentityStorage {
         }
 
         fun clearAll(stores: Array<NativeRcwIdentityStorage>) {
-            val batches = arrayOfNulls<WaitedFinalizerReleases.PendingReleases>(stores.size)
+            val batches = arrayOfNulls<FinalizerReleaseBatch>(stores.size)
             try {
                 withAllLocks(stores) {
                     try {

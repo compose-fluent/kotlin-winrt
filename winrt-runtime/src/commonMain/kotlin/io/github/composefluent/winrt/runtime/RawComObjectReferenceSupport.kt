@@ -13,16 +13,18 @@ internal open class RawComObjectReferenceSupport(
     trackContext: Boolean,
     knownFreeThreaded: Boolean,
     marshalingType: WinRTObjectReferenceMarshalingType,
-) : ComFinalizationOwner(), () -> Unit {
+) : ComFinalizationOwner(), () -> Unit, FinalizerRelease, ApartmentRelease {
     // The full Native Cleaner retains this action, never its owning ComPtr.
     // Pointer-only ownership keeps a separate registration, detached on promotion.
     // Match createCleanerImpl's exception policy at the finalizer boundary.
     override fun invoke() {
         try {
-            closeComPtrSupportFromFinalizer(this)
+            releaseAfterBarrier()
         } catch (_: Throwable) {
         }
     }
+
+    override fun releaseAfterBarrier() = closeComPtrSupportFromFinalizer(this)
 
     // CsWinRT 3 WindowsRuntimeObjectReference.Lifecycle: close bit + active calls.
     // The next bit records who closed the owner. It does not describe the executing thread.
@@ -248,10 +250,12 @@ internal open class RawComObjectReferenceSupport(
         val context = objectContext
         when {
             context == null -> disconnectAndRelease(origin)
-            origin == ComReleaseOrigin.Finalizer -> context.deferToOriginalContext { disconnectAndRelease(origin) }
+            origin == ComReleaseOrigin.Finalizer -> context.deferToOriginalContext(this)
             else -> context.callInOriginalContext({ disconnectAndRelease(origin) })
         }
     }
+
+    override fun releaseInApartment() = disconnectAndRelease(ComReleaseOrigin.Finalizer)
 
     private fun disconnectAndRelease(origin: ComReleaseOrigin) {
         val registration = trackerRegistration
