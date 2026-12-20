@@ -14,12 +14,12 @@ internal fun genericArgumentTypeRefs(typeName: String): List<WinRTTypeRef> {
         .map(WinRTTypeRef::fromDisplayName)
 }
 
-internal fun resolveImplementedInterfaceRawName(
+internal fun resolveProjectionTypeName(
     rawName: String,
     currentNamespace: String,
     typesByQualifiedName: Map<String, WinRTTypeDefinition>,
 ): String {
-    if (rawName in typesByQualifiedName || '.' in rawName) return rawName
+    if ('.' in rawName || rawName.isBlank() || rawName in typesByQualifiedName) return rawName
     val qualifiedName = "$currentNamespace.$rawName"
     return if (qualifiedName in typesByQualifiedName) qualifiedName else rawName
 }
@@ -41,7 +41,7 @@ internal fun WinRTTypeDefinition.forEachInterfaceBase(
         val reference = implementation.interfaceType
         val base = if (arguments.isEmpty()) reference else reference.substituteTypeParameters(arguments)
         val name = base.qualifiedName?.removeSuffix("?") ?: base.typeName.substringBefore('<')
-        val rawName = resolveImplementedInterfaceRawName(name, namespace, plan.typesByQualifiedName)
+        val rawName = resolveProjectionTypeName(name, namespace, plan.typesByQualifiedName)
         if (!includeMapped) {
             val mapping = mappedTypeByAbiName(rawName) ?: mappedTypeByAbiName(name)
             if (mapping != null && (mapping.isRuntimeOwnedProjection() || mapping.isCollectionOrIterator)) continue

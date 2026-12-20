@@ -510,7 +510,7 @@ class KotlinProjectionPlanner(
         visiting: MutableSet<String>,
     ): List<KotlinProjectionMutableCollectionBinding> {
         val rawInterfaceName = currentInterfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = qualifyTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName) ?: rawInterfaceName
+        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
         if (!visiting.add("$ownerInterface->$currentInterfaceName")) {
             return emptyList()
         }
@@ -551,7 +551,7 @@ class KotlinProjectionPlanner(
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): KotlinProjectionMutableCollectionBinding? {
         val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = qualifyTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName) ?: rawInterfaceName
+        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
         val mappedType = mappedTypeByAbiName(resolvedInterfaceName) ?: return null
         if (isUninstantiatedGenericMappedCollectionDefinition(interfaceName, resolvedInterfaceName, typesByQualifiedName)) {
             return null
@@ -591,7 +591,7 @@ class KotlinProjectionPlanner(
         visiting: MutableSet<String>,
     ): List<KotlinProjectionReadOnlyCollectionBinding> {
         val rawInterfaceName = currentInterfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = qualifyTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName) ?: rawInterfaceName
+        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
         if (!visiting.add("$ownerInterface->$currentInterfaceName")) {
             return emptyList()
         }
@@ -633,7 +633,7 @@ class KotlinProjectionPlanner(
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): KotlinProjectionReadOnlyCollectionBinding? {
         val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = qualifyTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName) ?: rawInterfaceName
+        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
         val mappedType = mappedTypeByAbiName(resolvedInterfaceName) ?: return null
         if (isUninstantiatedGenericMappedCollectionDefinition(interfaceName, resolvedInterfaceName, typesByQualifiedName)) {
             return null
@@ -784,7 +784,7 @@ class KotlinProjectionPlanner(
         val resolvedTypeName = if (isWinRTObjectTypeName(rawTypeName)) {
             "System.Object"
         } else {
-            qualifyTypeName(rawTypeName, currentNamespace, typesByQualifiedName) ?: rawTypeName
+            resolveProjectionTypeName(rawTypeName, currentNamespace, typesByQualifiedName)
         }
         val resolvedType = typesByQualifiedName[resolvedTypeName]
         val eventHandlerKind = winRTEventHandlerKindForTypeName(resolvedTypeName) ?: winRTEventHandlerKindForTypeName(rawTypeName)
@@ -1069,33 +1069,13 @@ class KotlinProjectionPlanner(
             else -> null
         }
 
-    private fun qualifyTypeName(
-        rawTypeName: String,
-        currentNamespace: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): String? {
-        if (rawTypeName.isBlank()) {
-            return null
-        }
-        if (rawTypeName in typesByQualifiedName) {
-            return rawTypeName
-        }
-        if ('.' !in rawTypeName) {
-            val qualified = "$currentNamespace.$rawTypeName"
-            if (qualified in typesByQualifiedName) {
-                return qualified
-            }
-        }
-        return null
-    }
-
     private fun isMappedCollectionInterfaceName(
         interfaceName: String,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): Boolean {
         val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        val resolvedInterfaceName = qualifyTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName) ?: rawInterfaceName
+        val resolvedInterfaceName = resolveProjectionTypeName(rawInterfaceName, currentNamespace, typesByQualifiedName)
         val mappedType = mappedTypeByAbiName(resolvedInterfaceName) ?: return false
         return mappedType.readOnlyCollectionKind != null || mappedType.mutableCollectionKind != null
     }

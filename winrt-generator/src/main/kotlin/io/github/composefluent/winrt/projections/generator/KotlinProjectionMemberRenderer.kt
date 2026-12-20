@@ -499,29 +499,21 @@ internal fun WinRTMethodDefinition.projectedRuntimeClassMethodName(
     return "winrt${functionName.replaceFirstChar(Char::uppercase)}"
 }
 
-private fun KotlinTypeProjectionPlan.hasRuntimeClassPropertySetterJvmSignature(setterName: String): Boolean =
-    typesByQualifiedName.values
-        .filter { candidate ->
-            candidate.kind == WinRTTypeKind.RuntimeClass &&
-                (candidate.qualifiedName == type.qualifiedName ||
-                    candidate.hasRuntimeClassBase(type.qualifiedName, typesByQualifiedName))
+private fun KotlinTypeProjectionPlan.hasRuntimeClassPropertySetterJvmSignature(setterName: String): Boolean {
+    val owner = type.qualifiedName
+    val visited = hashSetOf<String>()
+    for ((name, candidate) in typesByQualifiedName) {
+        if (candidate.kind != WinRTTypeKind.RuntimeClass || candidate.properties.none { it.setterJvmName() == setterName }) continue
+        // Only a class declaring a matching accessor can introduce the collision.
+        // Shared base chains and malformed cycles need at most one visit per name.
+        var current = name
+        while (visited.add(current)) {
+            if (current == owner) return true
+            val declaration = typesByQualifiedName[current] ?: break
+            val base = declaration.baseTypeName ?: break
+            if (isWinRTObjectTypeName(base)) break
+            current = resolveProjectionTypeName(base, declaration.namespace, typesByQualifiedName)
         }
-        .flatMap { it.properties }
-        .any { property -> property.setterJvmName() == setterName }
-
-private fun WinRTTypeDefinition.hasRuntimeClassBase(
-    baseQualifiedName: String,
-    typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-): Boolean {
-    var currentBaseName = baseTypeName
-    while (currentBaseName != null && !isWinRTObjectTypeName(currentBaseName)) {
-        if (currentBaseName == baseQualifiedName) {
-            return true
-        }
-        val currentBase = typesByQualifiedName[currentBaseName]
-            ?: typesByQualifiedName.values.firstOrNull { it.name == currentBaseName || it.qualifiedName == currentBaseName }
-            ?: return false
-        currentBaseName = currentBase.baseTypeName
     }
     return false
 }

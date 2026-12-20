@@ -1506,13 +1506,11 @@ class KotlinProjectionRenderer(
         renderComposableConstructors(plan).forEach(builder::addFunction)
         val bridges = mutableListOf<FunSpec>()
         forEachRuntimeMethod(plan, mappedCollectionMemberNames) { method, binding ->
-            val forward = binding?.let { renderRuntimeClassInterfaceForwardMethod(plan, method, it) }
-            builder.addFunction(forward ?: renderRuntimeMethod(plan, method))
-            if (binding != null) {
-                val modifiers = runtimeClassMemberModifiers(plan, binding)
-                if (KModifier.PROTECTED in modifiers) {
-                    bridges += renderRuntimeClassAuthoringInvokeBridge(method, method.projectedRuntimeClassMethodName(plan, modifiers))
-                }
+            val rendered = binding?.let { renderRuntimeClassInterfaceForwardMethod(plan, method, it) }
+                ?: renderRuntimeMethod(plan, method)
+            builder.addFunction(rendered)
+            if (KModifier.PROTECTED in rendered.modifiers) {
+                bridges += renderRuntimeClassAuthoringInvokeBridge(method, rendered)
             }
         }
         bridges.forEach(builder::addFunction)
@@ -1604,29 +1602,14 @@ class KotlinProjectionRenderer(
     private fun KotlinProjectionInstanceMemberBinding?.isProvidedByRuntime(): Boolean =
         this != null && (isRuntimeOwnedMappedBinding || isMappedRuntimeHelperBinding)
 
-    private fun renderRuntimeClassAuthoringInvokeBridge(
-        method: WinRTMethodDefinition,
-        methodName: String,
-    ): FunSpec {
-        val parameterSpecs = method.projectedKotlinParameters().map { parameter ->
-            ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build()
-        }
-        val arguments = parameterSpecs.joinToString(", ") { parameter -> parameter.name.escapeAsKotlinIdentifierIfNeeded() }
-        val returns = if (isWinRTVoidTypeName(method.projectedKotlinReturnTypeName())) {
-            UNIT
-        } else {
-            resolveValueTypeName(method.projectedKotlinReturnTypeName())
-        }
+    private fun renderRuntimeClassAuthoringInvokeBridge(method: WinRTMethodDefinition, target: FunSpec): FunSpec {
+        val arguments = target.parameters.joinToString(", ") { it.name.escapeAsKotlinIdentifierIfNeeded() }
         return FunSpec.builder(authoringInvokeBridgeName(method))
-            .addParameters(parameterSpecs)
-            .returns(returns)
-            .apply {
-                if (returns == UNIT) {
-                    addCode("%L(%L)\n", methodName, arguments)
-                } else {
-                    addCode("return %L(%L)\n", methodName, arguments)
-                }
-            }
+            .addTypeVariables(target.typeVariables)
+            // Forward the Kotlin signature without copying ABI annotations onto the bridge.
+            .addParameters(target.parameters.map { ParameterSpec.builder(it.name, it.type).build() })
+            .returns(target.returnType)
+            .addCode(if (target.returnType == UNIT) "%N(%L)\n" else "return %N(%L)\n", target, arguments)
             .build()
     }
 

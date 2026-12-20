@@ -6,6 +6,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NativeInstanceMemberDemandTest {
+    @Test fun protected_setter_and_authoring_bridge_use_the_same_kotlin_name() {
+        val setter = WinRTMethodDefinition("SetActive", "System.Void",
+            parameters = listOf(WinRTParameterDefinition("enabled", "Boolean")), methodRowId = 31)
+        val callbacks = reader.copy(name = "IReaderProtected", isProjectionInternal = true,
+            iid = Guid("11111111-2222-3333-4444-555555555583"), properties = emptyList(), methods = listOf(setter))
+        val owner = runtimeClass.copy(methods = runtimeClass.methods + setter, implementedInterfaces = listOf(
+            WinRTInterfaceImplementationDefinition(reader.qualifiedName, isDefault = true),
+            WinRTInterfaceImplementationDefinition(callbacks.qualifiedName, isProtected = true)))
+        val active = reader.copy(name = "IActive", methods = emptyList(),
+            iid = Guid("11111111-2222-3333-4444-555555555584"),
+            properties = listOf(WinRTPropertyDefinition("IsActive", "Boolean",
+                getterMethodName = "get_IsActive", setterMethodName = "put_IsActive",
+                getterMethodRowId = 32, setterMethodRowId = 33)))
+        for (base in listOf(null, owner.qualifiedName)) {
+            val derived = runtimeClass.copy(name = "ActiveReader", baseTypeName = base, methods = emptyList(),
+                defaultInterfaceName = active.qualifiedName, properties = active.properties)
+            val graph = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(reader, callbacks, owner, active, derived))))
+            val name = if (base == null) "setActive" else "winrtSetActive"
+            val demand = NativeInstanceMemberDemand.create(graph, setOf("App.Reader\t$name"), emptySet(), emptySet())
+            assertTrue(demand.retain("App.Reader", "setActive"))
+            val text = KotlinProjectionGenerator(nativeInstanceMemberDemand = demand).generate(graph)
+                .single { it.relativePath == "app/Reader.kt" }.contents.replace(Regex("\\s+"), " ")
+            assertTrue(text, "protected fun $name(enabled: Boolean)" in text)
+            assertTrue(text, "fun __winrtAuthoringInvokeSetActive(enabled: Boolean) { $name(enabled) }" in text)
+        }
+    }
+
     @Test fun component_dependencies_remain_registered_for_native_construction_discovery() {
         // CsWinRT InteropGenerator keeps component ownership separate from its SDK
         // projection modules. A source component must not turn SDK classes into authored
