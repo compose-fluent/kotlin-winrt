@@ -14,10 +14,12 @@ enum class WinRTAbiCategory {
 class WinRTAbiArray internal constructor(
     val length: Int,
     val data: RawAddress,
-    private val cleanup: AutoCloseable? = null,
+    private var cleanup: AutoCloseable? = null,
 ) : AutoCloseable {
     override fun close() {
-        cleanup?.close()
+        val owner = cleanup ?: return
+        cleanup = null
+        owner.close()
     }
 
     /** Copies a WinMD fill-array back into the caller's existing array. */
@@ -840,7 +842,7 @@ object MarshalDelegate {
         )
 
     fun fromManagedArray(values: Array<out WinRTDelegateHandle?>?): WinRTAbiArray? =
-        createPointerArrayFromAbiValues(
+        writeManagedPointers(
             values = values,
             fromManagedPointer = ::fromManaged,
             disposeAbiPointer = ::disposeComAbi,
@@ -906,10 +908,10 @@ private fun <T> pointerMarshaler(
             decodePointerArray(length, data, fromAbiPointer, nullFromAbi)
         },
         fromManagedArrayImpl = { values ->
-            createPointerArrayFromAbiValues(values, fromManagedPointer, disposeAbiPointer)
+            writeManagedPointers(values, fromManagedPointer, disposeAbiPointer)
         },
         copyManagedArrayImpl = { values, destination ->
-            copyManagedPointerArray(values, destination, fromManagedPointer, disposeAbiPointer)
+            writeManagedPointers(values, fromManagedPointer, disposeAbiPointer, destination)
         },
         disposeMarshalerArrayImpl = { array -> array?.close() },
         disposeAbiArrayImpl = { length, data ->
@@ -932,70 +934,73 @@ private inline fun <T> decodeBlittableArray(
     }
 }
 
+private inline fun releasePointerElements(
+    count: Int,
+    scope: NativeScope?,
+    cause: Throwable?,
+    release: (Int) -> Unit,
+) {
+    var failure = cause
+    repeat(count) { index -> failure = failure.attemptRelease { release(index) } }
+    if (scope != null) failure = failure.attemptRelease { scope.close() }
+    if (cause == null) failure?.let { throw it }
+}
+
 private fun <T> createPointerArrayFromMarshallers(
     values: Array<out T?>?,
     createMarshaler: (T?) -> Any?,
     getAbiPointer: (Any?) -> RawAddress,
     disposeMarshaler: (Any?) -> Unit,
 ): WinRTAbiArray? {
-    if (values == null) {
-        return null
-    }
-
+    if (values == null) return null
+    val owners = arrayOfNulls<Any>(values.size)
     val scope = PlatformAbi.confinedScope()
-    val marshalers = mutableListOf<Any?>()
+    fun release(count: Int, cause: Throwable?) =
+        releasePointerElements(count, scope, cause) { disposeMarshaler(owners[it]) }
+    var initialized = 0
     return try {
         val data = PlatformAbi.allocatePointerArray(scope, values.size)
         values.forEachIndexed { index, value ->
             val marshaler = createMarshaler(value)
-            marshalers += marshaler
+            owners[initialized++] = marshaler
             PlatformAbi.writePointerAt(data, index, getAbiPointer(marshaler))
         }
-        WinRTAbiArray(
-            length = values.size,
-            data = data,
-            cleanup = AutoCloseable {
-                marshalers.forEach(disposeMarshaler)
-                scope.close()
-            },
-        )
-    } catch (error: Throwable) {
-        marshalers.forEach(disposeMarshaler)
-        scope.close()
-        throw error
+        WinRTAbiArray(values.size, data, AutoCloseable { release(owners.size, null) })
+    } catch (failure: Throwable) {
+        release(initialized, failure)
+        throw failure
     }
 }
 
-private fun <T> createPointerArrayFromAbiValues(
+private fun <T> writeManagedPointers(
     values: Array<out T?>?,
     fromManagedPointer: (T?) -> RawAddress,
     disposeAbiPointer: (RawAddress) -> Unit,
+    destination: RawAddress? = null,
 ): WinRTAbiArray? {
-    if (values == null) {
-        return null
-    }
-
-    val scope = PlatformAbi.confinedScope()
-    val ownedPointers = mutableListOf<RawAddress>()
+    if (values == null) return null
+    // The ABI can overwrite the slots. Dispose each original reference, including aliases.
+    val owned = LongArray(values.size)
+    val scope = if (destination == null) PlatformAbi.confinedScope() else null
+    fun release(count: Int, cause: Throwable?) =
+        releasePointerElements(count, scope, cause) { disposeAbiPointer(RawAddress(owned[it])) }
+    var initialized = 0
     return try {
-        val data = PlatformAbi.allocatePointerArray(scope, values.size)
+        if (destination != null) disposePointerArray(values.size, destination, disposeAbiPointer)
+        val data = destination ?: PlatformAbi.allocatePointerArray(requireNotNull(scope), values.size)
         values.forEachIndexed { index, value ->
             val pointer = fromManagedPointer(value)
-            ownedPointers += pointer
+            owned[initialized++] = pointer.value
             PlatformAbi.writePointerAt(data, index, pointer)
         }
-        WinRTAbiArray(
-            length = values.size,
-            data = data,
-            cleanup = AutoCloseable {
-                ownedPointers.forEach(disposeAbiPointer)
-                scope.close()
-            },
-        )
-    } catch (error: Throwable) {
-        ownedPointers.forEach(disposeAbiPointer)
-        scope.close()
-        throw error
+        // A successful copy transfers ownership to the caller's buffer.
+        if (destination != null) null else WinRTAbiArray(values.size, data, AutoCloseable { release(owned.size, null) })
+    } catch (failure: Throwable) {
+        if (destination != null) repeat(values.size) { index ->
+            failure.attemptRelease { PlatformAbi.writePointerAt(destination, index, PlatformAbi.nullPointer) }
+        }
+        release(initialized, failure)
+        throw failure
     }
 }
 
@@ -1018,30 +1023,6 @@ private fun <T> decodePointerArray(
     }
 }
 
-private fun <T> copyManagedPointerArray(
-    values: Array<out T?>?,
-    destination: RawAddress,
-    fromManagedPointer: (T?) -> RawAddress,
-    disposeAbiPointer: (RawAddress) -> Unit,
-) {
-    if (values == null) {
-        return
-    }
-
-    disposePointerArray(values.size, destination, disposeAbiPointer)
-    val createdPointers = mutableListOf<RawAddress>()
-    try {
-        values.forEachIndexed { index, value ->
-            val pointer = fromManagedPointer(value)
-            createdPointers += pointer
-            PlatformAbi.writePointerAt(destination, index, pointer)
-        }
-    } catch (error: Throwable) {
-        createdPointers.forEach(disposeAbiPointer)
-        throw error
-    }
-}
-
 private fun disposePointerArray(
     length: Int,
     data: RawAddress,
@@ -1051,7 +1032,7 @@ private fun disposePointerArray(
         return
     }
 
-    repeat(length) { index ->
+    releasePointerElements(length, scope = null, cause = null) { index ->
         val pointer = PlatformAbi.readPointerAt(data, index)
         if (!PlatformAbi.isNull(pointer)) {
             disposeAbiPointer(pointer)

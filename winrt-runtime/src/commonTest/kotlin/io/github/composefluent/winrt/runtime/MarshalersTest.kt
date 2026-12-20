@@ -2,12 +2,82 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class MarshalersTest {
+    @Test
+    fun pointer_arrays_keep_the_original_owners_and_clear_failed_replacements() {
+        val iid = Guid("a2c38f96-b389-4474-a24b-e70b8776d3b0")
+        val host = WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())),
+            runtimeClassName = "Test.ArrayItem",
+        )
+        val failure = IllegalArgumentException("conversion")
+        val adapter = WinRTReferenceValueAdapter<Int>("Test.ArrayItem", WinRTTypeSignature.int32(), { error("unused") }) {
+            if (it < 0) throw failure
+            host.createReference(iid)
+        }
+        val marshaler = Marshaler.referenceValueAdapter(adapter)
+        val pointer = host.borrowCachedInterfacePointer(iid)
+        fun count() = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        try {
+            val baseline = count()
+            val values = arrayOf(1, null, 2)
+            assertNotNull(marshaler.fromManagedArray(values)).use { array ->
+                assertEquals(baseline + 2u, count())
+                PlatformAbi.writePointerAt(array.data, 0, PlatformAbi.nullPointer)
+            }
+            assertEquals(baseline, count())
+            val bad = arrayOf(1, -1)
+            assertSame(failure, assertFailsWith<IllegalArgumentException> { marshaler.fromManagedArray(bad) })
+            assertEquals(baseline, count())
+            PlatformAbi.confinedScope().use { scope ->
+                val data = PlatformAbi.allocatePointerArray(scope, 2)
+                repeat(2) { PlatformAbi.writePointerAt(data, it, PlatformAbi.nullPointer) }
+                marshaler.copyManagedArray(arrayOf(1, 2), data)
+                assertEquals(baseline + 2u, count())
+                assertSame(failure, assertFailsWith<IllegalArgumentException> { marshaler.copyManagedArray(bad, data) })
+                repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
+                marshaler.disposeAbiArray(2, data)
+                assertEquals(baseline, count())
+            }
+        } finally {
+            host.releaseManagedReference()
+        }
+    }
+
+    @Test
+    fun pointer_array_rollback_closes_every_input_and_preserves_the_conversion_error() {
+        val closed = mutableListOf<Int>()
+        val conversion = IllegalArgumentException("conversion")
+        val cleanup = IllegalStateException("cleanup")
+        val adapter = object : WinRTReferenceValueAdapter<Int>(
+            "Test.Input", WinRTTypeSignature.int32(), { error("unused") }, { error("unused") },
+        ) {
+            override fun createInputMarshaler(value: Int): WinRTObjectMarshaler {
+                if (value < 0) throw conversion
+                return WinRTObjectMarshaler(PlatformAbi.nullPointer) {
+                    closed += value
+                    if (value == 1) throw cleanup
+                }
+            }
+        }
+        val marshaler = Marshaler.referenceValueAdapter(adapter)
+        val failure = assertFailsWith<IllegalArgumentException> { marshaler.createMarshalerArray(arrayOf(1, null, 2, -1)) }
+        assertSame(conversion, failure)
+        assertEquals(listOf(cleanup), failure.suppressedExceptions)
+        assertEquals(listOf(1, 2), closed)
+
+        val array = assertNotNull(marshaler.createMarshalerArray(arrayOf(1, 3)))
+        assertSame(cleanup, assertFailsWith<IllegalStateException> { array.close() })
+        array.close()
+        assertEquals(listOf(1, 2, 1, 3), closed)
+    }
+
     @Test
     fun fixed_descriptors_reuse_operations_and_keep_array_lifetimes_independent() {
         assertSame(MarshalBlittable.int32(), Marshaler.int32())
