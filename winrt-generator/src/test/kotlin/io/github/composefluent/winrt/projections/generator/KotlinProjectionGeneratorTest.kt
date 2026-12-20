@@ -11920,11 +11920,10 @@ class KotlinProjectionGeneratorTest {
         assertTrue(sourceContents, sourceContents.projectionCallSiteCount() > 0)
         assertTrue(sourceContents, sourceContents.contains("val __winrtCallSiteArgument2: GenericHandler<String>"))
         assertFalse(callSiteSupport, callSiteSupport.contains("role = WinRTProjectionAbiCodecRole.CREATE_MARSHALER"))
+        val closedIid = ParameterizedInterfaceId.createFromSignature("pinterface({22222222-2222-2222-2222-222222222222};string)")
         assertTrue(
             callSiteSupport,
-            callSiteSupport.normalizedSource().contains(
-                "GenericHandler.Metadata.fromAbi<String>(__abi, ParameterizedInterfaceId.createFromSignature(\"pinterface({22222222-2222-2222-2222-222222222222};string)\"))",
-            ),
+            callSiteSupport.normalizedSource().contains("GenericHandler.Metadata.fromAbi<String>(__abi, Guid(\"$closedIid\"))"),
         )
         assertFalse(sourceContents, sourceContents.contains("fun setHandler(handler: GenericHandler<String>) = error(\"WinRT ABI binding is unavailable\")"))
     }

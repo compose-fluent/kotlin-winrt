@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.projections.generator
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
+import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.Marshaler
 import com.squareup.kotlinpoet.ANY
 import com.squareup.kotlinpoet.CodeBlock
@@ -61,8 +62,9 @@ internal fun KotlinProjectionRenderer.delegateInterfaceIdCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): CodeBlock? {
     val delegateIid = invokeShape.interfaceId ?: return null
-    if (typeBinding.typeArguments.isEmpty()) {
-        return CodeBlock.of("%T(%S)", GUID_CLASS_NAME, delegateIid.toString())
+    if (typeBinding.typeArguments.isEmpty()) return delegateIid.literal()
+    if (typeBinding.interfaceId == delegateIid) {
+        typeBinding.verifiedClosedIid()?.let { return it.literal() }
     }
     typeBinding.guidSignature
         ?.takeIf { typeBinding.hasClosedGuidSignature() }
@@ -73,6 +75,14 @@ internal fun KotlinProjectionRenderer.delegateInterfaceIdCode(
                 signature,
             )
         }
+    return delegateIidFromArguments(typeBinding, delegateIid)
+}
+
+internal fun KotlinProjectionRenderer.delegateIidFromArguments(
+    typeBinding: KotlinProjectionAbiTypeBinding,
+    delegateIid: Guid,
+): CodeBlock? {
+    if (typeBinding.typeArguments.isEmpty()) return delegateIid.literal()
     val argumentSignatures = typeBinding.typeArguments.map { typeArgument ->
         abiTypeSignature(typeArgument) ?: return null
     }

@@ -262,16 +262,7 @@ internal fun KotlinProjectionRenderer.abiTypeSignature(
         }
     }
     KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
-        customObjectAbi(binding)?.let { customAbi ->
-            CodeBlock.of(
-                "%T.runtimeClass(%S, %T.guid(%T(%S)))",
-                WINRT_TYPE_SIGNATURE_CLASS_NAME,
-                binding.resolvedTypeName,
-                WINRT_TYPE_SIGNATURE_CLASS_NAME,
-                GUID_CLASS_NAME,
-                customAbi.interfaceId.toString(),
-            )
-        } ?: binding.interfaceId?.let { defaultInterfaceId ->
+        binding.runtimeClassSignatureIid()?.let { defaultInterfaceId ->
             // A WinRT signature is fully determined by metadata. Referencing another
             // projection's Metadata companion here can re-enter that class initializer
             // while the module-wide projection registrar is initializing collection types.

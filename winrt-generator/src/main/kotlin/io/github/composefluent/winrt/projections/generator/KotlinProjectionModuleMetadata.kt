@@ -77,6 +77,8 @@ internal fun KotlinProjectionAbiTypeBinding.verifiedClosedIid(): Guid? {
     return projectedSignature()?.let(ParameterizedInterfaceId::createFromSignature)
 }
 
+internal fun KotlinProjectionAbiTypeBinding.runtimeClassSignatureIid(): Guid? = customObjectAbi(this)?.interfaceId ?: interfaceId
+
 private fun KotlinProjectionAbiTypeBinding.projectedSignature(): String? {
     val signature = guidSignature ?: return null
     if (kind == KotlinProjectionAbiValueKind.Enum) {
@@ -95,13 +97,14 @@ private fun KotlinProjectionAbiTypeBinding.projectedSignature(): String? {
             KotlinProjectionAbiValueKind.ProjectedInterface ->
                 interfaceId?.takeIf { customObjectAbi(this) == null }?.let { WinRTTypeSignature.guid(it).render() }
             KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
-                signature.takeIf { hasGeneratedRuntimeClassSignature() && it.startsWith("rc($resolvedTypeName;") }
+                runtimeClassSignatureIid()?.let { WinRTTypeSignature.runtimeClass(resolvedTypeName, WinRTTypeSignature.guid(it)).render() }
             else -> winRTFundamentalTypeForName(typeName)?.takeIf { it.toProjectionAbiValueKind() == kind }?.guidSignatureFragment()
         }
         return signature.takeIf { it == projected }
     }
     val generic = when (kind) {
         KotlinProjectionAbiValueKind.ProjectedInterface -> interfaceId?.takeIf { customObjectAbi(this) == null }
+        KotlinProjectionAbiValueKind.Delegate -> interfaceId?.takeIf { it == delegateInvokeShape?.interfaceId }
         KotlinProjectionAbiValueKind.Reference, KotlinProjectionAbiValueKind.ReferenceArray ->
             interfaceId?.takeIf { typeArguments.size == 1 }
         else -> (mappedSignature as? MappedInterfaceSignature.Collection)?.takeIf { it.roles.size == typeArguments.size }?.iid

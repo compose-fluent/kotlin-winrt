@@ -3,7 +3,6 @@ package io.github.composefluent.winrt.projections.generator
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTAbiMarshalerPlanDescriptor
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
-import io.github.composefluent.winrt.metadata.WinRTEventHelperSubclassDescriptor
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
@@ -522,7 +521,7 @@ class KotlinProjectionGenerator(
     }
 
     private fun validateEventSourceHelperContracts(inputs: KotlinProjectionInputs, plans: List<KotlinTypeProjectionPlan>) {
-        val typesByQualifiedName = inputs.model.typesByQualifiedName
+        val eventTypes = KotlinProjectionAbiTypes(inputs.model.typesByQualifiedName, false, inputs.helpers)
         val plansByType = plans.associateBy { plan -> plan.type.qualifiedName }
         val descriptorsByOwnerAndEvent = planner.eventSourceDescriptors(
             model = inputs.model,
@@ -531,125 +530,36 @@ class KotlinProjectionGenerator(
             instantiations = inputs.instantiations,
         )
             .associateBy { descriptor -> descriptor.ownerTypeName to descriptor.eventTypeName }
-        plans.forEach { plan ->
-            validateRuntimeClassEventSourceHelperContracts(plan, descriptorsByOwnerAndEvent, typesByQualifiedName, plansByType)
-            validateStaticEventSourceHelperContracts(plan, descriptorsByOwnerAndEvent, typesByQualifiedName, plansByType)
-            validateInterfaceNativeProjectionEventSourceHelperContracts(plan, descriptorsByOwnerAndEvent, typesByQualifiedName, plansByType)
-        }
-    }
-
-    private fun validateRuntimeClassEventSourceHelperContracts(
-        plan: KotlinTypeProjectionPlan,
-        descriptorsByOwnerAndEvent: Map<Pair<String, String>, WinRTEventHelperSubclassDescriptor>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
-    ) {
-        if (plan.type.kind != WinRTTypeKind.RuntimeClass) {
-            return
-        }
-        plan.type.events
-            .filterNot(WinRTEventDefinition::isStatic)
-            .forEach { event ->
-                val eventSource = plan.boundInstanceEventSource(event) ?: return@forEach
-                validateEventSourceHelperContract(
-                    plan,
-                    event,
-                    eventSource.ownerTypeName,
-                    eventSource.eventTypeBinding.typeName,
-                    descriptorsByOwnerAndEvent,
-                    typesByQualifiedName,
-                    plansByType,
-                )
+        val validated = hashSetOf<Pair<String, String>>()
+        fun validate(plan: KotlinTypeProjectionPlan, event: WinRTEventDefinition, key: Pair<String, String>) {
+            if (!validated.add(key)) return
+            val (ownerTypeName, eventTypeName) = key
+            val descriptor = descriptorsByOwnerAndEvent[key]
+            require(descriptor != null) {
+                "Generator requires ${plan.projectionContractSubject()} event ${event.name} event-source helper for $ownerTypeName::$eventTypeName to be present before projection rendering."
             }
-    }
-
-    private fun validateStaticEventSourceHelperContracts(
-        plan: KotlinTypeProjectionPlan,
-        descriptorsByOwnerAndEvent: Map<Pair<String, String>, WinRTEventHelperSubclassDescriptor>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
-    ) {
-        if (plan.type.kind != WinRTTypeKind.RuntimeClass) {
-            return
+            require(supportRenderer.canRenderEventSourceHelper(descriptor, eventTypes, plansByType)) {
+                "Generator requires ${plan.projectionContractSubject()} event ${event.name} event-source helper for $ownerTypeName::$eventTypeName to use supported event-source ABI metadata before projection rendering."
+            }
         }
-        eventSourceStaticEvents(plan)
-            .forEach { event ->
-                val binding = plan.staticMemberBindings.firstOrNull { it.bindingName == "STATIC_${event.name.uppercase()}_ADD_SLOT" }
-                    ?: return@forEach
-                val eventTypeName = plan.eventInvokeDescriptors
-                    .firstOrNull { it.eventName == event.name && it.isStatic }
-                    ?.delegateTypeName
-                    ?: event.delegateTypeName
-                validateEventSourceHelperContract(
-                    plan,
-                    event,
-                    binding.ownerInterfaceQualifiedName,
-                    eventTypeName,
-                    descriptorsByOwnerAndEvent,
-                    typesByQualifiedName,
-                    plansByType,
-                )
+        for (plan in plans) {
+            if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
+                for (event in plan.type.events) {
+                    if (!event.isStatic) plan.eventSourceKey(event)?.let { validate(plan, event, it) }
+                }
+                for (event in mergedStaticEvents(plan, plan.type.events.filter { it.isStatic })) {
+                    plan.eventSourceKey(event)?.let { validate(plan, event, it) }
+                }
+            } else if (plan.type.kind == WinRTTypeKind.Interface && canRenderInterfaceWrapperSafely(plan)) {
+                for (source in renderer.interfaceNativeProjectionEventSourceBindings(plan)) {
+                    validate(plan, source.event, source.ownerTypeName to source.event.delegateTypeName)
+                }
             }
-    }
-
-    private fun eventSourceStaticEvents(plan: KotlinTypeProjectionPlan): List<WinRTEventDefinition> {
-        val merged = linkedMapOf<String, WinRTEventDefinition>()
-        plan.type.events
-            .filter(WinRTEventDefinition::isStatic)
-            .forEach { event ->
-                merged.putIfAbsent("${event.name}|${event.delegateTypeName}", event.copy(isStatic = true))
-            }
-        plan.staticInterfaceNames
-            .mapNotNull(plan.typesByQualifiedName::get)
-            .flatMap(WinRTTypeDefinition::events)
-            .forEach { event ->
-                merged.putIfAbsent("${event.name}|${event.delegateTypeName}", event.copy(isStatic = true))
-            }
-        return merged.values.toList()
-    }
-
-    private fun validateInterfaceNativeProjectionEventSourceHelperContracts(
-        plan: KotlinTypeProjectionPlan,
-        descriptorsByOwnerAndEvent: Map<Pair<String, String>, WinRTEventHelperSubclassDescriptor>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
-    ) {
-        if (plan.type.kind != WinRTTypeKind.Interface || !canRenderInterfaceWrapperSafely(plan)) {
-            return
-        }
-        renderer.interfaceNativeProjectionEventSourceBindings(plan).forEach { eventSource ->
-            validateEventSourceHelperContract(
-                plan,
-                eventSource.event,
-                eventSource.ownerTypeName,
-                eventSource.event.delegateTypeName,
-                descriptorsByOwnerAndEvent,
-                typesByQualifiedName,
-                plansByType,
-            )
         }
     }
 
     private fun canRenderInterfaceWrapperSafely(plan: KotlinTypeProjectionPlan): Boolean =
         runCatching { renderer.canRenderInterfaceWrapper(plan) }.getOrDefault(false)
-
-    private fun validateEventSourceHelperContract(
-        plan: KotlinTypeProjectionPlan,
-        event: WinRTEventDefinition,
-        ownerTypeName: String,
-        eventTypeName: String,
-        descriptorsByOwnerAndEvent: Map<Pair<String, String>, WinRTEventHelperSubclassDescriptor>,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-        plansByType: Map<String, KotlinTypeProjectionPlan>,
-    ) {
-        val descriptor = descriptorsByOwnerAndEvent[ownerTypeName to eventTypeName]
-        require(descriptor != null) {
-            "Generator requires ${plan.projectionContractSubject()} event ${event.name} event-source helper for $ownerTypeName::$eventTypeName to be present before projection rendering."
-        }
-        require(supportRenderer.canRenderEventSourceHelper(descriptor, typesByQualifiedName, plansByType)) {
-            "Generator requires ${plan.projectionContractSubject()} event ${event.name} event-source helper for $ownerTypeName::$eventTypeName to use supported event-source ABI metadata before projection rendering."
-        }
-    }
 
     private fun validateProjectedAttributeContracts(plan: KotlinTypeProjectionPlan) {
         plan.projectedAttributes.forEach { attribute ->

@@ -222,6 +222,30 @@ class KotlinProjectionSignatureMetadataTest {
     }
 
     @Test
+    fun event_handler_constants_match_both_invoke_and_projected_argument_iids() {
+        val generic = Guid("9DE1C535-6AE1-11E0-84E1-18A905BCC53F")
+        val argsIid = Guid("D026DD64-5F26-5F15-A86A-0DEC8A431796")
+        val argsName = "Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs"
+        val shape = KotlinProjectionDelegateInvokeShape(generic,
+            returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"))
+        fun handler(id: Guid): KotlinProjectionAbiTypeBinding {
+            val arg = WinRTTypeSignature.runtimeClass(argsName, WinRTTypeSignature.guid(id)).render()
+            return KotlinProjectionAbiTypeBinding(
+                KotlinProjectionAbiValueKind.Delegate, "Windows.Foundation.EventHandler<$argsName>",
+                interfaceId = generic, delegateInvokeShape = shape, guidSignature = parameterizedProjectionSignature(generic, arg),
+                typeArguments = listOf(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
+                    argsName, argsName, interfaceId = id, guidSignature = arg)),
+            )
+        }
+        val expected = ParameterizedInterfaceId.createFromParameterizedInterface(
+            generic, WinRTTypeSignature.runtimeClass(argsName, WinRTTypeSignature.guid(argsIid)),
+        )
+        assertEquals(expected, handler(argsIid).verifiedClosedIid())
+        assertEquals(null, handler(generic).verifiedClosedIid())
+        assertEquals(null, handler(argsIid).copy(delegateInvokeShape = shape.copy(interfaceId = argsIid)).verifiedClosedIid())
+    }
+
+    @Test
     fun runtime_class_declaration_carries_its_closed_winmd_signature() {
         // CsWinRT GuidGenerator.GetSignature uses the declared runtime class and default IID
         // when constructing a closed generic delegate IID. This fact must travel with the type.
