@@ -98,15 +98,10 @@ class NativeInstanceMemberDemand private constructor(
                 (roots + exposedTypes + memberIds.filter { it.name == "*" }.map { it.owner }).forEach(::keep)
                 result
             }
-            val edges = mutableMapOf<Member, MutableSet<Member>>()
-            fun connect(left: Member, right: Member) {
-                edges.getOrPut(left) { mutableSetOf() } += right
-                edges.getOrPut(right) { mutableSetOf() } += left
-            }
+            val families = MemberFamilies()
             val namesByType = mutableMapOf<String, Set<String>>()
             val bindingMembers = mutableMapOf<Member, String>()
             val staticBindingMembers = mutableMapOf<Member, Set<String>>()
-            val retained = mutableSetOf<Member>()
             plans.forEach { plan ->
                 val owner = plan.type.qualifiedName
                 mergedStaticMethods(plan, plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedStaticMethod))
@@ -126,44 +121,45 @@ class NativeInstanceMemberDemand private constructor(
                             setOf(event.name.replaceFirstChar(Char::lowercase), "add${event.name}", "remove${event.name}")
                     }
                 }
-                val local = buildList<Set<String>> {
-                    plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
-                        bindingMembers[Member(owner, method.abiSlotConstantName(plan.type.methods))] = method.projectedMethodName()
-                        val names = mutableSetOf(method.projectedMethodName(), authoringInvokeBridgeName(method))
-                        if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
-                            val binding = plan.instanceMemberBindings.firstOrNull {
-                                it.bindingName == method.abiSlotConstantName(plan.type.methods)
-                            }
-                            if (binding != null) {
-                                val modifiers = runtimeClassMemberModifiers(plan, binding)
-                                names += method.projectedRuntimeClassMethodName(plan, modifiers)
-                                // Older callers do not describe construction/exposure fully.
-                                // With a complete manifest, keepHierarchy below roots the
-                                // callback family only for actual exposed implementations.
-                                if (constructionTypes == null && KModifier.PROTECTED in modifiers)
-                                    retained += names.map { Member(owner, it) }
-                            }
-                        }
-                        add(names)
-                    }
-                    plan.type.properties.filterNot { it.isStatic }.forEach {
-                        for (accessor in listOf("GETTER", "SETTER")) {
-                            bindingMembers[Member(owner, "${it.name.uppercase()}_${accessor}_SLOT")] = it.name.replaceFirstChar(Char::lowercase)
-                        }
-                        add(setOf(it.name.replaceFirstChar(Char::lowercase)))
-                    }
-                    plan.type.events.filterNot { it.isStatic }.forEach {
-                        for (accessor in listOf("ADD", "REMOVE")) {
-                            bindingMembers[Member(owner, "${it.name.uppercase()}_${accessor}_SLOT")] = it.name.replaceFirstChar(Char::lowercase)
-                        }
-                        add(setOf(it.name.replaceFirstChar(Char::lowercase), "add${it.name}", "remove${it.name}"))
+                val names = linkedSetOf<String>()
+                fun alias(primary: String, secondary: String) {
+                    names += secondary
+                    if (secondary != primary) families.connect(Member(owner, secondary), Member(owner, primary))
+                }
+                for (method in plan.type.methods) {
+                    if (!method.isOrdinaryProjectedMethod()) continue
+                    val name = method.projectedMethodName()
+                    val slot = method.abiSlotConstantName(plan.type.methods)
+                    bindingMembers[Member(owner, slot)] = name
+                    names += name
+                    alias(name, authoringInvokeBridgeName(method))
+                    if (plan.type.kind == WinRTTypeKind.RuntimeClass) {
+                        val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == slot } ?: continue
+                        val modifiers = runtimeClassMemberModifiers(plan, binding)
+                        alias(name, method.projectedRuntimeClassMethodName(plan, modifiers))
+                        // Legacy manifests cannot distinguish protected callbacks from an exposed hierarchy.
+                        if (constructionTypes == null && KModifier.PROTECTED in modifiers) families.keep(Member(owner, name))
                     }
                 }
-                local.forEach { family ->
-                    val first = Member(owner, family.first())
-                    family.forEach { connect(first, Member(owner, it)) }
+                for (property in plan.type.properties) {
+                    if (property.isStatic) continue
+                    val name = property.name.replaceFirstChar(Char::lowercase)
+                    val slot = property.name.uppercase()
+                    bindingMembers[Member(owner, "${slot}_GETTER_SLOT")] = name
+                    bindingMembers[Member(owner, "${slot}_SETTER_SLOT")] = name
+                    names += name
                 }
-                namesByType[owner] = local.flatten().toSet()
+                for (event in plan.type.events) {
+                    if (event.isStatic) continue
+                    val name = event.name.replaceFirstChar(Char::lowercase)
+                    val slot = event.name.uppercase()
+                    bindingMembers[Member(owner, "${slot}_ADD_SLOT")] = name
+                    bindingMembers[Member(owner, "${slot}_REMOVE_SLOT")] = name
+                    names += name
+                    alias(name, "add${event.name}")
+                    alias(name, "remove${event.name}")
+                }
+                namesByType[owner] = names
             }
             fun parents(owner: String): List<String> = byName[owner]?.type?.let { type ->
                 (listOfNotNull(type.baseTypeName, type.defaultInterfaceName) +
@@ -180,18 +176,20 @@ class NativeInstanceMemberDemand private constructor(
                     surface(it, visiting + owner)
                 }).also { surfaces[owner] = it }
             }
+            val objectMethods = listOf("equals", "hashCode", "toString")
             plans.forEach { plan ->
                 val owner = plan.type.qualifiedName
-                surface(owner)
+                val members = surface(owner)
                 parents(owner).forEach { parent ->
-                    surface(parent).forEach { name -> connect(Member(owner, name), Member(parent, name)) }
+                    surface(parent).forEach { name -> families.connect(Member(owner, name), Member(parent, name)) }
                 }
-                surface(owner).filter { it in setOf("equals", "hashCode", "toString") }
-                    .forEach { retained += Member(owner, it) }
+                for (name in objectMethods) {
+                    if (name in members) families.keep(Member(owner, name))
+                }
             }
             val fullTypes = exposedTypes.toMutableSet()
             memberIds.forEach { edge ->
-                if (edge.name == "*") fullTypes += edge.owner else retained += edge
+                if (edge.name == "*") fullTypes += edge.owner else families.keep(edge)
             }
             // The existing generator owns callback and mapped/generic obligations.
             // Preserve their complete member sets rather than duplicating ABI categories.
@@ -219,25 +217,18 @@ class NativeInstanceMemberDemand private constructor(
             fun keepHierarchy(name: String) {
                 val canonical = name.substringBefore('<').removeSuffix("?")
                 if (!seen.add(canonical)) return
-                retained += surface(canonical).map { Member(canonical, it) }
+                surface(canonical).forEach { families.keep(Member(canonical, it)) }
                 val type = byName[canonical]?.type ?: return
                 type.baseTypeName?.let(::keepHierarchy)
                 type.defaultInterfaceName?.let(::keepHierarchy)
                 type.implementedInterfaces.forEach { keepHierarchy(it.interfaceName) }
             }
             fullTypes.forEach(::keepHierarchy)
-            // Bidirectional dispatch obligations: a retained interface requires its
-            // implementations, and a retained override requires its base declaration.
-            // Unrelated homonyms have no edge. Overloads/accessors remain one local family.
             val ccwInputTypes = mutableSetOf<String>()
             // CsWinRT InteropTypeDiscovery recursively discovers dependencies of exposed
             // implementations. A newly required CCW keeps its full ABI surface, whose
             // parameters can require further CCWs; converge before emitting any bodies.
             do {
-                val pending = ArrayDeque(retained)
-                while (pending.isNotEmpty()) {
-                    edges[pending.removeFirst()].orEmpty().forEach { if (retained.add(it)) pending.addLast(it) }
-                }
                 val discovered = plans.projectedInterfaceCcwInputPlans(retainStaticBinding = { plan, binding ->
                     val owner = plan.type.qualifiedName
                     val name = staticBindingMembers[Member(owner, binding.bindingName)]
@@ -247,19 +238,48 @@ class NativeInstanceMemberDemand private constructor(
                 }) { plan, binding ->
                     val owner = plan.type.qualifiedName
                     val name = bindingMembers[Member(owner, binding.bindingName)]
-                    owner !in abiOnlyInterfaces && (name == null || Member(owner, name) in retained)
+                    owner !in abiOnlyInterfaces && (name == null || Member(owner, name) in families)
                 }.map { it.type.qualifiedName }.filter { it !in ccwInputTypes }
                 ccwInputTypes += discovered
                 discovered.forEach(::keepHierarchy)
             } while (discovered.isNotEmpty())
             val omitted = surfaces.mapValues { (owner, names) ->
-                names.filterTo(sortedSetOf()) { Member(owner, it) !in retained }
+                names.filterTo(sortedSetOf()) { Member(owner, it) !in families }
             }.toSortedMap()
             return NativeInstanceMemberDemand(omitted, surfaces.filter { (owner, names) ->
                 names.isNotEmpty() && omitted.getValue(owner).containsAll(names)
             }.keys, ccwInputTypes, factoryTypes)
         }
     }
+}
+
+/** Overrides, aliases and accessors form undirected equivalence classes.
+ * Linking their representatives propagates demand even when a later CCW adds a root. */
+private class MemberFamilies {
+    private val parent = HashMap<Member, Member>()
+    private val required = HashSet<Member>()
+
+    private fun root(member: Member): Member {
+        var current = member
+        while (true) {
+            val next = parent[current] ?: return current
+            val ancestor = parent[next] ?: return next
+            parent[current] = ancestor
+            current = ancestor
+        }
+    }
+
+    fun connect(member: Member, target: Member) {
+        if (member == target) return
+        val from = root(member)
+        val to = root(target)
+        if (from == to) return
+        parent[from] = to
+        if (required.remove(from)) required.add(to)
+    }
+
+    fun keep(member: Member) { required.add(root(member)) }
+    operator fun contains(member: Member): Boolean = root(member) in required
 }
 
 internal fun retainsNativeStaticMember(demand: Set<String>?, owner: String, vararg names: String): Boolean =
