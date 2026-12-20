@@ -134,6 +134,7 @@ import kotlin.LazyThreadSafetyMode
 import kotlin.jvm.JvmField
 import kotlin.jvm.JvmInline
 import kotlin.reflect.KClass
+import kotlin.reflect.KProperty0
 
 internal val IREFERENCE_GENERIC_INTERFACE_ID = Guid("61C17706-2D65-11E0-9AE8-D48564015472")
 internal val IREFERENCE_ARRAY_GENERIC_INTERFACE_ID = Guid("61C17707-2D65-11E0-9AE8-D48564015472")
@@ -670,12 +671,14 @@ internal data class KotlinProjectionCustomObjectAbi(
 
 private fun mappedCollectionCallSiteAdapter(
     owner: ClassName,
-    typeArgumentCount: Int,
+    iid: Guid,
+    signatureFactory: String,
+    vararg roles: String,
 ): KotlinProjectionMappedCallSiteAdapter = KotlinProjectionMappedCallSiteAdapter(
     runtimeProjectionClassName = owner,
     fromAbiFunctionName = "fromAbi",
     createMarshalerFunctionName = "createMarshaler",
-    inputTypeArgumentAdapterCount = typeArgumentCount,
+    signature = MappedInterfaceSignature.Collection(iid, signatureFactory, roles.toList()),
     collectionReferenceAdapterFunction = "referenceAdapter",
     inputFactoryReturnType = ClassName("io.github.composefluent.winrt.runtime", "WinRTProjectionMarshaler"),
     rejectNullInputFactory = true,
@@ -683,11 +686,13 @@ private fun mappedCollectionCallSiteAdapter(
 
 private fun mappedAsyncCallSiteAdapter(
     fromAbiFunctionName: String,
+    iid: KProperty0<Guid>,
+    vararg roles: String,
 ): KotlinProjectionMappedCallSiteAdapter = KotlinProjectionMappedCallSiteAdapter(
     runtimeProjectionClassName = WINRT_ASYNC_PROJECTION_INTEROP_CLASS_NAME,
     fromAbiFunctionName = fromAbiFunctionName,
     toAbiFunctionName = "toAbi",
-    outputUsesAsyncExpression = true,
+    signature = MappedInterfaceSignature.Async(iid, roles.toList()),
 )
 
 private fun mappedBindableCallSiteAdapter(
@@ -893,7 +898,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> Iterable::class.asClassName().parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedIterable,
         readOnlyCollectionKind = KotlinProjectionReadOnlyCollectionKind.Iterable,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_ITERABLE_PROJECTION_CLASS_NAME, 1),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_ITERABLE_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iIterable,
+            WinRTCollectionInterfaceIds::iterableSignature.name, "element",
+        ),
         descriptionName = "Iterable",
     ),
     KotlinProjectionMappedType(
@@ -912,7 +920,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> List::class.asClassName().parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedVectorView,
         readOnlyCollectionKind = KotlinProjectionReadOnlyCollectionKind.VectorView,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, 1),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iVectorView,
+            WinRTCollectionInterfaceIds::vectorViewSignature.name, "element",
+        ),
         descriptionName = "VectorView",
     ),
     KotlinProjectionMappedType(
@@ -920,7 +931,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> MUTABLE_LIST_CLASS_NAME.parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedVector,
         mutableCollectionKind = KotlinProjectionMutableCollectionKind.Vector,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_LIST_PROJECTION_CLASS_NAME, 1),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_LIST_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iVector,
+            WinRTCollectionInterfaceIds::vectorSignature.name, "element",
+        ),
         descriptionName = "Vector",
     ),
     KotlinProjectionMappedType(
@@ -928,7 +942,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> Map::class.asClassName().parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedMapView,
         readOnlyCollectionKind = KotlinProjectionReadOnlyCollectionKind.MapView,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, 2),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iMapView,
+            WinRTCollectionInterfaceIds::mapViewSignature.name, "key", "value",
+        ),
         descriptionName = "MapView",
     ),
     KotlinProjectionMappedType(
@@ -936,7 +953,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         projectedTypeResolver = { arguments -> MUTABLE_MAP_CLASS_NAME.parameterizedBy(arguments) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedMap,
         mutableCollectionKind = KotlinProjectionMutableCollectionKind.Map,
-        callSiteAdapter = mappedCollectionCallSiteAdapter(WINRT_DICTIONARY_PROJECTION_CLASS_NAME, 2),
+        callSiteAdapter = mappedCollectionCallSiteAdapter(
+            WINRT_DICTIONARY_PROJECTION_CLASS_NAME, WinRTCollectionInterfaceIds.iMap,
+            WinRTCollectionInterfaceIds::mapSignature.name, "key", "value",
+        ),
         descriptionName = "Map",
     ),
     KotlinProjectionMappedType(
@@ -950,6 +970,10 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         },
         abiValueKind = KotlinProjectionAbiValueKind.MappedKeyValuePair,
         callSiteAdapter = KotlinProjectionMappedCallSiteAdapter(
+            signature = MappedInterfaceSignature.Collection(
+                WinRTCollectionInterfaceIds.iKeyValuePair, WinRTCollectionInterfaceIds::keyValuePairSignature.name,
+                listOf("key", "value"),
+            ),
             fromAbiFunctionName = "fromAbi",
             inputUsesSelfReferenceAdapter = true,
             inputFactoryReturnType = ClassName("io.github.composefluent.winrt.runtime", "WinRTObjectMarshaler"),
@@ -961,28 +985,36 @@ internal val MAPPED_TYPES: List<KotlinProjectionMappedType> = listOf(
         "Windows.Foundation.IAsyncAction",
         { WINRT_ASYNC_ACTION_REFERENCE_CLASS_NAME },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncAction,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("action"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "action", WinRTAsyncInterfaceIds::IAsyncAction,
+        ),
         descriptionName = "IAsyncAction",
     ),
     KotlinProjectionMappedType(
         "Windows.Foundation.IAsyncActionWithProgress",
         { arguments -> WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(arguments.single()) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("actionWithProgress"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "actionWithProgress", WinRTAsyncInterfaceIds::IAsyncActionWithProgressGeneric, "progress",
+        ),
         descriptionName = "IAsyncActionWithProgress",
     ),
     KotlinProjectionMappedType(
         "Windows.Foundation.IAsyncOperation",
         { arguments -> WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME.parameterizedBy(arguments.single()) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("operation"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "operation", WinRTAsyncInterfaceIds::IAsyncOperationGeneric, "result",
+        ),
         descriptionName = "IAsyncOperation",
     ),
     KotlinProjectionMappedType(
         "Windows.Foundation.IAsyncOperationWithProgress",
         { arguments -> WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME.parameterizedBy(arguments[0], arguments[1]) },
         abiValueKind = KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
-        callSiteAdapter = mappedAsyncCallSiteAdapter("operationWithProgress"),
+        callSiteAdapter = mappedAsyncCallSiteAdapter(
+            "operationWithProgress", WinRTAsyncInterfaceIds::IAsyncOperationWithProgressGeneric, "result", "progress",
+        ),
         descriptionName = "IAsyncOperationWithProgress",
     ),
     KotlinProjectionMappedType("Microsoft.UI.Xaml.IXamlServiceProvider", { MUX_SERVICE_PROVIDER_CLASS_NAME }, abiValueKind = KotlinProjectionAbiValueKind.ProjectedInterface, customObjectAbi = KotlinProjectionCustomObjectAbi(Guid("68B3A2DF-8173-539F-B524-C8A2348F5AFB"), "microsoft.ui.xaml.IXamlServiceProvider"), runtimeOwnedPublicDeclaration = true, descriptionName = "IXamlServiceProvider"),
@@ -1497,6 +1529,17 @@ internal data class KotlinProjectionClosedGenericAdapter(
     val referenceAdapterFunctionName: String,
 )
 
+internal sealed class MappedInterfaceSignature(val iid: Guid, val roles: List<String>) {
+    class Collection(iid: Guid, val factory: String, roles: List<String>) : MappedInterfaceSignature(iid, roles)
+
+    class Async(property: KProperty0<Guid>, roles: List<String>) : MappedInterfaceSignature(property.get(), roles) {
+        val propertyName = property.name
+    }
+}
+
+internal val KotlinProjectionAbiTypeBinding.mappedSignature: MappedInterfaceSignature?
+    get() = mappedTypeByAbiKind(kind)?.callSiteAdapter?.signature
+
 /** Static mapped-projection behavior selected once by the central WinRT mapped-type catalog. */
 internal data class KotlinProjectionMappedCallSiteAdapter(
     val runtimeProjectionClassName: ClassName? = null,
@@ -1504,7 +1547,7 @@ internal data class KotlinProjectionMappedCallSiteAdapter(
     val outputFromAbiFunctionName: String = fromAbiFunctionName,
     val toAbiFunctionName: String = "",
     val createMarshalerFunctionName: String = "",
-    val inputTypeArgumentAdapterCount: Int = 0,
+    val signature: MappedInterfaceSignature? = null,
     val collectionReferenceAdapterFunction: String? = null,
     val inputUsesSelfReferenceAdapter: Boolean = false,
     val inputUsesParameterizedInterfaceId: Boolean = false,
@@ -1512,15 +1555,14 @@ internal data class KotlinProjectionMappedCallSiteAdapter(
     val inputFactoryNullable: Boolean = false,
     val rejectNullInputFactory: Boolean = false,
     val usesClosedGenericHelper: Boolean = false,
-    val outputUsesAsyncExpression: Boolean = false,
     val outputConsumesAbi: Boolean = false,
 ) {
+    val outputUsesAsyncExpression: Boolean get() = signature is MappedInterfaceSignature.Async
+    val inputTypeArgumentAdapterCount: Int =
+        if (signature is MappedInterfaceSignature.Collection && !inputUsesSelfReferenceAdapter) signature.roles.size else 0
+
     init {
         require(fromAbiFunctionName.isNotBlank()) { "A mapped call-site adapter requires a decode symbol." }
-        require(inputTypeArgumentAdapterCount >= 0) { "Mapped adapter argument count must not be negative." }
-        require(!inputUsesSelfReferenceAdapter || inputTypeArgumentAdapterCount == 0) {
-            "A mapped call-site adapter cannot use both self and type-argument adapters."
-        }
         require(!inputUsesParameterizedInterfaceId || inputTypeArgumentAdapterCount == 0) {
             "A mapped call-site adapter cannot combine an interface id with type-argument adapters."
         }

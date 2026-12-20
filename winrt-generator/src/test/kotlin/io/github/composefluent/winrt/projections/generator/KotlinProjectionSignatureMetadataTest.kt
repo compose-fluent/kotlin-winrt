@@ -70,6 +70,31 @@ class KotlinProjectionSignatureMetadataTest {
     }
 
     @Test
+    fun common_signatures_and_authored_returns_require_the_same_winrt_arity() {
+        val renderer = KotlinProjectionRenderer()
+        val text = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
+        val expected = mapOf(
+            "IAsyncAction" to 0, "IAsyncActionWithProgress" to 1,
+            "IAsyncOperation" to 1, "IAsyncOperationWithProgress" to 2,
+            "IIterable" to 1, "IVector" to 1, "IVectorView" to 1,
+            "IMap" to 2, "IMapView" to 2, "IKeyValuePair" to 2,
+        )
+        for ((name, arity) in expected) {
+            val mapped = MAPPED_TYPES.single { it.abiQualifiedName.substringAfterLast('.') == name }
+            for (size in 0..3) {
+                val result = KotlinProjectionAbiTypeBinding(
+                    requireNotNull(mapped.abiValueKind), mapped.abiQualifiedName, typeArguments = List(size) { text },
+                )
+                val member = KotlinProjectionInstanceMemberBinding(
+                    "Read", "Sample.ISource", "_source", "Sample.ISource", "Read", returnBinding = result,
+                )
+                assertEquals("$name/$size", size == arity, renderer.abiTypeSignature(result) != null)
+                assertEquals("$name/$size", size == arity, authoredCcwBindingUnsupportedReason(renderer, member) == null)
+            }
+        }
+    }
+
+    @Test
     fun closed_handle_requires_the_same_nested_iids_as_the_projection() {
         val element = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
         val ids = WinRTCollectionInterfaceIds

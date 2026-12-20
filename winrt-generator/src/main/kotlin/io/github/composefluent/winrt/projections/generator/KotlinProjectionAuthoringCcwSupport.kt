@@ -87,7 +87,7 @@ private fun authoredCcwAbiBindingUnsupportedReason(
                 "struct ${binding.describeAbiKind()} uses unsupported authored ABI shape"
             }
         KotlinProjectionAbiValueKind.MappedKeyValuePair ->
-            if (authoredCcwMappedKeyValuePairBindingIsSupported(typeRenderer, binding)) {
+            if (authoredCcwMappedCollectionBindingIsSupported(typeRenderer, binding)) {
                 null
             } else {
                 "${binding.describeAbiKind()} uses unsupported authored ABI shape"
@@ -128,39 +128,15 @@ private fun authoredCcwMappedCollectionBindingIsSupported(
     typeRenderer: KotlinProjectionRenderer,
     binding: KotlinProjectionAbiTypeBinding,
 ): Boolean =
-    when (binding.kind) {
-        KotlinProjectionAbiValueKind.MappedIterable,
-        KotlinProjectionAbiValueKind.MappedVector,
-        KotlinProjectionAbiValueKind.MappedVectorView ->
-            binding.typeArguments.singleOrNull()?.let(typeRenderer::collectionReferenceAdapterCode) != null
-        KotlinProjectionAbiValueKind.MappedMap,
-        KotlinProjectionAbiValueKind.MappedMapView ->
-            binding.typeArguments.size == 2 &&
-                binding.typeArguments.all { argument -> typeRenderer.collectionReferenceAdapterCode(argument) != null }
-        else -> false
-    }
-
-private fun authoredCcwMappedKeyValuePairBindingIsSupported(
-    typeRenderer: KotlinProjectionRenderer,
-    binding: KotlinProjectionAbiTypeBinding,
-): Boolean =
-    binding.typeArguments.size == 2 &&
-        binding.typeArguments.all { argument -> typeRenderer.collectionReferenceAdapterCode(argument) != null }
+    (binding.mappedSignature as? MappedInterfaceSignature.Collection)?.roles?.size == binding.typeArguments.size &&
+        binding.typeArguments.all { typeRenderer.collectionReferenceAdapterCode(it) != null }
 
 private fun authoredCcwAsyncReferenceBindingIsSupported(
     typeRenderer: KotlinProjectionRenderer,
     binding: KotlinProjectionAbiTypeBinding,
 ): Boolean =
-    when (binding.kind) {
-        KotlinProjectionAbiValueKind.MappedAsyncAction -> true
-        KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-        KotlinProjectionAbiValueKind.MappedAsyncOperation ->
-            binding.typeArguments.singleOrNull()?.let(typeRenderer::asyncOperationResultTypeSignature) != null
-        KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress ->
-            binding.typeArguments.size == 2 &&
-                binding.typeArguments.all { argument -> typeRenderer.asyncOperationResultTypeSignature(argument) != null }
-        else -> false
-    }
+    (binding.mappedSignature as? MappedInterfaceSignature.Async)?.roles?.size == binding.typeArguments.size &&
+        binding.typeArguments.all { typeRenderer.abiTypeSignature(it) != null }
 
 private fun authoredCcwCustomStructAbiIsSupported(binding: KotlinProjectionAbiTypeBinding): Boolean =
     customStructAbi(binding)?.let { customAbi ->

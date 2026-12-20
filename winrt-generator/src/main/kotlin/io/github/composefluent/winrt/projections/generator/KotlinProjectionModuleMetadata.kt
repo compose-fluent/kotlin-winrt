@@ -83,15 +83,10 @@ private fun KotlinProjectionAbiTypeBinding.projectedSignature(): String? {
         return signature.takeIf { structFieldBindings.isNotEmpty() && structFieldBindings.all { it.projectedSignature() != null } }
     }
     if (typeArguments.isEmpty()) return signature.takeIf { hasUnmappedIidArgument() }
-    val generic = when (kind) {
-        KotlinProjectionAbiValueKind.ProjectedInterface -> interfaceId?.takeIf { customObjectAbi(this) == null }
-        KotlinProjectionAbiValueKind.MappedIterable -> WinRTCollectionInterfaceIds.iIterable
-        KotlinProjectionAbiValueKind.MappedVector -> WinRTCollectionInterfaceIds.iVector
-        KotlinProjectionAbiValueKind.MappedVectorView -> WinRTCollectionInterfaceIds.iVectorView
-        KotlinProjectionAbiValueKind.MappedKeyValuePair -> WinRTCollectionInterfaceIds.iKeyValuePair
-        KotlinProjectionAbiValueKind.MappedMap -> WinRTCollectionInterfaceIds.iMap
-        KotlinProjectionAbiValueKind.MappedMapView -> WinRTCollectionInterfaceIds.iMapView
-        else -> null
+    val generic = if (kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+        interfaceId?.takeIf { customObjectAbi(this) == null }
+    } else {
+        (mappedSignature as? MappedInterfaceSignature.Collection)?.takeIf { it.roles.size == typeArguments.size }?.iid
     } ?: return null
     val arguments = typeArguments.map { it.projectedSignature() ?: return null }
     return signature.takeIf { it == parameterizedProjectionSignature(generic, *arguments.toTypedArray()) }

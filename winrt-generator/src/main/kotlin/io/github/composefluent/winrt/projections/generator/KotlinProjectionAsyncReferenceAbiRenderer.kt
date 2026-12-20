@@ -128,17 +128,10 @@ internal fun KotlinProjectionRenderer.detachAsyncResult(
 }
 
 internal fun KotlinProjectionRenderer.asyncInterfaceId(binding: KotlinProjectionAbiTypeBinding): CodeBlock? {
-    val generic = when (binding.kind) {
-        KotlinProjectionAbiValueKind.MappedAsyncAction ->
-            return CodeBlock.of("%T.IAsyncAction", WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME)
-        KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> WinRTAsyncInterfaceIds.IAsyncActionWithProgressGeneric
-        KotlinProjectionAbiValueKind.MappedAsyncOperation -> WinRTAsyncInterfaceIds.IAsyncOperationGeneric
-        KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric
-        else -> return null
-    }
-    val arity = if (binding.kind == KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress) 2 else 1
-    if (binding.typeArguments.size != arity) return null
-    return asyncId(binding, generic)
+    val signature = binding.mappedSignature as? MappedInterfaceSignature.Async ?: return null
+    if (binding.typeArguments.size != signature.roles.size) return null
+    if (signature.roles.isEmpty()) return CodeBlock.of("%T.%N", WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME, signature.propertyName)
+    return asyncId(binding, signature.iid)
 }
 
 private fun KotlinProjectionRenderer.asyncId(
@@ -149,17 +142,12 @@ private fun KotlinProjectionRenderer.asyncId(
     if (arguments.any { it.guidSignature == null }) {
         val id = CodeBlock.builder().add("%T.createFromParameterizedInterface(%T(%S)",
             PARAMETERIZED_INTERFACE_ID_CLASS_NAME, GUID_CLASS_NAME, genericInterfaceId.toString())
-        for (argument in arguments) id.add(", %L", asyncOperationResultTypeSignature(argument) ?: return null)
+        for (argument in arguments) id.add(", %L", abiTypeSignature(argument) ?: return null)
         return id.add(")").build()
     }
     val signature = parameterizedProjectionSignature(genericInterfaceId, *arguments.map { requireNotNull(it.guidSignature) }.toTypedArray())
     return closedProjectionIid(signature)
 }
-
-internal fun KotlinProjectionRenderer.asyncOperationResultTypeSignature(
-    resultBinding: KotlinProjectionAbiTypeBinding,
-    hoistMetadata: Boolean = false,
-): CodeBlock? = abiTypeSignature(resultBinding, hoistMetadata)
 
 internal fun KotlinProjectionRenderer.referenceReadbackExpression(
     typeBinding: KotlinProjectionAbiTypeBinding,
@@ -183,78 +171,34 @@ internal fun KotlinProjectionRenderer.referenceReadbackExpression(
     )
 }
 
+private fun KotlinProjectionRenderer.mappedTypeSignature(
+    signature: MappedInterfaceSignature,
+    arguments: List<KotlinProjectionAbiTypeBinding>,
+): CodeBlock? {
+    if (arguments.size != signature.roles.size) return null
+    val code = CodeBlock.builder()
+    when (signature) {
+        is MappedInterfaceSignature.Collection ->
+            code.add("%T.%N(", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, signature.factory)
+        is MappedInterfaceSignature.Async -> {
+            val factory = if (arguments.isEmpty()) "guid" else "parameterizedInterface"
+            code.add("%T.%N(%T.%N", WINRT_TYPE_SIGNATURE_CLASS_NAME, factory,
+                WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME, signature.propertyName)
+        }
+    }
+    arguments.forEachIndexed { index, argument ->
+        if (index != 0 || signature is MappedInterfaceSignature.Async) code.add(", ")
+        code.add("%L", abiTypeSignature(argument) ?: return null)
+    }
+    return code.add(")").build()
+}
+
 internal fun KotlinProjectionRenderer.abiTypeSignature(
     binding: KotlinProjectionAbiTypeBinding,
     hoistMetadata: Boolean = false,
 ): CodeBlock? {
-    val expression = when (binding.kind) {
-    KotlinProjectionAbiValueKind.MappedIterable ->
-        binding.typeArguments.singleOrNull()?.let { abiTypeSignature(it) }
-            ?.let { CodeBlock.of("%T.iterableSignature(%L)", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, it) }
-    KotlinProjectionAbiValueKind.MappedVectorView ->
-        binding.typeArguments.singleOrNull()?.let { abiTypeSignature(it) }
-            ?.let { CodeBlock.of("%T.vectorViewSignature(%L)", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, it) }
-    KotlinProjectionAbiValueKind.MappedVector ->
-        binding.typeArguments.singleOrNull()?.let { abiTypeSignature(it) }
-            ?.let { CodeBlock.of("%T.vectorSignature(%L)", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, it) }
-    KotlinProjectionAbiValueKind.MappedMapView -> {
-        val key = binding.typeArguments.getOrNull(0)?.let { abiTypeSignature(it) }
-        val value = binding.typeArguments.getOrNull(1)?.let { abiTypeSignature(it) }
-        if (key != null && value != null) CodeBlock.of("%T.mapViewSignature(%L, %L)", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, key, value) else null
-    }
-    KotlinProjectionAbiValueKind.MappedMap -> {
-        val key = binding.typeArguments.getOrNull(0)?.let { abiTypeSignature(it) }
-        val value = binding.typeArguments.getOrNull(1)?.let { abiTypeSignature(it) }
-        if (key != null && value != null) CodeBlock.of("%T.mapSignature(%L, %L)", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, key, value) else null
-    }
-    KotlinProjectionAbiValueKind.MappedKeyValuePair -> {
-        val key = binding.typeArguments.getOrNull(0)?.let { abiTypeSignature(it) }
-        val value = binding.typeArguments.getOrNull(1)?.let { abiTypeSignature(it) }
-        if (key != null && value != null) CodeBlock.of("%T.keyValuePairSignature(%L, %L)", WINRT_COLLECTION_INTERFACE_IDS_CLASS_NAME, key, value) else null
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncAction ->
-        CodeBlock.of("%T.guid(%T.IAsyncAction)", WINRT_TYPE_SIGNATURE_CLASS_NAME, WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME)
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> {
-        val progress = binding.typeArguments.getOrNull(0)?.let { abiTypeSignature(it) }
-        if (progress != null) {
-            CodeBlock.of(
-                "%T.parameterizedInterface(%T.IAsyncActionWithProgressGeneric, %L)",
-                WINRT_TYPE_SIGNATURE_CLASS_NAME,
-                WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME,
-                progress,
-            )
-        } else {
-            null
-        }
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperation -> {
-        val result = binding.typeArguments.getOrNull(0)?.let { abiTypeSignature(it) }
-        if (result != null) {
-            CodeBlock.of(
-                "%T.parameterizedInterface(%T.IAsyncOperationGeneric, %L)",
-                WINRT_TYPE_SIGNATURE_CLASS_NAME,
-                WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME,
-                result,
-            )
-        } else {
-            null
-        }
-    }
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> {
-        val result = binding.typeArguments.getOrNull(0)?.let { abiTypeSignature(it) }
-        val progress = binding.typeArguments.getOrNull(1)?.let { abiTypeSignature(it) }
-        if (result != null && progress != null) {
-            CodeBlock.of(
-                "%T.parameterizedInterface(%T.IAsyncOperationWithProgressGeneric, %L, %L)",
-                WINRT_TYPE_SIGNATURE_CLASS_NAME,
-                WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME,
-                result,
-                progress,
-            )
-        } else {
-            null
-        }
-    }
+    val signature = binding.mappedSignature
+    val expression = if (signature != null) mappedTypeSignature(signature, binding.typeArguments) else when (binding.kind) {
     KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of("%T.object_()", WINRT_TYPE_SIGNATURE_CLASS_NAME)
     KotlinProjectionAbiValueKind.Reference,
     KotlinProjectionAbiValueKind.ReferenceArray -> referenceTypeSignatureCode(binding)
@@ -342,7 +286,7 @@ internal fun KotlinProjectionRenderer.abiTypeSignature(
         }
     else -> null
     }
-    if (!hoistMetadata || expression == null || binding.kind !in MODULE_COMPOSED_SIGNATURE_KINDS) {
+    if (!hoistMetadata || expression == null || (signature == null && binding.kind !in MODULE_COMPOSED_SIGNATURE_KINDS)) {
         return expression
     }
     return hoistModuleMetadata(
@@ -356,17 +300,7 @@ internal fun KotlinProjectionRenderer.collectionInterfaceIdCode(
     binding: KotlinProjectionAbiTypeBinding,
     hoistMetadata: Boolean = false,
 ): CodeBlock? {
-    if (binding.kind !in setOf(
-            KotlinProjectionAbiValueKind.MappedIterable,
-            KotlinProjectionAbiValueKind.MappedVectorView,
-            KotlinProjectionAbiValueKind.MappedVector,
-            KotlinProjectionAbiValueKind.MappedMapView,
-            KotlinProjectionAbiValueKind.MappedMap,
-            KotlinProjectionAbiValueKind.MappedKeyValuePair,
-        )
-    ) {
-        return null
-    }
+    if (binding.mappedSignature !is MappedInterfaceSignature.Collection) return null
     val typeSignature = abiTypeSignature(binding, hoistMetadata) ?: return null
     val expression = CodeBlock.of(
         "%T.createFromSignature(%L)",
@@ -382,16 +316,6 @@ internal fun KotlinProjectionRenderer.collectionInterfaceIdCode(
 }
 
 private val MODULE_COMPOSED_SIGNATURE_KINDS = setOf(
-    KotlinProjectionAbiValueKind.MappedIterable,
-    KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedVector,
-    KotlinProjectionAbiValueKind.MappedMapView,
-    KotlinProjectionAbiValueKind.MappedMap,
-    KotlinProjectionAbiValueKind.MappedKeyValuePair,
-    KotlinProjectionAbiValueKind.MappedAsyncAction,
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-    KotlinProjectionAbiValueKind.MappedAsyncOperation,
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
     KotlinProjectionAbiValueKind.Reference,
     KotlinProjectionAbiValueKind.ReferenceArray,
     KotlinProjectionAbiValueKind.Enum,

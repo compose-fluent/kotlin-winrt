@@ -1442,9 +1442,7 @@ class KotlinProjectionGenerator(
         }
         validateProjectedGenericTypeBindingContract(plan, bindingName, bindingRole, typeBinding)
         validateMappedReferenceTypeBindingContract(plan, bindingName, bindingRole, typeBinding)
-        validateMappedAsyncTypeBindingContract(plan, bindingName, bindingRole, typeBinding)
-        validateMappedCollectionTypeBindingContract(plan, bindingName, bindingRole, typeBinding)
-        validateMappedKeyValuePairTypeBindingContract(plan, bindingName, bindingRole, typeBinding)
+        validateMappedInterfaceArguments(plan, bindingName, bindingRole, typeBinding)
         if (typeBinding.kind == KotlinProjectionAbiValueKind.Array) {
             require(typeBinding.typeArguments.size == 1) {
                 "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole array ${typeBinding.resolvedTypeName} to carry exactly one element ABI binding before projection rendering."
@@ -1522,47 +1520,34 @@ class KotlinProjectionGenerator(
         }
     }
 
-    private fun validateMappedKeyValuePairTypeBindingContract(
+    private fun validateMappedInterfaceArguments(
         plan: KotlinTypeProjectionPlan,
         bindingName: String,
         bindingRole: String,
         typeBinding: KotlinProjectionAbiTypeBinding,
     ) {
-        if (typeBinding.kind != KotlinProjectionAbiValueKind.MappedKeyValuePair) {
-            return
-        }
-        require(typeBinding.typeArguments.size == 2) {
-            "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole key-value pair ${typeBinding.resolvedTypeName} to carry 2 type argument(s) before projection rendering; found ${typeBinding.typeArguments.size}."
-        }
-        typeBinding.typeArguments
-            .filterNot { argument -> argument.kind == KotlinProjectionAbiValueKind.Unsupported }
-            .forEachIndexed { index, argument ->
-                require(renderer.abiTypeSignature(argument) != null) {
-                    val argumentRole = if (index == 0) "key" else "value"
-                    "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole key-value pair ${typeBinding.resolvedTypeName} $argumentRole ${argument.resolvedTypeName} to have a renderable WinRT type signature before projection rendering."
-                }
+        val signature = typeBinding.mappedSignature
+        val keyValuePair = typeBinding.kind == KotlinProjectionAbiValueKind.MappedKeyValuePair
+        val label = when (signature) {
+            is MappedInterfaceSignature.Async -> "async"
+            is MappedInterfaceSignature.Collection -> if (keyValuePair) "key-value pair" else "collection"
+            null -> when (typeBinding.kind) {
+                KotlinProjectionAbiValueKind.MappedBindableIterable,
+                KotlinProjectionAbiValueKind.MappedBindableVector,
+                KotlinProjectionAbiValueKind.MappedBindableVectorView -> "collection"
+                else -> return
             }
-    }
-
-    private fun validateMappedCollectionTypeBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        bindingName: String,
-        bindingRole: String,
-        typeBinding: KotlinProjectionAbiTypeBinding,
-    ) {
-        val expectedArgumentCount = when (typeBinding.kind) {
-            KotlinProjectionAbiValueKind.MappedIterable,
-            KotlinProjectionAbiValueKind.MappedVector,
-            KotlinProjectionAbiValueKind.MappedVectorView -> 1
-            KotlinProjectionAbiValueKind.MappedMap,
-            KotlinProjectionAbiValueKind.MappedMapView -> 2
-            KotlinProjectionAbiValueKind.MappedBindableIterable,
-            KotlinProjectionAbiValueKind.MappedBindableVector,
-            KotlinProjectionAbiValueKind.MappedBindableVectorView -> 0
-            else -> return
         }
-        require(typeBinding.typeArguments.size == expectedArgumentCount) {
-            "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole collection ${typeBinding.resolvedTypeName} to carry $expectedArgumentCount type argument(s) before projection rendering; found ${typeBinding.typeArguments.size}."
+        val roles = signature?.roles.orEmpty()
+        require(typeBinding.typeArguments.size == roles.size) {
+            "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole $label ${typeBinding.resolvedTypeName} to carry ${roles.size} type argument(s) before projection rendering; found ${typeBinding.typeArguments.size}."
+        }
+        if (signature !is MappedInterfaceSignature.Async && !keyValuePair) return
+        typeBinding.typeArguments.forEachIndexed { index, argument ->
+            if (keyValuePair && argument.kind == KotlinProjectionAbiValueKind.Unsupported) return@forEachIndexed
+            require(renderer.abiTypeSignature(argument) != null) {
+                "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole $label ${typeBinding.resolvedTypeName} ${roles[index]} ${argument.resolvedTypeName} to have a renderable WinRT type signature before projection rendering."
+            }
         }
     }
 
@@ -1572,51 +1557,12 @@ class KotlinProjectionGenerator(
         bindingRole: String,
         typeBinding: KotlinProjectionAbiTypeBinding,
     ) {
-        val adapterArguments = when (typeBinding.kind) {
-            KotlinProjectionAbiValueKind.MappedIterable,
-            KotlinProjectionAbiValueKind.MappedVector,
-            KotlinProjectionAbiValueKind.MappedVectorView ->
-                listOf("element" to typeBinding.typeArguments.singleOrNull())
-            KotlinProjectionAbiValueKind.MappedMap,
-            KotlinProjectionAbiValueKind.MappedMapView ->
-                listOf(
-                    "key" to typeBinding.typeArguments.getOrNull(0),
-                    "value" to typeBinding.typeArguments.getOrNull(1),
-                )
-            else -> return
-        }
-        adapterArguments.forEach { (role, argument) ->
-            require(argument != null && renderer.collectionReferenceAdapterCode(argument) != null) {
-                "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole collection ${typeBinding.resolvedTypeName} $role ${argument?.resolvedTypeName ?: "<missing>"} to have a supported collection reference adapter before projection rendering."
-            }
-        }
-    }
-
-    private fun validateMappedAsyncTypeBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        bindingName: String,
-        bindingRole: String,
-        typeBinding: KotlinProjectionAbiTypeBinding,
-    ) {
-        val expectedArgumentCount = when (typeBinding.kind) {
-            KotlinProjectionAbiValueKind.MappedAsyncAction -> 0
-            KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> 1
-            KotlinProjectionAbiValueKind.MappedAsyncOperation -> 1
-            KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> 2
-            else -> return
-        }
-        require(typeBinding.typeArguments.size == expectedArgumentCount) {
-            "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole async ${typeBinding.resolvedTypeName} to carry $expectedArgumentCount type argument(s) before projection rendering; found ${typeBinding.typeArguments.size}."
-        }
-        typeBinding.typeArguments.forEachIndexed { index, argument ->
-            require(renderer.asyncOperationResultTypeSignature(argument) != null) {
-                val asyncArgumentRole = when (typeBinding.kind) {
-                    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> "progress"
-                    KotlinProjectionAbiValueKind.MappedAsyncOperation -> "result"
-                    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> if (index == 0) "result" else "progress"
-                    else -> "argument"
-                }
-                "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole async ${typeBinding.resolvedTypeName} $asyncArgumentRole ${argument.resolvedTypeName} to have a renderable WinRT type signature before projection rendering."
+        val signature = typeBinding.mappedSignature as? MappedInterfaceSignature.Collection ?: return
+        if (typeBinding.kind == KotlinProjectionAbiValueKind.MappedKeyValuePair) return
+        signature.roles.forEachIndexed { index, role ->
+            val argument = typeBinding.typeArguments[index]
+            require(renderer.collectionReferenceAdapterCode(argument) != null) {
+                "Generator requires ${plan.projectionContractSubject()} ABI binding $bindingName $bindingRole collection ${typeBinding.resolvedTypeName} $role ${argument.resolvedTypeName} to have a supported collection reference adapter before projection rendering."
             }
         }
     }
