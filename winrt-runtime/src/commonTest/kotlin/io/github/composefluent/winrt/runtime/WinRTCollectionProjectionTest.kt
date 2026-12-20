@@ -403,6 +403,111 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun pair_outputs_share_the_layout_but_transfer_one_independent_reference_per_entry() {
+        val strings = WinRTReferenceValueAdapters.string
+        val pair = winRTKeyValuePairAdapter(strings, strings)
+        var releases = 0
+        fun output(name: String): RawAddress {
+            val carrier = pair.createOutputMarshaler(mapOf(name to "value-$name").entries.first())
+            val pointer = carrier.abi
+            try {
+                checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction { releases++ }
+                carrier.use { assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer)) }
+            } catch (failure: Throwable) {
+                pair.disposeAbi(pointer)
+                throw failure
+            }
+            return pointer
+        }
+        val first = output("first")
+        val second = output("second")
+        try {
+            assertEquals("second", pair.projectAbi(second).key)
+            assertEquals("value-first", pair.projectAbi(first).value)
+            assertEquals(0, releases)
+        } finally {
+            pair.disposeAbi(first)
+            pair.disposeAbi(second)
+        }
+        assertEquals(2, releases)
+    }
+
+    @Test
+    fun map_view_split_terminates_and_preserves_both_non_overlapping_snapshots() {
+        val strings = WinRTReferenceValueAdapters.string
+        val iid = WinRTCollectionInterfaceIds.mapView(strings.typeSignature, strings.typeSignature)
+        var releases = 0
+        fun track(view: WinRTMapViewReference) {
+            val binding = checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(view.pointer.asRawAddress()))
+            binding.host.addCleanupAction { releases++ }
+        }
+        fun verify(view: WinRTMapViewReference, expected: Map<String, String>) {
+            val merged = linkedMapOf<String, String>()
+            val (first, second) = view.split(iid)
+            first.use { left ->
+                second.use { right ->
+                    if (expected.size < 2) {
+                        assertNull(left)
+                        assertNull(right)
+                    } else {
+                        for (part in listOf(checkNotNull(left), checkNotNull(right))) {
+                            track(part)
+                            assertTrue(part.size().toInt() in 1 until expected.size)
+                            val owned = part.acquireOwnedPointer().asRawAddress()
+                            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(owned, strings, strings)).use { projected ->
+                                for ((key, value) in projected) assertNull(merged.put(key, value))
+                            }
+                        }
+                        assertEquals(expected, merged)
+                    }
+                }
+            }
+        }
+        for (count in listOf(5, 1, 0)) {
+            val items = (1..count).associate { it.toString() to "item-$it" }
+            val pointer = WinRTReadOnlyDictionaryProjection.fromManaged(items, strings, strings)
+            WinRTMapViewReference(pointer, iid).use { view ->
+                track(view)
+                verify(view, items)
+            }
+        }
+        assertEquals(5, releases)
+    }
+
+    @Test
+    fun map_slots_keep_custom_values_separate_and_release_them_while_the_key_adapter_is_live() {
+        val strings = WinRTReferenceValueAdapters.string
+        fun project(prefix: String): PlatformManagedWeakReference<WinRTReferenceValueAdapter<String>> {
+            val values = object : WinRTReferenceValueAdapter<String>(
+                strings.projectedTypeName, strings.typeSignature, { error("unused") }, { error("unused") },
+            ) {
+                override val abiValueIsComReference = false
+                override fun createOutputMarshaler(value: String) = strings.createOutputMarshaler(prefix + value)
+                override fun disposeAbi(pointer: RawAddress) = strings.disposeAbi(pointer)
+            }
+            val items = mutableMapOf("key" to "value")
+            val map = WinRTDictionaryProjection.fromManaged(items, strings, values)
+            checkNotNull(WinRTDictionaryProjection.fromAbi(map, strings, strings)).use { projected ->
+                assertEquals(prefix + "value", projected["key"])
+            }
+            val view = WinRTReadOnlyDictionaryProjection.fromManaged(items, strings, values)
+            checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(view, strings, strings)).use { projected ->
+                assertEquals(prefix + "value", projected["key"])
+                assertEquals(prefix + "value", projected.entries.map { it.value }.single())
+            }
+            return PlatformManagedWeakReference(values)
+        }
+        val first = project("a-")
+        val second = project("b-")
+        repeat(10) {
+            PlatformFinalization.drain()
+            if (first.get() == null && second.get() == null) return
+        }
+        assertNull(first.get())
+        assertNull(second.get())
+    }
+
+    @Test
     fun transferred_pair_releases_once_after_both_getters_or_a_failed_value_getter() {
         // C++/WinRT IKeyValuePair<K,V> getters write independently owned ABI
         // results. The projected snapshot consumes the enclosing pair on either path.

@@ -34,6 +34,18 @@ open class WinRTReferenceValueAdapter<T>(
             cachedCollectionHosts ?: CollectionHostLayouts(this).also { cachedCollectionHosts = it }
         }
 
+    // Keys can be process-wide singletons. A weak last hit lets sequential callers
+    // reuse both layouts without keeping an arbitrary value adapter or its closures alive.
+    @kotlin.concurrent.Volatile
+    private var lastMapHosts: PlatformManagedWeakReference<MapHostLayouts<T, *>>? = null
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun <V> mapHosts(values: WinRTReferenceValueAdapter<V>): MapHostLayouts<T, V> {
+        val current = lastMapHosts?.get()
+        if (current != null && current.values === values) return current as MapHostLayouts<T, V>
+        return MapHostLayouts(this, values).also { lastMapHosts = PlatformManagedWeakReference(it) }
+    }
+
     internal open val supportsPreviousRuntimeClass: Boolean get() = false
 
     // A miss leaves this map's ABI result owned, including on nullable layers.
@@ -1079,9 +1091,14 @@ object WinRTReadOnlyDictionaryProjection {
         val signature = WinRTCollectionInterfaceIds.mapViewSignature(key.typeSignature, value.typeSignature)
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = mapViewTypeHandle(key, value, iid)
+        val layouts by lazy { key.mapHosts(value) }
         return OwnedInterfaceAdapter(name, signature, type,
             ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping),
-            { readOwned(it, key, value, iid) { type } ?: emptyMap() }, { fromManaged(it, key, value, iid) })
+            { readOwned(it, key, value, iid) { type } ?: emptyMap() },
+            { source ->
+                existingMapReference(source, key, value, iid, mutable = false)?.acquireOwnedPointer()?.asRawAddress()
+                    ?: layouts.view(iid).detachCollection(source)
+            })
     }
 
     /** CsWinRT IReadOnlyDictionaryMethods.Count: the generated owner already holds this exact interface. */
@@ -1135,88 +1152,16 @@ object WinRTReadOnlyDictionaryProjection {
         }
     }
 
-    internal class ToAbiHelper<K, V>(
-        private val managed: Map<K, V>,
-        private val keyAdapter: WinRTReferenceValueAdapter<K>,
-        private val valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid? = null,
-    ) {
-        private val mapViewId: Guid = interfaceId ?: mapViewInterfaceId(keyAdapter, valueAdapter)
-        private val host = createCollectionHost(
-            managedValue = managed,
-            defaultInterfaceId = mapViewId,
-            interfaceDefinitions = listOf(
-                iterableInterfaceDefinition(
-                    elementAdapter = winRTKeyValuePairAdapter(keyAdapter, valueAdapter),
-                    iteratorFactory = { managed.entries.asSequence().map { ProjectionEntrySnapshot(it.key, it.value) }.iterator() },
-                ),
-                WinRTInspectableInterfaceDefinition(
-                            interfaceId = mapViewId,
-                    methods = listOf(
-                        collectionMethod(
-                            signature = ComMethodSignature.of(keyAdapter.elementAbiKind, ComAbiValueKind.Pointer),
-                        ) { keyWord, resultOutWord, _, _, _, _, _ ->
-                            val key = keyAdapter.readElementWord(keyWord)
-                            val resultOut = RawAddress(resultOutWord)
-                            if (!managed.containsKey(key)) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            val value = managed.getValue(key)
-                            resultOut.writeManagedValue(value, valueAdapter)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { outWord, _, _, _, _, _, _ ->
-                            RawAddress(outWord).writeUInt32(managed.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(keyAdapter.elementAbiKind, ComAbiValueKind.Pointer),
-                        ) { keyWord, outWord, _, _, _, _, _ ->
-                            val key = keyAdapter.readElementWord(keyWord)
-                            RawAddress(outWord).writeBoolean(managed.containsKey(key))
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                        ) { firstOutWord, secondOutWord, _, _, _, _, _ ->
-                            val firstOut = RawAddress(firstOutWord)
-                            val secondOut = RawAddress(secondOutWord)
-                            val entries = managed.entries.map { ProjectionEntrySnapshot(it.key, it.value) }
-                            val midpoint = entries.size / 2
-                            val first = entries.take(midpoint).associate { it.key to it.value }
-                            val second = entries.drop(midpoint).associate { it.key to it.value }
-                            firstOut.writeReturnedPointer(
-                                ToAbiHelper(first, keyAdapter, valueAdapter).detachReference(),
-                            )
-                            secondOut.writeReturnedPointer(
-                                ToAbiHelper(second, keyAdapter, valueAdapter).detachReference(),
-                            )
-                            KnownHResults.S_OK.value
-                        },
-                    ),
-                ),
-            ),
-        )
-
-        fun createMarshaler(): WinRTCollectionProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, mapViewId)
-
-        fun detachReference(): RawAddress = host.detachReference(mapViewId)
-    }
-
     fun <K, V> createMarshaler(
         value: Map<K, V>?,
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
     ): WinRTCollectionProjectionMarshaler? {
-        if (value == null) {
-            return null
-        }
-        borrowedProjectionMarshaler(value, mapViewTypeHandle(keyAdapter, valueAdapter, interfaceId))?.let { return it }
-        return ToAbiHelper(value, keyAdapter, valueAdapter, interfaceId).createMarshaler()
+        if (value == null) return null
+        val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = false)
+        return reference?.let(::marshalBorrowedProjectionReference)
+            ?: keyAdapter.mapHosts(valueAdapter).view(interfaceId).marshalCollection(value)
     }
 
     fun <K, V> fromManaged(
@@ -1224,16 +1169,12 @@ object WinRTReadOnlyDictionaryProjection {
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
-    ): RawAddress =
-        if (value == null) {
-            PlatformAbi.nullPointer
-        } else {
-            val iid = interfaceId ?: mapViewInterfaceId(keyAdapter, valueAdapter)
-            acquireMapAbiOr(
-                value, (value as? FromAbiHelper<*, *>)?.nativeObject, iid,
-                { mapViewTypeHandle(keyAdapter, valueAdapter, iid) },
-            ) { ToAbiHelper(value, keyAdapter, valueAdapter, iid).detachReference() }
-        }
+    ): RawAddress {
+        if (value == null) return RawAddress.Null
+        val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = false)
+        return reference?.acquireOwnedPointer()?.asRawAddress()
+            ?: keyAdapter.mapHosts(valueAdapter).view(interfaceId).detachCollection(value)
+    }
 
     fun <K, V> fromAbi(
         pointer: RawAddress,
@@ -1309,9 +1250,14 @@ object WinRTDictionaryProjection {
         val signature = WinRTCollectionInterfaceIds.mapSignature(key.typeSignature, value.typeSignature)
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = mapTypeHandle(key, value, iid)
+        val layouts by lazy { key.mapHosts(value) }
         return OwnedInterfaceAdapter(name, signature, type,
             ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping),
-            { readOwned(it, key, value, iid) { type } ?: linkedMapOf() }, { fromManaged(it, key, value, iid) })
+            { readOwned(it, key, value, iid) { type } ?: linkedMapOf() },
+            { source ->
+                existingMapReference(source, key, value, iid, mutable = true)?.acquireOwnedPointer()?.asRawAddress()
+                    ?: layouts.map(iid).detachCollection(source)
+            })
     }
 
     /** CsWinRT IMapMethods.Count: the generated owner already holds this exact interface. */
@@ -1384,119 +1330,8 @@ object WinRTDictionaryProjection {
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
-    ): List<WinRTInspectableInterfaceDefinition> = listOf(
-        managedIterableInterfaceDefinition(
-            elementAdapter = winRTKeyValuePairAdapter(keyAdapter, valueAdapter),
-            iteratorFactory = { value ->
-                @Suppress("UNCHECKED_CAST")
-                val managed = value as MutableMap<K, V>
-                managed.entries.asSequence().map { ProjectionEntrySnapshot(it.key, it.value) }.iterator()
-            },
-        ),
-        WinRTInspectableInterfaceDefinition(
-            interfaceId = interfaceId ?: mapInterfaceId(keyAdapter, valueAdapter),
-            methods = listOf(
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(keyAdapter.elementAbiKind, ComAbiValueKind.Pointer),
-                ) { value, keyWord, resultOutWord, _, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    val key = keyAdapter.readElementWord(keyWord)
-                    val resultOut = RawAddress(resultOutWord)
-                    if (!managed.containsKey(key)) {
-                        return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-                    }
-                    val value = managed.getValue(key)
-                    resultOut.writeManagedValue(value, valueAdapter)
-                    KnownHResults.S_OK.value
-                },
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                ) { value, outWord, _, _, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    RawAddress(outWord).writeUInt32(managed.size.toUInt())
-                    KnownHResults.S_OK.value
-                },
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(keyAdapter.elementAbiKind, ComAbiValueKind.Pointer),
-                ) { value, keyWord, outWord, _, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    val key = keyAdapter.readElementWord(keyWord)
-                    RawAddress(outWord).writeBoolean(managed.containsKey(key))
-                    KnownHResults.S_OK.value
-                },
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                ) { value, resultOutWord, _, _, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    val resultOut = RawAddress(resultOutWord)
-                    resultOut.writeReturnedPointer(
-                        WinRTReadOnlyDictionaryProjection.ToAbiHelper(
-                            managed.toMap(),
-                            keyAdapter,
-                            valueAdapter,
-                        ).detachReference(),
-                    )
-                    KnownHResults.S_OK.value
-                },
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(keyAdapter.elementAbiKind, valueAdapter.elementAbiKind, ComAbiValueKind.Pointer),
-                ) { value, keyWord, valueWord, outWord, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    val key = keyAdapter.readElementWord(keyWord)
-                    val value = valueAdapter.readElementWord(valueWord)
-                    val replaced = managed.containsKey(key)
-                    managed[key] = value
-                    RawAddress(outWord).writeBoolean(replaced)
-                    KnownHResults.S_OK.value
-                },
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(keyAdapter.elementAbiKind),
-                ) { value, keyWord, _, _, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    val key = keyAdapter.readElementWord(keyWord)
-                    if (!managed.containsKey(key)) {
-                        KnownHResults.E_BOUNDS.value
-                    } else {
-                        managed.remove(key)
-                        KnownHResults.S_OK.value
-                    }
-                },
-                managedCollectionMethod(
-                    signature = ComMethodSignature.of(),
-                ) { value, _, _, _, _, _, _ ->
-                    @Suppress("UNCHECKED_CAST")
-                    val managed = value as MutableMap<K, V>
-                    managed.clear()
-                    KnownHResults.S_OK.value
-                },
-            ),
-        ),
-    )
-
-    internal class ToAbiHelper<K, V>(
-        private val managed: MutableMap<K, V>,
-        private val keyAdapter: WinRTReferenceValueAdapter<K>,
-        private val valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid? = null,
-    ) {
-        private val mapId: Guid = interfaceId ?: mapInterfaceId(keyAdapter, valueAdapter)
-        private val host = createCollectionHost(
-            managedValue = managed,
-            defaultInterfaceId = mapId,
-            interfaceDefinitions = ccwInterfaceDefinitions(keyAdapter, valueAdapter, mapId),
-        )
-
-        fun createMarshaler(): WinRTCollectionProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, mapId)
-
-        fun detachReference(): RawAddress = host.detachReference(mapId)
-    }
+    ): List<WinRTInspectableInterfaceDefinition> =
+        MapHostLayouts(keyAdapter, valueAdapter).map(interfaceId).interfaceDefinitions
 
     fun <K, V> createMarshaler(
         value: MutableMap<K, V>?,
@@ -1504,11 +1339,10 @@ object WinRTDictionaryProjection {
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
     ): WinRTCollectionProjectionMarshaler? {
-        if (value == null) {
-            return null
-        }
-        borrowedProjectionMarshaler(value, mapTypeHandle(keyAdapter, valueAdapter, interfaceId))?.let { return it }
-        return ToAbiHelper(value, keyAdapter, valueAdapter, interfaceId).createMarshaler()
+        if (value == null) return null
+        val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = true)
+        return reference?.let(::marshalBorrowedProjectionReference)
+            ?: keyAdapter.mapHosts(valueAdapter).map(interfaceId).marshalCollection(value)
     }
 
     fun <K, V> fromManaged(
@@ -1516,16 +1350,12 @@ object WinRTDictionaryProjection {
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
-    ): RawAddress =
-        if (value == null) {
-            PlatformAbi.nullPointer
-        } else {
-            val iid = interfaceId ?: mapInterfaceId(keyAdapter, valueAdapter)
-            acquireMapAbiOr(
-                value, (value as? FromAbiHelper<*, *>)?.nativeObject, iid,
-                { mapTypeHandle(keyAdapter, valueAdapter, iid) },
-            ) { ToAbiHelper(value, keyAdapter, valueAdapter, iid).detachReference() }
-        }
+    ): RawAddress {
+        if (value == null) return RawAddress.Null
+        val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = true)
+        return reference?.acquireOwnedPointer()?.asRawAddress()
+            ?: keyAdapter.mapHosts(valueAdapter).map(interfaceId).detachCollection(value)
+    }
 
     fun <K, V> fromAbi(
         pointer: RawAddress,
@@ -1611,11 +1441,6 @@ private fun <K, V> mapInterfaceId(
     valueAdapter: WinRTReferenceValueAdapter<V>,
 ): Guid = WinRTCollectionInterfaceIds.map(keyAdapter.typeSignature, valueAdapter.typeSignature)
 
-private fun <K, V> keyValuePairInterfaceId(
-    keyAdapter: WinRTReferenceValueAdapter<K>,
-    valueAdapter: WinRTReferenceValueAdapter<V>,
-): Guid = WinRTCollectionInterfaceIds.keyValuePair(keyAdapter.typeSignature, valueAdapter.typeSignature)
-
 internal fun <T> iterableTypeHandle(
     adapter: WinRTReferenceValueAdapter<T>,
     interfaceId: Guid = iterableInterfaceId(adapter),
@@ -1632,21 +1457,24 @@ internal fun <T> vectorViewTypeHandle(
     interfaceId: Guid = vectorViewInterfaceId(adapter),
 ): WinRTTypeHandle = WinRTTypeHandle("kotlin.collections.List<${adapter.projectedTypeName}>", interfaceId)
 
-// CsWinRT's closed IMap / IMapView marshaler can copy an existing native interface.
-// Only the final wrapper for that map family supplies a known reference. Alternate IIDs
-// and user-defined projections still use the normal interface lookup.
-private inline fun acquireMapAbiOr(
-    value: Any,
-    knownReference: ComObjectReference?,
-    interfaceId: Guid,
-    projectedType: () -> WinRTTypeHandle,
-    create: () -> RawAddress,
-): RawAddress =
-    if (knownReference != null && knownReference.interfaceId == interfaceId) {
-        knownReference.acquireOwnedPointer().asRawAddress()
-    } else {
-        acquireProjectedAbiOr(value, interfaceId, projectedType, create)
+// A projected object may already supply the requested interface. Plain Kotlin maps
+// need neither a type display name nor a second computation of the closed IID.
+private fun <K, V> existingMapReference(
+    value: Map<K, V>,
+    keys: WinRTReferenceValueAdapter<K>,
+    values: WinRTReferenceValueAdapter<V>,
+    interfaceId: Guid?,
+    mutable: Boolean,
+): ComObjectReference? {
+    if (value !is IWinRTObject && value !is ComObjectReference) return null
+    val iid = interfaceId ?: if (mutable) mapInterfaceId(keys, values) else mapViewInterfaceId(keys, values)
+    val known = if (mutable) (value as? WinRTDictionaryProjection.FromAbiHelper<*, *>)?.nativeObject
+        else (value as? WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *>)?.nativeObject
+    if (known != null && known.interfaceId == iid) return known
+    return WinRTBorrowedReferenceSupport.tryGetReference(value, iid) {
+        if (mutable) mapTypeHandle(keys, values, iid) else mapViewTypeHandle(keys, values, iid)
     }
+}
 
 private fun <K, V> mapViewTypeHandle(
     keyAdapter: WinRTReferenceValueAdapter<K>,
@@ -1686,44 +1514,42 @@ private data class EntryProjectionMapping(val key: Any?, val value: Any?)
 fun <K, V> winRTKeyValuePairAdapter(
     keyAdapter: WinRTReferenceValueAdapter<K>,
     valueAdapter: WinRTReferenceValueAdapter<V>,
-): WinRTReferenceValueAdapter<Map.Entry<K, V>> =
-    object : WinRTReferenceValueAdapter<Map.Entry<K, V>>(
+): WinRTReferenceValueAdapter<Map.Entry<K, V>> {
+    val signature = WinRTCollectionInterfaceIds.keyValuePairSignature(keyAdapter.typeSignature, valueAdapter.typeSignature)
+    val layout by lazy {
+        val id = ParameterizedInterfaceId.createFromSignature(signature)
+        @Suppress("UNCHECKED_CAST")
+        val pair = WinRTInspectableInterfaceDefinition(
+            id,
+            methods = listOf(
+                managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, out, _, _, _, _, _ ->
+                    keyAdapter.writeElement((target as Map.Entry<K, V>).key, RawAddress(out))
+                    KnownHResults.S_OK.value
+                },
+                managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, out, _, _, _, _, _ ->
+                    valueAdapter.writeElement((target as Map.Entry<K, V>).value, RawAddress(out))
+                    KnownHResults.S_OK.value
+                },
+            ),
+        )
+        WinRTCcwDefinition(listOf(pair), id)
+    }
+    return object : WinRTReferenceValueAdapter<Map.Entry<K, V>>(
         projectedTypeName = "kotlin.collections.Map.Entry<${keyAdapter.projectedTypeName}, ${valueAdapter.projectedTypeName}>",
-        typeSignature = WinRTCollectionInterfaceIds.keyValuePairSignature(keyAdapter.typeSignature, valueAdapter.typeSignature),
+        typeSignature = signature,
         projector = { reference ->
             reference?.comPtr?.withCallPointer { pair -> readPair(pair.asRawAddress(), keyAdapter, valueAdapter) }
                 ?: ProjectionEntrySnapshot(keyAdapter.defaultValue(), valueAdapter.defaultValue())
         },
         marshaller = { entry ->
-            createCollectionHost(
-                managedValue = entry,
-                defaultInterfaceId = keyValuePairInterfaceId(keyAdapter, valueAdapter),
-                interfaceDefinitions = listOf(
-                    WinRTInspectableInterfaceDefinition(
-                        interfaceId = keyValuePairInterfaceId(keyAdapter, valueAdapter),
-                        methods = listOf(
-                            collectionMethod(
-                                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                            ) { outWord, _, _, _, _, _, _ ->
-                                RawAddress(outWord).writeManagedValue(entry.key, keyAdapter)
-                                KnownHResults.S_OK.value
-                            },
-                            collectionMethod(
-                                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                            ) { outWord, _, _, _, _, _, _ ->
-                                RawAddress(outWord).writeManagedValue(entry.value, valueAdapter)
-                                KnownHResults.S_OK.value
-                            },
-                        ),
-                    ),
-                ),
-            ).let { host ->
-                val reference = host.createReference(keyValuePairInterfaceId(keyAdapter, valueAdapter))
-                host.releaseManagedReference()
-                reference
-            }
+            winRTAdoptProjectedInterfaceReference(layout.detachCollection(entry), layout.defaultInterfaceId)
         },
     ) {
+        override fun createOutputMarshaler(value: Map.Entry<K, V>): WinRTObjectMarshaler {
+            val owned = layout.detachCollection(value)
+            return ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTObjectMarshaler(owned) }
+        }
+
         override val projectionMapping: Any = EntryProjectionMapping(keyAdapter.projectionMapping, valueAdapter.projectionMapping)
 
         // A collection already returns the typed IKeyValuePair pointer. Both getters
@@ -1734,13 +1560,7 @@ fun <K, V> winRTKeyValuePairAdapter(
         override fun defaultValue(): Map.Entry<K, V> =
             ProjectionEntrySnapshot(keyAdapter.defaultValue(), valueAdapter.defaultValue())
     }
-
-private fun createCollectionHost(
-    managedValue: Any,
-    defaultInterfaceId: Guid,
-    interfaceDefinitions: List<WinRTInspectableInterfaceDefinition>,
-): WinRTInspectableComObject =
-    createCollectionHost(managedValue, WinRTCcwDefinition(interfaceDefinitions, defaultInterfaceId))
+}
 
 internal fun createCollectionHost(managedValue: Any, layout: WinRTCcwDefinition): WinRTInspectableComObject {
     val definition = InteropRuntimeHooks.augmentFixedInterfaceDefinition(layout)
@@ -1753,24 +1573,9 @@ internal fun createCollectionHost(managedValue: Any, layout: WinRTCcwDefinition)
     )
 }
 
-private fun iterableInterfaceDefinition(
-    elementAdapter: WinRTReferenceValueAdapter<*>,
-    iteratorFactory: () -> Iterator<*>,
-): WinRTInspectableInterfaceDefinition =
-    managedIterableInterfaceDefinition(elementAdapter) { _: Any? -> iteratorFactory() }
-
 // C++/WinRT collection vtables receive the operands in their closed ABI types.
 // Choose the register entry when the method is prepared. By-value structs use the
 // platform callback's borrowed struct storage, and tracing keeps the host's diagnostic path.
-private fun collectionMethod(signature: ComMethodSignature, callback: ComRawWordCallback): WinRTInspectableMethodDefinition =
-    if (signature.supportsRawWordCallback() && !FeatureSwitches.traceCcw) {
-        WinRTInspectableMethodDefinition(signature, rawWordHandler = callback)
-    } else {
-        WinRTInspectableMethodDefinition(signature) { args ->
-            signature.withCollectionWords(args) { a, b, c, d, e, f -> callback.invoke(a, b, c, d, e, f, 0L) }
-        }
-    }
-
 internal fun managedCollectionMethod(signature: ComMethodSignature, callback: ManagedComRawWordCallback): WinRTInspectableMethodDefinition =
     if (signature.supportsRawWordCallback() && !FeatureSwitches.traceCcw) {
         WinRTInspectableMethodDefinition(signature, managedRawWordHandler = callback)
@@ -1812,15 +1617,7 @@ internal fun managedIterableInterfaceDefinition(
         ),
     )
 
-private fun <T> RawAddress.writeManagedValue(
-    value: T,
-    adapter: WinRTReferenceValueAdapter<T>,
-    index: Int = 0,
-) {
-    adapter.writeElement(value, adapter.elementAt(this, index))
-}
-
-private class ProjectionEntrySnapshot<K, V>(
+internal class ProjectionEntrySnapshot<K, V>(
     override val key: K,
     override val value: V,
 ) : Map.Entry<K, V> {
