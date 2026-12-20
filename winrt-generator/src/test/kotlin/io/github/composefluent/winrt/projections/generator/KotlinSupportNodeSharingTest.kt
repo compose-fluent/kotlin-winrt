@@ -10,6 +10,44 @@ import org.junit.Test
 
 class KotlinSupportNodeSharingTest {
     @Test
+    fun composable_factories_share_names_between_instance_and_subclass_construction() {
+        fun owner(ns: String, name: String, id: Int, parameter: String?) = WinRTTypeDefinition(
+            "Sample.$ns", name, WinRTTypeKind.Interface, iid = Guid("11223344-5566-7788-99aa-bbccddeeff0$id"),
+            methods = listOf(WinRTMethodDefinition("Create$ns", "Sample.Panel",
+                listOfNotNull(parameter?.let { WinRTParameterDefinition("input", it) },
+                    WinRTParameterDefinition("baseInterface", "System.Object"),
+                    WinRTParameterDefinition("innerInterface", "System.Object")), methodRowId = 20)),
+        )
+        val owners = listOf(owner("A", "IFactory", 1, null), owner("B", "IFactory", 2, "String"),
+            owner("C", "IFactory_2", 3, "Int32"), owner("D", "DEFAULT_INTERFACE", 4, "Double"))
+        val face = WinRTTypeDefinition("Sample", "IPanel", WinRTTypeKind.Interface,
+            iid = Guid("11223344-5566-7788-99aa-bbccddeeff05"))
+        val panel = WinRTTypeDefinition("Sample", "Panel", WinRTTypeKind.RuntimeClass, isSealedType = false,
+            defaultInterfaceName = face.qualifiedName,
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(face.qualifiedName, isDefault = true)),
+            activation = WinRTActivationShape(factories = owners.map {
+                WinRTAttributedFactoryShape(interfaceName = it.qualifiedName, kind = WinRTAttributedFactoryKind.Composable, isVisible = true)
+            }))
+        val model = WinRTMetadataModel(owners.map { WinRTNamespace(it.namespace, listOf(it)) } +
+            WinRTNamespace("Sample", listOf(face, panel)))
+        for (generator in listOf(KotlinProjectionGenerator(emitSupportFiles = true),
+            KotlinProjectionGenerator(generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm))) {
+            val source = generator.generate(model).single { it.relativePath.endsWith("sample/Panel.kt") }
+                .contents.replace(Regex("\\s+"), "")
+            owners.zip(listOf("iFactory", "iFactory_3", "iFactory_2", "dEFAULT_INTERFACE_2")).forEach { (owner, cache) ->
+                val iid = "${cache.uppercase()}_IID"
+                assertTrue(source, source.contains("val$iid:Guid=Guid(\"${owner.iid}\")"))
+                for (suffix in listOf("", "ForSubclass")) {
+                    val method = owner.methods.single().name.replaceFirstChar(Char::lowercase)
+                    val body = source.substringAfter("fun$method$suffix(", "").substringBefore("}")
+                    assertTrue(body, body.contains("val__factory=_$cache"))
+                }
+            }
+            assertTrue(source, source.contains("sample.d.DEFAULT_INTERFACE.Metadata.CREATED_SLOT"))
+        }
+    }
+
+    @Test
     fun same_named_interfaces_use_their_own_vtables_in_proxies_and_runtime_classes() {
         fun origin(side: String, id: String) = WinRTTypeDefinition("Sample.$side", "IOrigin", WinRTTypeKind.Interface,
             iid = Guid(id), methods = listOf(WinRTMethodDefinition("Read$side", "Int", methodRowId = 10)))

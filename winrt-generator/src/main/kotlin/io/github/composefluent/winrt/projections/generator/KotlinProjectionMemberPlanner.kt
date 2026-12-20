@@ -95,7 +95,7 @@ internal class KotlinProjectionMemberPlanner(
     val augmentation = semanticHelpers.requiredInterfaceAugmentationDescriptor(type)
     private val referenceNames = InterfaceReferenceNames(augmentation.requiredInterfaceNames)
     private val staticNames = type.activation.staticInterfaceNames.takeIf { it.isNotEmpty() }
-        ?.let { InterfaceReferenceNames(it, static = true) }
+        ?.let { InterfaceReferenceNames(it, InterfaceReferenceNames.Scope.Static) }
     val readOnlyCollections = mutableListOf<KotlinProjectionReadOnlyCollectionBinding>()
     val mutableCollections = mutableListOf<KotlinProjectionMutableCollectionBinding>()
 
@@ -480,14 +480,20 @@ internal class KotlinProjectionMemberPlanner(
 
 // Names are local to a projected type. Interfaces in different namespaces and
 // distinct closed instances can have the same short name but different vtables.
-internal class InterfaceReferenceNames(owners: List<String>, static: Boolean) {
-    constructor(owners: List<String>) : this(owners, static = false)
+internal class InterfaceReferenceNames(owners: List<String>, scope: Scope) {
+    enum class Scope { Instance, Static, Composable }
+    constructor(owners: List<String>) : this(owners, Scope.Instance)
 
-    private val names = if (owners.size < 2) emptyMap() else buildMap {
+    private val names = if (owners.size < 2 && scope != Scope.Composable) emptyMap() else buildMap {
         val used = hashSetOf<String>()
+        if (scope == Scope.Composable) {
+            used += "DEFAULT_INTERFACE"
+            used += "DEFAULT_INTERFACE_IID"
+        }
         fun claim(owner: String, property: String): Boolean {
-            val key = if (static) property.uppercase() else property
-            val field = key + if (static) "_IID" else "Cache"
+            val constant = if (scope == Scope.Instance) null else property.removePrefix("_").uppercase()
+            val key = if (scope == Scope.Static) checkNotNull(constant) else property
+            val field = if (constant == null) property + "Cache" else "${constant}_IID"
             if (key in used || field in used) return false
             used += key
             used += field
@@ -509,6 +515,9 @@ internal class InterfaceReferenceNames(owners: List<String>, static: Boolean) {
     fun property(owner: String, defaultInterface: String? = null): String =
         if (owner == defaultInterface) "_defaultInterface" else names[owner] ?: baseName(owner)
 
-    private fun baseName(owner: String) =
-        "_${owner.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+    private fun baseName(owner: String): String {
+        val simple = owner.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)
+        return if (simple.isNotEmpty() && simple.all { it.isLetterOrDigit() || it == '_' }) "_$simple"
+        else generatedLocalIdentifier(prefix = "_", identifier = simple)
+    }
 }

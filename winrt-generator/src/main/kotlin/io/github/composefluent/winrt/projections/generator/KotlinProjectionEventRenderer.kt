@@ -556,7 +556,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
     KotlinProjectionCompanionKind.StaticInterfaces ->
         TypeSpec.objectBuilder("StaticInterfaces")
             .apply {
-                val names = InterfaceReferenceNames(plan.staticInterfaceNames, static = true)
+                val names = InterfaceReferenceNames(plan.staticInterfaceNames, InterfaceReferenceNames.Scope.Static)
                 plan.staticInterfaceBindings.forEach { binding ->
                     val interfaceConstantName = names.accessor(binding.qualifiedName).uppercase()
                     val ownerCachePropertyName = names.property(binding.qualifiedName)
@@ -641,9 +641,13 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                             .build(),
                     )
                 }
+                val names = InterfaceReferenceNames(
+                    plan.composableFactoryBindings.map { it.qualifiedName },
+                    InterfaceReferenceNames.Scope.Composable,
+                )
                 plan.composableFactoryBindings.forEach { factory ->
                     factory.iid?.let { iid ->
-                        val iidConstantName = composableFactoryIidConstantName(factory)
+                        val iidConstantName = "${names.accessor(factory.qualifiedName).uppercase()}_IID"
                         addProperty(
                             PropertySpec.builder(iidConstantName, GUID_CLASS_NAME)
                                 .addModifiers(KModifier.INTERNAL)
@@ -652,7 +656,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                         )
                         addProperty(
                             PropertySpec.builder(
-                                composableFactoryCachePropertyName(factory),
+                                names.property(factory.qualifiedName),
                                 IUNKNOWN_REFERENCE_CLASS_NAME,
                             )
                                 .addModifiers(KModifier.PRIVATE)
@@ -668,8 +672,8 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                         )
                     }
                 }
-                renderComposableFactoryCreateFunctions(plan, derived = false).forEach(::addFunction)
-                renderComposableFactoryCreateFunctions(plan, derived = true).forEach(::addFunction)
+                renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = false).forEach(::addFunction)
+                renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = true).forEach(::addFunction)
             }
             .build()
 }
@@ -800,11 +804,18 @@ internal fun KotlinProjectionRenderer.renderActivationFactoryCreateFunctions(pla
 
 private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
     plan: KotlinTypeProjectionPlan,
+    names: InterfaceReferenceNames,
+    properties: List<PropertySpec>,
     derived: Boolean,
 ): List<FunSpec> {
     if (derived && !plan.supportsDerivedComposableConstruction()) return emptyList()
     return plan.composableMethods.mapNotNull { operation ->
         val parameters = operation.parameters ?: return@mapNotNull null
+        val slot = metadataSlotExpression(operation.owner, operation.slotName)
+        // Kotlin resolves a property or argument before an imported type in an expression.
+        val shadowed = properties.any { it.name == operation.owner.name } || parameters.any { it.name == operation.owner.name }
+        val reference = if (shadowed) CodeBlock.of("%L", slot.toString()) else slot
+        val cache = names.property(operation.owner.qualifiedName)
         FunSpec.builder(if (derived) "${operation.name}ForSubclass" else operation.name)
             .addModifiers(KModifier.INTERNAL)
             .apply {
@@ -815,7 +826,7 @@ private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
             }
             .addParameters(factoryParameters(parameters))
             .returns(if (derived) WINRT_COMPOSABLE_OBJECT_REFERENCE_CLASS_NAME else IINSPECTABLE_REFERENCE_CLASS_NAME)
-            .addCode("%L\n", renderComposableFactoryInvocation(plan, operation, derived))
+            .addCode("%L\n", renderComposableFactoryInvocation(plan, operation, cache, reference, derived))
             .build()
     }
 }
@@ -823,6 +834,8 @@ private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
 private fun KotlinProjectionRenderer.renderComposableFactoryInvocation(
     plan: KotlinTypeProjectionPlan,
     operation: KotlinProjectionFactoryMethod,
+    cacheProperty: String,
+    slot: CodeBlock,
     derived: Boolean,
 ): CodeBlock {
     val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
@@ -833,11 +846,11 @@ private fun KotlinProjectionRenderer.renderComposableFactoryInvocation(
     )
     val call = support.typedInvocation(
         referenceExpression = "__factory",
-        slotExpression = metadataSlotExpression(operation.owner.qualifiedName, operation.slotName),
+        slotExpression = slot,
         invocation = invocation,
     )
     val code = CodeBlock.builder()
-        .add("val __factory = %L\n", composableFactoryCachePropertyName(checkNotNull(operation.composable)))
+        .add("val __factory = %L\n", cacheProperty)
     if (derived) {
         return code
             .add(
@@ -866,24 +879,6 @@ private fun KotlinProjectionRenderer.renderComposableFactoryInvocation(
         .add(")\n")
         .build()
 }
-
-private fun composableFactoryIidConstantName(factory: KotlinProjectionComposableFactoryBinding): String =
-    generatedLocalIdentifier(
-        prefix = "",
-        identifier = factory.qualifiedName.substringAfterLast('.').substringBefore('<').uppercase(),
-        suffix = "_IID",
-    )
-
-private fun composableFactoryCachePropertyName(factory: KotlinProjectionComposableFactoryBinding): String =
-    generatedLocalIdentifier(
-        prefix = "_",
-        identifier =
-            factory.qualifiedName
-                .substringAfterLast('.')
-                .substringBefore('<')
-                .replaceFirstChar(Char::lowercase),
-        suffix = "",
-    )
 
 private fun KotlinTypeProjectionPlan.hasRuntimeClassMetadata(): Boolean =
     declarationKind == KotlinProjectionDeclarationKind.Class &&
