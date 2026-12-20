@@ -20019,8 +20019,15 @@ class KotlinProjectionGeneratorTest {
         assertTrue(typedMarshaler, typedMarshaler.contains("winRTProjectionInboundEntryPoint(::invokeEvent_"))
         assertFalse(typedMarshaler.contains(" is io.github.composefluent.winrt.runtime.WinRTProjectedDelegate"))
         val typedState = eventProjectionHelpers.normalizedSource()
-        assertTrue(typedState, typedState.contains("EventSourceState.Callback<TypedEventHandler<Widget?, Int>>"))
-        assertTrue(typedState, typedState.contains("override fun createEventInvoke(): TypedEventHandler<Widget?, Int> = this"))
+        assertTrue(typedState, typedState.contains(
+            "override fun createEventSourceState(): EventSourceState<TypedEventHandler<Widget?, Int>> = " +
+                "typedEventHandlerState(RawAddress(nativeObjectReference.pointer.value), eventIndex)"
+        ))
+        assertTrue(typedState, typedState.contains(
+            "object : EventSourceState.Callback<TypedEventHandler<S, A>>(publisher, index), TypedEventHandler<S, A>"
+        ))
+        assertTrue(typedState, typedState.contains("override fun createEventInvoke(): TypedEventHandler<S, A> = this"))
+        assertTrue(typedState, typedState.contains("forEachHandler { it(sender, args) }"))
         assertFalse(eventProjectionHelpers.contains("usesSharedEventHandlerSource = true,\n    genericArgumentTypeNames = listOf(\"Sample.Foundation.Widget\", \"Int\")"))
         assertFalse(eventProjectionHelpers.contains("internal class _EventSource_Sample_Foundation_WidgetHandler"))
         assertTrue(eventProjectionHelpers.contains("EventSource<WidgetHandler>"))
