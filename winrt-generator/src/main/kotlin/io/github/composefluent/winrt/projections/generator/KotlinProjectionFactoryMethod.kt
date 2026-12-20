@@ -25,7 +25,19 @@ internal class KotlinProjectionFactoryMethod(
         else -> method.parameters.dropLast(2)
     }
 
-    fun bindParameters(types: KotlinProjectionAbiTypes) = checkNotNull(parameters).map { parameter ->
+    // Only conflicting composable entries need positional names. Preserve WinMD names
+    // in constructors and in existing helpers that are callable with named arguments.
+    val entryParameters = if (composable != null && parameters != null && parameters.any {
+        it.name.startsWith('_') || it.name == "value" || it.name == "outerInterfaceId" || it.name == "DEFAULT_INTERFACE_IID"
+    }) parameters.mapIndexed { index, parameter -> parameter.copy(name = "p$index") } else parameters
+
+    fun constructorReference(name: String, receiver: String): String =
+        if (parameters?.any { it.name == name } == true) "$receiver.$name" else name
+
+    fun constructorArguments(): String =
+        checkNotNull(parameters).joinToString(", ") { it.name.escapeAsKotlinIdentifierIfNeeded() }
+
+    fun bindParameters(types: KotlinProjectionAbiTypes) = checkNotNull(entryParameters).map { parameter ->
         KotlinProjectionAbiParameterBinding(parameter.name, types.classify(parameter.typeName, owner.namespace))
     }
 }

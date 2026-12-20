@@ -18,7 +18,9 @@ internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
     val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
     val invocation = composeTypedProjectionCallSite(callPlan, support)
     val expression = support.typedInvocation(
-        referenceExpression = invokeTargetExpression,
+        referenceExpression = if (callPlan.parameterSlots.any { it.binding.name == invokeTargetExpression }) {
+            "this.$invokeTargetExpression"
+        } else invokeTargetExpression,
         slotExpression = slotExpression,
         invocation = invocation,
     )

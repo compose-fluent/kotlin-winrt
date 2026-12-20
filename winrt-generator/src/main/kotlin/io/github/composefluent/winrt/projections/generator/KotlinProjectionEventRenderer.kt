@@ -685,9 +685,10 @@ internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinType
             .addParameters(factoryParameters(operation.method.parameters))
             .callThisConstructor(
                 CodeBlock.of(
-                    "ActivationFactory.%L(%L), kotlin.Unit",
+                    "%L.%N(%L), kotlin.Unit",
+                    operation.constructorReference("ActivationFactory", plan.type.name),
                     operation.name,
-                    operation.method.parameters.joinToString(", ") { it.name },
+                    operation.constructorArguments(),
                 ),
             )
             .build()
@@ -702,47 +703,31 @@ internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinT
     return plan.composableMethods.mapNotNull { operation ->
         val userParameters = operation.parameters ?: return@mapNotNull null
         val factory = checkNotNull(operation.composable)
-        val constructor = FunSpec.constructorBuilder()
-            .addParameters(factoryParameters(userParameters))
-            .apply {
-                if (!factory.isVisible) {
-                    addModifiers(KModifier.PROTECTED)
-                }
-            }
+        val factoryName = operation.constructorReference("ComposableFactory", plan.type.name)
+        val arguments = operation.constructorArguments()
+        val constructor = FunSpec.constructorBuilder().addParameters(factoryParameters(userParameters))
+        if (!factory.isVisible) constructor.addModifiers(KModifier.PROTECTED)
         if (plan.supportsDerivedComposableConstruction()) {
-            val projectedClassName = ClassName(plan.packageName, plan.type.name)
-            run {
-                val arguments = userParameters.joinToString(", ") { parameter -> parameter.name }
-                constructor.callThisConstructor(CodeBlock.of("%T.Instance", DERIVED_COMPOSED_CLASS_NAME))
-                constructor.addCode(
-                    "if (this::class == %T::class) {\n",
-                    projectedClassName,
-                )
-                constructor.addStatement("    nativeObject = ComposableFactory.%L(%L)", operation.name, arguments)
-                constructor.addStatement("    %T.registerComposableWrapper(this, nativeObject)", COM_WRAPPERS_SUPPORT_CLASS_NAME)
-                constructor.addCode("} else {\n")
-                constructor.addStatement("    %T.ensureInitialized()", WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME)
-                constructor.addStatement(
-                    "    _composableReference = ComposableFactory.%LForSubclass(this, %L%L)",
-                    operation.name,
-                    CodeBlock.of("Metadata.DEFAULT_INTERFACE_IID"),
-                    if (arguments.isBlank()) "" else ", $arguments",
-                )
-                constructor.addStatement("    nativeObject = requireNotNull(_composableReference).instance")
-                constructor.addCode("}\n")
-                constructor.build()
-            }
+            val native = operation.constructorReference("nativeObject", "this")
+            val composed = operation.constructorReference("_composableReference", "this")
+            val metadata = operation.constructorReference("Metadata", plan.type.name)
+            constructor.callThisConstructor(CodeBlock.of("%T.Instance", DERIVED_COMPOSED_CLASS_NAME))
+            constructor.addCode("if (this::class == %T::class) {\n", ClassName(plan.packageName, plan.type.name))
+            constructor.addStatement("    %L = %L.%N(%L)", native, factoryName, operation.name, arguments)
+            constructor.addStatement("    %T.registerComposableWrapper(this, %L)", COM_WRAPPERS_SUPPORT_CLASS_NAME, native)
+            constructor.addCode("} else {\n")
+            constructor.addStatement("    %T.ensureInitialized()", WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME)
+            constructor.addStatement(
+                "    %L = %L.%N(this, %L.DEFAULT_INTERFACE_IID%L)",
+                composed, factoryName, "${operation.name}ForSubclass", metadata,
+                if (arguments.isEmpty()) "" else ", $arguments",
+            )
+            constructor.addStatement("    %L = requireNotNull(%L).instance", native, composed)
+            constructor.addCode("}\n")
         } else {
-            constructor
-                .callThisConstructor(
-                    CodeBlock.of(
-                        "ComposableFactory.%L(%L), kotlin.Unit",
-                        operation.name,
-                        userParameters.joinToString(", ") { parameter -> parameter.name },
-                    ),
-                )
-                .build()
+            constructor.callThisConstructor(CodeBlock.of("%L.%N(%L), kotlin.Unit", factoryName, operation.name, arguments))
         }
+        constructor.build()
     }
 }
 
@@ -810,7 +795,7 @@ private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
 ): List<FunSpec> {
     if (derived && !plan.supportsDerivedComposableConstruction()) return emptyList()
     return plan.composableMethods.mapNotNull { operation ->
-        val parameters = operation.parameters ?: return@mapNotNull null
+        val parameters = operation.entryParameters ?: return@mapNotNull null
         val slot = metadataSlotExpression(operation.owner, operation.slotName)
         // Kotlin resolves a property or argument before an imported type in an expression.
         val shadowed = properties.any { it.name == operation.owner.name } || parameters.any { it.name == operation.owner.name }

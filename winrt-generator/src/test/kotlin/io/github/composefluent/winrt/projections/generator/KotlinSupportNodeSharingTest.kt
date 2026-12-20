@@ -11,15 +11,19 @@ import org.junit.Test
 class KotlinSupportNodeSharingTest {
     @Test
     fun composable_factories_share_names_between_instance_and_subclass_construction() {
-        fun owner(ns: String, name: String, id: Int, parameter: String?) = WinRTTypeDefinition(
+        fun owner(ns: String, name: String, id: Int, vararg inputs: Pair<String, String>) = WinRTTypeDefinition(
             "Sample.$ns", name, WinRTTypeKind.Interface, iid = Guid("11223344-5566-7788-99aa-bbccddeeff0$id"),
             methods = listOf(WinRTMethodDefinition("Create$ns", "Sample.Panel",
-                listOfNotNull(parameter?.let { WinRTParameterDefinition("input", it) },
+                inputs.map { (input, type) -> WinRTParameterDefinition(input, type) } + listOf(
                     WinRTParameterDefinition("baseInterface", "System.Object"),
                     WinRTParameterDefinition("innerInterface", "System.Object")), methodRowId = 20)),
         )
-        val owners = listOf(owner("A", "IFactory", 1, null), owner("B", "IFactory", 2, "String"),
-            owner("C", "IFactory_2", 3, "Int32"), owner("D", "DEFAULT_INTERFACE", 4, "Double"))
+        val owners = listOf(
+            owner("A", "IFactory", 1),
+            owner("B", "IFactory", 2, "value" to "String", "when" to "Int32", "ComposableFactory" to "Double"),
+            owner("C", "IFactory_2", 3, "nativeObject" to "Int32", "_iFactory_2" to "Int32"),
+            owner("D", "DEFAULT_INTERFACE", 4, "outerInterfaceId" to "Double", "Metadata" to "String"),
+        )
         val face = WinRTTypeDefinition("Sample", "IPanel", WinRTTypeKind.Interface,
             iid = Guid("11223344-5566-7788-99aa-bbccddeeff05"))
         val panel = WinRTTypeDefinition("Sample", "Panel", WinRTTypeKind.RuntimeClass, isSealedType = false,
@@ -32,7 +36,8 @@ class KotlinSupportNodeSharingTest {
             WinRTNamespace("Sample", listOf(face, panel)))
         for (generator in listOf(KotlinProjectionGenerator(emitSupportFiles = true),
             KotlinProjectionGenerator(generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm))) {
-            val source = generator.generate(model).single { it.relativePath.endsWith("sample/Panel.kt") }
+            val files = generator.generate(model)
+            val source = files.single { it.relativePath.endsWith("sample/Panel.kt") }
                 .contents.replace(Regex("\\s+"), "")
             owners.zip(listOf("iFactory", "iFactory_3", "iFactory_2", "dEFAULT_INTERFACE_2")).forEach { (owner, cache) ->
                 val iid = "${cache.uppercase()}_IID"
@@ -44,6 +49,11 @@ class KotlinSupportNodeSharingTest {
                 }
             }
             assertTrue(source, source.contains("sample.d.DEFAULT_INTERFACE.Metadata.CREATED_SLOT"))
+            assertTrue(source, source.contains("Panel.ComposableFactory.createB(value,`when`,ComposableFactory)"))
+            assertTrue(source, source.contains("this.nativeObject=ComposableFactory.createC(nativeObject,_iFactory_2)"))
+            assertTrue(source, source.contains("createDForSubclass(this,Panel.Metadata.DEFAULT_INTERFACE_IID,"))
+            assertTrue(source, source.contains("createBForSubclass(`value`:Any,outerInterfaceId:Guid,p0:String,p1:Int,p2:Double"))
+            assertTrue(files.any { it.relativePath.endsWith("IFactory_2.kt") && "this.nativeObject" in it.contents })
         }
     }
 
