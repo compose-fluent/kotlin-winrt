@@ -429,7 +429,6 @@ internal class XamlCompiledBindingBodies(
         fun lifecycle(name: Name, stateMethod: String) {
             val function = method(klass, name)
             function.body = DeclarationIrBuilder(pluginContext, function.symbol).irBlockBody {
-                if (name == xamlStopDesignBindingsName) +skipXamlDesignInProduction(pluginContext)
                 +irCall(stateClass.functions.single { it.name.asString() == stateMethod }).apply {
                     val receiver = requireNotNull(function.dispatchReceiverParameter)
                     dispatchReceiver = irGetField(irGet(receiver), state)
@@ -444,7 +443,6 @@ internal class XamlCompiledBindingBodies(
         lifecycle(xamlStopDesignBindingsName, "stopDesignBindings")
         val design = method(klass, xamlDesignBindingsName)
         design.body = DeclarationIrBuilder(pluginContext, design.symbol).irBlockBody {
-            +skipXamlDesignInProduction(pluginContext)
             val receiver = requireNotNull(design.dispatchReceiverParameter)
             +irCall(stateClass.functions.single { it.name.asString() == "configureDesignBindings" }).apply {
                 dispatchReceiver = irGetField(irGet(receiver), state)

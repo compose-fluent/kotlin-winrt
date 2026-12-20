@@ -4,6 +4,7 @@ import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.*
 import org.jetbrains.kotlin.ir.builders.declarations.*
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
@@ -16,7 +17,7 @@ import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.*
 
-/** Mirrors C++/WinRT create_and_initialize: never load markup from a constructor body. */
+/** Finalize component entry points after projection lowering has inserted its initialization code. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal class XamlConstruction : IrGenerationExtension {
     override fun generate(moduleFragment: IrModuleFragment, pluginContext: IrPluginContext) {
@@ -28,6 +29,25 @@ internal class XamlConstruction : IrGenerationExtension {
                 it.classOrNull?.owner?.isComponent(visited) == true
             })
         moduleFragment.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
+            override fun visitFunctionNew(declaration: IrFunction): IrStatement {
+                val result = super.visitFunctionNew(declaration)
+                if ((declaration.origin as? IrDeclarationOrigin.GeneratedByPlugin)?.pluginKey != XamlDeclarationKey) return result
+                when (declaration.name) {
+                    xamlDesignConnectionsName, xamlDesignConnectName, xamlDesignBindingsName, xamlStopDesignBindingsName -> {
+                        // The guard must precede even the receiver's Native metadata registration.
+                        // User code with a matching name must retain its own behavior.
+                        val body = declaration.body as IrBlockBody
+                        val guard = DeclarationIrBuilder(pluginContext, declaration.symbol).run {
+                            val fallback = if (declaration.name == xamlDesignConnectionsName) irString("") else irUnit()
+                            irIfThen(pluginContext.irBuiltIns.unitType,
+                                irEquals(xamlDevelopmentBuild(pluginContext), irBoolean(false)), irReturn(fallback))
+                        }
+                        body.statements.add(0, guard)
+                    }
+                }
+                return result
+            }
+
             override fun visitFunctionReference(expression: IrFunctionReference): IrExpression {
                 val reference = super.visitFunctionReference(expression) as IrFunctionReference
                 val constructor = reference.symbol.owner as? IrConstructor ?: return reference
