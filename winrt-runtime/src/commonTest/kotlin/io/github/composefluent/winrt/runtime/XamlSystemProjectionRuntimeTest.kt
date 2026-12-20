@@ -176,6 +176,46 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun failed_ccw_event_accessors_return_their_com_lease_and_preserve_the_primary_error() {
+        var rejected = true
+        var removes = 0
+        val notifier = object : INotifyPropertyChanged {
+            override fun addPropertyChanged(handler: PropertyChangedEventHandler) {
+                if (rejected) throw WinRTIllegalStateException("add", KnownHResults.E_FAIL)
+            }
+
+            override fun removePropertyChanged(handler: PropertyChangedEventHandler) {
+                removes++
+                throw WinRTIllegalStateException("remove", KnownHResults.E_INVALIDARG)
+            }
+        }
+        ComWrappersSupport.createCCWForObject(notifier, IID.MUX_INotifyPropertyChanged).use { publisher ->
+            WinRTDelegateBridge.createUnitDelegate(IID.MUX_PropertyChangedEventHandler,
+                listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { }.use { delegate ->
+                delegate.createReference().use { caller ->
+                    val pointer = caller.pointer.asRawAddress()
+                    fun count() = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    val before = count()
+                    assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> {
+                        StandardDelegates.addEventHandler(publisher, 6, pointer)
+                    }.hResult)
+                    assertEquals(before, count())
+                    rejected = false
+                    val token = StandardDelegates.addEventHandler(publisher, 6, pointer)
+                    assertEquals(before + 1u, count())
+                    assertEquals(0, removes)
+                    assertEquals(KnownHResults.E_INVALIDARG, assertFailsWith<WinRTRuntimeException> {
+                        StandardDelegates.removeEventHandler(publisher, 7, token)
+                    }.hResult)
+                    StandardDelegates.removeEventHandler(publisher, 7, token)
+                    assertEquals(1, removes)
+                    assertEquals(before, count())
+                }
+            }
+        }
+    }
+
+    @Test
     fun native_property_changed_tokens_release_the_same_callable_that_was_subscribed() {
         // CsWinRT's INotifyPropertyChangedImpl puts the same managed handler in the table and
         // the subscription. C++/WinRT's remove slot relinquishes that subscription's COM ref.
