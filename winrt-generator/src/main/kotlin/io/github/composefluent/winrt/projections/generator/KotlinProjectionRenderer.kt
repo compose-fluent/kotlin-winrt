@@ -387,51 +387,16 @@ class KotlinProjectionRenderer(
         }
         collectRequiredInterfaceForwardCallSites(plan, requiredForwardSuppressedMemberNames)
 
-        plan.type.methods
-            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
-            .filterNot { it.isMappedCollectionRuntimeMethod(plan, mappedCollectionMemberNames) }
-            .filterNot { method -> isRuntimeClassDelegatedMember(plan, method.abiSlotConstantName(plan.type.methods)) }
-            .filterNot { method ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                    ?.isRuntimeOwnedMappedBinding == true
+        forEachRuntimeMethod(plan, mappedCollectionMemberNames) { method, binding ->
+            if (runtimeClassForwardTarget(plan, binding) == null) {
+                prepareBoundMethodCall(plan, method)?.second?.let(::collectCallSite)
             }
-            .filterNot { method ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                    ?.isMappedRuntimeHelperBinding == true
+        }
+        forEachRuntimeProperty(plan, mappedCollectionMemberNames) { property ->
+            if (runtimeClassPropertyForwardTarget(plan, property) == null) {
+                prepareBoundPropertyCalls(plan, property).forEach { (_, callPlan) -> collectCallSite(callPlan) }
             }
-            .filterNot { plan.usesMappedDisposableAugmentation && it.name == "Close" && it.parameters.isEmpty() }
-            .filterNot { plan.usesMappedDataErrorInfoAugmentation && it.name == "GetErrors" }
-            .forEach { method ->
-                val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                if (runtimeClassForwardTarget(plan, binding) == null) {
-                    prepareBoundMethodCall(plan, method)?.second?.let(::collectCallSite)
-                }
-            }
-        plan.type.properties
-            .filterNot { it.isStatic }
-            .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
-            .filter { it.hasNativeProjectionGetterAccessor() }
-            .filterNot { it.isMappedCollectionRuntimeProperty(plan, mappedCollectionMemberNames) }
-            .filterNot { property -> isRuntimeClassDelegatedMember(plan, "${property.name.uppercase()}_GETTER_SLOT") }
-            .filterNot { property ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == "${property.name.uppercase()}_GETTER_SLOT" }
-                    ?.isRuntimeOwnedMappedBinding == true
-            }
-            .filterNot { property ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == "${property.name.uppercase()}_GETTER_SLOT" }
-                    ?.isMappedRuntimeHelperBinding == true
-            }
-            .filterNot { plan.usesMappedDataErrorInfoAugmentation && it.name == "HasErrors" }
-            .forEach { property ->
-                if (runtimeClassPropertyForwardTarget(plan, property) == null) {
-                    prepareBoundPropertyCalls(plan, property).forEach { (_, callPlan) -> collectCallSite(callPlan) }
-                }
-            }
+        }
 
         val staticMethods = plan.type.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedStaticMethod)
         val staticProperties = plan.type.properties.filter { it.isStatic }
@@ -1766,72 +1731,32 @@ class KotlinProjectionRenderer(
         }
         renderComposableConstructors(plan).forEach(builder::addFunction)
         val mappedCollectionMemberNames = mappedCollectionMemberNames(plan)
-        plan.type.methods
-            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
-            .filterNot { it.isMappedCollectionRuntimeMethod(plan, mappedCollectionMemberNames) }
-            .filterNot { method -> isRuntimeClassDelegatedMember(plan, method.abiSlotConstantName(plan.type.methods)) }
-            .filterNot { method ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                    ?.isRuntimeOwnedMappedBinding == true
+        val bridges = mutableListOf<FunSpec>()
+        forEachRuntimeMethod(plan, mappedCollectionMemberNames) { method, binding ->
+            val forward = binding?.let { renderRuntimeClassInterfaceForwardMethod(plan, method, it) }
+            builder.addFunction(forward ?: renderRuntimeMethod(plan, method))
+            if (binding != null) {
+                val modifiers = runtimeClassMemberModifiers(plan, binding)
+                if (KModifier.PROTECTED in modifiers) {
+                    bridges += renderRuntimeClassAuthoringInvokeBridge(method, method.projectedRuntimeClassMethodName(plan, modifiers))
+                }
             }
-            .filterNot { method ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                    ?.isMappedRuntimeHelperBinding == true
-            }
-            .filterNot { plan.usesMappedDisposableAugmentation && it.name == "Close" && it.parameters.isEmpty() }
-            .filterNot { plan.usesMappedDataErrorInfoAugmentation && it.name == "GetErrors" }
-            .forEach { method ->
-                builder.addFunction(renderRuntimeClassInterfaceForwardMethod(plan, method) ?: renderRuntimeMethod(plan, method))
-            }
-        addRuntimeClassAuthoringInvokeBridges(builder, plan, mappedCollectionMemberNames)
-        plan.type.properties
-            .filterNot { it.isStatic }
-            .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
-            .filter { it.hasNativeProjectionGetterAccessor() }
-            .filterNot { it.isMappedCollectionRuntimeProperty(plan, mappedCollectionMemberNames) }
-            .filterNot { property -> isRuntimeClassDelegatedMember(plan, "${property.name.uppercase()}_GETTER_SLOT") }
-            .filterNot { property ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == "${property.name.uppercase()}_GETTER_SLOT" }
-                    ?.isRuntimeOwnedMappedBinding == true
-            }
-            .filterNot { property ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == "${property.name.uppercase()}_GETTER_SLOT" }
-                    ?.isMappedRuntimeHelperBinding == true
-            }
-            .filterNot { plan.usesMappedDataErrorInfoAugmentation && it.name == "HasErrors" }
-            .forEach { property ->
-                builder.addProperty(renderRuntimeClassInterfaceForwardProperty(plan, property) ?: renderRuntimeProperty(plan, property))
-            }
-        plan.type.events
-            .filterNot { it.isStatic }
-            .filter { retainsInstanceMember(plan, it.name.replaceFirstChar(Char::lowercase)) }
-            .filterNot { plan.usesMappedDataErrorInfoAugmentation && it.name == "ErrorsChanged" }
-            .filterNot { plan.usesMappedPropertyChangedAugmentation && it.name == "PropertyChanged" }
-            .filterNot { event -> isRuntimeClassDelegatedMember(plan, "${event.name.uppercase()}_ADD_SLOT") }
-            .filterNot { event ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == "${event.name.uppercase()}_ADD_SLOT" }
-                    ?.isRuntimeOwnedMappedBinding == true
-            }
-            .filterNot { event ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == "${event.name.uppercase()}_ADD_SLOT" }
-                    ?.isMappedRuntimeHelperBinding == true
-            }
-            .forEach { event ->
+        }
+        bridges.forEach(builder::addFunction)
+        forEachRuntimeProperty(plan, mappedCollectionMemberNames) { property ->
+            builder.addProperty(renderRuntimeClassInterfaceForwardProperty(plan, property) ?: renderRuntimeProperty(plan, property))
+        }
+        for (event in plan.type.events) {
+            if (event.isStatic || !retainsInstanceMember(plan, event.name.replaceFirstChar(Char::lowercase))) continue
+            if (plan.usesMappedDataErrorInfoAugmentation && event.name == "ErrorsChanged") continue
+            if (plan.usesMappedPropertyChangedAugmentation && event.name == "PropertyChanged") continue
+            val addBinding = plan.instanceMemberBindings.firstOrNull { it.bindingName == "${event.name.uppercase()}_ADD_SLOT" }
+            if (addBinding.isProvidedByRuntimeOrDelegate(plan)) continue
             val forwardEvent = renderRuntimeClassInterfaceForwardEvent(plan, event)
             if (forwardEvent != null) {
                 builder.addProperty(forwardEvent.property)
                 forwardEvent.functions.forEach(builder::addFunction)
-                return@forEach
-            }
-            val addBinding = plan.instanceMemberBindings.firstOrNull {
-                it.bindingName == "${event.name.uppercase()}_ADD_SLOT"
+                continue
             }
             val eventSourceBinding = plan.boundInstanceEventSource(event)
             val eventModifiers = addBinding?.let { runtimeClassMemberModifiers(plan, it) } ?: listOf(KModifier.OVERRIDE)
@@ -1871,40 +1796,41 @@ class KotlinProjectionRenderer(
         return builder.build()
     }
 
-    private fun addRuntimeClassAuthoringInvokeBridges(
-        builder: TypeSpec.Builder,
+    // Call-site discovery and declaration rendering must agree on the projected surface.
+    private fun forEachRuntimeMethod(
         plan: KotlinTypeProjectionPlan,
-        mappedCollectionMemberNames: Set<String>,
+        mappedNames: Set<String>,
+        emit: (WinRTMethodDefinition, KotlinProjectionInstanceMemberBinding?) -> Unit,
     ) {
-        plan.type.methods
-            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .filter { retainsInstanceMember(plan, it.projectedMethodName()) }
-            .filterNot { it.isMappedCollectionRuntimeMethod(plan, mappedCollectionMemberNames) }
-            .filterNot { method -> isRuntimeClassDelegatedMember(plan, method.abiSlotConstantName(plan.type.methods)) }
-            .filterNot { method ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                    ?.isRuntimeOwnedMappedBinding == true
-            }
-            .filterNot { method ->
-                plan.instanceMemberBindings
-                    .firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-                    ?.isMappedRuntimeHelperBinding == true
-            }
-            .filterNot { plan.usesMappedDisposableAugmentation && it.name == "Close" && it.parameters.isEmpty() }
-            .filterNot { plan.usesMappedDataErrorInfoAugmentation && it.name == "GetErrors" }
-            .mapNotNull { method ->
-                val binding = plan.instanceMemberBindings.firstOrNull {
-                    it.bindingName == method.abiSlotConstantName(plan.type.methods)
-                } ?: return@mapNotNull null
-                val modifiers = runtimeClassMemberModifiers(plan, binding)
-                if (KModifier.PROTECTED !in modifiers) {
-                    return@mapNotNull null
-                }
-                renderRuntimeClassAuthoringInvokeBridge(method, method.projectedRuntimeClassMethodName(plan, modifiers))
-            }
-            .forEach(builder::addFunction)
+        for (method in plan.type.methods) {
+            if (!method.isOrdinaryProjectedMethod() || !retainsInstanceMember(plan, method.projectedMethodName())) continue
+            if (method.isMappedCollectionRuntimeMethod(plan, mappedNames)) continue
+            if (plan.usesMappedDisposableAugmentation && method.name == "Close" && method.parameters.isEmpty()) continue
+            if (plan.usesMappedDataErrorInfoAugmentation && method.name == "GetErrors") continue
+            val slot = method.abiSlotConstantName(plan.type.methods)
+            val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == slot }
+            if (!binding.isProvidedByRuntimeOrDelegate(plan)) emit(method, binding)
+        }
     }
+
+    private fun forEachRuntimeProperty(
+        plan: KotlinTypeProjectionPlan,
+        mappedNames: Set<String>,
+        emit: (WinRTPropertyDefinition) -> Unit,
+    ) {
+        for (property in plan.type.properties) {
+            if (property.isStatic || !retainsInstanceMember(plan, property.name.replaceFirstChar(Char::lowercase))) continue
+            if (!property.hasNativeProjectionGetterAccessor() || property.isMappedCollectionRuntimeProperty(plan, mappedNames)) continue
+            if (plan.usesMappedDataErrorInfoAugmentation && property.name == "HasErrors") continue
+            val getter = "${property.name.uppercase()}_GETTER_SLOT"
+            val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == getter }
+            if (!binding.isProvidedByRuntimeOrDelegate(plan)) emit(property)
+        }
+    }
+
+    private fun KotlinProjectionInstanceMemberBinding?.isProvidedByRuntimeOrDelegate(plan: KotlinTypeProjectionPlan): Boolean =
+        this != null && (isRuntimeOwnedMappedBinding || isMappedRuntimeHelperBinding ||
+            isRuntimeClassDelegatedInterface(plan, ownerInterfaceQualifiedName))
 
     private fun renderRuntimeClassAuthoringInvokeBridge(
         method: WinRTMethodDefinition,
@@ -2006,9 +1932,8 @@ class KotlinProjectionRenderer(
     private fun renderRuntimeClassInterfaceForwardMethod(
         plan: KotlinTypeProjectionPlan,
         method: WinRTMethodDefinition,
+        binding: KotlinProjectionInstanceMemberBinding,
     ): FunSpec? {
-        val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == method.abiSlotConstantName(plan.type.methods) }
-            ?: return null
         val target = runtimeClassForwardTarget(plan, binding) ?: return null
         val objectShape = runtimeObjectMethodShape(method)
         val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
@@ -2160,14 +2085,6 @@ class KotlinProjectionRenderer(
         interfaceName: String,
     ): Boolean =
         interfaceName.substringBefore('<').removeSuffix("?") in runtimeClassDelegatedInterfaceTargets(plan)
-
-    private fun isRuntimeClassDelegatedMember(
-        plan: KotlinTypeProjectionPlan,
-        bindingName: String,
-    ): Boolean {
-        val binding = plan.instanceMemberBindings.firstOrNull { it.bindingName == bindingName } ?: return false
-        return isRuntimeClassDelegatedInterface(plan, binding.ownerInterfaceQualifiedName)
-    }
 
     private fun runtimeClassInterfaceProjectionForwardTargets(
         plan: KotlinTypeProjectionPlan,
