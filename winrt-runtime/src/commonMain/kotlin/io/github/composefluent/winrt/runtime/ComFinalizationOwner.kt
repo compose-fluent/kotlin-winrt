@@ -26,8 +26,7 @@ internal expect fun createProjectedResultOwner(
     marshalingType: WinRTObjectReferenceMarshalingType,
 ): ComPtr
 
-// A tracker walk can retain the targets without keeping the owner's registration alive.
-internal open class ComPtrTrackerTargets {
-    private val source = ReferenceTrackerSource()
-    val weakTargets = PlatformManagedWeakReference(source)
+// The weak link can live on its referent. Neither may point back to the owner's cleaner.
+internal class ComPtrTrackerTargets : ReferenceTrackerSource() {
+    val weakTargets = PlatformManagedWeakReference<ReferenceTrackerSource>(this)
 }

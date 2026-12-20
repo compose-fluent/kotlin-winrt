@@ -223,16 +223,20 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
         return if (state is TrackedRegistration) state.registration else state
     }
 
-    private class TrackedRegistration(val registration: Any) : ComPtrTrackerTargets()
+    // The walk can keep a source alive after its owner dies. The registration
+    // must remain on the owner side so its Cleaner can still release COM.
+    private class TrackedRegistration(val registration: Any) {
+        val source = ComPtrTrackerTargets()
+    }
 
     internal actual fun getOrCreateTrackerSourceReference(): PlatformManagedWeakReference<ReferenceTrackerSource> {
-        (registrationOrTracker as? TrackedRegistration)?.let { return it.weakTargets }
+        (registrationOrTracker as? TrackedRegistration)?.let { return it.source.weakTargets }
         return ComPtrTrackerSourceInitialization.lock.withLock {
             val state = registrationOrTracker
             val tracked = if (state is TrackedRegistration) state else TrackedRegistration(state).also {
                 registrationOrTracker = it
             }
-            tracked.weakTargets
+            tracked.source.weakTargets
         }
     }
 

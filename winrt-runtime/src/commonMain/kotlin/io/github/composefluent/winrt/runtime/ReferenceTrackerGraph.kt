@@ -41,7 +41,7 @@ internal class ReferenceTrackerGraph {
                 first = rest?.first()?.also { rest.remove(it) }
             } else if (rest?.remove(registration) != true) return false
             if (rest?.isEmpty() == true) aliases = null
-            registration.source.get()?.targets = null
+            registration.source.get()?.reset()
             return true
         }
 
@@ -49,9 +49,9 @@ internal class ReferenceTrackerGraph {
             first?.source?.get() ?: aliases?.firstNotNullOfOrNull { it.source.get() }
 
         /** Refer back to current registrations after FindTrackerTargets, which can reenter and detach. */
-        fun publish(edges: MutableList<Any>?) {
-            first?.source?.get()?.targets = edges
-            aliases?.forEach { it.source.get()?.targets = edges }
+        fun publish(edges: ReferenceTrackerSource) {
+            first?.source?.get()?.adopt(edges)
+            aliases?.forEach { it.source.get()?.adopt(edges) }
         }
     }
 

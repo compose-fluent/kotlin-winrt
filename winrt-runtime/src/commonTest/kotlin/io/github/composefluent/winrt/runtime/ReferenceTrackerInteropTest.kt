@@ -374,6 +374,36 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun tracker_aliases_can_drop_shared_overflow_without_retaining_an_old_target() {
+        val scratch = ReferenceTrackerSource()
+        val first = ReferenceTrackerSource()
+        val second = ReferenceTrackerSource()
+        val target = mutableListOf<Any>() // A collection is itself one managed target.
+        val other = Any()
+        scratch.add(target)
+        scratch.add(target)
+        assertNull(scratch.otherTargets)
+        scratch.add(other)
+        first.adopt(scratch)
+        second.adopt(scratch)
+        scratch.reset()
+        assertSame(first.otherTargets, second.otherTargets)
+        first.reset()
+        assertSame(target, second.firstTarget)
+        assertSame(other, second.otherTargets?.single())
+
+        scratch.reset(second)
+        scratch.add(other)
+        second.adopt(scratch)
+        assertSame(other, second.firstTarget)
+        assertNull(second.otherTargets)
+        scratch.reset(second)
+        second.adopt(scratch)
+        assertNull(second.firstTarget)
+        assertNull(second.otherTargets)
+    }
+
+    @Test
     fun tracker_aliases_share_edges_until_each_source_is_disconnected_independently() {
         FakeReferenceTrackerHost.create().use { host ->
             val first = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
@@ -388,21 +418,22 @@ class ReferenceTrackerInteropTest {
                     host.foundTarget = ccw.pointer.asRawAddress()
                     ReferenceTrackerManager.collect()
                     assertEquals(1, host.trackerFindTargetsCalls)
-                    assertSame(value, a.targets?.single())
-                    assertSame(a.targets, b.targets)
+                    assertSame(value, a.firstTarget)
+                    assertSame(a.firstTarget, b.firstTarget)
+                    assertNull(a.otherTargets)
                     first.close()
-                    assertNull(a.targets)
-                    assertSame(value, b.targets?.single())
+                    assertNull(a.firstTarget)
+                    assertSame(value, b.firstTarget)
                     assertEquals(0, host.trackerDisconnectCalls)
                     assertFalse(PlatformAbi.isNull(second.pointer))
                     host.foundTarget = null
                     ReferenceTrackerManager.collect()
-                    assertTrue(b.targets.isNullOrEmpty())
+                    assertNull(b.firstTarget)
                     host.foundTarget = ccw.pointer.asRawAddress()
                     ReferenceTrackerManager.collect()
-                    assertSame(value, b.targets?.single())
+                    assertSame(value, b.firstTarget)
                     second.close()
-                    assertNull(b.targets)
+                    assertNull(b.firstTarget)
                     assertEquals(1, host.trackerDisconnectCalls)
                 }
             } finally {

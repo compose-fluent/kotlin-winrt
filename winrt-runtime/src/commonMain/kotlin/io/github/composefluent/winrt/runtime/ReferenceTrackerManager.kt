@@ -316,7 +316,7 @@ internal object ReferenceTrackerManager {
                 val claimed = lock.withLock {
                     if (!graph.isConnected(entry)) return@withLock false
                     val primary = entry.liveSource()
-                    scratch.targets = primary?.targets?.also { it.clear() }
+                    scratch.reset(primary)
                     currentSource = if (primary == null) null else scratch
                     true
                 }
@@ -329,11 +329,11 @@ internal object ReferenceTrackerManager {
                         ) < 0
                     ) return false
                     if (currentSource != null) lock.withLock {
-                        if (graph.isConnected(entry)) entry.publish(scratch.targets)
+                        if (graph.isConnected(entry)) entry.publish(scratch)
                     }
                 } finally {
                     currentSource = null
-                    scratch.targets = null
+                    scratch.reset()
                 }
             }
         }
@@ -495,11 +495,30 @@ internal class ReferenceTrackerRegistration(
 )
 
 /** Only the RCW owns this link. Neither its cleaner nor the tracker registry owns the graph. */
-internal class ReferenceTrackerSource {
-    var targets: MutableList<Any>? = null
+internal open class ReferenceTrackerSource {
+    var firstTarget: Any? = null
+        private set
+    var otherTargets: MutableList<Any>? = null
+        private set
+
+    // Only the walk scratch borrows storage, while global pins still protect
+    // targets. Detaching one alias must never clear another alias's edges.
+    fun reset(previous: ReferenceTrackerSource? = null) {
+        firstTarget = null
+        otherTargets = previous?.otherTargets?.also { it.clear() }
+    }
+
+    fun adopt(edges: ReferenceTrackerSource) {
+        firstTarget = edges.firstTarget
+        otherTargets = edges.otherTargets?.takeUnless { it.isEmpty() }
+    }
 
     fun add(target: Any) {
-        val list = targets ?: ArrayList<Any>(2).also { targets = it }
-        list.add(target)
+        if (firstTarget == null) {
+            firstTarget = target
+        } else if (target !== firstTarget) {
+            val rest = otherTargets ?: ArrayList<Any>(2).also { otherTargets = it }
+            rest.add(target)
+        }
     }
 }
