@@ -1892,26 +1892,15 @@ data class KotlinWinRTCompilerSupportManifestEntry(
     val owner: String = "",
 )
 
-fun readCompilerSupportManifest(path: Path): List<KotlinWinRTCompilerSupportManifestEntry> {
-    val entries = readRequiredTsvRows(
+fun readCompilerSupportManifest(path: Path): List<KotlinWinRTCompilerSupportManifestEntry> =
+    readRequiredTsvRows(
         path = path,
         description = "compiler support manifest",
-        expectedHeader = setOf(
-            COMPILER_SUPPORT_MANIFEST_HEADER,
-            COMPILER_SUPPORT_MANIFEST_HEADER_WITH_OWNER,
-        ),
+        expectedHeader = setOf(COMPILER_SUPPORT_MANIFEST_HEADER, COMPILER_SUPPORT_MANIFEST_HEADER_WITH_OWNER),
         parse = ::parseCompilerSupportManifestLine,
+        key = { listOf(it.kind, it.className, it.sourceFile, it.owner) },
+        duplicate = { "entry for kind ${it[0]}, class ${it[1]}, source file ${it[2]}, and owner ${it[3]}" },
     )
-    val duplicate = entries
-        .groupBy { entry -> listOf(entry.kind, entry.className, entry.sourceFile, entry.owner) }
-        .entries
-        .firstOrNull { (_, values) -> values.size > 1 }
-        ?.key
-    require(duplicate == null) {
-        "kotlin-winrt compiler plugin found duplicate compiler support manifest entry for kind ${duplicate!![0]}, class ${duplicate[1]}, source file ${duplicate[2]}, and owner ${duplicate[3]} in $path."
-    }
-    return entries
-}
 
 fun readCompilerSupportManifestIfConfigured(path: String?): List<KotlinWinRTCompilerSupportManifestEntry> {
     val manifestPath = path?.takeIf(String::isNotBlank)?.let(Path::of) ?: return emptyList()
@@ -2159,41 +2148,25 @@ fun <T : Any> requireCompilerSupportPrerequisite(
     return value
 }
 
-fun readProjectionRegistrarEntries(path: Path): List<KotlinWinRTProjectionRegistrarEntry> {
-    val entries = readRequiredTsvRows(
+fun readProjectionRegistrarEntries(path: Path): List<KotlinWinRTProjectionRegistrarEntry> =
+    readRequiredTsvRows(
         path = path,
         description = "projection registrar input",
         expectedHeader = KotlinWinRTProjectionRegistrarEntry.headers,
         parse = KotlinWinRTProjectionRegistrarEntry.Companion::decode,
+        key = { it.kotlinClassName to it.projectedTypeName },
+        duplicate = { "for Kotlin class ${it.first} and projected type ${it.second}" },
     )
-    val duplicate = entries
-        .groupBy { entry -> entry.kotlinClassName to entry.projectedTypeName }
-        .entries
-        .firstOrNull { (_, values) -> values.size > 1 }
-        ?.key
-    require(duplicate == null) {
-        "kotlin-winrt compiler plugin found duplicate projection registrar input for Kotlin class ${duplicate!!.first} and projected type ${duplicate.second} in $path."
-    }
-    return entries
-}
 
-fun readAuthoringTypeDetailsRegistrarEntries(path: Path): List<KotlinWinRTAuthoringTypeDetailsRegistrarEntry> {
-    val entries = readRequiredTsvRows(
+fun readAuthoringTypeDetailsRegistrarEntries(path: Path): List<KotlinWinRTAuthoringTypeDetailsRegistrarEntry> =
+    readRequiredTsvRows(
         path = path,
         description = "authoring type-details registrar input",
-        expectedHeader = AUTHORING_TYPE_DETAILS_REGISTRAR_HEADER,
-        parse = ::parseAuthoringTypeDetailsRegistrarLine,
+        expectedHeader = setOf(AUTHORING_TYPE_DETAILS_REGISTRAR_HEADER),
+        parse = { _, line -> parseAuthoringTypeDetailsRegistrarLine(line) },
+        key = KotlinWinRTAuthoringTypeDetailsRegistrarEntry::className,
+        duplicate = { "for class $it" },
     )
-    val duplicate = entries
-        .groupBy(KotlinWinRTAuthoringTypeDetailsRegistrarEntry::className)
-        .entries
-        .firstOrNull { (_, values) -> values.size > 1 }
-        ?.key
-    require(duplicate == null) {
-        "kotlin-winrt compiler plugin found duplicate authoring type-details registrar input for class $duplicate in $path."
-    }
-    return entries
-}
 
 private const val AUTHORING_TYPE_DETAILS_REGISTRAR_HEADER: String =
     "className"
@@ -2503,44 +2476,36 @@ fun <T> readCompilerSupportInputEntries(
         .toList()
 }
 
-private fun <T> readRequiredTsvRows(
-    path: Path,
-    description: String,
-    expectedHeader: String,
-    parse: (String) -> T?,
-): List<T> =
-    readRequiredTsvRows(
-        path = path,
-        description = description,
-        expectedHeader = setOf(expectedHeader),
-        parse = { _, line -> parse(line) },
-    )
-
-private fun <T> readRequiredTsvRows(
+private fun <T : Any, K> readRequiredTsvRows(
     path: Path,
     description: String,
     expectedHeader: Set<String>,
     parse: (String, String) -> T?,
+    key: (T) -> K,
+    duplicate: (K) -> String,
 ): List<T> {
     val lines = Files.readAllLines(path)
-    val actualHeader = lines.firstOrNull()
-    require(actualHeader != null && actualHeader in expectedHeader) {
+    val header = lines.firstOrNull()
+    require(header != null && header in expectedHeader) {
         "kotlin-winrt compiler plugin expected $description header ${expectedHeader.joinToString(prefix = "'", postfix = "'", separator = "' or '")} in $path."
     }
-    return lines
-        .asSequence()
-        .drop(1)
-        .mapIndexedNotNull { index, line ->
-            if (line.isBlank()) {
-                null
-            } else {
-                parse(actualHeader, line)
-                    ?: throw IllegalArgumentException(
-                        "kotlin-winrt compiler plugin could not parse $description row ${index + 2} in $path.",
-                    )
-            }
-        }
-        .toList()
+    val rows = linkedMapOf<K, T>()
+    val duplicates = mutableSetOf<K>()
+    for (index in 1 until lines.size) {
+        val line = lines[index]
+        if (line.isBlank()) continue
+        val entry = parse(header, line) ?: throw IllegalArgumentException(
+            "kotlin-winrt compiler plugin could not parse $description row ${index + 1} in $path.",
+        )
+        val id = key(entry)
+        if (rows.put(id, entry) != null) duplicates.add(id)
+    }
+    // Malformed rows take precedence. Report the first repeated key in declaration order.
+    if (duplicates.isNotEmpty()) {
+        val first = rows.keys.first(duplicates::contains)
+        throw IllegalArgumentException("kotlin-winrt compiler plugin found duplicate $description ${duplicate(first)} in $path.")
+    }
+    return rows.values.toList()
 }
 
 private fun String.splitSupportListFieldOrNull(separator: String): List<String>? {
