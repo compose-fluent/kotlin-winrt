@@ -849,6 +849,44 @@ class WinRTAsyncInteropTest {
         }
     }
 
+    @Test
+    fun async_info_progress_replaces_the_handler_during_a_callback() = runBlocking {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val signature = WinRTTypeSignature.int32()
+        val iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+        val kinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32)
+        val reports = mutableListOf<Int>()
+        lateinit var current: WinRTAsyncActionWithProgressReference<Int>
+        lateinit var reporter: WinRTAsyncProgressReporter<Int>
+        WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) { args ->
+            reports += -(args[1] as Int)
+        }.use { second ->
+            WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) { args ->
+                val value = args[1] as Int
+                reports += value
+                if (value == 2) {
+                    second.createReference().use(current::setProgressHandler)
+                    reporter.report(3)
+                }
+            }.use { first ->
+                AsyncInfo.runActionWithProgress<Int>(this, signature, WinRTDelegateValueKind.INT32) { _, progress ->
+                    reporter = progress
+                    gate.await()
+                    progress.report(1)
+                    progress.report(2)
+                    progress.report(4)
+                }.use { action ->
+                    current = action
+                    first.createReference().use(action::setProgressHandler)
+                    gate.complete(Unit)
+                    action.await()
+                    reporter.report(5)
+                    assertEquals(listOf(1, 2, -3, -4), reports)
+                }
+            }
+        }
+    }
+
     // CsWinRT TaskToAsyncActionWithProgressAdapter.OnProgress invokes the ordinary typed delegate.
     @Test
     fun async_info_progress_uses_delegate_guid_abi() {

@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.Volatile
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -21,8 +22,16 @@ class WinRTAsyncProgressReporter<T> internal constructor(
     private val adapter: WinRTTaskToAsyncInfoAdapter<*>,
     private val progressValueKind: WinRTDelegateValueKind,
 ) {
+    @Volatile private var descriptor: WinRTDelegateDescriptor? = null
+
     fun report(value: T) {
-        adapter.reportProgress(value, progressValueKind)
+        adapter.reportProgress(value, this)
+    }
+
+    internal fun descriptorFor(iid: Guid): WinRTDelegateDescriptor {
+        descriptor?.let { if (it.interfaceId == iid) return it }
+        return WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, progressValueKind))
+            .also { descriptor = it }
     }
 }
 
@@ -384,16 +393,13 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         )
     }
 
-    fun reportProgress(value: Any?, progressValueKind: WinRTDelegateValueKind) {
+    fun reportProgress(value: Any?, reporter: WinRTAsyncProgressReporter<*>) {
         val handler = progressHandler ?: return
         val current = state.value
         if (current != WinRTAsyncStatus.Started.ordinal && current != CANCEL_REQUESTED) return
         val self = selfReference()
         try {
-            val descriptor = WinRTDelegateDescriptor(
-                interfaceId = handler.interfaceId,
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, progressValueKind),
-            )
+            val descriptor = reporter.descriptorFor(handler.interfaceId)
             // Share the handler's owned ComPtr for this call, as for any ordinary delegate invocation.
             WinRTDelegateReference(handler.comPtr, descriptor).invoke(
                 listOf(self?.pointer?.asRawAddress() ?: PlatformAbi.nullPointer, value),
