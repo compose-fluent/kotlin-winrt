@@ -139,6 +139,7 @@ class KotlinProjectionSupportRenderer private constructor(
         nativeInstanceMemberDemand: NativeInstanceMemberDemand? = null,
         nativeStaticMemberDemand: Set<String>? = null,
         runtimeClassRegistration: String? = null,
+        closedGenerics: KotlinClosedGenericProjections = KotlinClosedGenericProjections(inputs, plans, supportOwnerIdentity),
     ): List<KotlinProjectionFile> {
         val model = inputs.model
         val semanticHelpers = inputs.helpers
@@ -233,16 +234,7 @@ class KotlinProjectionSupportRenderer private constructor(
             if (registrations != null) {
                 addAll(renderProjectionSupportAnchors(supportOwnerIdentity, registrations.size, runtimeClassRegistration))
             }
-            addAll(
-                renderClosedGenericProjectionHelpers(
-                    planner = planner,
-                    model = model,
-                    plans = plans,
-                    instantiations = inputs.instantiations,
-                    modulePlatformAbiCalls = modulePlatformAbiCalls,
-                    supportOwnerIdentity = supportOwnerIdentity,
-                ),
-            )
+            addAll(closedGenerics.render(modulePlatformAbiCalls))
             addAll(renderEventProjectionHelpers(
                 model,
                 eventOwnerPlans = projected,
@@ -259,9 +251,8 @@ class KotlinProjectionSupportRenderer private constructor(
 
     internal fun collectModulePlatformAbiCalls(
         inputs: KotlinProjectionInputs,
-        plans: List<KotlinTypeProjectionPlan>,
+        closedGenerics: KotlinClosedGenericProjections,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport,
-        supportOwnerIdentity: String?,
     ) {
         // Keep published helper selection independent of which compilation owns the overlay.
         collectSourceAdditionCallSites(
@@ -269,14 +260,7 @@ class KotlinProjectionSupportRenderer private constructor(
             inventory = inputs.inventory,
             modulePlatformAbiCalls = modulePlatformAbiCalls,
         )
-        collectClosedGenericProjectionHelpers(
-            planner = planner,
-            model = inputs.model,
-            plans = plans,
-            instantiations = inputs.instantiations,
-            modulePlatformAbiCalls = modulePlatformAbiCalls,
-            supportOwnerIdentity = supportOwnerIdentity,
-        )
+        closedGenerics.collect(modulePlatformAbiCalls)
         // Static CCW holders and inbound functions contain no outbound call-site registration.
         // Their managed handlers and ABI annotations are emitted only in the final pass.
     }

@@ -301,14 +301,16 @@ class KotlinProjectionPlanner(
         return true
     }
 
+    internal fun abiTypesFor(types: Map<String, WinRTTypeDefinition>) =
+        KotlinProjectionAbiTypes(types, useWinUIXamlTypeRedirects, guidSignatureHelpers)
+
     internal fun classifyAbiTypeBinding(
         typeName: String,
         currentNamespace: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
         includeDelegateInvokeShape: Boolean = true,
     ): KotlinProjectionAbiTypeBinding =
-        KotlinProjectionAbiTypes(typesByQualifiedName, useWinUIXamlTypeRedirects, guidSignatureHelpers)
-            .classify(typeName, currentNamespace, includeDelegateInvokeShape)
+        abiTypesFor(typesByQualifiedName).classify(typeName, currentNamespace, includeDelegateInvokeShape)
 
     private fun planCompanions(type: WinRTTypeDefinition): List<KotlinProjectionCompanionKind> = buildList {
         if (shouldEmitMetadataCompanion(type)) {

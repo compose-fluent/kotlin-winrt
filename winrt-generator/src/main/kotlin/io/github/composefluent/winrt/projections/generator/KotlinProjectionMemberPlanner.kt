@@ -413,7 +413,7 @@ internal class KotlinProjectionMemberPlanner(
         genericArguments: List<WinRTTypeRef>,
         currentNamespace: String,
     ): KotlinProjectionAbiTypeBinding {
-        if (genericArguments.isEmpty() || !binding.containsGenericParameter()) {
+        if (genericArguments.isEmpty() || !binding.containsOpenGenericShape()) {
             return binding
         }
         val substitutedType = WinRTTypeRef.fromDisplayName(binding.typeName)
@@ -421,15 +421,6 @@ internal class KotlinProjectionMemberPlanner(
             .normalized()
         return abiTypes.classify(substitutedType.typeName, currentNamespace)
     }
-
-    private fun KotlinProjectionAbiTypeBinding.containsGenericParameter(): Boolean =
-        kind == KotlinProjectionAbiValueKind.GenericParameter ||
-            typeArguments.any { argument -> argument.containsGenericParameter() } ||
-            structFieldBindings.any { field -> field.containsGenericParameter() } ||
-            delegateInvokeShape?.let { shape ->
-                shape.returnBinding.containsGenericParameter() ||
-                    shape.parameterBindings.any { parameter -> parameter.typeBinding.containsGenericParameter() }
-            } == true
 }
 
 // Names are local to a projected type. Interfaces in different namespaces and

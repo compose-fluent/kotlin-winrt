@@ -183,14 +183,17 @@ class KotlinProjectionGenerator(
             (writing && groupProjectionFilesByPackageOnWrite) || plan.type.qualifiedName in projectionContext.inaccessibleDependencyTypes
         })
         val durationAliasPackages = if (writing && emitSupportFiles) plans.kotlinDurationAliasPackages() else emptySet()
-        val supportPlans = if (emitSupportFiles) completeSupportPlans(inputs, plans) else emptyList()
+        val supportPlans = if (emitSupportFiles) completeSupportPlans(inputs, plans) else plans
+        val closedGenerics = KotlinClosedGenericProjections(
+            inputs, supportPlans, supportOwnerIdentity, planner.takeUnless { emitSupportFiles },
+        )
         val modulePlatformAbiCalls = modulePlatformAbiCallSupport(
             inputs = inputs,
             plans = projectionPlans,
             // In-memory output collects only emitted declarations, including runtime-owned supplements.
-            supportPlans = if (emitSupportFiles && !writing && plans.size != projectionPlans.size) {
-                completeSupportPlans(inputs, projectionPlans)
-            } else supportPlans,
+            closedGenerics = if (emitSupportFiles && !writing && plans.size != projectionPlans.size) {
+                KotlinClosedGenericProjections(inputs, completeSupportPlans(inputs, projectionPlans), supportOwnerIdentity)
+            } else closedGenerics,
             projectedSlotLiterals = projectedSlotLiterals.takeIf { writing },
             durationAliasPackages = durationAliasPackages.takeIf { writing },
         )
@@ -230,16 +233,9 @@ class KotlinProjectionGenerator(
                 ),
         )
         val support = if (emitSupportFiles) {
-            supportFiles(inputs, supportPlans, modulePlatformAbiCalls, output)
+            supportFiles(inputs, supportPlans, modulePlatformAbiCalls, output, closedGenerics)
         } else {
-            renderClosedGenericProjectionHelpers(
-                planner = planner,
-                model = inputs.model,
-                plans = plans,
-                instantiations = inputs.instantiations,
-                modulePlatformAbiCalls = modulePlatformAbiCalls,
-                supportOwnerIdentity = supportOwnerIdentity,
-            ) + modulePlatformAbiCalls.orEmptyFiles()
+            closedGenerics.render(modulePlatformAbiCalls) + modulePlatformAbiCalls.orEmptyFiles()
         }
         return projectionFiles + projectionContents(projectedInterfaceCcwFiles + support, writing)
     }
@@ -1343,8 +1339,8 @@ class KotlinProjectionGenerator(
                 delegateInvokeContext,
             )
         }
-        val containsOpenGenericParameter = returnBinding.containsOpenGenericParameter() ||
-            parameterBindings.any { parameter -> parameter.typeBinding.containsOpenGenericParameter() }
+        val containsOpenGenericParameter = returnBinding.containsOpenGenericShape() ||
+            parameterBindings.any { parameter -> parameter.typeBinding.containsOpenGenericShape() }
         if (containsOpenGenericParameter) {
             require(plan.isOpenGenericApiOnlyDeclaration(bindingName)) {
                 "Generator found an unsubstituted generic parameter at real ABI call site " +
@@ -1360,17 +1356,6 @@ class KotlinProjectionGenerator(
             )
         }
     }
-
-    private fun KotlinProjectionAbiTypeBinding.containsOpenGenericParameter(): Boolean =
-        kind == KotlinProjectionAbiValueKind.GenericParameter ||
-            typeArguments.any { argument -> argument.containsOpenGenericParameter() } ||
-            structFieldBindings.any { field -> field.containsOpenGenericParameter() } ||
-            delegateInvokeShape?.let { shape ->
-                shape.returnBinding.containsOpenGenericParameter() ||
-                    shape.parameterBindings.any { parameter ->
-                        parameter.typeBinding.containsOpenGenericParameter()
-                    }
-            } == true
 
     private fun KotlinTypeProjectionPlan.isOpenGenericApiOnlyDeclaration(bindingName: String): Boolean {
         if (isMethodLevelOpenGenericBinding(bindingName)) return true
@@ -1788,17 +1773,6 @@ class KotlinProjectionGenerator(
             }
             .mapTo(linkedSetOf(), KotlinTypeProjectionPlan::packageName)
 
-    private fun projectedSlotLiteralMap(plans: List<KotlinTypeProjectionPlan>): Map<KotlinProjectionSlotLiteralKey, Int> =
-        plans
-            .asSequence()
-            .filter { plan -> plan.type.kind == WinRTTypeKind.Interface }
-            .flatMap { plan ->
-                plan.abiSlotBindings.asSequence().map { binding ->
-                    KotlinProjectionSlotLiteralKey(plan.type.qualifiedName, binding.constantName) to binding.slot
-                }
-            }
-            .toMap()
-
     // Planning and emission must resolve closed signatures against the same WinMD model.
     private fun moduleSupportRenderer(
         inputs: KotlinProjectionInputs,
@@ -1811,11 +1785,13 @@ class KotlinProjectionGenerator(
         plans: List<KotlinTypeProjectionPlan>,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
         output: ProjectionOutput,
+        closedGenerics: KotlinClosedGenericProjections = KotlinClosedGenericProjections(inputs, plans, supportOwnerIdentity),
     ): List<KotlinProjectionFile> {
         val supportRendererFiles = moduleSupportRenderer(inputs, modulePlatformAbiCalls)
             .renderSupport(
                 inputs = inputs,
                 plans = plans,
+                closedGenerics = closedGenerics,
                 emitProjectionRegistrar = generationLayout == KotlinProjectionGenerationLayout.SingleSourceSet,
                 excludedProjectionTypeNames = suppressedProjectionTypeNames,
                 authoredRuntimeClassNames = authoredRuntimeClassNames,
@@ -1864,7 +1840,7 @@ class KotlinProjectionGenerator(
     private fun modulePlatformAbiCallSupport(
         inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
-        supportPlans: List<KotlinTypeProjectionPlan>,
+        closedGenerics: KotlinClosedGenericProjections,
         projectedSlotLiterals: Map<KotlinProjectionSlotLiteralKey, Int>? = null,
         durationAliasPackages: Set<String>? = null,
     ): KotlinModulePlatformAbiCallSupport? {
@@ -1886,9 +1862,8 @@ class KotlinProjectionGenerator(
         plans.forEach { plan -> renderers[plan].collectCallSites(plan) }
         moduleSupportRenderer(inputs, collector).collectModulePlatformAbiCalls(
             inputs = inputs,
-            plans = supportPlans,
+            closedGenerics = closedGenerics,
             modulePlatformAbiCalls = collector,
-            supportOwnerIdentity = supportOwnerIdentity,
         )
         return KotlinModulePlatformAbiCallSupport(
             className = modulePlatformAbiCallClassName,

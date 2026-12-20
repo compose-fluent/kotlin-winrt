@@ -9,6 +9,16 @@ import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.projectionInventory
 import io.github.composefluent.winrt.metadata.semanticHelpers
 
+internal fun projectedSlotLiteralMap(plans: List<KotlinTypeProjectionPlan>): Map<KotlinProjectionSlotLiteralKey, Int> =
+    buildMap {
+        for (plan in plans) {
+            if (plan.type.kind != WinRTTypeKind.Interface) continue
+            for (binding in plan.abiSlotBindings) {
+                put(KotlinProjectionSlotLiteralKey(plan.type.qualifiedName, binding.constantName), binding.slot)
+            }
+        }
+    }
+
 /** Retained for one producer and its exact projection context, never shared across SDK owners. */
 internal class KotlinProjectionDeclarations(
     val model: WinRTMetadataModel,
