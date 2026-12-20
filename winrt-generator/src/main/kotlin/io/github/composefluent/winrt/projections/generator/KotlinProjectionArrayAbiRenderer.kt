@@ -113,31 +113,6 @@ internal fun KotlinProjectionRenderer.nativeStructClassName(
         ?: runCatching { resolveTypeName(binding.resolvedTypeName) as? ClassName }.getOrNull()
 }
 
-internal fun KotlinProjectionRenderer.nativeStructAdapterClassName(
-    binding: KotlinProjectionAbiTypeBinding,
-): ClassName? {
-    val typeName = binding.typeName.substringBefore('<').removeSuffix("?")
-    val resolvedTypeName = binding.resolvedTypeName.substringBefore('<').removeSuffix("?")
-    val mappedType = mappedTypeByAbiName(typeName) ?: mappedTypeByAbiName(resolvedTypeName)
-    if (mappedType != null) {
-        return mappedNativeStructAdapterClassName(mappedType)
-    }
-    return runCatching { resolveTypeName(binding.typeName) as? ClassName }.getOrNull()
-        ?: runCatching { resolveTypeName(binding.resolvedTypeName) as? ClassName }.getOrNull()
-}
-
-private fun mappedNativeStructAdapterClassName(mappedType: KotlinProjectionMappedType): ClassName? {
-    if (mappedType.abiValueKind != KotlinProjectionAbiValueKind.Struct) {
-        return null
-    }
-    val projectedType = mappedType.projectedTypeResolver(emptyList()) as? ClassName ?: return null
-    val customStructAbi = mappedType.customStructAbi
-    if (customStructAbi != null && customStructAbi.helperTypeName != projectedType.nestedClass("Metadata")) {
-        return null
-    }
-    return projectedType
-}
-
 internal fun customStructAbi(
     binding: KotlinProjectionAbiTypeBinding,
 ): KotlinProjectionCustomStructAbi? =
@@ -149,39 +124,6 @@ internal fun customObjectAbi(
 ): KotlinProjectionCustomObjectAbi? =
     mappedTypeByAbiName(binding.typeName.substringBefore('<').removeSuffix("?"))?.customObjectAbi
         ?: mappedTypeByAbiName(binding.resolvedTypeName.substringBefore('<').removeSuffix("?"))?.customObjectAbi
-
-internal fun KotlinProjectionRenderer.customObjectReturnReadback(
-    binding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? {
-    val customAbi = customObjectAbi(binding) ?: return null
-    val projectedType = resolveTypeName(binding.resolvedTypeName)
-    val projectedClassLiteralType = projectedType.copy(nullable = false)
-    val nullReadback = abiNullReturnReadback(binding)
-    return if (customAbi.fromAbiFunctionName == "objectFromAbi") {
-        CodeBlock.of(
-            "val __resultPointer = %T.readPointer(__resultOut)\n%Lreturn %T.%L(__resultPointer, %T(%S, %T(%S)), %T::class) ?: error(%S)\n",
-            PLATFORM_ABI_CLASS_NAME,
-            nullReadback,
-            WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-            customAbi.fromAbiFunctionName,
-            WINRT_TYPE_HANDLE_CLASS_NAME,
-            customAbi.typeHandleName,
-            GUID_CLASS_NAME,
-            customAbi.interfaceId.toString(),
-            projectedClassLiteralType,
-            "WINRT_E_NULL_ABI_PROJECTED_RETURN",
-        )
-    } else {
-        CodeBlock.of(
-            "val __resultPointer = %T.readPointer(__resultOut)\n%Lreturn %T.%L(__resultPointer) ?: error(%S)\n",
-            PLATFORM_ABI_CLASS_NAME,
-            nullReadback,
-            WINRT_SYSTEM_PROJECTION_MARSHALERS_CLASS_NAME,
-            customAbi.fromAbiFunctionName,
-            "WINRT_E_NULL_ABI_PROJECTED_RETURN",
-        )
-    }
-}
 
 internal fun KotlinProjectionRenderer.nativeValueSizeExpression(
     elementBinding: KotlinProjectionAbiTypeBinding,
@@ -367,30 +309,6 @@ internal fun KotlinProjectionRenderer.nonBlittableArrayElementMarshalerExpressio
             val keyAdapter = collectionReferenceAdapterCode(elementBinding.typeArguments.getOrNull(0) ?: return null) ?: return null
             val valueAdapter = collectionReferenceAdapterCode(elementBinding.typeArguments.getOrNull(1) ?: return null) ?: return null
             CodeBlock.of("%T.referenceValueAdapter(%M(%L, %L))", MARSHALER_CLASS_NAME, WINRT_KEY_VALUE_PAIR_ADAPTER_FUNCTION_NAME, keyAdapter, valueAdapter)
-        }
-        else -> null
-    }
-
-internal fun KotlinProjectionRenderer.arrayElementMarshalerExpression(
-    elementBinding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? =
-    nonBlittableArrayElementMarshalerExpression(elementBinding) ?: when (elementBinding.kind) {
-        KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.boolean()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Int8 -> CodeBlock.of("%T.int8()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.UInt8 -> CodeBlock.of("%T.uint8()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Int16 -> CodeBlock.of("%T.int16()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.UInt16 -> CodeBlock.of("%T.uint16()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Int32 -> CodeBlock.of("%T.int32()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.UInt32 -> CodeBlock.of("%T.uint32()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Int64 -> CodeBlock.of("%T.int64()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.UInt64 -> CodeBlock.of("%T.uint64()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Float -> CodeBlock.of("%T.float32()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Double -> CodeBlock.of("%T.float64()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Char16 -> CodeBlock.of("%T.char16()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.GuidValue -> CodeBlock.of("%T.guid()", MARSHALER_CLASS_NAME)
-        KotlinProjectionAbiValueKind.Enum,
-        KotlinProjectionAbiValueKind.Struct -> collectionReferenceAdapterCode(elementBinding)?.let { adapter ->
-            CodeBlock.of("%T.referenceValueAdapter(%L)", MARSHALER_CLASS_NAME, adapter)
         }
         else -> null
     }

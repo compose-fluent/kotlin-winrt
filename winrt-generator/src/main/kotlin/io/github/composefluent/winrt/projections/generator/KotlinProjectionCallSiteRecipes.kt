@@ -766,27 +766,6 @@ private fun mappedCallSiteAdapter(
 ): KotlinProjectionMappedCallSiteAdapter? =
     mappedCallSiteType(binding)?.callSiteAdapter
 
-private fun KotlinProjectionRenderer.runtimeProjectionRecipe(
-    binding: KotlinProjectionAbiTypeBinding,
-    owner: ClassName,
-    fromAbi: String,
-    toAbi: String = "",
-    createMarshaler: String = "",
-    referenceAccess: WinRTProjectionCallSiteReferenceAccess =
-        WinRTProjectionCallSiteReferenceAccess.PROJECTED_OBJECT,
-): WinRTProjectionCallSiteRecipe =
-    projectionRecipe(
-        binding = binding,
-        child = comReferenceRecipe(binding, referenceAccess),
-        callables = WinRTProjectionCallSiteCallables(
-            ownerFqName = owner.canonicalName,
-            toAbi = toAbi,
-            fromAbi = fromAbi,
-            createMarshaler = createMarshaler,
-            carrierProperty = if (createMarshaler.isEmpty()) "" else "abi",
-        ),
-    )
-
 private fun KotlinProjectionRenderer.projectionRecipe(
     binding: KotlinProjectionAbiTypeBinding,
     child: WinRTProjectionCallSiteRecipe,

@@ -39,11 +39,6 @@ internal fun authoredCcwReceiveArrayReturnParameter(
         .firstOrNull { method -> method.isOrdinaryProjectedMethod() && binding.bindingName == method.abiSlotConstantName(interfaceType.methods) }
         ?.receiveArrayResultParameter()
 
-internal fun authoredCcwAbiBindingIsSupported(
-    typeRenderer: KotlinProjectionRenderer,
-    binding: KotlinProjectionAbiTypeBinding,
-): Boolean = authoredCcwAbiBindingUnsupportedReason(typeRenderer, binding) == null
-
 private fun authoredCcwAbiBindingUnsupportedReason(
     typeRenderer: KotlinProjectionRenderer,
     binding: KotlinProjectionAbiTypeBinding,

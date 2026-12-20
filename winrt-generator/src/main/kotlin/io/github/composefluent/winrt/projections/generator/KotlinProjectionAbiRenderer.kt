@@ -159,17 +159,6 @@ internal fun KotlinProjectionRenderer.requireAbiCallPlan(
     }
 }
 
-internal fun abiNullReturnReadback(binding: KotlinProjectionAbiTypeBinding): CodeBlock =
-    if (binding.isNullableAbiReturn) {
-        CodeBlock.of("if (%T.isNull(__resultPointer)) return null\n", PLATFORM_ABI_CLASS_NAME)
-    } else {
-        CodeBlock.of(
-            "if (%T.isNull(__resultPointer)) error(%S)\n",
-            PLATFORM_ABI_CLASS_NAME,
-            "WINRT_E_NULL_ABI_RETURN",
-        )
-    }
-
 internal val KotlinProjectionAbiTypeBinding.isNullableAbiReturn: Boolean
     get() = isNullableAbiTypeName
 
@@ -268,52 +257,5 @@ internal fun KotlinProjectionRenderer.delegateFromOwnedAbiCode(
         typeArguments.build(),
         pointerExpression,
         interfaceId,
-    )
-}
-
-internal fun KotlinProjectionRenderer.mappedKeyValuePairReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? {
-    val keyBinding = returnBinding.typeArguments.getOrNull(0) ?: return null
-    val valueBinding = returnBinding.typeArguments.getOrNull(1) ?: return null
-    val keyType = resolveValueTypeName(keyBinding)
-    val valueType = resolveValueTypeName(valueBinding)
-    return CodeBlock.of(
-        """
-        val __pairRef = %T((%T.readPointer(__resultOut)).asRawComPtr())
-        fun __readKey(__pair: %T): %T {
-            %L
-        }
-        fun __readValue(__pair: %T): %T {
-            %L
-        }
-        val __key = __readKey(__pairRef)
-        val __value = __readValue(__pairRef)
-        return object : %T {
-            override val key: %T = __key
-            override val value: %T = __value
-        }
-        """.trimIndent() + "\n",
-        IUNKNOWN_REFERENCE_CLASS_NAME,
-        PLATFORM_ABI_CLASS_NAME,
-        IUNKNOWN_REFERENCE_CLASS_NAME,
-        keyType,
-        renderCollectionInvocation(
-            invokeTargetExpression = "__pair",
-            slotInterfaceQualifiedName = "Windows.Foundation.Collections.IKeyValuePair",
-            slotConstantName = "KEY_GETTER_SLOT",
-            returnBinding = keyBinding,
-        ).toString(),
-        IUNKNOWN_REFERENCE_CLASS_NAME,
-        valueType,
-        renderCollectionInvocation(
-            invokeTargetExpression = "__pair",
-            slotInterfaceQualifiedName = "Windows.Foundation.Collections.IKeyValuePair",
-            slotConstantName = "VALUE_GETTER_SLOT",
-            returnBinding = valueBinding,
-        ).toString(),
-        Map.Entry::class.asClassName().parameterizedBy(keyType, valueType),
-        keyType,
-        valueType,
     )
 }

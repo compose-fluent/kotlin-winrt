@@ -178,44 +178,6 @@ internal fun KotlinProjectionRenderer.delegateInterfaceIdCode(
         .build()
 }
 
-internal fun KotlinProjectionRenderer.enumReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-    returnType: ClassName?,
-): CodeBlock? {
-    val integralType = returnBinding.enumUnderlyingType ?: return null
-    val enumType = returnType ?: return null
-    return CodeBlock.builder()
-        .addStatement("val __enumValue = %L", abiIntegralReadbackExpression(integralType))
-        .addStatement("val __enumResult = %T.Metadata.fromAbi(__enumValue)", enumType)
-        .addStatement("return __enumResult")
-        .build()
-}
-
-internal fun KotlinProjectionRenderer.abiResultAllocationForIntegralType(type: WinRTIntegralType): CodeBlock =
-    integralResultSlotAllocation(type, "__scope")
-
-internal fun KotlinProjectionRenderer.abiIntegralArgumentConversionSuffix(type: WinRTIntegralType): String =
-    integralAbiDescriptor(type).argumentConversionSuffix
-
-internal fun KotlinProjectionRenderer.abiIntegralReadbackExpression(type: WinRTIntegralType): CodeBlock =
-    integralPlatformReadExpression(type, CodeBlock.of("__resultOut"))
-
-internal fun KotlinProjectionRenderer.delegateParameterKindsCode(
-    parameterBindings: List<KotlinProjectionAbiParameterBinding>,
-): CodeBlock =
-    CodeBlock.builder()
-        .add("listOf(")
-        .apply {
-            parameterBindings.forEachIndexed { index, parameterBinding ->
-                if (index > 0) {
-                    add(", ")
-                }
-                add("%L", delegateValueKindCode(parameterBinding.typeBinding))
-            }
-        }
-        .add(")")
-        .build()
-
 internal fun KotlinProjectionRenderer.delegateDescriptorCode(
     invokeShape: KotlinProjectionDelegateInvokeShape,
     runtimeClassName: String,
@@ -251,42 +213,6 @@ internal fun KotlinProjectionRenderer.delegateInvokeParameterKindsCode(
 internal fun KotlinProjectionRenderer.delegateInvokeReturnKindCode(
     returnBinding: KotlinProjectionAbiTypeBinding,
 ): CodeBlock = delegateInvokeValueKindCode(returnBinding)
-
-internal fun KotlinProjectionRenderer.delegateValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock = when (typeBinding.kind) {
-    KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.HSTRING", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.BOOLEAN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int8 -> CodeBlock.of("%T.INT8", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt8 -> CodeBlock.of("%T.UINT8", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int16 -> CodeBlock.of("%T.INT16", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt16 -> CodeBlock.of("%T.UINT16", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int32 -> CodeBlock.of("%T.INT32", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt32 -> CodeBlock.of("%T.UINT32", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Int64 -> CodeBlock.of("%T.INT64", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.UInt64 -> CodeBlock.of("%T.UINT64", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Float -> CodeBlock.of("%T.FLOAT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Double -> CodeBlock.of("%T.DOUBLE", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Char16 -> CodeBlock.of("%T.CHAR16", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.GuidValue -> CodeBlock.of("%T.GUID", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Struct -> CodeBlock.of("%T.STRUCT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Enum -> delegateEnumValueKindCode(typeBinding)
-    KotlinProjectionAbiValueKind.Object -> CodeBlock.of("%T.OBJECT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.GenericParameter -> CodeBlock.of("%T.OBJECT", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.ProjectedInterface,
-    KotlinProjectionAbiValueKind.MappedAsyncAction,
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-    KotlinProjectionAbiValueKind.MappedAsyncOperation,
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
-    KotlinProjectionAbiValueKind.MappedIterable,
-    KotlinProjectionAbiValueKind.MappedVector,
-    KotlinProjectionAbiValueKind.MappedMap,
-    KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView,
-    KotlinProjectionAbiValueKind.UnknownReference -> CodeBlock.of("%T.IUNKNOWN", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    KotlinProjectionAbiValueKind.Array -> delegateArrayValueKindCode(typeBinding)
-    KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
-    KotlinProjectionAbiValueKind.InspectableReference -> CodeBlock.of("%T.IINSPECTABLE", WINRT_DELEGATE_VALUE_KIND_CLASS_NAME)
-    else -> error("Unsupported delegate callback ABI kind: ${typeBinding.describeAbiKind()}")
-}
 
 internal fun KotlinProjectionRenderer.delegateEnumValueKindCode(typeBinding: KotlinProjectionAbiTypeBinding): CodeBlock =
     typeBinding.enumUnderlyingType?.let(::integralDelegateValueKindCode)

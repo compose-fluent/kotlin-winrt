@@ -102,36 +102,6 @@ import kotlin.collections.AbstractMap
 import kotlin.LazyThreadSafetyMode
 import kotlin.io.path.extension
 
-internal fun KotlinProjectionRenderer.asyncActionWithProgressReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? {
-    val expression = asyncReferenceExpression(
-        returnBinding = returnBinding,
-        pointerExpression = CodeBlock.of("%T.readPointer(__resultOut)", PLATFORM_ABI_CLASS_NAME),
-    ) ?: return null
-    return CodeBlock.of("val __result = %L\nreturn __result\n", expression)
-}
-
-internal fun KotlinProjectionRenderer.asyncOperationReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? {
-    val expression = asyncReferenceExpression(
-        returnBinding = returnBinding,
-        pointerExpression = CodeBlock.of("%T.readPointer(__resultOut)", PLATFORM_ABI_CLASS_NAME),
-    ) ?: return null
-    return CodeBlock.of("val __result = %L\nreturn __result\n", expression)
-}
-
-internal fun KotlinProjectionRenderer.asyncOperationWithProgressReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? {
-    val expression = asyncReferenceExpression(
-        returnBinding = returnBinding,
-        pointerExpression = CodeBlock.of("%T.readPointer(__resultOut)", PLATFORM_ABI_CLASS_NAME),
-    ) ?: return null
-    return CodeBlock.of("val __result = %L\nreturn __result\n", expression)
-}
-
 internal fun KotlinProjectionRenderer.asyncReferenceExpression(
     returnBinding: KotlinProjectionAbiTypeBinding,
     pointerExpression: CodeBlock,
@@ -308,14 +278,6 @@ internal fun KotlinProjectionRenderer.referenceReadbackExpression(
         projectedType,
     )
 }
-
-internal fun KotlinProjectionRenderer.referenceReturnReadback(
-    typeBinding: KotlinProjectionAbiTypeBinding,
-    projectionClass: ClassName,
-    hoistMetadata: Boolean = false,
-): CodeBlock? =
-    referenceReadbackExpression(typeBinding, projectionClass, "__resultOut", hoistMetadata)
-        ?.let { CodeBlock.of("return %L\n", it) }
 
 internal fun KotlinProjectionRenderer.abiTypeSignature(
     binding: KotlinProjectionAbiTypeBinding,

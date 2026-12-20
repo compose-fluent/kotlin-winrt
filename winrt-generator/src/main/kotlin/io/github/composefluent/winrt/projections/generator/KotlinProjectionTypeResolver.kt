@@ -208,14 +208,6 @@ internal fun KotlinProjectionRenderer.resolveStructFieldTypeName(
     return resolveValueTypeName(typeName)
 }
 
-internal fun KotlinTypeProjectionPlan.requiresKotlinDurationAlias(): Boolean =
-    type.kind == WinRTTypeKind.Struct &&
-        type.fields.any { field ->
-                !field.isStatic &&
-                !field.isLiteral &&
-                mappedTypeByAbiName(field.typeName.substringBefore('<').removeSuffix("?"))?.descriptionName == "TimeSpan"
-        }
-
 private fun TypeName.withOuterNullability(nullable: Boolean): TypeName =
     if (nullable && !isNullable) copy(nullable = true) else this
 

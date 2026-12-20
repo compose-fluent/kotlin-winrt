@@ -846,21 +846,6 @@ internal fun isMappedCollectionInterfaceName(interfaceName: String): Boolean {
     return mappedType.readOnlyCollectionKind != null || mappedType.mutableCollectionKind != null
 }
 
-internal fun KotlinProjectionMutableCollectionBinding.asReadOnlyEntryBinding(): KotlinProjectionReadOnlyCollectionBinding {
-    require(kind == KotlinProjectionMutableCollectionKind.Map) {
-        "Entry iterator projection requires a mutable map binding."
-    }
-    return KotlinProjectionReadOnlyCollectionBinding(
-        kind = KotlinProjectionReadOnlyCollectionKind.MapView,
-        ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-        ownerCachePropertyName = ownerCachePropertyName,
-        slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-        delegatePropertyName = delegatePropertyName,
-        keyBinding = keyBinding,
-        valueBinding = valueBinding,
-    )
-}
-
 internal fun isSupportedCollectionReturn(binding: KotlinProjectionAbiTypeBinding): Boolean {
     val mapping = mappedTypeByAbiKind(binding.kind) ?: return false
     if (mapping.readOnlyCollectionKind == null && mapping.mutableCollectionKind == null) return false
@@ -1027,15 +1012,6 @@ internal fun WinRTMethodDefinition.matchesMethodSignature(other: WinRTMethodDefi
     }
 }
 
-internal fun WinRTMethodDefinition.methodRowConstantName(methods: List<WinRTMethodDefinition>): String {
-    val baseName = "${name.uppercase()}_METHOD_ROW_ID"
-    if (methods.count { it.name == name } == 1) {
-        return baseName
-    }
-    val rowId = methodRowId ?: return "${name.uppercase()}_${overloadOrdinal(methods)}_METHOD_ROW_ID"
-    return "${name.uppercase()}_${rowId}_METHOD_ROW_ID"
-}
-
 internal fun String.methodSlotConstantName(): String =
     "${uppercase()}_SLOT"
 
@@ -1100,9 +1076,6 @@ internal fun stringListCode(values: List<String>): CodeBlock =
         }
         .add(")")
         .build()
-
-internal fun WinRTTypeDefinition.localAbiMembers(): List<String> =
-    localAbiMemberOrders().map(AbiMemberOrder::constantName)
 
 private fun WinRTMappedTypeDescriptor.requiresKotlinMappedSupportDeclaration(type: WinRTTypeDefinition): Boolean =
     hasCustomMembersOutput ||

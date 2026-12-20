@@ -782,20 +782,6 @@ internal fun KotlinProjectionRenderer.prepareBoundInvocation(
         suppressHResultCheck = binding.suppressHResultCheck,
     )
 
-internal fun KotlinProjectionRenderer.renderBoundInvocation(
-    binding: KotlinProjectionInstanceMemberBinding,
-    returnBinding: KotlinProjectionAbiTypeBinding = binding.returnBinding,
-    parameterBindings: List<KotlinProjectionAbiParameterBinding> = binding.parameterBindings,
-    marshalerPlanDescriptor: WinRTAbiMarshalerPlanDescriptor? = binding.marshalerPlanDescriptor,
-): CodeBlock {
-    val callPlan = prepareBoundInvocation(binding, returnBinding, parameterBindings, marshalerPlanDescriptor)
-    return renderInlineAbiInvocation(
-        invokeTargetExpression = binding.ownerCachePropertyName,
-        slotExpression = binding.slotExpressionString(),
-        callPlan = callPlan,
-    ) ?: error("Generator ABI marshaler parity failed to emit ${binding.bindingName}")
-}
-
 internal fun KotlinProjectionRenderer.prepareBoundStaticInvocation(
     binding: KotlinProjectionStaticMemberBinding,
 ): KotlinProjectionAbiCallPlan =
@@ -816,22 +802,6 @@ internal fun KotlinProjectionRenderer.renderBoundStaticInvocation(
         slotExpression = writeTimeSlotCodeBlock(binding),
         callPlan = callPlan,
     ) ?: error("Generator ABI marshaler parity failed to emit ${binding.bindingName}")
-}
-
-internal fun KotlinProjectionRenderer.renderBoundStaticInvocationOrNull(
-    binding: KotlinProjectionStaticMemberBinding,
-): CodeBlock? {
-    val callPlan = buildAbiCallPlan(
-        returnBinding = binding.returnBinding,
-        parameterBindings = binding.parameterBindings,
-        marshalerPlanDescriptor = binding.marshalerPlanDescriptor,
-        suppressHResultCheck = binding.suppressHResultCheck,
-    ) ?: return null
-    return renderInlineAbiInvocation(
-        invokeTargetExpression = "StaticInterfaces.${binding.ownerAccessorName}()",
-        slotExpression = writeTimeSlotCodeBlock(binding),
-        callPlan = callPlan,
-    )
 }
 
 private fun KotlinProjectionRenderer.writeTimeSlotCodeBlock(
