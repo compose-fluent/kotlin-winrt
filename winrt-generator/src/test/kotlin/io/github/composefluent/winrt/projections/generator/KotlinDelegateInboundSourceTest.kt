@@ -10,6 +10,64 @@ import org.junit.Test
 
 class KotlinDelegateInboundSourceTest {
     @Test
+    fun typed_sources_share_only_the_managed_callback_when_multiple_closed_types_are_emitted() {
+        val delegate = WinRTTypeDefinition(
+            "Windows.Foundation", "TypedEventHandler", WinRTTypeKind.Delegate,
+            iid = Guid("9de1c535-6ae1-11e0-84e1-18a905bcc53f"),
+            genericParameterCount = 2,
+            methods = listOf(WinRTMethodDefinition("Invoke", "System.Void", listOf(
+                WinRTParameterDefinition("sender", "T0"), WinRTParameterDefinition("args", "T1"),
+            ))),
+        )
+        fun helpers(vararg argumentTypes: String): String {
+            val token = "Windows.Foundation.EventRegistrationToken"
+            val events = argumentTypes.mapIndexed { i, type ->
+                WinRTEventDefinition(
+                    "Changed$i", "Windows.Foundation.TypedEventHandler<Sample.IWidget, $type>",
+                    addMethodName = "add_Changed$i", removeMethodName = "remove_Changed$i",
+                    addMethodRowId = 2 * i + 1, removeMethodRowId = 2 * i + 2,
+                )
+            }
+            val owner = WinRTTypeDefinition(
+                "Sample", "IWidget", WinRTTypeKind.Interface,
+                iid = Guid("11111111-2222-3333-4444-555555555553"),
+                events = events,
+                methods = events.flatMap { event ->
+                    listOf(
+                        WinRTMethodDefinition(
+                            checkNotNull(event.addMethodName), token,
+                            listOf(WinRTParameterDefinition("handler", event.delegateTypeName)),
+                            isSpecialName = true, methodRowId = event.addMethodRowId,
+                        ),
+                        WinRTMethodDefinition(
+                            checkNotNull(event.removeMethodName), "System.Void",
+                            listOf(WinRTParameterDefinition("token", token)),
+                            isSpecialName = true, methodRowId = event.removeMethodRowId,
+                        ),
+                    )
+                },
+            )
+            val model = WinRTMetadataModel(listOf(
+                WinRTNamespace("Windows.Foundation", listOf(delegate)), WinRTNamespace("Sample", listOf(owner)),
+            ))
+            return KotlinProjectionGenerator(
+                emitSupportFiles = true,
+                projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), component = true),
+            ).generate(model).filter { it.relativePath.contains("WinRTEventProjectionHelper") }
+                .joinToString("\n") { it.contents }.replace(Regex("\\s+"), " ")
+        }
+
+        val single = helpers("Int32")
+        assertTrue(single, single.contains("EventSourceState.Callback<TypedEventHandler<"))
+        assertFalse(single.contains("typedEventHandlerState("))
+        val shared = helpers("Int32", "Double")
+        assertEquals(shared, 1, Regex("EventSourceState\\.Callback<").findAll(shared).count())
+        assertTrue(shared, shared.contains("override fun createEventInvoke(): TypedEventHandler<S, A> = this"))
+        assertEquals(shared, 2, Regex("typedEventHandlerState\\(RawAddress\\(").findAll(shared).count())
+        assertEquals(shared, 2, Regex("::invokeEvent_\\w+").findAll(shared).map { it.value }.toSet().size)
+    }
+
+    @Test
     fun static_entry_accounts_for_native_this_and_result_parameters() {
         val namespace = "Sample.ScalarDelegates"
         for ((returnType, limit) in listOf("Int" to 20, "Unit" to 21)) {
