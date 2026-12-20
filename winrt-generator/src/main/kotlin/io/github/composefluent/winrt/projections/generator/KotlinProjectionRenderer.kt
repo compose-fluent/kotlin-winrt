@@ -475,11 +475,7 @@ class KotlinProjectionRenderer(
         KotlinProjectionDeclarationKind.Enum -> renderEnumShell(plan)
         KotlinProjectionDeclarationKind.Struct -> renderStruct(plan)
         KotlinProjectionDeclarationKind.Delegate -> renderDelegate(plan)
-    }.let { type ->
-        if (plan.declarationKind in setOf(KotlinProjectionDeclarationKind.Class, KotlinProjectionDeclarationKind.Interface))
-            nativeInstanceMemberDemand?.apply(type, plan) ?: type else type
     }
-
 
     internal fun renderInterfaceShell(plan: KotlinTypeProjectionPlan): TypeSpec {
         val builder = TypeSpec.interfaceBuilder(plan.type.name)

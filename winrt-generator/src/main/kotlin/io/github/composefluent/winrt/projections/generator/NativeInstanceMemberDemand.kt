@@ -1,7 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.KModifier
-import com.squareup.kotlinpoet.TypeSpec
 import io.github.composefluent.winrt.compiler.ProjectionMemberId as Member
 import io.github.composefluent.winrt.metadata.*
 
@@ -62,18 +61,6 @@ class NativeInstanceMemberDemand private constructor(
     // Forwarding proxy caches only: fast-ABI object-reference caches may be shared
     // with other retained interfaces and must not be removed by this predicate.
     internal fun requiresInstanceSurface(owner: String): Boolean = owner !in omittedSurfaces
-
-    internal fun apply(type: TypeSpec, plan: KotlinTypeProjectionPlan): TypeSpec {
-        val omitted = omittedMembers[plan.type.qualifiedName].orEmpty()
-        fun prune(type: TypeSpec): TypeSpec = type.toBuilder().apply {
-            funSpecs.removeAll { !it.isConstructor && it.name in omitted }
-            propertySpecs.removeAll { it.name in omitted }
-            // Metadata/factory objects contain ABI slots and static entry points, not
-            // instance dispatch. Only the RCW nested class shares this member surface.
-            typeSpecs.replaceAll { if (it.name == "NativeProjection") prune(it) else it }
-        }.build()
-        return prune(type)
-    }
 
     companion object {
         fun create(model: WinRTMetadataModel, members: Set<String>, exposedTypes: Set<String>,
