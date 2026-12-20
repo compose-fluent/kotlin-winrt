@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrBlockBody
+import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
@@ -67,6 +68,15 @@ class NativeProjectionRegistrationLoweringTest {
                 class GetterOnly { object Metadata }
                 interface ReceiverContract
                 interface ParameterContract
+                interface RootContract
+                interface ChildContract : RootContract
+                class LayeredReceiver : ChildContract, ReceiverContract {
+                    companion object { const val SLOT = 7 }
+                    fun read() = this.hashCode()
+                    fun again() = this.hashCode()
+                    fun distinct(input: ConcurrentOnly) = this.hashCode() + input.hashCode()
+                    inline fun inlineRead() = this.hashCode()
+                }
                 open class ReceiverBase(val token: Int) {
                     init { observe() }
                     open fun observe() {}
@@ -217,6 +227,15 @@ class NativeProjectionRegistrationLoweringTest {
                 assertFalse("Runtime-owned XAML types need no generated Metadata: $names", "RuntimeOwned" in names)
                 assertFalse("An unexecuted body must not eagerly register its types: $names", "Unused" in names)
                 assertFalse("Unused registration holders must stay lazy: $names", "ConcurrentOnly" in names)
+                val layered = loader.loadClass("demand.LayeredReceiver").getConstructor().newInstance()
+                fun counts() = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts").invoke(null) as Map<*, *>
+                assertFalse("RootContract" in counts())
+                for (method in listOf("read", "again", "inlineRead")) {
+                    assertEquals(layered.hashCode(), layered.javaClass.getMethod(method).invoke(layered))
+                    assertEquals(1, counts()["RootContract"])
+                    assertEquals(1, counts()["ChildContract"])
+                    assertFalse("ConcurrentOnly" in counts())
+                }
                 repeat(20) { loader.loadClass("demand.CallsKt").getMethod("run").invoke(null) }
                 val concurrentUse = loader.loadClass("demand.CallsKt").getMethod("concurrentUse")
                 val workers = Executors.newFixedThreadPool(8)
@@ -225,7 +244,7 @@ class NativeProjectionRegistrationLoweringTest {
                 } finally {
                     workers.shutdownNow()
                 }
-                val counts = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts").invoke(null) as Map<*, *>
+                val counts = counts()
                 // Runtime2 TypeMapInfo caches one provider per type. In particular, mapped
                 // types without Metadata must not redo registration at every executed use.
                 assertEquals(1, counts["ConcurrentOnly"])
@@ -255,7 +274,8 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                         if (it in listOf("Used", "Choice", "XamlOnly", "Late", "GetterOnly")) "demand.$it.Metadata" else "", "")
                 } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "RuntimeClass", "", "demand.$it.Metadata", "")
-                } + listOf("ReceiverContract", "ParameterContract").map {
+                } + KotlinWinRTProjectionRegistrarEntry("demand.LayeredReceiver", "Demand.LayeredReceiver", "RuntimeClass", "", "", "") +
+                    listOf("ReceiverContract", "ParameterContract", "ChildContract", "RootContract").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "Interface", "", "", "")
                 }
                 val collector = ProjectionUseCollector(entries)
@@ -314,6 +334,17 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 val inherited = roots("ConstantReceiver", "read").single()
                 check(roots("UnprovenReceiver", "read").single() == inherited)
                 check(roots("PreparedReceiver", "read").isEmpty())
+                val layered = classes.getValue("LayeredReceiver").declarations.filterIsInstance<IrSimpleFunction>()
+                fun shared(method: String) = ((layered.single { it.name.asString() == method }.body as IrBlockBody)
+                    .statements.first() as IrCall).symbol.owner
+                val helper = shared("read")
+                check(helper == shared("again"))
+                val constants = classes.getValue("LayeredReceiver").declarations.filterIsInstance<IrClass>().single()
+                val slot = constants.declarations.filterIsInstance<IrProperty>().single { it.name.asString() == "SLOT" }
+                check((slot.getter!!.body as IrBlockBody).statements.single() is IrReturn)
+                val accesses = (helper.body as IrBlockBody).statements.filterIsInstance<IrGetObjectValue>().map { it.symbol }
+                check(accesses.size == 3 && accesses == roots("LayeredReceiver", "inlineRead"))
+                check(roots("LayeredReceiver", "distinct").size == 4)
                 val parameter = roots("PreparedReceiver", "argument").single()
                 check(parameter != inherited)
                 val metadata = classes.getValue("PreparedReceiver").declarations.filterIsInstance<IrClass>()

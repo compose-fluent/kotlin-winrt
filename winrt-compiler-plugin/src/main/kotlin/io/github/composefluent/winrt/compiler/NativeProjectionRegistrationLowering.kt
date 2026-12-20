@@ -9,6 +9,7 @@ import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
+import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.builders.irBlock
 import org.jetbrains.kotlin.ir.builders.irBlockBody
 import org.jetbrains.kotlin.ir.builders.irCall
@@ -231,6 +232,27 @@ internal fun lowerNativeProjectionRegistrations(
         return builder.irGetObject(holder)
     }
 
+    // The same ordered base and interface initializers can occur in every
+    // member of a projection. Share code within a file, never readiness state:
+    // the original objects still own initialization, failure and reentrancy.
+    class RegistrationSequence(file: IrFile, entries: List<KotlinWinRTProjectionRegistrarEntry>, id: Int) {
+        var uses = 0
+        val function by lazy {
+            context.irFactory.buildFun {
+                name = Name.identifier("winRTRegisterHierarchy\$${id}")
+                returnType = context.irBuiltIns.unitType
+                visibility = DescriptorVisibilities.PRIVATE
+                modality = Modality.FINAL
+            }.apply {
+                parent = file
+                val builder = DeclarationIrBuilder(context, symbol)
+                body = builder.irBlockBody { entries.forEach { +registration(it, builder) } }
+                file.declarations += this
+            }
+        }
+    }
+    val sequences = mutableMapOf<IrFile, MutableMap<List<KotlinWinRTProjectionRegistrarEntry>, RegistrationSequence>>()
+
     // C++/WinRT's generated shim already knows the interfaces of its receiver.
     // A local Native implementation can publish their identities once when its
     // required Metadata object is initialized. Other modules still validate
@@ -265,15 +287,20 @@ internal fun lowerNativeProjectionRegistrations(
         override fun visitBody(body: IrBody): IrBody {
             val result = super.visitBody(body)
             val scope = currentScope?.scope?.scopeOwnerSymbol ?: return result
-            // Const fields remain literals in both header and implementation KLIBs. Their
-            // values are observed at actual read/use sites, not registered during declaration.
+            // The field and its synthetic getter both describe a literal. Registration
+            // belongs to actual uses, even if its declaring companion has many bases.
             if ((scope.owner as? IrField)?.correspondingPropertySymbol?.owner?.isConst == true) return result
+            val function = scope.owner as? IrSimpleFunction
+            val property = function?.correspondingPropertySymbol?.owner
+            if (property?.isConst == true && function.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR) return result
             // A projection's own constructor/metadata must not recursively initialize its
             // Metadata (notably while enum entries are still being constructed). The owning
             // Metadata constructor performs registration; callers root that existing object.
             val enclosingEntries = mutableSetOf<KotlinWinRTProjectionRegistrarEntry>()
+            var inlineScope = function?.isInline == true
             var enclosing = (scope.owner as? IrDeclaration)?.parent
             while (enclosing is IrDeclaration) {
+                if (enclosing is IrFunction && enclosing.isInline) inlineScope = true
                 if (enclosing is IrClass) {
                     val name = enclosing.fqNameWhenAvailable?.asString()
                     byClass[name]?.let(enclosingEntries::addAll)
@@ -281,7 +308,6 @@ internal fun lowerNativeProjectionRegistrations(
                 }
                 enclosing = enclosing.parent
             }
-            val function = scope.owner as? IrSimpleFunction
             val receiver = function?.takeIf { it.dispatchReceiverParameter != null }?.parent as? IrClass
             val dependencies = uses.collect(result).filterNot { it in enclosingEntries }
             val covered = buildSet<KotlinWinRTProjectionRegistrarEntry> {
@@ -291,7 +317,6 @@ internal fun lowerNativeProjectionRegistrations(
             val selected = dependencies.filterNot { it in covered }
             val initializeTypeNames = indexEntries.isNotEmpty() && needsTypeNameIndex(result)
             registrationsByBody[result] = dependencies
-            val property = function?.correspondingPropertySymbol?.owner
             val returned = (result as? IrBlockBody)?.statements?.singleOrNull() as? IrReturn
             val fieldRead = returned?.value as? IrGetField
             if (!initializeTypeNames && selected.isNotEmpty() && function != null &&
@@ -306,11 +331,25 @@ internal fun lowerNativeProjectionRegistrations(
             }
             if (selected.isEmpty() && !initializeTypeNames) return result
             val builder = DeclarationIrBuilder(context, scope, result.startOffset, result.endOffset)
+            // Only direct members can call a file-private helper. Inline and
+            // escaping bodies keep their own edges, as do one-off or short lists.
+            val member = scope.owner as? IrFunction
+            val file = enclosing as? IrFile
+            val sequence = if (selected.size >= 3 && file != null && enclosingEntries.isNotEmpty() &&
+                member?.parent is IrClass && !inlineScope && function !in privateGetters
+            ) {
+                val groups = sequences.getOrPut(file) { mutableMapOf() }
+                groups.getOrPut(selected) { RegistrationSequence(file, selected, groups.size) }.also { it.uses++ }
+            } else null
             pending += initialize@{
                 if (result in callerInitializedGetters) return@initialize
                 val calls = buildList {
                     if (initializeTypeNames) add(typeNameIndex(builder))
-                    selected.forEach { entry -> add(registration(entry, builder)) }
+                    if (sequence == null || sequence.uses < 2) {
+                        selected.forEach { entry -> add(registration(entry, builder)) }
+                    } else {
+                        add(builder.irCall(sequence.function.symbol))
+                    }
                 }
                 when (result) {
                     is IrBlockBody -> {
