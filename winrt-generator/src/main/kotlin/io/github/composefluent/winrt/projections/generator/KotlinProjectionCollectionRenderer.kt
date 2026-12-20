@@ -137,45 +137,13 @@ internal fun KotlinProjectionRenderer.addMutableCollectionDelegateSupport(
 
 internal fun KotlinProjectionRenderer.renderMutableCollectionDelegateInitializer(
     binding: KotlinProjectionMutableCollectionBinding,
-): CodeBlock = when (binding.kind) {
-    KotlinProjectionMutableCollectionKind.Vector ->
-        bindableCollectionDelegateInitializer(binding.slotInterfaceQualifiedName, binding.ownerCachePropertyName)
-            ?: runtimeMutableCollectionDelegateInitializer(binding)
-            ?: error("Missing runtime collection element ABI for $binding")
-    KotlinProjectionMutableCollectionKind.Map ->
-        runtimeMutableCollectionDelegateInitializer(binding)
-            ?: error("Missing runtime collection element ABI for $binding")
-}
-
-private fun KotlinProjectionRenderer.runtimeMutableCollectionDelegateInitializer(
-    binding: KotlinProjectionMutableCollectionBinding,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionMutableCollectionKind.Vector -> {
-            // CsWinRT's collection facade retains its own object reference. Our fromAbi
-            // consumes an owned reference, so never transfer the cache's borrowed pointer.
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
-                WINRT_LIST_PROJECTION_CLASS_NAME,
-                binding.ownerCachePropertyName,
-                elementAdapter,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-        KotlinProjectionMutableCollectionKind.Map -> {
-            val arguments = closedMapProjectionArguments(
-                WinRTCollectionInterfaceIds.iMap, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding),
-            ) ?: return null
-            CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
-                WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
-                binding.ownerCachePropertyName,
-                arguments,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-    }
+): CodeBlock = collectionDelegateInitializer(
+    collectionSlotMapping(binding.slotInterfaceQualifiedName) { it.mutableCollectionKind == binding.kind },
+    binding.ownerCachePropertyName,
+    if (binding.kind == KotlinProjectionMutableCollectionKind.Map) {
+        listOf(requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding))
+    } else listOfNotNull(binding.elementBinding),
+)
 
 internal fun KotlinProjectionRenderer.addReadOnlyCollectionDelegateSupport(
     builder: TypeSpec.Builder,
@@ -190,71 +158,35 @@ internal fun KotlinProjectionRenderer.addReadOnlyCollectionDelegateSupport(
 
 internal fun KotlinProjectionRenderer.renderReadOnlyCollectionDelegateInitializer(
     binding: KotlinProjectionReadOnlyCollectionBinding,
-): CodeBlock = when (binding.kind) {
-    KotlinProjectionReadOnlyCollectionKind.Iterable ->
-        bindableCollectionDelegateInitializer(binding.slotInterfaceQualifiedName, binding.ownerCachePropertyName)
-            ?: runtimeReadOnlyCollectionDelegateInitializer(binding)
-            ?: error("Missing runtime collection element ABI for $binding")
-    KotlinProjectionReadOnlyCollectionKind.VectorView ->
-        bindableCollectionDelegateInitializer(binding.slotInterfaceQualifiedName, binding.ownerCachePropertyName)
-            ?: runtimeReadOnlyCollectionDelegateInitializer(binding)
-            ?: error("Missing runtime collection element ABI for $binding")
-    KotlinProjectionReadOnlyCollectionKind.MapView ->
-        runtimeReadOnlyCollectionDelegateInitializer(binding)
-            ?: error("Missing runtime collection element ABI for $binding")
+): CodeBlock = collectionDelegateInitializer(
+    collectionSlotMapping(binding.slotInterfaceQualifiedName) { it.readOnlyCollectionKind == binding.kind },
+    binding.ownerCachePropertyName,
+    if (binding.kind == KotlinProjectionReadOnlyCollectionKind.MapView) {
+        listOf(requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding))
+    } else listOfNotNull(binding.elementBinding),
+)
+
+// A custom slot owner can implement the planned collection shape under its own name.
+private inline fun collectionSlotMapping(
+    name: String,
+    matches: (KotlinProjectionMappedType) -> Boolean,
+): KotlinProjectionMappedType =
+    mappedTypeByAbiName(name.substringBefore('<').removeSuffix("?"))?.takeIf(matches)
+        ?: MAPPED_TYPES.single { matches(it) && !it.isBindableCollectionMapping() }
+
+private fun KotlinProjectionRenderer.collectionDelegateInitializer(
+    mapping: KotlinProjectionMappedType,
+    owner: String,
+    arguments: List<KotlinProjectionAbiTypeBinding>,
+): CodeBlock {
+    val bindable = mapping.isBindableCollectionMapping()
+    // Bindable projections query the borrowed reference. Typed projections consume an owned pointer.
+    val input = if (bindable) CodeBlock.of("%L", owner) else CodeBlock.of("%L.acquireOwnedPointer().asRawAddress()", owner)
+    val projection = collectionProjectionCall(mapping, arguments, "fromAbi", input, hoistMetadata = true)
+        ?: error("Missing runtime collection element ABI for ${mapping.abiQualifiedName}")
+    return if (bindable) CodeBlock.of("%L\n", projection)
+    else CodeBlock.of("%L ?: error(%S)\n", projection, "WINRT_E_NULL_ABI_RETURN")
 }
-
-private fun KotlinProjectionRenderer.runtimeReadOnlyCollectionDelegateInitializer(
-    binding: KotlinProjectionReadOnlyCollectionBinding,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionReadOnlyCollectionKind.Iterable -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
-                WINRT_ITERABLE_PROJECTION_CLASS_NAME,
-                binding.ownerCachePropertyName,
-                elementAdapter,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-        KotlinProjectionReadOnlyCollectionKind.VectorView -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
-                WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME,
-                binding.ownerCachePropertyName,
-                elementAdapter,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-        KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val arguments = closedMapProjectionArguments(
-                WinRTCollectionInterfaceIds.iMapView, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding),
-            ) ?: return null
-            CodeBlock.of(
-                "%T.fromAbi(%L.acquireOwnedPointer().asRawAddress(), %L) ?: error(%S)\n",
-                WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
-                binding.ownerCachePropertyName,
-                arguments,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-    }
-
-private fun bindableCollectionDelegateInitializer(
-    slotInterfaceQualifiedName: String,
-    ownerCachePropertyName: String,
-): CodeBlock? =
-    when (mappedTypeByAbiName(slotInterfaceQualifiedName)?.abiValueKind) {
-        KotlinProjectionAbiValueKind.MappedBindableIterable ->
-            CodeBlock.of("%T.fromAbi(%L)\n", WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME, ownerCachePropertyName)
-        KotlinProjectionAbiValueKind.MappedBindableVectorView ->
-            CodeBlock.of("%T.fromAbi(%L)\n", WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME, ownerCachePropertyName)
-        KotlinProjectionAbiValueKind.MappedBindableVector ->
-            CodeBlock.of("%T.fromAbi(%L)\n", WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME, ownerCachePropertyName)
-        else -> null
-    }
 
 internal fun KotlinProjectionRenderer.renderCollectionInvocation(
     invokeTargetExpression: String,
@@ -273,23 +205,10 @@ internal fun KotlinProjectionRenderer.renderCollectionInvocation(
         invokeTargetExpression = invokeTargetExpression,
         slotExpression = slotExpression,
         callPlan = callPlan,
-    ) ?: error("Generator read-only collection parity failed to emit $slotInterfaceQualifiedName.$slotConstantName")
+    )
 }
 
-internal fun KotlinProjectionRenderer.closedMapProjectionArguments(
-    genericIid: Guid,
-    key: KotlinProjectionAbiTypeBinding,
-    value: KotlinProjectionAbiTypeBinding,
-    hoistMetadata: Boolean = false,
-): CodeBlock? {
-    val keyAdapter = collectionReferenceAdapterCode(key, hoistMetadata) ?: return null
-    val valueAdapter = collectionReferenceAdapterCode(value, hoistMetadata) ?: return null
-    val iid = closedMapInterfaceId(genericIid, key, value) ?: return CodeBlock.of("%L, %L", keyAdapter, valueAdapter)
-    return CodeBlock.of("%L, %L, %L", keyAdapter, valueAdapter, iid)
-}
-
-// Both directions of the authored ABI use the same collection owner and closed
-// element adapters. The caller selects the operation that matches pointer ownership.
+// Element adapters and interface ownership do not depend on the generated caller.
 internal fun KotlinProjectionRenderer.collectionProjectionCall(
     binding: KotlinProjectionAbiTypeBinding,
     operation: String,
@@ -299,15 +218,30 @@ internal fun KotlinProjectionRenderer.collectionProjectionCall(
     val mapping = mappedTypeByAbiKind(binding.kind)
         ?: mappedTypeByAbiName(binding.resolvedTypeName.removeSuffix("?"))?.takeIf { it.abiValueKind == binding.kind }
         ?: return null
+    return collectionProjectionCall(mapping, binding.typeArguments, operation, value, hoistMetadata)
+}
+
+private fun KotlinProjectionRenderer.collectionProjectionCall(
+    mapping: KotlinProjectionMappedType,
+    arguments: List<KotlinProjectionAbiTypeBinding>,
+    operation: String,
+    value: CodeBlock,
+    hoistMetadata: Boolean,
+): CodeBlock? {
     if (mapping.readOnlyCollectionKind == null && mapping.mutableCollectionKind == null) return null
     val adapter = mapping.callSiteAdapter ?: return null
     val owner = adapter.runtimeProjectionClassName ?: return null
     val count = adapter.inputTypeArgumentAdapterCount
     if (count == 0) return CodeBlock.of("%T.%L(%L)", owner, operation, value)
-    if (binding.typeArguments.size != count) return null
+    if (arguments.size != count) return null
     val call = CodeBlock.builder().add("%T.%L(%L", owner, operation, value)
-    for (element in binding.typeArguments) {
+    for (element in arguments) {
         call.add(", %L", collectionReferenceAdapterCode(element, hoistMetadata) ?: return null)
+    }
+    if (operation == adapter.fromAbiFunctionName && count == 2) {
+        val generic = if (mapping.mutableCollectionKind != null) WinRTCollectionInterfaceIds.iMap
+            else WinRTCollectionInterfaceIds.iMapView
+        closedMapInterfaceId(generic, arguments[0], arguments[1])?.let { call.add(", %L", it) }
     }
     return call.add(")").build()
 }

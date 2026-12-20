@@ -796,94 +796,19 @@ private fun KotlinProjectionRenderer.asyncNonNullMappedCollectionResultReadbackE
     resultBinding: KotlinProjectionAbiTypeBinding,
     hoistMetadata: Boolean,
 ): CodeBlock? {
-    readOnlyCollectionBindingForReturn(resultBinding)?.let { binding ->
-        asyncRuntimeReadOnlyCollectionResultReadback(binding, hoistMetadata)?.let { return it }
-        return CodeBlock.of(
-            "run {\nval __collectionRef = %T((%T.readPointer(__operationResultOut)).asRawComPtr())\n%L}\n",
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            PLATFORM_ABI_CLASS_NAME,
-            renderReadOnlyCollectionDelegateInitializer(binding),
-        )
-    }
-    mutableCollectionBindingForReturn(resultBinding)?.let { binding ->
-        asyncRuntimeMutableCollectionResultReadback(binding, hoistMetadata)?.let { return it }
-        return CodeBlock.of(
-            "run {\nval __collectionRef = %T((%T.readPointer(__operationResultOut)).asRawComPtr())\n%L}\n",
-            IUNKNOWN_REFERENCE_CLASS_NAME,
-            PLATFORM_ABI_CLASS_NAME,
-            renderMutableCollectionDelegateInitializer(binding),
-        )
-    }
-    return null
+    if (!isSupportedCollectionReturn(resultBinding)) return null
+    val projection = collectionProjectionCall(resultBinding, "fromAbi", CodeBlock.of("__collectionPointer"), hoistMetadata)
+        ?: error("Missing runtime collection element ABI for $resultBinding")
+    return CodeBlock.of(
+        "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%L ?: error(%S)\n}",
+        PLATFORM_ABI_CLASS_NAME,
+        projection,
+        "WINRT_E_NULL_ABI_RETURN",
+    )
 }
 
-private fun KotlinProjectionRenderer.asyncRuntimeReadOnlyCollectionResultReadback(
-    binding: KotlinProjectionReadOnlyCollectionBinding,
-    hoistMetadata: Boolean,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionReadOnlyCollectionKind.Iterable -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding), hoistMetadata) ?: return null
-            CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
-                PLATFORM_ABI_CLASS_NAME,
-                WINRT_ITERABLE_PROJECTION_CLASS_NAME,
-                elementAdapter,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-        KotlinProjectionReadOnlyCollectionKind.VectorView -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding), hoistMetadata) ?: return null
-            CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
-                PLATFORM_ABI_CLASS_NAME,
-                WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME,
-                elementAdapter,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-        KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val arguments = closedMapProjectionArguments(
-                WinRTCollectionInterfaceIds.iMapView, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding), hoistMetadata,
-            ) ?: return null
-            CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
-                PLATFORM_ABI_CLASS_NAME,
-                WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME,
-                arguments,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-    }
-
-private fun KotlinProjectionRenderer.asyncRuntimeMutableCollectionResultReadback(
-    binding: KotlinProjectionMutableCollectionBinding,
-    hoistMetadata: Boolean,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionMutableCollectionKind.Vector -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding), hoistMetadata) ?: return null
-            CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
-                PLATFORM_ABI_CLASS_NAME,
-                WINRT_LIST_PROJECTION_CLASS_NAME,
-                elementAdapter,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-        KotlinProjectionMutableCollectionKind.Map -> {
-            val arguments = closedMapProjectionArguments(
-                WinRTCollectionInterfaceIds.iMap, requireNotNull(binding.keyBinding), requireNotNull(binding.valueBinding), hoistMetadata,
-            ) ?: return null
-            CodeBlock.of(
-                "run {\nval __collectionPointer = %T.readPointer(__operationResultOut)\n%T.fromAbi(__collectionPointer, %L) ?: error(%S)\n}",
-                PLATFORM_ABI_CLASS_NAME,
-                WINRT_DICTIONARY_PROJECTION_CLASS_NAME,
-                arguments,
-                "WINRT_E_NULL_ABI_RETURN",
-            )
-        }
-    }
+internal fun KotlinProjectionRenderer.isSupportedCollectionReturn(binding: KotlinProjectionAbiTypeBinding): Boolean =
+    readOnlyCollectionBindingForReturn(binding) != null || mutableCollectionBindingForReturn(binding) != null
 
 internal fun KotlinProjectionRenderer.asyncEnumResultReadbackExpression(
     resultBinding: KotlinProjectionAbiTypeBinding,
@@ -1064,16 +989,13 @@ internal fun KotlinProjectionRenderer.collectionReferenceAdapterCode(
             CodeBlock.of("%T(it!!.acquireOwnedPointer())", IUNKNOWN_REFERENCE_CLASS_NAME)
         KotlinProjectionAbiValueKind.InspectableReference ->
             CodeBlock.of("it!!.asInspectable()")
-        else -> return null
     }
     val marshaller = when (typeBinding.kind) {
-        KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
         KotlinProjectionAbiValueKind.ProjectedInterface ->
             CodeBlock.of("%T((it as %T).nativeObject.acquireOwnedPointer())", IUNKNOWN_REFERENCE_CLASS_NAME, IWINRT_OBJECT_CLASS_NAME)
         KotlinProjectionAbiValueKind.UnknownReference,
         KotlinProjectionAbiValueKind.InspectableReference ->
             CodeBlock.of("%T(it.acquireOwnedPointer())", IUNKNOWN_REFERENCE_CLASS_NAME)
-        else -> return null
     }
     // CsWinRT GuidGenerator.GetSignature preserves interface GUIDs inside nested
     // collection signatures; substituting IInspectable changes their closed IIDs.

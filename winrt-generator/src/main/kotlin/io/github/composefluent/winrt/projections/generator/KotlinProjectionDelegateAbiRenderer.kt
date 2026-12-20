@@ -748,50 +748,9 @@ internal fun KotlinProjectionRenderer.collectionMarshalerCode(
     typeBinding: KotlinProjectionAbiTypeBinding,
     valueExpression: CodeBlock,
 ): CodeBlock? {
-    readOnlyCollectionBindingForReturn(typeBinding)?.let { binding ->
-        return readOnlyCollectionMarshalerCode(binding, valueExpression)
-    }
-    mutableCollectionBindingForReturn(typeBinding)?.let { binding ->
-        return mutableCollectionMarshalerCode(binding, valueExpression)
-    }
-    return null
+    if (!isSupportedCollectionReturn(typeBinding)) return null
+    return collectionProjectionCall(typeBinding, "createMarshaler", valueExpression, hoistMetadata = true)
 }
-
-private fun KotlinProjectionRenderer.readOnlyCollectionMarshalerCode(
-    binding: KotlinProjectionReadOnlyCollectionBinding,
-    valueExpression: CodeBlock,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionReadOnlyCollectionKind.Iterable -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L)", WINRT_ITERABLE_PROJECTION_CLASS_NAME, valueExpression, elementAdapter)
-        }
-        KotlinProjectionReadOnlyCollectionKind.VectorView -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L)", WINRT_READ_ONLY_LIST_PROJECTION_CLASS_NAME, valueExpression, elementAdapter)
-        }
-        KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L, %L)", WINRT_READ_ONLY_DICTIONARY_PROJECTION_CLASS_NAME, valueExpression, keyAdapter, valueAdapter)
-        }
-    }
-
-private fun KotlinProjectionRenderer.mutableCollectionMarshalerCode(
-    binding: KotlinProjectionMutableCollectionBinding,
-    valueExpression: CodeBlock,
-): CodeBlock? =
-    when (binding.kind) {
-        KotlinProjectionMutableCollectionKind.Vector -> {
-            val elementAdapter = collectionReferenceAdapterCode(requireNotNull(binding.elementBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L)", WINRT_LIST_PROJECTION_CLASS_NAME, valueExpression, elementAdapter)
-        }
-        KotlinProjectionMutableCollectionKind.Map -> {
-            val keyAdapter = collectionReferenceAdapterCode(requireNotNull(binding.keyBinding)) ?: return null
-            val valueAdapter = collectionReferenceAdapterCode(requireNotNull(binding.valueBinding)) ?: return null
-            CodeBlock.of("%T.createMarshaler(%L, %L, %L)", WINRT_DICTIONARY_PROJECTION_CLASS_NAME, valueExpression, keyAdapter, valueAdapter)
-        }
-    }
 
 internal fun KotlinProjectionRenderer.delegateEnumCallbackArgumentCode(
     index: Int,
