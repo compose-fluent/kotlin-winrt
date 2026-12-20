@@ -2718,6 +2718,8 @@ class KotlinProjectionGeneratorTest {
         val jvm = filesByPath.getValue("jvmMain/kotlin/sample/foundation/IWidget.kt").contents
         assertTrue(common, common.contains("public interface IWidget : IWidgetBase"))
         assertFalse(common, common.contains("public expect interface IWidget"))
+        assertFalse(jvm, jvm.contains("_defaultInterface"))
+        assertTrue(jvm, jvm.contains("private var _iWidgetBaseCache:"))
         assertTrue(jvm, jvm.contains("override fun reset()"))
         assertTrue(jvm, jvm.contains("IWidgetBase.Metadata.RESET_SLOT"))
         assertTrue(jvm, jvm.contains("override val count: Int"))
@@ -8286,6 +8288,8 @@ class KotlinProjectionGeneratorTest {
         val interfaceContents = filesByName.getValue("IChildWidget.kt").contents
 
         assertTrue(interfaceContents, interfaceContents.contains("private class NativeProjection("))
+        assertFalse(interfaceContents, interfaceContents.contains("_defaultInterface"))
+        assertTrue(interfaceContents, interfaceContents.contains("private var _iBaseWidgetCache:"))
         assertTrue(interfaceContents, interfaceContents.contains("override fun reset()"))
         assertTrue(interfaceContents, interfaceContents.contains("override val title: String"))
         assertTrue(interfaceContents, interfaceContents.contains("override fun activate(): Boolean"))

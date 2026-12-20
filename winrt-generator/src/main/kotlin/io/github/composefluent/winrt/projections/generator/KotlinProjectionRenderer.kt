@@ -730,8 +730,10 @@ class KotlinProjectionRenderer(
     ): Map<String, String> {
         val emitted = interfaceNativeProjectionCollectionCacheBindings(plan, mutableCollectionBindings, readOnlyCollectionBindings)
             .mapTo(mutableSetOf()) { it.ownerCachePropertyName }
-        fun addCache(name: String, instance: String) {
-            if (!emitted.add(name)) return
+        // The primary interface already owns nativeObject. Only required interfaces need QI.
+        val owners = interfaceNativeProjectionOwnerBindings(plan, genericArguments)
+        for ((instance, name) in owners) {
+            if (!emitted.add(name)) continue
             builder.addObjectReferenceCacheProperty(
                 name = name,
                 type = IUNKNOWN_REFERENCE_CLASS_NAME,
@@ -739,14 +741,6 @@ class KotlinProjectionRenderer(
                     .addStatement("%M(nativeObject, %L)", ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME, runtimeClassInterfaceIdCode(instance, plan))
                     .build(),
             )
-        }
-
-        val owners = interfaceNativeProjectionOwnerBindings(plan, genericArguments)
-        owners.forEach { (instance, name) -> addCache(name, instance) }
-        for (binding in plan.instanceMemberBindings) {
-            if (binding.ownerCachePropertyName != "nativeObject") {
-                addCache(binding.ownerCachePropertyName, binding.ownerInterfaceQualifiedName)
-            }
         }
         return owners
     }
