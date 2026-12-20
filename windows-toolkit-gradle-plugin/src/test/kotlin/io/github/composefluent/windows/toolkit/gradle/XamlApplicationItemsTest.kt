@@ -64,6 +64,18 @@ class XamlApplicationItemsTest {
         compile.applicationItemsFile.set(header.flatMap { it.applicationItemsFile })
         assertTrue(project.files(compile.applicationItemsFile).buildDependencies.getDependencies(compile).contains(header.get()))
 
+        // Discover the producer before its list exists. Once written, both the list and its
+        // WinMD contents are compiler inputs, even when the reference path stays unchanged.
+        val references = header.flatMap { it.sourceOutputDirectory.file("references.txt") }
+        val consumer = project.tasks.create("consumer")
+        consumer.inputs.files(references, project.providers.xamlReferenceInputs(references))
+        assertEquals(setOf(header.get()), consumer.taskDependencies.getDependencies(consumer))
+        val list = project.layout.projectDirectory.file("references.txt")
+        val inputs = project.files(list, project.providers.xamlReferenceInputs(project.providers.provider { list }))
+        val winmd = project.file("Sample.winmd")
+        list.asFile.writeText("\n${winmd.absolutePath}\n")
+        assertEquals(setOf(list.asFile, winmd), inputs.files)
+
         val app = project.file("CustomApplication.xaml")
         val sources = mapOf("CustomApplication.xaml" to app)
         val pageInput = xamlCompilerSourceItems(sources, emptyList())

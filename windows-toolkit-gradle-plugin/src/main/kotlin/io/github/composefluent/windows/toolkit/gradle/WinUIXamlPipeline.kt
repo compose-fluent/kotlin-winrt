@@ -276,7 +276,8 @@ internal fun configureWinUIXamlPipeline(
                 if (kmp == null) task.source(applicationHeader.flatMap { it.sourceOutputDirectory })
                 task.compilerOptions.freeCompilerArgs.addAll(options)
                 // A contract change must refresh inferred signatures in unchanged files too.
-                task.inputs.files(headerFile, declarationFile, references, dependencySchemas, metadataManifest)
+                task.inputs.files(headerFile, declarationFile, references, project.providers.xamlReferenceInputs(references),
+                    dependencySchemas, metadataManifest)
                     .withPropertyName("winrtXamlSemanticInputs")
                 task.outputs.file(symbols)
                 task.outputs.file(schema)

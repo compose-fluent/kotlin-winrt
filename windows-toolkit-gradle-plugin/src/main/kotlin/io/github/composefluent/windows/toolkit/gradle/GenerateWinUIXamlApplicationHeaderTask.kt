@@ -55,10 +55,9 @@ abstract class GenerateWinUIXamlApplicationHeaderTask @Inject constructor(
     abstract val referenceManifests: ConfigurableFileCollection
     @get:InputFiles @get:Optional @get:PathSensitive(PathSensitivity.NONE)
     abstract val dependencyIdentityFiles: ConfigurableFileCollection
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
-    val inputReferenceFiles get() = objects.fileCollection().from(
-        preparedMetadataManifest.map { readPreparedMetadataCache(it.asFile.toPath()).files }, referenceFiles,
-        referenceManifests.elements.map { files -> files.flatMap { it.asFile.readLines().filter(String::isNotBlank).map { path -> java.io.File(path) } } })
+    // references.txt records absolute paths, including manually supplied references.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    val inputReferenceFiles get() = objects.xamlReferenceFiles(preparedMetadataManifest, referenceFiles, referenceManifests)
 
     @get:Classpath abstract val scannerClasspath: ConfigurableFileCollection
     @get:Input abstract val scannerJvmArgs: ListProperty<String>

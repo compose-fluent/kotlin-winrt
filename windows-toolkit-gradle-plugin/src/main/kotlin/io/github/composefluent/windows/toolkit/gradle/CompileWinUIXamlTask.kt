@@ -54,12 +54,9 @@ abstract class CompileWinUIXamlTask @Inject constructor(
     abstract val compilerDirectory: DirectoryProperty
     @get:Internal
     abstract val genXbfDirectory: DirectoryProperty
-    // Do not store a mapped file collection in task state. Configuration-cache
-    // serialization can realize it before the metadata producer updates its manifest.
-    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
-    val inputReferenceFiles get() = objects.fileCollection().from(
-        preparedMetadataManifest.map { readPreparedMetadataCache(it.asFile.toPath()).files }, referenceFiles,
-        referenceManifests.elements.map { files -> files.flatMap { it.asFile.readLines().filter(String::isNotBlank).map(::File) } })
+    // references.txt records absolute paths, including manually supplied references.
+    @get:InputFiles @get:PathSensitive(PathSensitivity.ABSOLUTE)
+    val inputReferenceFiles get() = objects.xamlReferenceFiles(preparedMetadataManifest, referenceFiles, referenceManifests)
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     val inputWindowsSdkFacadeFiles get() = objects.fileCollection().from(
         inputReferenceFiles.elements.map { windowsSdkUnionMetadataFiles(it.map { reference -> reference.asFile }) }, windowsSdkFacadeFiles)

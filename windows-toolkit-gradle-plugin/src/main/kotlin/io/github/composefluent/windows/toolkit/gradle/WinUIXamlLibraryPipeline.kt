@@ -35,7 +35,8 @@ internal fun <T> configureWinUIXamlLibraryPipeline(
             .flatMap { listOf("-P", "plugin:io.github.composefluent.winrt.compiler:$it") }
     }
     business.configure { task ->
-        task.inputs.files(metadataManifest, references, dependencySchemas).withPropertyName("winrtXamlLibraryInputs")
+        task.inputs.files(metadataManifest, references, project.providers.xamlReferenceInputs(references), dependencySchemas)
+            .withPropertyName("winrtXamlLibraryInputs")
         task.outputs.file(root.map { it.file("KotlinXaml.winmd") })
         task.outputs.dir(root.map { it.dir("kotlin-winrt-support") })
         task.dependsOn(header, registrar)
