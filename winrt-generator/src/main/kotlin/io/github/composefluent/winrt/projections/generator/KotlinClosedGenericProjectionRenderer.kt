@@ -12,7 +12,6 @@ import com.squareup.kotlinpoet.asClassName
 import io.github.composefluent.winrt.metadata.WinRTGenericTypeInstantiationDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
-import io.github.composefluent.winrt.runtime.ComObjectReference
 import io.github.composefluent.winrt.runtime.IUnknownReference
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
