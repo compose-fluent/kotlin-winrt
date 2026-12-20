@@ -152,11 +152,13 @@ internal fun KotlinProjectionRenderer.closedProjectionIid(signature: String): Co
 internal fun KotlinProjectionRenderer.hoistProjectionIid(iid: Guid): CodeBlock =
     retainProjectionMetadata(projectionIid(iid, iid.toString()))
 
+internal fun Guid.literal(): CodeBlock = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, toString())
+
 private fun KotlinProjectionRenderer.projectionIid(iid: Guid, key: String): CodeBlock {
-    val initializer = CodeBlock.of("%T(%S)", GUID_CLASS_NAME, iid.toString())
     val support = modulePlatformAbiCalls
-    if (support?.sharesTypedInputs != true) return fileIids?.reference(iid, initializer) ?: initializer
-    return support.registerMetadataExpression("closed-interface-id|$key", GUID_CLASS_NAME, initializer)
+    if (support?.sharesTypedInputs == true) return support.registerClosedIid(key, iid)
+    val initializer = iid.literal()
+    return fileIids?.reference(iid, initializer) ?: initializer
 }
 
 internal fun KotlinProjectionRenderer.closedInterfaceIdOrDynamic(

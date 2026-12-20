@@ -85,6 +85,21 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
+    fun sharded_guid_literals_share_the_owner_but_derived_guids_stay_deferred() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "MetadataAbi"), abiSupportShardCount = 4)
+        val iid = Guid("11111111-2222-3333-4444-555555555555")
+        val literal = support.registerClosedIid("sample", iid)
+        val derived = support.registerMetadataExpression("alias", GUID_CLASS_NAME, literal)
+        support.retainMetadataReference(derived)
+        val text = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
+            .joinToString("\n") { it.contents }.replace(Regex("\\s+"), " ")
+        assertEquals(2, Regex("internal val metadata_").findAll(text).count())
+        assertTrue(text, text.contains(": Guid = Guid(\"$iid\")"))
+        assertEquals(1, Regex("private object Metadata_").findAll(text).count())
+        assertTrue(text, text.contains("get() = Metadata_"))
+    }
+
+    @Test
     fun sharded_metadata_initializes_independently_of_other_values_in_the_same_shard() {
         // Mirrors CsWinRT's type-owned metadata initialization rather than eagerly
         // initializing every unrelated type that happens to hash into a Kotlin shard.

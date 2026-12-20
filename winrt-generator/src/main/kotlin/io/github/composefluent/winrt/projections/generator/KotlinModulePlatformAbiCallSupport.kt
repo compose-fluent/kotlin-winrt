@@ -16,6 +16,7 @@ import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteH
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteParameterDirection
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionParameterMetadata
+import io.github.composefluent.winrt.runtime.Guid
 import java.security.MessageDigest
 
 private val WINRT_PROJECTION_ABI_TYPE_CLASS_NAME =
@@ -190,6 +191,21 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         initializer: CodeBlock,
         deferredInitialization: Boolean = false,
         owner: ClassName = metadataSupportClassName(identity),
+    ): CodeBlock = registerMetadata(
+        // Sharding can create initializer cycles even for an acyclic graph of values.
+        identity, type, initializer, deferredInitialization || abiSupportShardCount > 1, owner,
+    )
+
+    // A validated GUID literal cannot depend on a projection or another shard.
+    internal fun registerClosedIid(key: String, iid: Guid): CodeBlock =
+        registerMetadata("closed-interface-id|$key", GUID_CLASS_NAME, iid.literal(), deferredInitialization = false)
+
+    private fun registerMetadata(
+        identity: String,
+        type: TypeName,
+        initializer: CodeBlock,
+        deferredInitialization: Boolean,
+        owner: ClassName = metadataSupportClassName(identity),
     ): CodeBlock {
         if (!emitSupportFile) return initializer
         val name = metadataPropertyName(identity)
@@ -199,10 +215,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             owner = owner,
             type = type,
             initializer = initializer,
-            // CsWinRT keeps closed-type metadata in type-owned static holders. Hash shards
-            // combine unrelated types: even an acyclic value graph can then form a cycle
-            // between object initializers. Keep each value's initialization independent.
-            deferredInitialization = deferredInitialization || abiSupportShardCount > 1,
+            deferredInitialization = deferredInitialization,
         )
         metadata[name]?.let { existing ->
             require(existing.hasSameImplementation(value)) {
