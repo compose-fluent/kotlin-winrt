@@ -52,11 +52,7 @@ internal fun WinRTPropertyDefinition.isMappedCollectionRuntimeProperty(
 }
 
 internal val KotlinProjectionInstanceMemberBinding.isMappedCollectionOrIteratorBinding: Boolean
-    get() = mappedTypeByAbiName(ownerInterfaceQualifiedName.substringBefore('<').removeSuffix("?"))?.let { mappedType ->
-        mappedType.readOnlyCollectionKind != null ||
-            mappedType.mutableCollectionKind != null ||
-            mappedType.descriptionName == "Iterator"
-    } == true
+    get() = mappedTypeByAbiName(ownerInterfaceQualifiedName.substringBefore('<').removeSuffix("?"))?.isCollectionOrIterator == true
 
 internal val KotlinProjectionInstanceMemberBinding.isRuntimeOwnedMappedBinding: Boolean
     get() = isRuntimeOwnedMappedTypeName(ownerInterfaceQualifiedName) ||
@@ -67,9 +63,7 @@ internal val KotlinProjectionInstanceMemberBinding.isMappedRuntimeHelperBinding:
 
 internal fun String.isMappedRuntimeHelperInterfaceName(): Boolean {
     val mappedType = mappedTypeByAbiName(substringBefore('<').removeSuffix("?")) ?: return false
-    return mappedType.readOnlyCollectionKind != null ||
-        mappedType.mutableCollectionKind != null ||
-        mappedType.descriptionName == "Iterator" ||
+    return mappedType.isCollectionOrIterator ||
         mappedType.abiValueKind == KotlinProjectionAbiValueKind.MappedAsyncAction ||
         mappedType.abiValueKind == KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress ||
         mappedType.abiValueKind == KotlinProjectionAbiValueKind.MappedAsyncOperation ||
@@ -89,13 +83,7 @@ private fun String.hasMappedCollectionOrIteratorInterfaceAncestor(
     if (!visiting.add(rawInterfaceName)) {
         return false
     }
-    val mappedType = mappedTypeByAbiName(rawInterfaceName)
-    if (mappedType?.readOnlyCollectionKind != null ||
-        mappedType?.mutableCollectionKind != null ||
-        mappedType?.descriptionName == "Iterator"
-    ) {
-        return true
-    }
+    if (mappedTypeByAbiName(rawInterfaceName)?.isCollectionOrIterator == true) return true
     val type = plan.typesByQualifiedName[rawInterfaceName] ?: return false
     return type.implementedInterfaces.any { implemented ->
         implemented.interfaceName.hasMappedCollectionOrIteratorInterfaceAncestor(plan, visiting)

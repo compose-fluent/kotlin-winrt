@@ -28,6 +28,24 @@ internal fun resolveImplementedInterfaceRawName(
 internal fun WinRTInterfaceImplementationDefinition.substitutedName(arguments: List<WinRTTypeRef>): String =
     if (arguments.isEmpty()) interfaceName else interfaceType.substituteTypeParameters(arguments).typeName
 
+// Retain the typed arguments on each edge. Re-parsing a display name loses array,
+// reference and modifier details when resolving a closed base of another interface.
+internal fun WinRTTypeDefinition.forEachProjectedBase(
+    plan: KotlinTypeProjectionPlan,
+    arguments: List<WinRTTypeRef>,
+    visit: (rawName: String, baseArguments: List<WinRTTypeRef>, implementation: WinRTInterfaceImplementationDefinition) -> Unit,
+) {
+    for (implementation in implementedInterfaces) {
+        val reference = implementation.interfaceType
+        val base = if (arguments.isEmpty()) reference else reference.substituteTypeParameters(arguments)
+        val name = base.qualifiedName?.removeSuffix("?") ?: base.typeName.substringBefore('<')
+        val rawName = resolveImplementedInterfaceRawName(name, namespace, plan.typesByQualifiedName)
+        val mapping = mappedTypeByAbiName(rawName) ?: mappedTypeByAbiName(name)
+        if (mapping != null && (mapping.isRuntimeOwnedProjection() || mapping.isCollectionOrIterator)) continue
+        visit(rawName, base.typeArguments, implementation)
+    }
+}
+
 internal fun WinRTMethodDefinition.substituteInterfaceArguments(arguments: List<WinRTTypeRef>): WinRTMethodDefinition {
     if (arguments.isEmpty()) return this
     val result = returnType.substituteTypeParameters(arguments).normalized()

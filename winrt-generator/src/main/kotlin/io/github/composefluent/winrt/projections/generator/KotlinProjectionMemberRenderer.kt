@@ -937,11 +937,7 @@ private fun KotlinProjectionRenderer.visitRequiredInterfaceForwardMembers(
 }
 
 private val RequiredForwardInterfaceType.isMappedCollectionOrIteratorInterface: Boolean
-    get() = mappedTypeByAbiName(interfaceName.substringBefore('<').removeSuffix("?"))?.let { mappedType ->
-        mappedType.readOnlyCollectionKind != null ||
-            mappedType.mutableCollectionKind != null ||
-            mappedType.descriptionName == "Iterator"
-    } == true
+    get() = mappedTypeByAbiName(interfaceName.substringBefore('<').removeSuffix("?"))?.isCollectionOrIterator == true
 
 private data class RequiredForwardPropertyAccessor(
     val ownerInterfaceName: String,

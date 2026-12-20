@@ -12,7 +12,6 @@ import io.github.composefluent.winrt.metadata.WinRTFactorySurfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTFundamentalType
 import io.github.composefluent.winrt.metadata.WinRTGuidSignatureDescriptor
-import io.github.composefluent.winrt.metadata.WinRTInterfaceImplementationDefinition
 import io.github.composefluent.winrt.metadata.WinRTInterfaceMemberSignatureSetDescriptor
 import io.github.composefluent.winrt.metadata.WinRTIntegralType
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
@@ -573,7 +572,7 @@ class KotlinProjectionRenderer(
             }
         }
         addInterfaceNativeProjectionCollectionCaches(builder, plan, mutableCollectionBindings, readOnlyCollectionBindings)
-        addInterfaceNativeProjectionMemberCaches(
+        val owners = addInterfaceNativeProjectionMemberCaches(
             builder = builder,
             plan = plan,
             genericArguments = genericArguments,
@@ -628,16 +627,11 @@ class KotlinProjectionRenderer(
             genericTypeArguments = genericTypeArguments,
         ).forEach { proxyBinding ->
             val interfaceType = proxyBinding.interfaceType
-            val invokeTarget = interfaceNativeProjectionObjectReference(
-                plan, interfaceType, genericArguments, proxyBinding.interfaceInstanceName,
-            ).toString()
+            val invokeTarget = owners[proxyBinding.interfaceInstanceName] ?: "nativeObject"
             interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
                 .filter { retainsInstanceMember(plan, it.projectedMethodName()) }.forEach { method ->
                 val renderedMethod = if (method.genericParameterCount > 0) {
-                    val instantiatedMethod = proxyBinding.instantiatedType.methods.firstOrNull { candidate ->
-                        candidate.methodRowId == method.methodRowId && candidate.name == method.name
-                    } ?: method
-                    renderStubMethod(instantiatedMethod, override = true)
+                    renderStubMethod(method.substituteInterfaceArguments(proxyBinding.genericArguments), override = true)
                 } else {
                     renderInterfaceProxyMethod(
                         slotInterfaceType = interfaceType,
@@ -683,12 +677,7 @@ class KotlinProjectionRenderer(
                     override = true,
                     eventSourceOwnerTypeName = eventSourceBinding.ownerTypeName,
                     eventSourceEventTypeName = instantiatedEvent.delegateTypeName,
-                    eventSourceObjectReference = interfaceNativeProjectionObjectReference(
-                        plan = plan,
-                        interfaceType = interfaceType,
-                        genericArguments = genericArguments,
-                        interfaceInstanceName = proxyBinding.interfaceInstanceName,
-                    ),
+                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget),
                     eventSourceAddSlot = metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                     fallbackToAddRemove = false,
                     xamlLifetime = interfaceType.hasXamlEventLifetime,
@@ -733,142 +722,61 @@ class KotlinProjectionRenderer(
             .filter { binding -> binding.requiresInterfaceNativeProjectionCache(plan) }
             .distinctBy { binding -> binding.ownerCachePropertyName }
 
-    // CsWinRT write_required_interface_members_for_abi_type selects the declaring interface.
-    // Required WinRT interfaces have separate IInspectable vtables, not appended base slots.
-    internal fun interfaceNativeProjectionObjectReference(
-        plan: KotlinTypeProjectionPlan,
-        interfaceType: WinRTTypeDefinition,
-        genericArguments: List<WinRTTypeRef> = emptyList(),
-        interfaceInstanceName: String = interfaceType.qualifiedName,
-    ): CodeBlock =
-        interfaceNativeProjectionOwnerBindings(plan, genericArguments)
-            .firstOrNull { binding ->
-                binding.rawInterfaceQualifiedName == interfaceType.qualifiedName &&
-                    binding.ownerInterfaceInstanceName == interfaceInstanceName
-            }
-            ?.let { binding -> CodeBlock.of("%L", binding.ownerCachePropertyName) }
-            ?: CodeBlock.of("nativeObject")
-
+    // Required interfaces have their own vtables. Resolve the declaring instance once
+    // for all methods, accessors and event sources on this projection.
     internal fun addInterfaceNativeProjectionMemberCaches(
         builder: TypeSpec.Builder,
         plan: KotlinTypeProjectionPlan,
         genericArguments: List<WinRTTypeRef>,
         mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
         readOnlyCollectionBindings: List<KotlinProjectionReadOnlyCollectionBinding>,
-    ) {
-        val existingCacheNames = interfaceNativeProjectionCollectionCacheBindings(
-            plan,
-            mutableCollectionBindings,
-            readOnlyCollectionBindings,
-        )
-            .mapTo(mutableSetOf()) { binding -> binding.ownerCachePropertyName }
-        (interfaceNativeProjectionOwnerBindings(plan, genericArguments).asSequence() +
-            plan.instanceMemberBindings
-                .asSequence()
-                .filterNot { binding -> binding.ownerCachePropertyName == "nativeObject" }
-                .map { binding ->
-                    InterfaceNativeProjectionOwnerBinding(
-                        ownerCachePropertyName = binding.ownerCachePropertyName,
-                        ownerInterfaceInstanceName = binding.ownerInterfaceQualifiedName,
-                        rawInterfaceQualifiedName = binding.ownerInterfaceQualifiedName.substringBefore('<').removeSuffix("?"),
-                    )
-                })
-            .asSequence()
-            .filterNot { binding -> binding.ownerCachePropertyName in existingCacheNames }
-            .distinctBy { binding -> binding.ownerCachePropertyName }
-            .forEach { binding ->
-                builder.addObjectReferenceCacheProperty(
-                    name = binding.ownerCachePropertyName,
-                    type = IUNKNOWN_REFERENCE_CLASS_NAME,
-                    createReference = CodeBlock.builder()
-                        .addStatement(
-                            "%M(nativeObject, %L)",
-                            ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME,
-                            runtimeClassInterfaceIdCode(binding.ownerInterfaceInstanceName, plan),
-                        )
-                        .build(),
-                )
+    ): Map<String, String> {
+        val emitted = interfaceNativeProjectionCollectionCacheBindings(plan, mutableCollectionBindings, readOnlyCollectionBindings)
+            .mapTo(mutableSetOf()) { it.ownerCachePropertyName }
+        fun addCache(name: String, instance: String) {
+            if (!emitted.add(name)) return
+            builder.addObjectReferenceCacheProperty(
+                name = name,
+                type = IUNKNOWN_REFERENCE_CLASS_NAME,
+                createReference = CodeBlock.builder()
+                    .addStatement("%M(nativeObject, %L)", ACQUIRE_INTERFACE_REFERENCE_FUNCTION_NAME, runtimeClassInterfaceIdCode(instance, plan))
+                    .build(),
+            )
+        }
+
+        val owners = interfaceNativeProjectionOwnerBindings(plan, genericArguments)
+        owners.forEach { (instance, name) -> addCache(name, instance) }
+        for (binding in plan.instanceMemberBindings) {
+            if (binding.ownerCachePropertyName != "nativeObject") {
+                addCache(binding.ownerCachePropertyName, binding.ownerInterfaceQualifiedName)
             }
+        }
+        return owners
     }
 
     private fun interfaceNativeProjectionOwnerBindings(
         plan: KotlinTypeProjectionPlan,
-        genericArguments: List<WinRTTypeRef> = emptyList(),
-    ): List<InterfaceNativeProjectionOwnerBinding> =
-        interfaceNativeProjectionOwnerBindings(
-            interfaceType = plan.type,
-            plan = plan,
-            genericArguments = genericArguments,
-            visited = linkedSetOf(),
-        )
-
-    private fun interfaceNativeProjectionOwnerBindings(
-        interfaceType: WinRTTypeDefinition,
-        plan: KotlinTypeProjectionPlan,
         genericArguments: List<WinRTTypeRef>,
-        visited: MutableSet<String>,
-    ): List<InterfaceNativeProjectionOwnerBinding> =
-        buildList {
-            interfaceType.implementedInterfaces.forEach { implemented ->
-                val substitutedInterfaceName = implemented.interfaceType
-                    .substituteTypeParameters(genericArguments)
-                    .normalized()
-                    .typeName
-                val implementedRawName = substitutedInterfaceName.substringBefore('<').removeSuffix("?")
-                val resolvedImplementedRawName = resolveImplementedInterfaceRawName(
-                    implementedRawName,
-                    interfaceType.namespace,
-                    plan.typesByQualifiedName,
-                )
-                val mappedType = mappedTypeByAbiName(resolvedImplementedRawName) ?: mappedTypeByAbiName(implementedRawName)
-                if (
-                    isRuntimeOwnedMappedTypeName(resolvedImplementedRawName) ||
-                    isMappedCollectionInterfaceName(resolvedImplementedRawName) ||
-                    mappedType?.descriptionName == "Iterator"
-                ) {
-                    return@forEach
+    ): Map<String, String> {
+        if (plan.type.implementedInterfaces.isEmpty()) return emptyMap()
+        val owners = mutableMapOf<String, String>()
+        val path = hashSetOf<String>()
+        fun visit(type: WinRTTypeDefinition, arguments: List<WinRTTypeRef>) {
+            path.add(type.qualifiedName)
+            type.forEachProjectedBase(plan, arguments) { rawName, baseArguments, _ ->
+                if (rawName in path) return@forEachProjectedBase
+                val instance = if (baseArguments.isEmpty()) rawName else {
+                    baseArguments.joinToString(prefix = "$rawName<", postfix = ">") { it.typeName }
                 }
-                val ownerInterfaceInstanceName = resolvedInterfaceInstanceName(
-                    substitutedInterfaceName = substitutedInterfaceName,
-                    resolvedRawName = resolvedImplementedRawName,
-                )
-                if (resolvedImplementedRawName != plan.type.qualifiedName && visited.add(ownerInterfaceInstanceName)) {
-                    add(
-                        InterfaceNativeProjectionOwnerBinding(
-                            ownerCachePropertyName = "_${resolvedImplementedRawName.substringAfterLast('.').replaceFirstChar(Char::lowercase)}",
-                            ownerInterfaceInstanceName = ownerInterfaceInstanceName,
-                            rawInterfaceQualifiedName = resolvedImplementedRawName,
-                        ),
-                    )
-                }
-                plan.typesByQualifiedName[resolvedImplementedRawName]?.let { baseType ->
-                    addAll(
-                        interfaceNativeProjectionOwnerBindings(
-                            interfaceType = baseType,
-                            plan = plan,
-                            genericArguments = genericArgumentTypeRefs(substitutedInterfaceName),
-                            visited = visited,
-                        ),
-                    )
-                }
+                if (instance in owners) return@forEachProjectedBase
+                owners[instance] = "_${rawName.substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+                plan.typesByQualifiedName[rawName]?.let { visit(it, baseArguments) }
             }
+            path.remove(type.qualifiedName)
         }
-
-    private data class InterfaceNativeProjectionOwnerBinding(
-        val ownerCachePropertyName: String,
-        val ownerInterfaceInstanceName: String,
-        val rawInterfaceQualifiedName: String,
-    )
-
-    private fun resolvedInterfaceInstanceName(
-        substitutedInterfaceName: String,
-        resolvedRawName: String,
-    ): String =
-        if ('<' in substitutedInterfaceName && substitutedInterfaceName.endsWith('>')) {
-            "$resolvedRawName<${substitutedInterfaceName.substringAfter('<').substringBeforeLast('>')}>"
-        } else {
-            resolvedRawName
-        }
+        visit(plan.type, genericArguments)
+        return owners
+    }
 
     private fun interfaceNativeProjectionCollectionSlotBindings(
         mutableCollectionBindings: List<KotlinProjectionMutableCollectionBinding>,
@@ -1224,7 +1132,7 @@ class KotlinProjectionRenderer(
 
     private data class InterfaceNativeProjectionProxyBinding(
         val interfaceType: WinRTTypeDefinition,
-        val instantiatedType: WinRTTypeDefinition,
+        val genericArguments: List<WinRTTypeRef>,
         val interfaceInstanceName: String,
         val genericTypeArguments: List<KotlinProjectionAbiTypeBinding>,
     )
@@ -1261,123 +1169,47 @@ class KotlinProjectionRenderer(
         interfaceInstanceName: String,
         genericArguments: List<WinRTTypeRef>,
         genericTypeArguments: List<KotlinProjectionAbiTypeBinding>,
-    ): List<InterfaceNativeProjectionProxyBinding> =
-        collectInterfaceNativeProjectionProxyBindings(
-            interfaceType = plan.type,
-            interfaceInstanceName = interfaceInstanceName,
-            plan = plan,
-            visited = linkedSetOf(),
-            genericArguments = genericArguments,
-            genericTypeArguments = genericTypeArguments,
-        )
-
-    private fun collectInterfaceNativeProjectionProxyBindings(
-        interfaceType: WinRTTypeDefinition,
-        interfaceInstanceName: String,
-        plan: KotlinTypeProjectionPlan,
-        visited: MutableSet<String>,
-        genericArguments: List<WinRTTypeRef>,
-        genericTypeArguments: List<KotlinProjectionAbiTypeBinding>,
-    ): List<InterfaceNativeProjectionProxyBinding> {
-        if (!visited.add(interfaceInstanceName)) return emptyList()
-        return buildList {
-            interfaceType.implementedInterfaces.forEach { implemented ->
-                val substitutedInterfaceName = implemented.interfaceType
-                    .substituteTypeParameters(genericArguments)
-                    .normalized()
-                    .typeName
-                val implementedRawName = substitutedInterfaceName.substringBefore('<').removeSuffix("?")
-                val resolvedImplementedRawName = resolveImplementedInterfaceRawName(
-                    implementedRawName,
-                    interfaceType.namespace,
-                    plan.typesByQualifiedName,
-                )
-                val mappedType = mappedTypeByAbiName(resolvedImplementedRawName) ?: mappedTypeByAbiName(implementedRawName)
-                if (
-                    isRuntimeOwnedMappedTypeName(resolvedImplementedRawName) ||
-                    isMappedCollectionInterfaceName(resolvedImplementedRawName) ||
-                    mappedType?.closedGenericAdapter != null
-                ) {
-                    return@forEach
+    ): List<InterfaceNativeProjectionProxyBinding> = buildList {
+        val visited = hashSetOf<String>()
+        val path = hashSetOf<String>()
+        fun visit(
+            type: WinRTTypeDefinition,
+            instance: String,
+            arguments: List<WinRTTypeRef>,
+            abiArguments: List<KotlinProjectionAbiTypeBinding>,
+        ) {
+            // A diamond can have distinct closed bases. A cycle can grow its arguments
+            // without repeating a closed name, so guard the current path by declaration.
+            if (type.qualifiedName in path || !visited.add(instance)) return
+            path.add(type.qualifiedName)
+            type.forEachProjectedBase(plan, arguments) { rawName, baseArguments, implemented ->
+                val base = plan.typesByQualifiedName[rawName] ?: return@forEachProjectedBase
+                val binding = renderAbiTypeBinding(implemented.interfaceName, plan.typesByQualifiedName, type.namespace)
+                    .substituteGenericTypeArguments(abiArguments)
+                val name = if (binding.typeArguments.isEmpty()) rawName else {
+                    binding.typeArguments.joinToString(prefix = "$rawName<", postfix = ">") { it.typeName }
                 }
-                val implementedBinding = renderAbiTypeBinding(
-                    typeName = implemented.interfaceName,
-                    typesByQualifiedName = plan.typesByQualifiedName,
-                    currentNamespace = interfaceType.namespace,
-                ).substituteGenericTypeArguments(genericTypeArguments)
-                val implementedInstanceName = if (implementedBinding.typeArguments.isEmpty()) {
-                    resolvedImplementedRawName
-                } else {
-                    implementedBinding.typeArguments.joinToString(
-                        prefix = "$resolvedImplementedRawName<",
-                        postfix = ">",
-                    ) { argument -> argument.typeName }
-                }
-                plan.typesByQualifiedName[resolvedImplementedRawName]?.let { baseType ->
-                    addAll(
-                        collectInterfaceNativeProjectionProxyBindings(
-                            interfaceType = baseType,
-                            interfaceInstanceName = implementedInstanceName,
-                            plan = plan,
-                            visited = visited,
-                            genericArguments = genericArgumentTypeRefs(substitutedInterfaceName),
-                            genericTypeArguments = implementedBinding.typeArguments,
-                        ),
-                    )
-                }
+                visit(base, name, baseArguments, binding.typeArguments)
             }
-            add(
-                InterfaceNativeProjectionProxyBinding(
-                    interfaceType = interfaceType,
-                    instantiatedType = interfaceType.substituteInterfaceMembers(genericArguments),
-                    interfaceInstanceName = interfaceInstanceName,
-                    genericTypeArguments = genericTypeArguments,
-                ),
-            )
+            path.remove(type.qualifiedName)
+            add(InterfaceNativeProjectionProxyBinding(type, arguments, instance, abiArguments))
         }
+        visit(plan.type, interfaceInstanceName, genericArguments, genericTypeArguments)
     }
 
     internal fun collectInterfaceProxyTypes(
         plan: KotlinTypeProjectionPlan,
         genericArguments: List<WinRTTypeRef>,
-    ): List<WinRTTypeDefinition> =
-        collectInterfaceProxyTypes(plan.type, plan, linkedSetOf(), genericArguments)
-
-    private fun collectInterfaceProxyTypes(
-        interfaceType: WinRTTypeDefinition,
-        plan: KotlinTypeProjectionPlan,
-        visited: MutableSet<String>,
-        genericArguments: List<WinRTTypeRef>,
-    ): List<WinRTTypeDefinition> {
-        if (!visited.add(interfaceType.qualifiedName)) {
-            return emptyList()
-        }
-        return buildList {
-            interfaceType.implementedInterfaces.forEach { implemented ->
-                val substitutedInterfaceName = implemented.interfaceType
-                    .substituteTypeParameters(genericArguments)
-                    .normalized()
-                    .typeName
-                val implementedRawName = substitutedInterfaceName.substringBefore('<').removeSuffix("?")
-                val resolvedImplementedRawName = resolveImplementedInterfaceRawName(
-                    implementedRawName,
-                    interfaceType.namespace,
-                    plan.typesByQualifiedName,
-                )
-                val mappedType = mappedTypeByAbiName(resolvedImplementedRawName) ?: mappedTypeByAbiName(implementedRawName)
-                if (
-                    isRuntimeOwnedMappedTypeName(resolvedImplementedRawName) ||
-                    isMappedCollectionInterfaceName(resolvedImplementedRawName) ||
-                    mappedType?.descriptionName == "Iterator"
-                ) {
-                    return@forEach
-                }
-                plan.typesByQualifiedName[resolvedImplementedRawName]?.let { baseType ->
-                    addAll(collectInterfaceProxyTypes(baseType, plan, visited, genericArgumentTypeRefs(substitutedInterfaceName)))
-                }
+    ): List<WinRTTypeDefinition> = buildList {
+        val visited = hashSetOf<String>()
+        fun visit(type: WinRTTypeDefinition, arguments: List<WinRTTypeRef>) {
+            if (!visited.add(type.qualifiedName)) return
+            type.forEachProjectedBase(plan, arguments) { rawName, baseArguments, _ ->
+                plan.typesByQualifiedName[rawName]?.let { visit(it, baseArguments) }
             }
-            add(interfaceType.substituteInterfaceMembers(genericArguments))
+            add(type.substituteInterfaceMembers(arguments))
         }
+        visit(plan.type, genericArguments)
     }
 
     internal fun renderAbiTypeBinding(
@@ -2581,7 +2413,7 @@ class KotlinProjectionRenderer(
         return plan.type.implementedInterfaces
             .flatMap { implemented -> collectRequiredForwardInterfaceTypes(implemented.interfaceName, plan, mutableSetOf()) }
             .firstOrNull { required ->
-                mappedTypeByAbiName(required.interfaceName.substringBefore('<').removeSuffix("?"))?.descriptionName == "Iterator" &&
+                mappedTypeByAbiName(required.interfaceName.substringBefore('<').removeSuffix("?"))?.isIterator == true &&
                     required.genericArguments.size == 1
             }
             ?.let { required ->
@@ -3928,7 +3760,7 @@ class KotlinProjectionRenderer(
         plan: KotlinTypeProjectionPlan,
     ): CodeBlock? {
         val rawInterfaceName = interfaceName.substringBefore('<').removeSuffix("?")
-        if (mappedTypeByAbiName(rawInterfaceName)?.descriptionName != "Iterator") {
+        if (mappedTypeByAbiName(rawInterfaceName)?.isIterator != true) {
             return null
         }
         val elementTypeName = splitGenericArguments(interfaceName.substringAfter('<').substringBeforeLast('>'))

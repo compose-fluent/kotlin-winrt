@@ -670,6 +670,12 @@ internal data class KotlinProjectionMappedType(
             "Mapped type '$abiQualifiedName' cannot be both read-only and mutable."
         }
     }
+
+    val isIterator: Boolean
+        get() = closedGenericAdapter?.runtimeProjectionClassName == WINRT_ITERATOR_PROJECTION_CLASS_NAME
+
+    val isCollectionOrIterator: Boolean
+        get() = readOnlyCollectionKind != null || mutableCollectionKind != null || isIterator
 }
 
 internal data class KotlinProjectionCustomStructAbi(

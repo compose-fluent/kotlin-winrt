@@ -10,6 +10,39 @@ import org.junit.Test
 
 class KotlinSupportNodeSharingTest {
     @Test
+    fun native_projection_resolves_diamond_bases_once_per_instance() {
+        val root = WinRTTypeDefinition("Sample", "IRoot", WinRTTypeKind.Interface,
+            iid = Guid("b71a9a8e-72ad-4393-986d-2713f12340ec"))
+        val initial = KotlinProjectionPlanner().plan(
+            WinRTMetadataModel(listOf(WinRTNamespace("Sample", listOf(root))))
+        ).single()
+        val types = mutableMapOf<String, WinRTTypeDefinition>()
+        fun add(name: String, vararg bases: WinRTTypeDefinition): WinRTTypeDefinition {
+            val type = root.copy(name = name, implementedInterfaces = bases.map {
+                WinRTInterfaceImplementationDefinition(it.qualifiedName)
+            })
+            types[type.qualifiedName] = type
+            return type
+        }
+        var parent = add("IBase")
+        repeat(8) { level ->
+            parent = add("IMerge$level", add("ILeft$level", parent), add("IRight$level", parent))
+        }
+        var reads = 0
+        val index = object : Map<String, WinRTTypeDefinition> by types {
+            override fun get(key: String): WinRTTypeDefinition? = types[key].also { reads++ }
+        }
+        val plan = initial.copy(type = parent, typesByQualifiedName = index)
+        val renderer = KotlinProjectionRenderer()
+        val projection = renderer.renderInterfaceNativeProjection(plan)
+        assertEquals(1, projection.propertySpecs.count { it.name == "_iBase" })
+        // The owner and proxy passes can each read a base. Walking every path takes
+        // over a thousand reads even for this small graph of 25 declarations.
+        assertTrue("Unexpected metadata reads: $reads", reads <= types.size * 8)
+        assertEquals(types.keys, renderer.collectInterfaceProxyTypes(plan).map { it.qualifiedName }.toSet())
+    }
+
+    @Test
     fun closed_iterator_reuses_its_element_adapter_in_both_directions_and_wrap() {
         val model = WinRTMetadataModel(namespaces = listOf(
             WinRTNamespace("Sample", types = listOf(WinRTTypeDefinition(

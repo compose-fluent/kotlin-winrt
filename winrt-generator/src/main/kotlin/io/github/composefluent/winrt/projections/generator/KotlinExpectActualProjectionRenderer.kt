@@ -704,12 +704,12 @@ internal class KotlinExpectActualProjectionRenderer(
             .addSuperclassConstructorParameter("nativeObject")
             .addSuperclassConstructorParameter(primaryTypeHandleExpression)
 
-        baseRenderer.addInterfaceNativeProjectionMemberCaches(builder, plan, emptyList(), emptyList(), emptyList())
+        val owners = baseRenderer.addInterfaceNativeProjectionMemberCaches(builder, plan, emptyList(), emptyList(), emptyList())
         val emittedMethods = mutableSetOf<String>()
         val emittedProperties = mutableSetOf<String>()
         val emittedEvents = mutableSetOf<String>()
         baseRenderer.collectInterfaceProxyTypes(plan).forEach { interfaceType ->
-            val invokeTarget = baseRenderer.interfaceNativeProjectionObjectReference(plan, interfaceType).toString()
+            val invokeTarget = owners[interfaceType.qualifiedName] ?: "nativeObject"
             interfaceType.methods.filter(WinRTMethodDefinition::isOrdinaryProjectedMethod).forEach { method ->
                 val key = projectedMethodSignatureKey(method)
                 if (emittedMethods.add(key)) {
@@ -736,7 +736,7 @@ internal class KotlinExpectActualProjectionRenderer(
                             ?.events
                             ?.firstOrNull { rawEvent -> rawEvent.name == event.name }
                             ?.delegateTypeName,
-                        eventSourceObjectReference = baseRenderer.interfaceNativeProjectionObjectReference(plan, interfaceType),
+                        eventSourceObjectReference = CodeBlock.of("%L", invokeTarget),
                         eventSourceAddSlot = baseRenderer.metadataSlotExpression(interfaceType, "${event.name.uppercase()}_ADD_SLOT"),
                         fallbackToAddRemove = false,
                         xamlLifetime = interfaceType.hasXamlEventLifetime,
