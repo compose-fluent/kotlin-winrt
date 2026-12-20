@@ -20660,6 +20660,7 @@ class KotlinProjectionGeneratorTest {
 
         WinRTComInteropAdapters.all.forEach { adapter ->
             val source = filesByPath.getValue("${adapter.projectedTypeName.replace('.', '/')}.kt").contents
+            assertFalse(source, source.contains("WinRTProjectionIntrinsic"))
             adapter.methods.forEach { method ->
                 val parameters = method.parameters.joinToString(", ") { parameter ->
                     "${parameter.name}: ${comInteropGeneratedParameterType(parameter)}"
@@ -20687,9 +20688,10 @@ class KotlinProjectionGeneratorTest {
         assertTrue(moduleCallSites.projectionCallSiteCount() > 0)
         assertTrue(moduleCallSites.contains("IInspectableReference"))
         assertTrue(moduleCallSites.contains("): Unit"))
-        assertFalse(moduleCallSites.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
+        val declaredReferences = moduleCallSites.split("@WinRTProjectionAbiType(").drop(1)
+            .filter { it.substringBefore(")").contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE") }
+        assertTrue(declaredReferences.all { it.substringBefore(")").contains("Windows.Foundation.IAsync") })
         assertFalse(moduleCallSites.contains("winRTProjectionMarshaler("))
-        assertFalse(moduleCallSites.contains("WinRTProjectionIntrinsic"))
     }
 
     @Test
@@ -20720,8 +20722,9 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun generator_emits_async_com_interop_methods_with_scoped_abi_marshalling() {
+        val model = interopSourceAdditionModel()
         val filesByPath = interopSourceAdditionGenerator()
-            .generate(interopSourceAdditionModel())
+            .generate(model)
             .associateBy(KotlinProjectionFile::relativePath)
         val callSiteSupport = filesByPath.values
             .single { file -> file.relativePath.endsWith("/WinRTModulePlatformAbiCall.kt") }
@@ -20734,14 +20737,17 @@ class KotlinProjectionGeneratorTest {
             return source.substring(start, end)
         }
         fun callSiteBlock(methodSource: String): String {
-            val start = methodSource.indexOf("val __asyncReference =")
+            val start = methodSource.indexOf(".use { interop ->")
             assertTrue(methodSource, start >= 0)
-            val end = listOf(
-                methodSource.indexOf("WinRTAsyncProjectionInterop", start),
-                methodSource.indexOf("WinRTAsyncActionReference(", start),
-            ).filter { index -> index >= 0 }.minOrNull() ?: -1
-            assertTrue(methodSource, end >= 0)
-            return methodSource.substring(start, end)
+            return methodSource.substring(start)
+        }
+        fun assertOperationId(methodSource: String, signature: WinRTTypeSignature) {
+            val iid = ParameterizedInterfaceId.createFromParameterizedInterface(
+                io.github.composefluent.winrt.runtime.WinRTAsyncInterfaceIds.IAsyncOperationGeneric, signature,
+            )
+            val name = requireNotNull(Regex("metadata_[a-f0-9]{16}").find(methodSource)) { methodSource }.value
+            assertTrue(callSiteSupport, callSiteSupport.contains("val $name: Guid = Guid(\"$iid\")"))
+            assertTrue(callSiteSupport, callSiteSupport.contains("interfaceId = WinRTModulePlatformAbiCall.$name,"))
         }
         fun assertResultIidIsLastAbiArgument(methodSource: String) {
             val callSite = callSiteBlock(methodSource)
@@ -20756,16 +20762,18 @@ class KotlinProjectionGeneratorTest {
         val printManager = filesByPath.getValue("windows/graphics/printing/PrintManagerInterop.kt").contents
         val showPrintUi = methodBlock(printManager, "showPrintUIForWindowAsync")
         assertTrue(showPrintUi.contains("public fun showPrintUIForWindowAsync(appWindow: RawAddress): WinRTAsyncOperationReference<Boolean>"))
-        assertTrue(showPrintUi.contains("WinRTAsyncOperationReference.interfaceId(WinRTTypeSignature.boolean())"))
-        assertTrue(callSiteBlock(showPrintUi).contains("WinRTModulePlatformAbiCall."))
+        assertOperationId(showPrintUi, WinRTTypeSignature.boolean())
+        assertTrue(callSiteBlock(showPrintUi).contains("Windows.Foundation.IAsyncOperation<Boolean>"))
         assertFalse(printManager.contains("WinRTProjectionIntrinsic"))
-        assertTrue(printManager.contains("import io.github.composefluent.winrt.runtime.WinRTAsyncProjectionInterop"))
-        assertTrue(printManager.contains("import io.github.composefluent.winrt.runtime.WinRTTypeSignature"))
+        assertTrue(callSiteSupport.contains("WinRTAsyncProjectionInterop.fromOwnedOperation<Boolean>("))
 
         val userConsent = filesByPath.getValue("windows/security/credentials/ui/UserConsentVerifierInterop.kt").contents
         val requestVerification = methodBlock(userConsent, "requestVerificationForWindowAsync")
         assertTrue(requestVerification.contains("public fun requestVerificationForWindowAsync(appWindow: RawAddress, message: String): WinRTAsyncOperationReference<UserConsentVerificationResult>"))
-        assertTrue(requestVerification.contains("WinRTAsyncOperationReference.interfaceId(WinRTTypeSignature.enum(\"Windows.Security.Credentials.UI.UserConsentVerificationResult\", WinRTTypeSignature.int32()))"))
+        assertOperationId(
+            requestVerification,
+            WinRTTypeSignature.enum("Windows.Security.Credentials.UI.UserConsentVerificationResult", WinRTTypeSignature.int32()),
+        )
         val requestVerificationCallSite = callSiteBlock(requestVerification)
         assertTrue(
             requestVerificationCallSite,
@@ -20775,8 +20783,7 @@ class KotlinProjectionGeneratorTest {
         assertFalse(userConsent.contains("HString.createReference"))
         assertFalse(userConsent.contains("__messageAbi"))
         assertTrue(userConsent.contains("resultIid,"))
-        assertTrue(userConsent.contains("import io.github.composefluent.winrt.runtime.WinRTAsyncProjectionInterop"))
-        assertTrue(userConsent.contains("import io.github.composefluent.winrt.runtime.WinRTTypeSignature"))
+        assertTrue(callSiteSupport.contains("fromOwnedOperation<UserConsentVerificationResult>("))
 
         val webAuthentication = filesByPath
             .getValue("windows/security/authentication/web/core/WebAuthenticationCoreManagerInterop.kt")
@@ -20785,13 +20792,14 @@ class KotlinProjectionGeneratorTest {
         val requestTokenWithWebAccount = methodBlock(webAuthentication, "requestTokenWithWebAccountForWindowAsync")
         assertTrue(requestToken.contains("public fun requestTokenForWindowAsync(appWindow: RawAddress, request: WebTokenRequest): WinRTAsyncOperationReference<WebTokenRequestResult?>"))
         assertTrue(requestTokenWithWebAccount.contains("public fun requestTokenWithWebAccountForWindowAsync(appWindow: RawAddress, request: WebTokenRequest, webAccount: WebAccount): WinRTAsyncOperationReference<WebTokenRequestResult?>"))
-        assertTrue(requestToken.contains("WinRTAsyncOperationReference.interfaceId(WinRTTypeSignature.runtimeClass(\"Windows.Security.Authentication.Web.Core.WebTokenRequestResult\", WinRTTypeSignature.guid(Guid(\""))
+        val resultName = "Windows.Security.Authentication.Web.Core.WebTokenRequestResult"
+        val resultInterface = requireNotNull(model.typesByQualifiedName[resultName]?.defaultInterfaceName)
+        val defaultIid = requireNotNull(model.typesByQualifiedName[resultInterface]?.iid)
+        assertOperationId(requestToken, WinRTTypeSignature.runtimeClass(resultName, WinRTTypeSignature.guid(defaultIid)))
         assertFalse(requestToken.contains("WebTokenRequestResult.Metadata.DEFAULT_INTERFACE_IID"))
         assertFalse(webAuthentication.contains("winRTProjectionMarshaler("))
         assertFalse(webAuthentication.contains("ProjectionMarshaler.abi"))
-        assertTrue(webAuthentication.contains("import io.github.composefluent.winrt.runtime.WinRTAsyncProjectionInterop"))
-        assertTrue(webAuthentication.contains("import io.github.composefluent.winrt.runtime.WinRTTypeSignature"))
-        assertTrue(webAuthentication.contains("import io.github.composefluent.winrt.runtime.IUnknownReference"))
+        assertTrue(callSiteSupport.contains("fromOwnedOperation<WebTokenRequestResult?>("))
         assertFalse(webAuthentication.contains("import io.github.composefluent.winrt.runtime.winRTProjectionMarshaler"))
         assertTrue(webAuthentication.contains("import windows.security.credentials.WebAccount"))
 
@@ -20801,6 +20809,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(showManageAccounts.contains("public fun showManageAccountsForWindowAsync(appWindow: RawAddress): WinRTAsyncActionReference"))
         assertTrue(showAddAccount.contains("public fun showAddAccountForWindowAsync(appWindow: RawAddress): WinRTAsyncActionReference"))
         assertTrue(accountsSettings.contains("WinRTAsyncInterfaceIds.IAsyncAction"))
+        assertTrue(callSiteSupport.contains("WinRTAsyncProjectionInterop.fromOwnedAction(__abi)"))
 
         listOf(showPrintUi, requestVerification, requestToken, requestTokenWithWebAccount, showManageAccounts, showAddAccount)
             .forEach(::assertResultIidIsLastAbiArgument)
@@ -20820,12 +20829,21 @@ class KotlinProjectionGeneratorTest {
                 "val __winrtCallSiteArgument4: windows.security.credentials.WebAccount? = webAccount",
             ),
         )
-        assertFalse(callSiteSupport.contains("kind = WinRTProjectionAbiTypeKind.COM_REFERENCE"))
+        val resultCodecs = callSiteSupport.split("@WinRTProjectionAbiCodec(").drop(1).map { it.substringBefore(")") }
+        assertEquals(4, resultCodecs.size)
+        for (codec in resultCodecs) {
+            assertTrue(codec, codec.contains("role = WinRTProjectionAbiCodecRole.FROM_ABI"))
+            assertTrue(codec, codec.contains("consumesOwnedAbi = true"))
+        }
+        assertFalse(callSiteSupport.contains("IUnknownReference"))
         assertFalse(callSiteSupport.contains("role = WinRTProjectionAbiCodecRole.TO_ABI"))
         assertFalse(callSiteSupport.contains("role = WinRTProjectionAbiCodecRole.CREATE_MARSHALER"))
 
         listOf(printManager, userConsent, webAuthentication, accountsSettings).forEach { source ->
-            assertTrue(source.contains("val __asyncReference ="))
+            assertFalse(source, source.contains("__asyncReference"))
+            assertFalse(source, source.contains(".pointer.asRawAddress()"))
+            assertFalse(source, source.contains("WinRTAsyncProjectionInterop"))
+            assertTrue(source, source.contains("WINRT_E_NULL_ABI_RETURN"))
             assertFalse(source.contains("WinRTProjectionIntrinsic"))
             assertFalse(source.contains("ComVtableInvoker"))
             assertFalse(source.contains("invokeGenericArgs"))

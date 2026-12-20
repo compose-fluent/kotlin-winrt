@@ -26,15 +26,7 @@ internal class KotlinComInteropSourceRenderer(
         val metadataLookupIndex = model.lookupIndex()
         val queryIidName = "I_${descriptor.name.toScreamingSnakeCase()}_IID"
         val methods = descriptor.methods.map { method ->
-            when (method.result) {
-                is WinRTComInteropResultDescriptor.ProjectedRuntimeClass ->
-                    renderRuntimeClassMethod(descriptor, method, queryIidName, typesByQualifiedName)
-                WinRTComInteropResultDescriptor.UnitResult ->
-                    renderUnitMethod(descriptor, method, queryIidName)
-                WinRTComInteropResultDescriptor.AsyncAction,
-                is WinRTComInteropResultDescriptor.AsyncOperation,
-                -> renderAsyncMethod(descriptor, method, queryIidName, typesByQualifiedName)
-            }
+            renderMethod(descriptor, method, queryIidName, typesByQualifiedName)
         }
         val constantResultIids = descriptor.methods
             .mapNotNull { method ->
@@ -51,14 +43,14 @@ internal class KotlinComInteropSourceRenderer(
             appendLine()
             appendLine("import io.github.composefluent.winrt.runtime.ActivationFactory")
             appendLine("import io.github.composefluent.winrt.runtime.Guid")
-            appendLine("import io.github.composefluent.winrt.runtime.IUnknownReference")
             appendLine("import io.github.composefluent.winrt.runtime.PlatformAbi")
             appendLine("import io.github.composefluent.winrt.runtime.RawAddress")
-            appendLine("import io.github.composefluent.winrt.runtime.WinRTAsyncActionReference")
-            appendLine("import io.github.composefluent.winrt.runtime.WinRTAsyncInterfaceIds")
-            appendLine("import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference")
-            appendLine("import io.github.composefluent.winrt.runtime.WinRTAsyncProjectionInterop")
-            appendLine("import io.github.composefluent.winrt.runtime.WinRTTypeSignature")
+            if (descriptor.methods.any { it.result == WinRTComInteropResultDescriptor.AsyncAction }) {
+                appendLine("import io.github.composefluent.winrt.runtime.WinRTAsyncActionReference")
+            }
+            if (descriptor.methods.any { it.result is WinRTComInteropResultDescriptor.AsyncOperation }) {
+                appendLine("import io.github.composefluent.winrt.runtime.WinRTAsyncOperationReference")
+            }
             foreignProjectedImports.forEach { importName ->
                 appendLine("import $importName")
             }
@@ -98,26 +90,36 @@ internal class KotlinComInteropSourceRenderer(
     ) {
         val typesByQualifiedName = model.typesByQualifiedName
         descriptor.methods.forEach { method ->
-            modulePlatformAbiCalls.observe(prepareMethodCall(descriptor, method, typesByQualifiedName))
+            val plan = methodPlan(descriptor, method, typesByQualifiedName)
+            modulePlatformAbiCalls.observe(prepareMethodCall(descriptor, method, plan))
         }
     }
 
-    private fun prepareMethodCall(
+    private fun methodPlan(
         descriptor: WinRTComInteropAdapterDescriptor,
         method: WinRTComInteropMethodDescriptor,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): KotlinTypedProjectionCallSiteInvocation {
-        val returnBinding = when (method.result) {
+    ): KotlinProjectionAbiCallPlan {
+        val result = method.result
+        if ((result is WinRTComInteropResultDescriptor.ProjectedRuntimeClass || result == WinRTComInteropResultDescriptor.UnitResult) &&
+            method.parameters.any { it.type != WinRTComInteropParameterType.RawAddress }
+        ) {
+            unsupportedMethod(descriptor, method, "runtime-class and unit results only support RawAddress parameters")
+        }
+        // The output codec owns the returned pointer. Wrapping an intermediate IUnknown's
+        // address a second time would give two independently finalized objects one COM ref.
+        val returnBinding = when (result) {
             is WinRTComInteropResultDescriptor.ProjectedRuntimeClass -> KotlinProjectionAbiTypeBinding(
                 KotlinProjectionAbiValueKind.InspectableReference, IINSPECTABLE_REFERENCE_CLASS_NAME.canonicalName,
             )
             WinRTComInteropResultDescriptor.UnitResult ->
                 KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit")
-            WinRTComInteropResultDescriptor.AsyncAction,
-            is WinRTComInteropResultDescriptor.AsyncOperation,
-            -> KotlinProjectionAbiTypeBinding(
-                KotlinProjectionAbiValueKind.UnknownReference, IUNKNOWN_REFERENCE_CLASS_NAME.canonicalName,
-            )
+            WinRTComInteropResultDescriptor.AsyncAction ->
+                typeRenderer.renderAbiTypeBinding("Windows.Foundation.IAsyncAction", typesByQualifiedName, descriptor.namespace)
+            is WinRTComInteropResultDescriptor.AsyncOperation ->
+                typeRenderer.renderAbiTypeBinding(
+                    "Windows.Foundation.IAsyncOperation<${result.resultTypeName}>", typesByQualifiedName, descriptor.namespace,
+                )
         }
         val parameters = method.parameters.map { parameter ->
             KotlinProjectionAbiParameterBinding(
@@ -129,15 +131,21 @@ internal class KotlinComInteropSourceRenderer(
         }
         val callParameters = if (method.result == WinRTComInteropResultDescriptor.UnitResult) parameters else
             parameters + KotlinProjectionAbiParameterBinding("resultIid", typeRenderer.renderAbiTypeBinding("RawAddress"))
-        val callPlan = typeRenderer.requireAbiCallPlan(
+        return typeRenderer.requireAbiCallPlan(
             bindingName = "${descriptor.projectedTypeName}.${method.name}",
             returnBinding = returnBinding,
             parameterBindings = callParameters,
         )
-        return requireNotNull(typeRenderer.composeTypedProjectionCallSite(callPlan, modulePlatformAbiCalls)) {
+    }
+
+    private fun prepareMethodCall(
+        descriptor: WinRTComInteropAdapterDescriptor,
+        method: WinRTComInteropMethodDescriptor,
+        callPlan: KotlinProjectionAbiCallPlan,
+    ): KotlinTypedProjectionCallSiteInvocation =
+        requireNotNull(typeRenderer.composeTypedProjectionCallSite(callPlan, modulePlatformAbiCalls)) {
             "COM interop method ${descriptor.projectedTypeName}.${method.name} must fold every ABI marshaler slot."
         }
-    }
 
     private fun renderForeignProjectedImports(
         descriptor: WinRTComInteropAdapterDescriptor,
@@ -173,180 +181,66 @@ internal class KotlinComInteropSourceRenderer(
             .sorted()
             .toList()
 
-    private fun renderRuntimeClassMethod(
+    private fun renderMethod(
         descriptor: WinRTComInteropAdapterDescriptor,
         method: WinRTComInteropMethodDescriptor,
         queryIidName: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     ): String {
-        val result = method.result as? WinRTComInteropResultDescriptor.ProjectedRuntimeClass
-            ?: unsupportedMethod(descriptor, method, "expected a projected runtime-class result")
-        if (method.parameters.any { parameter -> parameter.type != WinRTComInteropParameterType.RawAddress }) {
-            unsupportedMethod(descriptor, method, "runtime-class results only support RawAddress parameters")
+        val plan = methodPlan(descriptor, method, typesByQualifiedName)
+        val parameters = method.parameters.indices.joinToString(", ") { index ->
+            val binding = plan.parameterSlots[index].binding
+            val type = projectionClassNameForQualifiedName(binding.typeBinding.resolvedTypeName).simpleName
+            "${binding.name}: $type"
         }
-        val resultBinding = typeRenderer.renderAbiTypeBinding(
-            result.typeName,
-            typesByQualifiedName,
-            descriptor.namespace,
-        )
-        val resultTypeName = projectionClassNameForQualifiedName(resultBinding.resolvedTypeName).simpleName
-        val activationTypeName = descriptor.activationTypeName.substringAfterLast('.')
-        val resultIidExpression = when (val iidSource = result.iidSource) {
-            WinRTComInteropRuntimeClassIidSource.DefaultInterface ->
-                "$resultTypeName.Metadata.DEFAULT_INTERFACE_IID"
-            is WinRTComInteropRuntimeClassIidSource.Constant ->
-                "${resultTypeName.toScreamingSnakeCase()}_RESULT_IID"
-        }
-        val publicParameters = method.parameters.joinToString(", ") { parameter ->
-            "${parameter.name}: RawAddress"
-        }
-        val invocation = renderCallSite(descriptor, method, typesByQualifiedName)
-        return buildString {
-            appendLine("public fun ${method.name}($publicParameters): $resultTypeName =")
-            appendLine("    PlatformAbi.confinedScope().use { scope ->")
-            appendLine("        val resultIid = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE.toLong())")
-            appendLine("        PlatformAbi.writeGuid(resultIid, $resultIidExpression)")
-            appendLine("        ActivationFactory.get($activationTypeName.Metadata.TYPE_NAME, $queryIidName).use { interop ->")
-            appendLine("            $resultTypeName.Metadata.wrap(")
-            appendLine(invocation.renderCallSiteSource(descriptor.projectedPackageName).prependIndent("                "))
-            appendLine("            )")
-            appendLine("        }")
-            append("    }")
-        }
-    }
-
-    private fun renderUnitMethod(
-        descriptor: WinRTComInteropAdapterDescriptor,
-        method: WinRTComInteropMethodDescriptor,
-        queryIidName: String,
-    ): String {
-        if (method.result != WinRTComInteropResultDescriptor.UnitResult) {
-            unsupportedMethod(descriptor, method, "expected a unit result")
-        }
-        if (method.parameters.any { parameter -> parameter.type != WinRTComInteropParameterType.RawAddress }) {
-            unsupportedMethod(descriptor, method, "unit results only support RawAddress parameters")
-        }
-        val activationTypeName = descriptor.activationTypeName.substringAfterLast('.')
-        val publicParameters = method.parameters.joinToString(", ") { parameter ->
-            "${parameter.name}: RawAddress"
-        }
-        val invocation = renderCallSite(descriptor, method, emptyMap())
-        return buildString {
-            appendLine("public fun ${method.name}($publicParameters) {")
-            appendLine("    ActivationFactory.get($activationTypeName.Metadata.TYPE_NAME, $queryIidName).use { interop ->")
-            appendLine(invocation.renderCallSiteSource(descriptor.projectedPackageName).prependIndent("        "))
-            appendLine("    }")
-            append("}")
-        }
-    }
-
-    private fun renderAsyncMethod(
-        descriptor: WinRTComInteropAdapterDescriptor,
-        method: WinRTComInteropMethodDescriptor,
-        queryIidName: String,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): String {
-        val result = method.result
-        val asyncReturnTypeName = when (result) {
-            WinRTComInteropResultDescriptor.AsyncAction -> "Windows.Foundation.IAsyncAction"
-            is WinRTComInteropResultDescriptor.AsyncOperation ->
-                "Windows.Foundation.IAsyncOperation<${result.resultTypeName}>"
-            WinRTComInteropResultDescriptor.UnitResult,
-            is WinRTComInteropResultDescriptor.ProjectedRuntimeClass,
-            -> unsupportedMethod(descriptor, method, "expected an async result")
-        }
-        val asyncReturnBinding = typeRenderer.renderAbiTypeBinding(
-            asyncReturnTypeName,
-            typesByQualifiedName,
-            descriptor.namespace,
-        )
-        val publicReturnType = when (result) {
-            WinRTComInteropResultDescriptor.AsyncAction -> "WinRTAsyncActionReference"
-            is WinRTComInteropResultDescriptor.AsyncOperation -> {
-                val resultBinding = typeRenderer.renderAbiTypeBinding(
-                    result.resultTypeName,
-                    typesByQualifiedName,
-                    descriptor.namespace,
-                )
-                CodeBlock.of("%T<%T>", WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME,
-                    typeRenderer.resolveValueTypeName(resultBinding))
-                    .renderComInteropSource(descriptor.projectedPackageName)
-                    .replace("kotlin.", "")
-            }
-            WinRTComInteropResultDescriptor.UnitResult,
-            is WinRTComInteropResultDescriptor.ProjectedRuntimeClass,
-            -> unsupportedMethod(descriptor, method, "expected an async result")
-        }
-        val parameterBindings = method.parameters.map { parameter ->
-            KotlinProjectionAbiParameterBinding(
-                name = parameter.name,
-                typeBinding = typeRenderer.renderAbiTypeBinding(
-                    comInteropParameterTypeName(parameter),
-                    typesByQualifiedName,
-                    descriptor.namespace,
-                ),
-            )
-        }
-        val resultIidExpression = when (result) {
-            WinRTComInteropResultDescriptor.AsyncAction -> "WinRTAsyncInterfaceIds.IAsyncAction"
-            is WinRTComInteropResultDescriptor.AsyncOperation -> {
-                val resultBinding = typeRenderer.renderAbiTypeBinding(
-                    result.resultTypeName,
-                    typesByQualifiedName,
-                    descriptor.namespace,
-                )
-                val resultSignature = typeRenderer.abiTypeSignature(resultBinding)
-                    ?: unsupportedMethod(
-                        descriptor,
-                        method,
-                        "async operation result '${result.resultTypeName}' has no ABI type signature",
-                    )
-                "WinRTAsyncOperationReference.interfaceId(${resultSignature.renderComInteropSource(descriptor.projectedPackageName)})"
-            }
-            WinRTComInteropResultDescriptor.UnitResult,
-            is WinRTComInteropResultDescriptor.ProjectedRuntimeClass,
-            -> unsupportedMethod(descriptor, method, "expected an async result")
-        }
-        val asyncExpression = typeRenderer.asyncReferenceExpression(
-            returnBinding = asyncReturnBinding,
-            pointerExpression = CodeBlock.of(
-                "__asyncReference.pointer.asRawAddress()",
-            ),
-        ) ?: unsupportedMethod(
-            descriptor,
-            method,
-            "async return type '$asyncReturnTypeName' cannot be lowered to an async reference",
-        )
-        val publicParameters = method.parameters.zip(parameterBindings).joinToString(", ") { (parameter, binding) ->
-            "${parameter.name}: ${projectionClassNameForQualifiedName(binding.typeBinding.resolvedTypeName).simpleName}"
-        }
-        val invocation = renderCallSite(descriptor, method, typesByQualifiedName)
-        val activationTypeName = descriptor.activationTypeName.substringAfterLast('.')
-        return buildString {
-            appendLine("public fun ${method.name}($publicParameters): $publicReturnType =")
-            appendLine("    PlatformAbi.confinedScope().use { scope ->")
-            appendLine("        val resultIid = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE.toLong())")
-            appendLine("        PlatformAbi.writeGuid(resultIid, $resultIidExpression)")
-            appendLine("        ActivationFactory.get($activationTypeName.Metadata.TYPE_NAME, $queryIidName).use { interop ->")
-            appendLine("            val __asyncReference =")
-            appendLine(invocation.renderCallSiteSource(descriptor.projectedPackageName).prependIndent("                "))
-            appendLine(asyncExpression.renderComInteropSource(descriptor.projectedPackageName).prependIndent("            "))
-            appendLine("        }")
-            append("    }")
-        }
-    }
-
-    private fun renderCallSite(
-        descriptor: WinRTComInteropAdapterDescriptor,
-        method: WinRTComInteropMethodDescriptor,
-        typesByQualifiedName: Map<String, WinRTTypeDefinition>,
-    ): CodeBlock {
-        val invocation = prepareMethodCall(descriptor, method, typesByQualifiedName)
-        return modulePlatformAbiCalls.typedInvocation(
+        val invocation = modulePlatformAbiCalls.typedInvocation(
             referenceExpression = "interop",
             slotExpression = CodeBlock.of("%L", method.slot),
-            invocation = invocation,
-        )
+            invocation = prepareMethodCall(descriptor, method, plan),
+        ).renderCallSiteSource(descriptor.projectedPackageName)
+        val activationTypeName = descriptor.activationTypeName.substringAfterLast('.')
+        val activate = "ActivationFactory.get($activationTypeName.Metadata.TYPE_NAME, $queryIidName).use { interop ->"
+        val result = method.result
+        if (result == WinRTComInteropResultDescriptor.UnitResult) {
+            return buildString {
+                appendLine("public fun ${method.name}($parameters) {")
+                appendLine("    $activate")
+                appendLine(invocation.prependIndent("        "))
+                appendLine("    }")
+                append("}")
+            }
+        }
+
+        val returnType: String
+        val resultIid: String
+        val readResult: String
+        if (result is WinRTComInteropResultDescriptor.ProjectedRuntimeClass) {
+            val binding = typeRenderer.renderAbiTypeBinding(result.typeName, typesByQualifiedName, descriptor.namespace)
+            returnType = projectionClassNameForQualifiedName(binding.resolvedTypeName).simpleName
+            resultIid = when (val iid = result.iidSource) {
+                WinRTComInteropRuntimeClassIidSource.DefaultInterface -> "$returnType.Metadata.DEFAULT_INTERFACE_IID"
+                is WinRTComInteropRuntimeClassIidSource.Constant -> "${returnType.toScreamingSnakeCase()}_RESULT_IID"
+            }
+            readResult = "$returnType.Metadata.wrap(\n${invocation.prependIndent("    ")}\n)"
+        } else {
+            val binding = plan.returnBinding
+            returnType = CodeBlock.of("%T", typeRenderer.resolveValueTypeName(binding).copy(nullable = false))
+                .renderComInteropSource(descriptor.projectedPackageName).replace("kotlin.", "")
+            val iid = typeRenderer.asyncInterfaceId(binding)
+                ?: unsupportedMethod(descriptor, method, "no async interface ID for '${binding.typeName}'")
+            resultIid = typeRenderer.retainProjectionMetadata(iid).renderCallSiteSource(descriptor.projectedPackageName)
+            readResult = "$invocation ?: error(\"WINRT_E_NULL_ABI_RETURN\")"
+        }
+        return buildString {
+            appendLine("public fun ${method.name}($parameters): $returnType =")
+            appendLine("    PlatformAbi.confinedScope().use { scope ->")
+            appendLine("        val resultIid = PlatformAbi.allocateBytes(scope, Guid.BYTE_SIZE.toLong())")
+            appendLine("        PlatformAbi.writeGuid(resultIid, $resultIid)")
+            appendLine("        $activate")
+            appendLine(readResult.prependIndent("            "))
+            appendLine("        }")
+            append("    }")
+        }
     }
 
     private fun unsupportedMethod(

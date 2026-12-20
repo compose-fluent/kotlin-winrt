@@ -222,8 +222,7 @@ class KotlinProjectionGenerator(
             else -> declarations
         }
         val projectedInterfaceCcwFiles = listOfNotNull(
-            supportRenderer
-                .withModulePlatformAbiCalls(modulePlatformAbiCalls, supportOwnerIdentity)
+            moduleSupportRenderer(inputs, modulePlatformAbiCalls)
                 .renderProjectedInterfaceCcwFactories(
                     projectedInterfaceCcwPlans,
                     semanticHelpers,
@@ -1800,14 +1799,20 @@ class KotlinProjectionGenerator(
             }
             .toMap()
 
+    // Planning and emission must resolve closed signatures against the same WinMD model.
+    private fun moduleSupportRenderer(
+        inputs: KotlinProjectionInputs,
+        calls: KotlinModulePlatformAbiCallSupport?,
+    ): KotlinProjectionSupportRenderer =
+        supportRenderer.withModulePlatformAbiCalls(calls, supportOwnerIdentity, inputs.helpers)
+
     private fun supportFiles(
         inputs: KotlinProjectionInputs,
         plans: List<KotlinTypeProjectionPlan>,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport?,
         output: ProjectionOutput,
     ): List<KotlinProjectionFile> {
-        val supportRendererFiles = supportRenderer
-            .withModulePlatformAbiCalls(modulePlatformAbiCalls, supportOwnerIdentity)
+        val supportRendererFiles = moduleSupportRenderer(inputs, modulePlatformAbiCalls)
             .renderSupport(
                 inputs = inputs,
                 plans = plans,
@@ -1879,7 +1884,7 @@ class KotlinProjectionGenerator(
         )
         val renderers = ModuleRenderers(collector, inputs.helpers, projectedSlotLiterals.orEmpty(), durationAliasPackages.orEmpty())
         plans.forEach { plan -> renderers[plan].collectCallSites(plan) }
-        supportRenderer.collectModulePlatformAbiCalls(
+        moduleSupportRenderer(inputs, collector).collectModulePlatformAbiCalls(
             inputs = inputs,
             plans = supportPlans,
             modulePlatformAbiCalls = collector,

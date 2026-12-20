@@ -64,8 +64,11 @@ class KotlinProjectionSupportRenderer private constructor(
     internal fun withModulePlatformAbiCalls(
         calls: KotlinModulePlatformAbiCallSupport?,
         ownerIdentity: String?,
+        helpers: WinRTMetadataSemanticHelpers? = null,
     ): KotlinProjectionSupportRenderer =
-        KotlinProjectionSupportRenderer(typeRenderer.withModulePlatformAbiCalls(calls, ownerIdentity))
+        KotlinProjectionSupportRenderer(
+            typeRenderer.withModulePlatformAbiCalls(calls, ownerIdentity, guidSignatureHelpers = helpers),
+        )
     private val AUTHORING_ABI_OPERATIONS = listOf(
         "GetAbi",
         "FromAbi",
