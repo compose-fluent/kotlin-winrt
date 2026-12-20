@@ -41,9 +41,12 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     internal val sharesTypedInputs: Boolean get() = emitSupportFile
 
     private val enabledCallNames = enabledCalls?.mapTo(linkedSetOf()) { plan -> plan.functionName }
-    private val calls = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
-    private val observedCalls = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
-    private val observedCallCounts = linkedMapOf<String, Int>()
+    private class ObservedCall(val plan: KotlinTypedProjectionCallSitePlan) {
+        var occurrences = 0
+        var emitted = false
+    }
+
+    private val observedCalls = linkedMapOf<String, ObservedCall>()
     private val platformShapeDescriptorsByHash = linkedMapOf<String, String>()
     private val preparedCallSitePlans = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
     private val codecs = linkedMapOf<String, KotlinProjectionCallSiteCodec>()
@@ -78,10 +81,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     /** Typed plans and physical shapes are intentionally exposed as separate inventories. */
     internal fun observedTypedCallSitePlans(): Set<KotlinTypedProjectionCallSitePlan> =
-        observedCalls.values.toSet()
+        observedCalls.values.mapTo(linkedSetOf()) { it.plan }
 
     internal fun observedPlatformCallShapes(): Set<KotlinProjectionPlatformCallShape> =
-        observedCalls.values.mapTo(linkedSetOf(), KotlinTypedProjectionCallSitePlan::platformShape)
+        observedCalls.values.mapTo(linkedSetOf()) { it.plan.platformShape }
 
     internal fun platformShapeOwnerFqName(shape: KotlinProjectionPlatformCallShape): String =
         callSiteSupportClassName(shape).canonicalName
@@ -216,7 +219,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         slotExpression: CodeBlock,
         invocation: KotlinTypedProjectionCallSiteInvocation,
     ): CodeBlock {
-        val target = record(invocation.plan)
+        val target = invocationTarget(invocation.plan)
         return renderTargetInvocation(
             target = target,
             arguments = listOf(CodeBlock.of("%L", referenceExpression), slotExpression) + invocation.arguments,
@@ -232,7 +235,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         renderContents: Boolean = true,
     ): List<KotlinProjectionFile> {
         // Typed stubs carry WinMD facts; all platform marshaling is lowered from IR.
-        val renderedFunctions = calls.values.associate { it.functionName to renderFunction(it) }
+        val calls = observedCalls.values.mapNotNull { if (it.emitted) it.plan else null }
         val disposalImplementations = indexDisposalImplementations()
         val renderedMetadata = reachableMetadata()
         if (calls.isEmpty() && codecs.isEmpty() && abiTypes.isEmpty() && renderedMetadata.isEmpty()) return emptyList()
@@ -240,7 +243,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             KotlinProjectionGenerationLayout.SingleSourceSet -> ""
             KotlinProjectionGenerationLayout.ExpectActualJvm -> "commonMain/kotlin/"
         }
-        val callsByOwner = calls.values.groupBy { plan -> typedCallSiteSupportClassName(plan) }
+        val callsByOwner = calls.groupBy(::typedCallSiteSupportClassName)
         val codecsByOwner = codecs.values.groupBy { codec -> abiSupportClassName(codec.abiTypeName) }
         val abiTypesByOwner = abiTypes.values.groupBy { metadata -> abiSupportClassName(metadata.abiTypeName) }
         val metadataByOwner = renderedMetadata.groupBy(KotlinProjectionModuleMetadata::owner)
@@ -252,7 +255,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 sourcePrefix = sourcePrefix,
                 owner = owner,
                 renderedCalls = callsByOwner[owner].orEmpty(),
-                renderedFunctions = renderedFunctions,
                 disposalImplementations = disposalImplementations,
                 renderedCodecs = codecsByOwner[owner].orEmpty(),
                 renderedAbiTypes = abiTypesByOwner[owner].orEmpty(),
@@ -263,13 +265,11 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     }
 
     internal fun plannedCalls(minCallOccurrences: Int = 2): Set<KotlinTypedProjectionCallSitePlan> =
-        observedCallCounts
-            .filter { (functionName, count) ->
-                KotlinRuntimeOwnedProjectionCallSites.declarationFor(observedCalls.getValue(functionName)) == null &&
-                    count >= minCallOccurrences
+        observedCalls.values.mapNotNullTo(linkedSetOf()) { call ->
+            call.plan.takeIf {
+                call.occurrences >= minCallOccurrences && KotlinRuntimeOwnedProjectionCallSites.declarationFor(it) == null
             }
-            .keys
-            .mapTo(linkedSetOf()) { functionName -> observedCalls.getValue(functionName) }
+        }
 
     private fun copyPreparedStateFrom(source: KotlinModulePlatformAbiCallSupport) {
         require(source.className == className) {
@@ -280,11 +280,8 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
         preparedCallSitePlans.putAll(source.preparedCallSitePlans)
         platformShapeDescriptorsByHash.putAll(source.platformShapeDescriptorsByHash)
-        enabledCallNames.orEmpty().forEach { functionName ->
-            source.observedCalls[functionName]?.let { plan ->
-                calls[functionName] = plan
-            }
-        }
+        // Business overlays may be compiled separately. Selection in the planning pass
+        // only makes a helper eligible; an emitted invocation makes it necessary.
         codecs.putAll(source.codecs)
         codecsByIdentity.putAll(source.codecsByIdentity)
         abiTypes.putAll(source.abiTypes)
@@ -292,11 +289,19 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         externalMetadataReferences.addAll(source.externalMetadataReferences)
     }
 
-    private fun record(plan: KotlinTypedProjectionCallSitePlan): ModuleCallTarget {
-        val functionName = plan.functionName
+    private fun record(plan: KotlinTypedProjectionCallSitePlan): ObservedCall {
         registerPlatformShape(plan.platformShape)
-        observedCalls.putCallSite(functionName, plan)
-        observedCallCounts[functionName] = (observedCallCounts[functionName] ?: 0) + 1
+        val call = observedCalls.getOrPut(plan.functionName) { ObservedCall(plan) }
+        require(call.plan === plan || call.plan.hasSameRenderedDeclarationAs(plan)) {
+            "Generated WinRT CallSite '${plan.functionName}' maps to conflicting emitted declarations."
+        }
+        call.occurrences++
+        return call
+    }
+
+    private fun invocationTarget(plan: KotlinTypedProjectionCallSitePlan): ModuleCallTarget {
+        val call = record(plan)
+        val functionName = plan.functionName
         KotlinRuntimeOwnedProjectionCallSites.declarationFor(plan)?.let { declaration ->
             return ModuleCallTarget(
                 className = ClassName.bestGuess(declaration.ownerFqName),
@@ -309,7 +314,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 inlineCall = plan,
             )
         }
-        calls.putCallSite(functionName, plan)
+        call.emitted = true
         return ModuleCallTarget(
             className = typedCallSiteSupportClassName(plan),
             functionName = functionName,
@@ -324,21 +329,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
     }
 
-    private fun MutableMap<String, KotlinTypedProjectionCallSitePlan>.putCallSite(
-        functionName: String,
-        plan: KotlinTypedProjectionCallSitePlan,
-    ) {
-        val existing = putIfAbsent(functionName, plan) ?: return
-        require(existing.hasSameRenderedDeclarationAs(plan)) {
-            "Generated WinRT CallSite '$functionName' maps to conflicting emitted declarations."
-        }
-    }
-
     private fun renderFile(
         sourcePrefix: String,
         owner: ClassName,
         renderedCalls: Collection<KotlinTypedProjectionCallSitePlan>,
-        renderedFunctions: Map<String, FunSpec>,
         disposalImplementations: Map<String, KotlinProjectionCallSiteCodec>,
         renderedCodecs: Collection<KotlinProjectionCallSiteCodec>,
         renderedAbiTypes: Collection<KotlinProjectionAbiTypeMetadata>,
@@ -372,7 +366,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                         addFunction(renderCodec(codec, metadata, disposalImplementations[codec.name]))
                     }
                 renderedCalls.sortedBy(KotlinTypedProjectionCallSitePlan::functionName)
-                    .forEach { plan -> addFunction(renderedFunctions.getValue(plan.functionName)) }
+                    .forEach { plan -> addFunction(renderFunction(plan)) }
             }
             .build()
         return FileSpec.builder(owner.packageName, fileName)

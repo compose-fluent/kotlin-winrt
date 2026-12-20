@@ -143,8 +143,12 @@ class KotlinProjectionCallSiteDescriptorsTest {
             className = ClassName("sample", "ModulePlatformAbi"),
             abiSupportShardCount = 4,
         )
-        support.observe(KotlinTypedProjectionCallSiteInvocation(first, listOf(CodeBlock.of("value"))))
-        support.observe(KotlinTypedProjectionCallSiteInvocation(second, listOf(CodeBlock.of("value"))))
+        listOf(first, second).forEach { plan ->
+            support.typedInvocation(
+                "instance", CodeBlock.of("slot"),
+                KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value"))),
+            )
+        }
 
         assertEquals(setOf(first.platformShape), support.observedPlatformCallShapes())
         val files = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
@@ -896,7 +900,10 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val selected = KotlinModulePlatformAbiCallSupport(
             className = ClassName("sample", "ModulePlatformAbi"),
             enabledCalls = enabled,
+            preparedSource = collector,
         )
+        selected.observe(KotlinTypedProjectionCallSiteInvocation(first, listOf(CodeBlock.of("value"))))
+        assertTrue(selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).isEmpty())
         listOf(first, second).forEach { plan ->
             selected.typedInvocation(
                 "instance",
