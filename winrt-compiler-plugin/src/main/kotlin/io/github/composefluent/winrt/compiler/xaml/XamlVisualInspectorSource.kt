@@ -16,28 +16,32 @@ import kotlin.io.path.writeText
 /** SDK calls shared by application inspection and the project-independent designer. */
 internal fun xamlDevelopmentConfigurationSource(inspector: String, framework: XamlFramework = XamlFramework.WinUI): String {
     val dispatching = if (framework == XamlFramework.UWP) "windows.system" else "microsoft.ui.dispatching"
+    // Construction of the inspector and state adapter happens before a runtime
+    // call. Keep the entire argument list behind the platform's artifact policy.
     return """
-    io.github.composefluent.winrt.runtime.configureWinUIXamlHotReload(
-      dispatcherFactory = {
-        val queue = requireNotNull(${dispatching}.DispatcherQueue.getForCurrentThread())
-        // The isolated host has no application input to prioritize over design edits.
-        // Keep ordinary live application hot reload on the SDK's normal queue.
-        val priority = if (io.github.composefluent.winrt.runtime.isWinUIXamlPreviewHost())
-          ${dispatching}.DispatcherQueuePriority.High else ${dispatching}.DispatcherQueuePriority.Normal
-        val enqueue: (() -> Unit) -> Boolean = { action ->
-          queue.tryEnqueue(priority, ${dispatching}.DispatcherQueueHandler { action() })
-        }
-        enqueue
-      },
-      sdkConvert = { type, text -> ${framework.xamlKotlinNamespace}.markup.XamlBindingHelper.convertValue(type, text) },
-      loadResources = { markup -> requireNotNull(${framework.xamlKotlinNamespace}.markup.XamlReader.loadWithInitialTemplateValidation(markup))
-        .asWinRT<${framework.xamlKotlinNamespace}.ResourceDictionary>() },
-      // Collection items include nonvisual SDK objects such as RowDefinition.
-      // The generated collection adapter owns the actual item type boundary.
-      loadElement = { markup -> requireNotNull(${framework.xamlKotlinNamespace}.markup.XamlReader.load(markup)) },
-      inspector = $inspector(),
-      stateAdapter = ${inspector}State(),
-    )
+    if (io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()) {
+      io.github.composefluent.winrt.runtime.configureWinUIXamlHotReload(
+        dispatcherFactory = {
+          val queue = requireNotNull(${dispatching}.DispatcherQueue.getForCurrentThread())
+          // The isolated host has no application input to prioritize over design edits.
+          // Keep ordinary live application hot reload on the SDK's normal queue.
+          val priority = if (io.github.composefluent.winrt.runtime.isWinUIXamlPreviewHost())
+            ${dispatching}.DispatcherQueuePriority.High else ${dispatching}.DispatcherQueuePriority.Normal
+          val enqueue: (() -> Unit) -> Boolean = { action ->
+            queue.tryEnqueue(priority, ${dispatching}.DispatcherQueueHandler { action() })
+          }
+          enqueue
+        },
+        sdkConvert = { type, text -> ${framework.xamlKotlinNamespace}.markup.XamlBindingHelper.convertValue(type, text) },
+        loadResources = { markup -> requireNotNull(${framework.xamlKotlinNamespace}.markup.XamlReader.loadWithInitialTemplateValidation(markup))
+          .asWinRT<${framework.xamlKotlinNamespace}.ResourceDictionary>() },
+        // Collection items include nonvisual SDK objects such as RowDefinition.
+        // The generated collection adapter owns the actual item type boundary.
+        loadElement = { markup -> requireNotNull(${framework.xamlKotlinNamespace}.markup.XamlReader.load(markup)) },
+        inspector = $inspector(),
+        stateAdapter = ${inspector}State(),
+      )
+    }
 """.trimIndent()
 }
 

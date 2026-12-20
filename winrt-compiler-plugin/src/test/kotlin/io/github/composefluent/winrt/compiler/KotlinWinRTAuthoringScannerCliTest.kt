@@ -97,6 +97,8 @@ class KotlinWinRTAuthoringScannerCliTest {
         // High/Normal priority contract; user applications retain normal dispatch.
         for ((framework, namespace) in listOf(XamlFramework.WinUI to "microsoft.ui.dispatching", XamlFramework.UWP to "windows.system")) {
             val source = io.github.composefluent.winrt.compiler.xaml.xamlDevelopmentConfigurationSource("inspector", framework)
+            assertTrue(source.startsWith("if (io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()) {"))
+            assertTrue(source.trimEnd().endsWith("}"))
             assertTrue(source.contains("isWinUIXamlPreviewHost()"))
             assertTrue(source.contains("stateAdapter = inspectorState()"))
             assertTrue(source.contains("XamlReader.loadWithInitialTemplateValidation(markup)"))
