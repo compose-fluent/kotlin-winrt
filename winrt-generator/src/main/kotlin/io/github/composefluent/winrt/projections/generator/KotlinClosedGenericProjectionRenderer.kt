@@ -12,7 +12,6 @@ import com.squareup.kotlinpoet.asClassName
 import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.runtime.IUnknownReference
-import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapter
 import io.github.composefluent.winrt.runtime.WinRTTypeHandle
 import java.security.MessageDigest
@@ -84,7 +83,7 @@ internal class KotlinClosedGenericProjections(
     private val types = inputs.model.typesByQualifiedName
     private val slots by lazy(LazyThreadSafetyMode.NONE) { projectedSlotLiteralMap(plans) }
     private val entries by lazy(LazyThreadSafetyMode.NONE) {
-        val abiTypes = planner?.abiTypesFor(types) ?: KotlinProjectionAbiTypes(types, false, null)
+        val abiTypes = planner?.abiTypesFor(types) ?: KotlinProjectionAbiTypes(types, false, inputs.helpers)
         val plansByType = plans.associateBy { it.type.qualifiedName }
         inputs.instantiations.asSequence().mapNotNull { instantiation ->
             val definition = instantiation.definitionType?.takeIf { it.kind == WinRTTypeKind.Interface }
@@ -159,6 +158,9 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
     val projectedType = resolveValueTypeName(binding).copy(nullable = false)
     val typeSignature = abiTypeSignature(binding)
         ?: error("Closed generic projection '${binding.typeName}' has no parameterized WinRT signature.")
+    val interfaceId = binding.closedTypeHandleIid()?.let {
+        CodeBlock.of("%T(%S)", GUID_CLASS_NAME, it.toString())
+    } ?: CodeBlock.of("%T.createFromSignature(%L)", PARAMETERIZED_INTERFACE_ID_CLASS_NAME, typeSignature)
     val mappedAdapterArguments = mappedAdapter?.let { adapter ->
         require(binding.typeArguments.size == adapter.typeArgumentCount) {
             "Mapped closed generic '${binding.typeName}' requires ${adapter.typeArgumentCount} type arguments."
@@ -221,11 +223,10 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
             PropertySpec.builder("TYPE_HANDLE", WinRTTypeHandle::class.asClassName())
                 .addModifiers(KModifier.INTERNAL)
                 .initializer(
-                    "%T(%S, %T.createFromSignature(%L))",
+                    "%T(%S, %L)",
                     WinRTTypeHandle::class,
                     binding.typeName.removeSuffix("?"),
-                    ParameterizedInterfaceId::class,
-                    typeSignature,
+                    interfaceId,
                 )
                 .build(),
         )

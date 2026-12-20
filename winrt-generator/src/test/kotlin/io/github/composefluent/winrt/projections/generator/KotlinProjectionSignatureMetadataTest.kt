@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.projections.generator
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
+import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,6 +67,26 @@ class KotlinProjectionSignatureMetadataTest {
         val expected = "pinterface({913337e9-11a1-4345-a3a2-4e7f956e222d};$signature)"
         assertEquals(expected, closedVectorSignature(iid, element.copy(guidSignature = signature)))
         assertEquals(expected, closedVectorSignature(iid, element))
+    }
+
+    @Test
+    fun closed_handle_requires_the_same_nested_iids_as_the_projection() {
+        val element = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
+        val ids = WinRTCollectionInterfaceIds
+        val vector = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedVector, "Windows.Foundation.Collections.IVector<String>",
+            typeArguments = listOf(element), guidSignature = parameterizedProjectionSignature(ids.iVector, "string"),
+        )
+        fun iterator(item: KotlinProjectionAbiTypeBinding) = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.ProjectedInterface, "Windows.Foundation.Collections.IIterator<${item.typeName}>",
+            interfaceId = ids.iIterator, typeArguments = listOf(item),
+            guidSignature = item.guidSignature?.let { parameterizedProjectionSignature(ids.iIterator, it) },
+        )
+        val expected = ids.iterator(ids.vectorSignature(WinRTTypeSignature.string()))
+        assertEquals(expected, iterator(vector).closedTypeHandleIid())
+        assertEquals(null, iterator(vector.copy(guidSignature = null)).closedTypeHandleIid())
+        val view = vector.copy(guidSignature = parameterizedProjectionSignature(ids.iVectorView, "string"))
+        assertEquals(null, iterator(view).closedTypeHandleIid())
     }
 
     @Test

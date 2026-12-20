@@ -70,6 +70,33 @@ private fun KotlinProjectionAbiTypeBinding.hasUnmappedIidArgument(): Boolean =
         (kind == KotlinProjectionAbiValueKind.ProjectedInterface && customObjectAbi(this) == null &&
             typeArguments.all { it.hasUnmappedIidArgument() })
 
+// Closed helpers already own a TYPE_HANDLE, so a literal here creates no extra module
+// metadata. Verify nested mapped interfaces against the IDs used by their KMP adapters.
+internal fun KotlinProjectionAbiTypeBinding.closedTypeHandleIid(): Guid? {
+    if (typeArguments.isEmpty()) return null
+    return projectedSignature()?.let(ParameterizedInterfaceId::createFromSignature)
+}
+
+private fun KotlinProjectionAbiTypeBinding.projectedSignature(): String? {
+    val signature = guidSignature ?: return null
+    if (kind == KotlinProjectionAbiValueKind.Struct) {
+        return signature.takeIf { structFieldBindings.isNotEmpty() && structFieldBindings.all { it.projectedSignature() != null } }
+    }
+    if (typeArguments.isEmpty()) return signature.takeIf { hasUnmappedIidArgument() }
+    val generic = when (kind) {
+        KotlinProjectionAbiValueKind.ProjectedInterface -> interfaceId?.takeIf { customObjectAbi(this) == null }
+        KotlinProjectionAbiValueKind.MappedIterable -> WinRTCollectionInterfaceIds.iIterable
+        KotlinProjectionAbiValueKind.MappedVector -> WinRTCollectionInterfaceIds.iVector
+        KotlinProjectionAbiValueKind.MappedVectorView -> WinRTCollectionInterfaceIds.iVectorView
+        KotlinProjectionAbiValueKind.MappedKeyValuePair -> WinRTCollectionInterfaceIds.iKeyValuePair
+        KotlinProjectionAbiValueKind.MappedMap -> WinRTCollectionInterfaceIds.iMap
+        KotlinProjectionAbiValueKind.MappedMapView -> WinRTCollectionInterfaceIds.iMapView
+        else -> null
+    } ?: return null
+    val arguments = typeArguments.map { it.projectedSignature() ?: return null }
+    return signature.takeIf { it == parameterizedProjectionSignature(generic, *arguments.toTypedArray()) }
+}
+
 // The generated class adapter uses the WinMD class name and its default interface GUID.
 // A parameterized default interface or custom projection has a different signature recipe.
 private fun KotlinProjectionAbiTypeBinding.hasGeneratedRuntimeClassSignature(): Boolean {
