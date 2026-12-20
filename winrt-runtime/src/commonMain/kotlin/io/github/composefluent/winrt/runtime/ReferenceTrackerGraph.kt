@@ -8,7 +8,15 @@ internal class ReferenceTrackerGraph {
     private val identities = linkedMapOf<Long, Entry>()
     private val targets = mutableSetOf<ManagedComHostState>()
     private val schedule = ReferenceTrackerSchedule()
+    // A walk visits each membership twice, before and after GC. Reuse its ordered
+    // snapshots until that membership changes. Entries contain only weak source links.
+    private var sourceSnapshot: List<Entry>? = null
+    private var hostSnapshot: List<ManagedComHostState>? = null
     private var connected = 0
+        set(value) {
+            field = value
+            sourceSnapshot = null
+        }
 
     /** One registration needs no collection. Allocate the ordered set only for extra wrappers. */
     class Entry(val pointer: RawComPtr) {
@@ -48,13 +56,21 @@ internal class ReferenceTrackerGraph {
     }
 
     fun register(target: ManagedComHostState) {
-        if (targets.add(target)) schedule.added()
+        if (targets.add(target)) {
+            hostSnapshot = null
+            schedule.added()
+        }
     }
 
-    fun unregister(target: ManagedComHostState) { targets.remove(target) }
+    fun unregister(target: ManagedComHostState) {
+        if (targets.remove(target)) hostSnapshot = null
+    }
 
-    fun targetSnapshot(): List<ManagedComHostState> = targets.toList()
-    fun connectedSnapshot(): List<Entry> = identities.values.filterTo(ArrayList(connected)) { it.connected }
+    fun targetSnapshot(): List<ManagedComHostState> =
+        hostSnapshot ?: targets.toList().also { hostSnapshot = it }
+
+    fun connectedSnapshot(): List<Entry> =
+        sourceSnapshot ?: identities.values.filterTo(ArrayList(connected)) { it.connected }.also { sourceSnapshot = it }
 
     private fun key(pointer: RawComPtr): Long = PlatformAbi.pointerKey(pointer.asRawAddress())
     private fun current(entry: Entry): Boolean = identities[key(entry.pointer)] === entry
@@ -94,7 +110,7 @@ internal class ReferenceTrackerGraph {
     }
 
     fun claimDisconnect(entry: Entry): Boolean {
-        if (!entry.connected || !current(entry)) return false
+        if (!isConnected(entry)) return false
         entry.connected = false
         connected--
         return true
@@ -107,7 +123,10 @@ internal class ReferenceTrackerGraph {
         }
     }
 
-    fun isConnected(entry: Entry): Boolean = entry.connected && current(entry)
+    // A detached generation has lost its final registration. Its connected bit
+    // still tells the detaching caller whether to notify COM. A reconnect at the
+    // same address creates a different entry, so walkers need no address lookup.
+    fun isConnected(entry: Entry): Boolean = entry.connected && !entry.empty
 
     fun begin(afterRetirement: Boolean): ReferenceTrackerSchedule.Walk? =
         schedule.begin(afterRetirement, connected, targets.size)
@@ -118,7 +137,9 @@ internal class ReferenceTrackerGraph {
     }
 
     fun clearForTests() {
+        identities.values.forEach { it.connected = false }
         identities.clear()
+        hostSnapshot = null
         connected = 0
         schedule.reset(targets.size)
     }

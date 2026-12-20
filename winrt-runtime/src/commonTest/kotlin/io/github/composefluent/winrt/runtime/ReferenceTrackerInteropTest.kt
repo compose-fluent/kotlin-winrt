@@ -325,6 +325,55 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun snapshots_follow_membership_across_reentrant_detach_reuse_and_failed_disconnect() {
+        val graph = ReferenceTrackerGraph()
+        val source = ReferenceTrackerSource()
+        val pointer = RawAddress(0x1000L).asRawComPtr() // Only used as the identity key.
+        fun registration() = ReferenceTrackerRegistration(pointer, PlatformManagedWeakReference(source), false, false)
+        val original = registration()
+        val entry = graph.prepareConnect(original)
+        assertTrue(graph.connectedSnapshot().isEmpty())
+        graph.finishConnect(entry, original, 1L, true)
+        val walk = graph.connectedSnapshot()
+        assertSame(entry, walk.single())
+        val alias = registration()
+        entry.add(alias)
+        assertNull(graph.detach(original))
+        assertSame(walk, graph.connectedSnapshot())
+        assertSame(entry, graph.detach(alias))
+        val next = registration()
+        val replacement = graph.prepareConnect(next)
+        graph.finishConnect(replacement, next, 1L, true)
+        assertFalse(graph.isConnected(walk.single()))
+        assertFalse(graph.claimDisconnect(entry))
+        assertSame(replacement, graph.connectedSnapshot().single())
+        assertTrue(graph.claimDisconnect(replacement))
+        assertTrue(graph.connectedSnapshot().isEmpty())
+        graph.disconnectFailed(replacement)
+        assertSame(replacement, graph.connectedSnapshot().single())
+        graph.detach(next)
+        assertTrue(graph.connectedSnapshot().isEmpty())
+
+        val target = ManagedComHostState.Standalone {}
+        val other = ManagedComHostState.Standalone {}
+        try {
+            graph.register(target)
+            val before = graph.targetSnapshot()
+            assertSame(before, graph.targetSnapshot())
+            graph.unregister(target)
+            graph.register(other)
+            assertSame(target, before.single())
+            assertSame(other, graph.targetSnapshot().single())
+            graph.unregister(other)
+            assertTrue(graph.targetSnapshot().isEmpty())
+        } finally {
+            target.releaseBaselineReference()
+            other.releaseBaselineReference()
+            winRTKeepAlive(source)
+        }
+    }
+
+    @Test
     fun tracker_aliases_share_edges_until_each_source_is_disconnected_independently() {
         FakeReferenceTrackerHost.create().use { host ->
             val first = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
