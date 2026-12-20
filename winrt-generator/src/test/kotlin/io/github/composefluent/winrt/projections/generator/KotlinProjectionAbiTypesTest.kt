@@ -26,6 +26,21 @@ class KotlinProjectionAbiTypesTest {
     }
 
     @Test
+    fun synthetic_event_invokes_use_the_generic_definition_id_until_closed_over_arguments() {
+        val event = Guid("9DE1C535-6AE1-11E0-84E1-18A905BCC53F")
+        val typed = Guid("9DE1C534-6AE1-11E0-84E1-18A905BCC53F")
+        val abi = KotlinProjectionAbiTypes(emptyMap(), false, null)
+        for ((name, expected) in listOf(
+            "System.EventHandler" to Guid("C50898F6-C536-5F47-8583-8B2C2438A13B"),
+            "Windows.Foundation.EventHandler<String>" to event,
+            "System.EventHandler<Int32>" to event,
+            "Windows.Foundation.TypedEventHandler<Object, String>" to typed,
+        )) {
+            assertEquals(expected, abi.classify(name, "").delegateInvokeShape?.interfaceId)
+        }
+    }
+
+    @Test
     fun nested_delegate_and_standalone_invoke_are_independent_in_both_orders() {
         val name = "Windows.Foundation.EventHandler<String>"
         for (first in listOf(true, false)) {

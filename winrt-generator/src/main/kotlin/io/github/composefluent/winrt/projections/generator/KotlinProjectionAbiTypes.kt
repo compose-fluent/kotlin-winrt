@@ -14,6 +14,7 @@ import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.runtime.Guid
+import io.github.composefluent.winrt.runtime.IID
 import io.github.composefluent.winrt.runtime.IUnknownReference
 import io.github.composefluent.winrt.runtime.RawAddress
 
@@ -227,8 +228,9 @@ internal class KotlinProjectionAbiTypes(
         typeArguments: List<KotlinProjectionAbiTypeBinding>,
     ): KotlinProjectionDelegateInvokeShape? {
         val interfaceId = when (eventHandlerKind) {
-            WinRTEventHandlerKind.EventHandler -> Guid("C50898F6-C536-5F47-8583-8B2C2438A13B")
-            WinRTEventHandlerKind.TypedEventHandler -> Guid("9DE1C535-6AE1-11E0-84E1-18A905BCC53F")
+            WinRTEventHandlerKind.EventHandler ->
+                if (typeArguments.isEmpty()) IID.EventHandler else Guid(IID.EVENT_HANDLER_GENERIC)
+            WinRTEventHandlerKind.TypedEventHandler -> Guid(IID.TYPED_EVENT_HANDLER_GENERIC)
             WinRTEventHandlerKind.VectorChangedEventHandler -> Guid("0C051752-9FBF-4C70-AA0C-0E4C82D9A761")
             WinRTEventHandlerKind.BindableVectorChangedEventHandler -> Guid("624CD4E1-D007-43B1-9C03-AF4D3E6258C4")
             WinRTEventHandlerKind.MapChangedEventHandler -> Guid("179517F3-94EE-41F8-BDDC-768A895544F3")

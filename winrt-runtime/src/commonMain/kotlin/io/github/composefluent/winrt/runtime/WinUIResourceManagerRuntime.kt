@@ -9,14 +9,13 @@ internal object WinUIResourceManagerRuntime {
             WinRTTypeSignature.guid(resourceManagerRequestedEventArgsIid),
         )
         val signature = WinRTTypeSignature.parameterizedInterface(
-            typedEventHandlerGuid,
+            IID.TYPED_EVENT_HANDLER_GENERIC,
             WinRTTypeSignature.object_(),
             argsSignature,
         )
         return ParameterizedInterfaceId.createFromSignature(signature)
     }
 
-    private const val typedEventHandlerGuid = "9de1c534-6ae1-11e0-84e1-18a905bcc53f"
     private const val resourceManagerRequestedEventArgsClassName =
         "Microsoft.UI.Xaml.ResourceManagerRequestedEventArgs"
 }

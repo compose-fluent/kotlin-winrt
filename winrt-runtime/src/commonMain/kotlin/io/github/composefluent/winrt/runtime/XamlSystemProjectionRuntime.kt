@@ -130,16 +130,10 @@ private class XamlEventDelegate<T>(val interfaceId: Guid) {
 }
 
 private object XamlEventDelegates {
-    val command by winRTProjectionLazy {
-        XamlEventDelegate<Any?>(
-            ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, WinRTTypeSignature.object_()),
-        )
-    }
+    val command by winRTProjectionLazy { XamlEventDelegate<Any?>(IID.EventHandler) }
     val dataErrors by winRTProjectionLazy {
-        val args = WinRTTypeSignature.runtimeClass(muxDataErrorsChangedEventArgsTypeName, WinRTTypeSignature.guid(dataErrorsChangedEventArgsInterfaceId))
-        XamlEventDelegate<DataErrorsChangedEventArgs?>(
-            ParameterizedInterfaceId.createFromParameterizedInterface(IID.EventHandler, args),
-        )
+        // EventHandler<Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs>
+        XamlEventDelegate<DataErrorsChangedEventArgs?>(Guid("ABA7F52E-2991-5BCD-BCB8-24145B8F2649"))
     }
     private fun property(iid: Guid) =
         XamlEventDelegate<PropertyChangedEventArgs?>(iid)

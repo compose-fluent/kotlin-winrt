@@ -2,6 +2,7 @@
 
 package windows.foundation
 
+import io.github.composefluent.winrt.runtime.IID
 import io.github.composefluent.winrt.runtime.NativeScalarFieldSpec
 import io.github.composefluent.winrt.runtime.NativeStructAdapter
 import io.github.composefluent.winrt.runtime.NativeStructLayout
@@ -22,7 +23,7 @@ import io.github.composefluent.winrt.runtime.WindowsRuntimeType
  * consumers from accidentally constructing an open generic ABI shape.
  */
 @WinRTDelegateType(
-    genericInterfaceIid = "9DE1C535-6AE1-11E0-84E1-18A905BCC53F",
+    genericInterfaceIid = IID.EVENT_HANDLER_GENERIC,
     adapterFunction = "io.github.composefluent.winrt.runtime.adaptWinRTEventHandler",
 )
 fun interface EventHandler<TArgs> : WinRTProjectedDelegate {
@@ -34,7 +35,7 @@ fun interface EventHandler<TArgs> : WinRTProjectedDelegate {
 
 /** Generic two-argument WinRT event handler declaration. */
 @WinRTDelegateType(
-    genericInterfaceIid = "9DE1C534-6AE1-11E0-84E1-18A905BCC53F",
+    genericInterfaceIid = IID.TYPED_EVENT_HANDLER_GENERIC,
     adapterFunction = "io.github.composefluent.winrt.runtime.adaptWinRTTypedEventHandler",
 )
 fun interface TypedEventHandler<TSender, TResult> : WinRTProjectedDelegate {

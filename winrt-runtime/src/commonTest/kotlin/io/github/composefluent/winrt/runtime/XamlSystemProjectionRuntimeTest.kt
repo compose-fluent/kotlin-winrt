@@ -10,8 +10,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import microsoft.ui.xaml.IXamlServiceProvider
 import microsoft.ui.xaml.data.DataErrorsChangedEventArgs
+import microsoft.ui.xaml.data.DataErrorsChangedEventHandler
 import microsoft.ui.xaml.data.ICustomProperty
 import microsoft.ui.xaml.data.ICustomPropertyProvider
+import microsoft.ui.xaml.data.INotifyDataErrorInfo
 import microsoft.ui.xaml.data.INotifyPropertyChanged
 import microsoft.ui.xaml.data.PropertyChangedEventArgs
 import microsoft.ui.xaml.data.PropertyChangedEventHandler
@@ -19,6 +21,7 @@ import microsoft.ui.xaml.input.CanExecuteChangedEventHandler
 import microsoft.ui.xaml.input.ICommand
 import microsoft.ui.xaml.interop.NotifyCollectionChangedAction
 import microsoft.ui.xaml.interop.NotifyCollectionChangedEventArgs
+import windows.foundation.EventRegistrationToken
 import windows.foundation.IStringable
 
 class XamlSystemProjectionRuntimeTest {
@@ -86,6 +89,59 @@ class XamlSystemProjectionRuntimeTest {
         } finally {
             WinRTPlatformApi.releaseRaw(escaped.pointer)
             ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun native_publishers_can_query_the_declared_event_handler_interface_and_remove_its_token() {
+        fun exercise(owner: Guid, type: KClass<*>, signature: WinRTTypeSignature, subscribe: (Any) -> Unit) {
+            val expected = ParameterizedInterfaceId.createFromParameterizedInterface(
+                Guid("9DE1C535-6AE1-11E0-84E1-18A905BCC53F"), signature,
+            )
+            var retained = RawAddress.Null
+            var removed: Long? = null
+            val methods = buildList {
+                if (owner == IID.INotifyDataErrorInfo) add(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { KnownHResults.E_FAIL.value })
+                add(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+                    val queried = WinRTPlatformApi.queryInterfaceRaw(args[0] as RawAddress, expected)
+                    if (queried.isSuccess) retained = queried.pointer
+                    EventRegistrationToken.copyTo(EventRegistrationToken(42L), args[1] as RawAddress)
+                    KnownHResults.S_OK.value
+                })
+                add(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { args ->
+                    removed = args[0] as Long
+                    KnownHResults.S_OK.value
+                })
+            }
+            val definition = WinRTInspectableInterfaceDefinition(owner, methods)
+            WinRTInspectableComObject(listOf(definition), defaultInterfaceId = owner).use { host ->
+                host.createPrimaryReference().use { source ->
+                    val projection = ComWrappersSupport.createRcwForComObject(
+                        source.pointer.asRawAddress(), WinRTTypeHandle(TypeNameSupport.getNameForType(type), owner), tryUseCache = false,
+                    )
+                    try {
+                        (projection as IWinRTObject).nativeObject.use { subscribe(projection) }
+                        assertFalse(PlatformAbi.isNull(retained), "$type requires $expected")
+                        assertEquals(42L, removed)
+                    } finally {
+                        disposeComAbi(retained)
+                    }
+                }
+            }
+        }
+        exercise(IID.ICommand, ICommand::class, WinRTTypeSignature.object_()) { command ->
+            val handler: CanExecuteChangedEventHandler = { _, _ -> }
+            (command as ICommand).addCanExecuteChanged(handler)
+            command.removeCanExecuteChanged(handler)
+        }
+        if (!XamlProjectionConfiguration.supportsWinUIOnlyTypes) return
+        val errors = WinRTTypeSignature.runtimeClass(
+            "Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs", WinRTTypeSignature.guid(Guid("D026DD64-5F26-5F15-A86A-0DEC8A431796")),
+        )
+        exercise(IID.INotifyDataErrorInfo, INotifyDataErrorInfo::class, errors) { info ->
+            val handler: DataErrorsChangedEventHandler = { _, _ -> }
+            (info as INotifyDataErrorInfo).addErrorsChanged(handler)
+            info.removeErrorsChanged(handler)
         }
     }
 
