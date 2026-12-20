@@ -570,28 +570,31 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
-    fun shared_recipes_keep_parameter_direction_and_nested_get_results_observations() {
+    fun shared_recipes_register_nested_get_results_only_for_emitted_outputs() {
         val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "ModulePlatformAbi"))
         val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
-        val result = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int", guidSignature = "i4")
+        val result = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.GuidValue, "System.Guid", guidSignature = "g16")
         val input = renderer.buildCallSiteRecipe(result)
         assertTrue(input === renderer.buildCallSiteRecipe(result.copy()))
         assertFalse(input === renderer.buildCallSiteRecipe(result, category = null))
 
         val operation = KotlinProjectionAbiTypeBinding(
             KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            "Windows.Foundation.IAsyncOperation<Int>",
+            "Windows.Foundation.IAsyncOperation<System.Guid>",
             typeArguments = listOf(result),
         )
         val parameter = renderer.buildCallSiteRecipe(operation)
         assertTrue(parameter.outputCodecs.isEmpty())
-        assertEquals(0, support.observedCallCount)
+        assertEquals(0, support.observedTypedCallSitePlans().size)
         assertTrue(parameter === renderer.buildCallSiteRecipe(operation))
-        renderer.buildCallSiteRecipe(operation, category = null)
-        val first = support.observedCallCount
-        assertTrue(first > 0)
-        renderer.buildCallSiteRecipe(operation, category = null)
-        assertEquals(2 * first, support.observedCallCount)
+        val plan = requireNotNull(renderer.buildAbiCallPlan(operation, emptyList()))
+        assertTrue(plan.returnRecipePlan === renderer.buildCallSiteRecipe(operation, category = null))
+        assertEquals(0, support.observedTypedCallSitePlans().size)
+        renderer.composeTypedProjectionCallSite(plan)
+        assertEquals(1, support.observedTypedCallSitePlans().size)
+        renderer.composeTypedProjectionCallSite(plan)
+        assertEquals(support.observedTypedCallSitePlans(), support.plannedCalls(minCallOccurrences = 1))
+        assertTrue(support.plannedCalls().isEmpty())
     }
 
     @Test

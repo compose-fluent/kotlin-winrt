@@ -44,8 +44,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     private val calls = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
     private val observedCalls = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
     private val observedCallCounts = linkedMapOf<String, Int>()
-    internal var observedCallCount = 0
-        private set
     private val platformShapeDescriptorsByHash = linkedMapOf<String, String>()
     private val preparedCallSitePlans = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
     private val codecs = linkedMapOf<String, KotlinProjectionCallSiteCodec>()
@@ -298,7 +296,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         val functionName = plan.functionName
         registerPlatformShape(plan.platformShape)
         observedCalls.putCallSite(functionName, plan)
-        observedCallCount++
         observedCallCounts[functionName] = (observedCallCounts[functionName] ?: 0) + 1
         KotlinRuntimeOwnedProjectionCallSites.declarationFor(plan)?.let { declaration ->
             return ModuleCallTarget(

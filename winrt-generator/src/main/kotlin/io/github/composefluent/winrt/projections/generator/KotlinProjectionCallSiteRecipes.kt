@@ -19,15 +19,7 @@ internal fun KotlinProjectionRenderer.buildCallSiteRecipe(
     // File-local factories capture a per-file IID when there is no shared support
     // module. Only a complete binding in a fixed module context can share a recipe.
     val recipes = callSiteRecipes ?: return createCallSiteRecipe(binding, category)
-    val key = binding to category
-    recipes[key]?.let { return it }
-    // A nested invocation (e.g. IAsyncOperation.GetResults) contributes to call
-    // sharing counts. Re-evaluate any recipe with this side effect at each use.
-    val support = requireNotNull(modulePlatformAbiCalls)
-    val observed = support.observedCallCount
-    return createCallSiteRecipe(binding, category).also {
-        if (support.observedCallCount == observed) recipes[key] = it
-    }
+    return recipes.getOrPut(binding to category) { createCallSiteRecipe(binding, category) }
 }
 
 private fun KotlinProjectionRenderer.createCallSiteRecipe(
@@ -69,13 +61,17 @@ internal data class KotlinProjectionCallSiteOutputCodec(
     val abiTypeName: String,
     val parameterType: TypeName,
     val returnType: TypeName,
-    val body: CodeBlock,
+    private val renderedBody: Lazy<CodeBlock>,
     /** The codec expects an owned COM value and therefore cannot decode a borrowed inbound argument. */
     val consumesOwnedAbi: Boolean,
     val role: KotlinProjectionAbiCodecRole = KotlinProjectionAbiCodecRole.FROM_ABI,
     /** Optional ownership-free scalar decode; the Native backend can consume the box in its call. */
     val scalarReferenceBody: CodeBlock? = null,
-)
+) {
+    // Building a plan also checks discarded members. Only a materialized codec
+    // may register its nested GetResults call and metadata with this renderer.
+    val body: CodeBlock by renderedBody
+}
 
 /** Ordinary inline array elements are fully recoverable from the closed IR element declaration. */
 internal fun KotlinProjectionRenderer.isDirectCallSiteArray(
@@ -778,7 +774,9 @@ internal fun KotlinProjectionRenderer.buildProjectionOutputCodec(
         abiTypeName = binding.callSiteAbiMetadataName(returnType),
         parameterType = RAW_ADDRESS_CLASS_NAME,
         returnType = returnType,
-        body = renderProjectionOutputCodecBody(binding, recipe, returnType, owned = true),
+        renderedBody = lazy(LazyThreadSafetyMode.NONE) {
+            renderProjectionOutputCodecBody(binding, recipe, returnType, owned = true)
+        },
         consumesOwnedAbi = consumesOwnedAbi,
         scalarReferenceBody = referenceScalarValueReadCode(binding, CodeBlock.of("__bits"))?.let {
             CodeBlock.of("return %L\n", it)
@@ -820,7 +818,7 @@ internal fun KotlinProjectionRenderer.borrowedParameterRecipe(
         abiTypeName = binding.callSiteAbiMetadataName(type),
         parameterType = RAW_ADDRESS_CLASS_NAME,
         returnType = type,
-        body = body,
+        renderedBody = lazyOf(body),
         consumesOwnedAbi = false,
         role = KotlinProjectionAbiCodecRole.FROM_BORROWED_ABI,
     )
@@ -1017,7 +1015,7 @@ private fun KotlinProjectionRenderer.renderMappedProjectionOutputCodec(
     owned: Boolean,
 ): CodeBlock {
     if (adapter.outputUsesAsyncExpression) {
-        val expression = asyncReferenceExpression(binding, CodeBlock.of("__abi"), hoistMetadata = true, ownsAbi = owned)
+        val expression = asyncReferenceExpression(binding, CodeBlock.of("__abi"), ownsAbi = owned)
             ?: error("Closed async projection '${binding.typeName}' has no direct ABI expression.")
         return CodeBlock.builder()
             .add("%L", projectionNullGuard(binding))

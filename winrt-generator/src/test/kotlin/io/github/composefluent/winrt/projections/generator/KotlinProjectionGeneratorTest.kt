@@ -17335,150 +17335,93 @@ class KotlinProjectionGeneratorTest {
         assertEquals(0, contents.projectionCallSiteCount())
     }
 
+    private fun typedAsyncSource(operation: KotlinProjectionAbiTypeBinding): String {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "TypedCalls"))
+        val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
+        val reader = checkNotNull(renderer.asyncReferenceExpression(operation, CodeBlock.of("__pointer")))
+        val source = reader.toString() + "\n" +
+            support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).joinToString("\n") { it.contents }
+        assertTrue(source, source.contains("resultReader = { operation ->"))
+        assertTrue(source, source.contains("VftblSlots.GetResults,"))
+        assertTrue(source, source.contains("@WinRTProjectionCallSite"))
+        assertFalse(source, source.contains("__operationResultOut"))
+        return source.normalizedSource()
+    }
+
+    private fun asyncResultSource(
+        result: KotlinProjectionAbiTypeBinding,
+        progress: KotlinProjectionAbiTypeBinding? = null,
+    ): String {
+        val arguments = listOfNotNull(result, progress)
+        val name = if (progress == null) "IAsyncOperation" else "IAsyncOperationWithProgress"
+        return typedAsyncSource(KotlinProjectionAbiTypeBinding(
+            kind = if (progress == null) KotlinProjectionAbiValueKind.MappedAsyncOperation
+                else KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
+            typeName = arguments.joinToString(prefix = "Windows.Foundation.$name<", postfix = ">") { it.typeName },
+            typeArguments = arguments,
+        ))
+    }
+
     @Test
     fun generator_emits_guid_async_operation_result_readback() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<System.Guid>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.GuidValue,
-                    typeName = "System.Guid",
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("WinRTAsyncProjectionInterop.operation<io.github.composefluent.winrt.runtime.Guid>"))
-        assertTrue(expression, expression.contains("resultSignature = io.github.composefluent.winrt.runtime.WinRTTypeSignature.guidValue()"))
-        assertTrue(expression, expression.contains("io.github.composefluent.winrt.runtime.PlatformAbi.allocateBytes(__operationScope, io.github.composefluent.winrt.runtime.Guid.BYTE_SIZE.toLong())"))
-        assertTrue(expression, expression.contains("io.github.composefluent.winrt.runtime.PlatformAbi.readGuid(__operationResultOut)"))
+        val source = asyncResultSource(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.GuidValue, "System.Guid"))
+        assertTrue(source, source.contains("WinRTTypeSignature.guidValue()"))
+        assertTrue(source, source.contains("slot: Int): Guid ="))
     }
 
     @Test
-    fun generator_closes_async_runtime_class_result_unknown_after_inspectable_query() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<Sample.Foundation.WidgetResult>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
-                    typeName = "Sample.Foundation.WidgetResult",
-                    resolvedTypeName = "Sample.Foundation.WidgetResult",
-                    interfaceId = Guid("33333333-4444-5555-6666-777777777777"),
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("val __operationResultRef = io.github.composefluent.winrt.runtime.IUnknownReference("))
-        assertTrue(expression, expression.contains("val __operationInspectable = try {"))
-        assertTrue(expression, expression.contains("__operationResultRef.asInspectable()"))
-        assertTrue(expression, expression.contains("} finally {"))
-        assertTrue(expression, expression.contains("__operationResultRef.close()"))
-        assertTrue(expression, expression.contains("sample.foundation.WidgetResult.Metadata.wrap(__operationInspectable)"))
-        assertFalse(expression, expression.contains("val __operationInspectable = __operationResultRef.asInspectable()"))
+    fun generator_routes_async_runtime_class_results_through_the_typed_getter() {
+        val source = asyncResultSource(KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.ProjectedRuntimeClass, "Sample.Foundation.WidgetResult",
+            interfaceId = Guid("33333333-4444-5555-6666-777777777777"),
+        ))
+        assertTrue(source, source.contains("fromOwnedOperation<sample.foundation.WidgetResult>"))
+        assertTrue(source, source.contains("slot: Int): WidgetResult ="))
+        assertTrue(source, source.contains("WinRTTypeSignature.runtimeClass("))
+        assertFalse(source, source.contains("WidgetResult?"))
+        assertFalse(source, source.contains(".asInspectable()"))
     }
 
     @Test
-    fun generator_closes_async_inspectable_result_unknown_after_inspectable_query_failure() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<io.github.composefluent.winrt.runtime.IInspectableReference>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.InspectableReference,
-                    typeName = "io.github.composefluent.winrt.runtime.IInspectableReference",
-                    resolvedTypeName = "io.github.composefluent.winrt.runtime.IInspectableReference",
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("val __operationResultRef = io.github.composefluent.winrt.runtime.IUnknownReference("))
-        assertTrue(expression, expression.contains("val __operationInspectable = try {"))
-        assertTrue(expression, expression.contains("__operationResultRef.asInspectable()"))
-        assertTrue(expression, expression.contains("} finally {"))
-        assertTrue(expression, expression.contains("__operationResultRef.close()"))
-        assertTrue(expression, expression.contains("__operationInspectable"))
-        assertFalse(expression, expression.contains("val __operationInspectable = __operationResultRef.asInspectable()"))
+    fun generator_preserves_inspectable_ownership_in_the_async_result_type() {
+        val source = asyncResultSource(KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.InspectableReference, "io.github.composefluent.winrt.runtime.IInspectableReference",
+        ))
+        assertTrue(source, source.contains("slot: Int): IInspectableReference ="))
+        assertFalse(source, source.contains("IUnknownReference("))
     }
 
     @Test
-    fun generator_reads_async_runtime_collection_result_from_abi_pointer_once() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<String>>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.MappedVectorView,
-                    typeName = "Windows.Foundation.Collections.IVectorView<String>",
-                    resolvedTypeName = "Windows.Foundation.Collections.IVectorView",
-                    typeArguments = listOf(
-                        KotlinProjectionAbiTypeBinding(
-                            kind = KotlinProjectionAbiValueKind.String,
-                            typeName = "String",
-                        ),
-                    ),
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("val __collectionPointer = io.github.composefluent.winrt.runtime.PlatformAbi.readPointer(__operationResultOut)"))
-        assertTrue(expression, expression.contains("io.github.composefluent.winrt.runtime.WinRTReadOnlyListProjection.fromAbi(__collectionPointer, io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapters.string)"))
-        assertFalse(expression, expression.contains("val __collectionRef = io.github.composefluent.winrt.runtime.IUnknownReference("))
-        assertFalse(expression, expression.contains("__collectionRef.pointer.asRawAddress()"))
+    fun generator_reads_async_runtime_collection_result_through_the_owned_adapter() {
+        val source = asyncResultSource(KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.MappedVectorView, "Windows.Foundation.Collections.IVectorView<String>",
+            resolvedTypeName = "Windows.Foundation.Collections.IVectorView",
+            typeArguments = listOf(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String")),
+        ))
+        assertTrue(source, source.contains("WinRTReadOnlyListProjection.ownedReader("))
+        assertTrue(source, source.contains("consumesOwnedAbi = true"))
+        assertTrue(source, source.contains(".fromAbi(__abi)"))
     }
 
     @Test
-    fun generator_reads_async_operation_with_progress_collection_result_through_runtime_bridge() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
-            typeName = "Windows.Foundation.IAsyncOperationWithProgress<Windows.Foundation.Collections.IMapView<String, Int>, UInt>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.MappedMapView,
-                    typeName = "Windows.Foundation.Collections.IMapView<String, Int>",
-                    resolvedTypeName = "Windows.Foundation.Collections.IMapView",
-                    typeArguments = listOf(
-                        KotlinProjectionAbiTypeBinding(
-                            kind = KotlinProjectionAbiValueKind.String,
-                            typeName = "String",
-                        ),
-                        KotlinProjectionAbiTypeBinding(
-                            kind = KotlinProjectionAbiValueKind.Int32,
-                            typeName = "Int",
-                        ),
-                    ),
-                ),
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.UInt32,
-                    typeName = "UInt",
+    fun generator_reads_async_operation_with_progress_collection_result_through_the_owned_adapter() {
+        val source = asyncResultSource(
+            KotlinProjectionAbiTypeBinding(
+                KotlinProjectionAbiValueKind.MappedMapView, "Windows.Foundation.Collections.IMapView<String, Int>",
+                resolvedTypeName = "Windows.Foundation.Collections.IMapView",
+                typeArguments = listOf(
+                    KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String"),
+                    KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int32, "Int"),
                 ),
             ),
+            KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.UInt32, "UInt"),
         )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("WinRTAsyncProjectionInterop.operationWithProgress<kotlin.collections.Map<kotlin.String, kotlin.Int>?, kotlin.UInt>"))
-        assertTrue(expression, expression.contains("resultSignature = io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds.mapViewSignature(io.github.composefluent.winrt.runtime.WinRTTypeSignature.string(), io.github.composefluent.winrt.runtime.WinRTTypeSignature.int32())"))
-        assertTrue(expression, expression.contains("progressSignature = io.github.composefluent.winrt.runtime.WinRTTypeSignature.uint32()"))
-        assertTrue(expression, expression.contains("resultOut = { __operationScope -> io.github.composefluent.winrt.runtime.PlatformAbi.allocatePointerSlot(__operationScope) }"))
-        assertTrue(expression, expression.contains("val __collectionPointer = io.github.composefluent.winrt.runtime.PlatformAbi.readPointer(__operationResultOut)"))
-        assertTrue(expression, expression.contains("io.github.composefluent.winrt.runtime.WinRTReadOnlyDictionaryProjection.fromAbi(__collectionPointer, io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapters.string, io.github.composefluent.winrt.runtime.WinRTReferenceValueAdapters.valueType(kotlin.Int::class, \"Int\", io.github.composefluent.winrt.runtime.WinRTTypeSignature.int32()))"))
-        assertFalse(expression, expression.contains("val __collectionRef = io.github.composefluent.winrt.runtime.IUnknownReference("))
-        assertFalse(expression, expression.contains("__collectionRef.pointer.asRawAddress()"))
-        assertFalse(expression, expression.contains("WinRTAsyncOperationWithProgressVftblSlots.GetResults, __operationResultOut"))
+        assertTrue(source, source.contains("fromOwnedOperationWithProgress<"))
+        assertTrue(source, source.contains("WinRTAsyncOperationWithProgressVftblSlots.GetResults"))
+        assertTrue(source, source.contains("WinRTCollectionInterfaceIds.mapViewSignature("))
+        assertTrue(source, source.contains("WinRTTypeSignature.uint32()"))
+        assertTrue(source, source.contains("WinRTReadOnlyDictionaryProjection.ownedReader("))
+        assertTrue(source, source.contains("consumesOwnedAbi = true"))
     }
 
     @Test
@@ -17521,49 +17464,20 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
-    fun generator_reads_async_object_result_through_object_marshaller() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<System.Object>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.Object,
-                    typeName = "System.Object",
-                    resolvedTypeName = "System.Object",
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("WinRTAsyncProjectionInterop.operation<kotlin.Any?>"))
-        assertTrue(expression, expression.contains("io.github.composefluent.winrt.runtime.WinRTObjectMarshaller.fromAbi(io.github.composefluent.winrt.runtime.PlatformAbi.readPointer(__operationResultOut))"))
-        assertFalse(expression, expression.contains("val __operationResultRef = io.github.composefluent.winrt.runtime.IUnknownReference("))
-        assertFalse(expression, expression.contains("__operationResultRef.asInspectable()"))
+    fun generator_reads_async_object_result_through_the_owning_marshaller() {
+        val source = asyncResultSource(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Object, "System.Object"))
+        assertTrue(source, source.contains("fromOwnedOperation<kotlin.Any?>"))
+        assertTrue(source, source.contains("WinRTObjectMarshaller.fromOwnedAbi(__abi)"))
+        assertTrue(source, source.contains("consumesOwnedAbi = true"))
     }
 
     @Test
     fun generator_preserves_nullable_async_projected_interface_result() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<Sample.Foundation.IWidget?>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.ProjectedInterface,
-                    typeName = "Sample.Foundation.IWidget?",
-                    resolvedTypeName = "Sample.Foundation.IWidget?",
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("WinRTAsyncProjectionInterop.operation<sample.foundation.IWidget?>"))
-        assertTrue(expression, expression.contains("val __operationResultPointer = io.github.composefluent.winrt.runtime.PlatformAbi.readPointer(__operationResultOut)"))
-        assertTrue(expression, expression.contains("if (io.github.composefluent.winrt.runtime.PlatformAbi.isNull(__operationResultPointer)) null else sample.foundation.IWidget.Metadata.wrap("))
-        assertFalse(expression, expression.contains("IWidget.Metadata.wrap(io.github.composefluent.winrt.runtime.IUnknownReference(io.github.composefluent.winrt.runtime.(io.github.composefluent.winrt.runtime.PlatformAbi.readPointer(__operationResultOut)).asRawComPtr())"))
+        val source = asyncResultSource(KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.ProjectedInterface, "Sample.Foundation.IWidget?",
+        ))
+        assertTrue(source, source.contains("fromOwnedOperation<sample.foundation.IWidget?>"))
+        assertTrue(source, source.contains("slot: Int): IWidget? ="))
     }
 
     @Test
@@ -17591,33 +17505,10 @@ class KotlinProjectionGeneratorTest {
         )
         assertEquals("Sample.Foundation.WidgetResult?", nullable.typeArguments.single().typeName)
         assertEquals(nullable.typeArguments.single().interfaceId, nonnull.typeArguments.single().interfaceId)
-        val expression = KotlinProjectionRenderer().asyncReferenceExpression(nullable, CodeBlock.of("__pointer")).toString()
-        assertTrue(expression, expression.contains("operation<sample.foundation.WidgetResult?>"))
-        assertTrue(expression, expression.contains("isNull(__operationResultPointer)) null else"))
-        assertFalse(expression, expression.contains("WINRT_E_NULL_ABI_RETURN"))
-    }
-
-    @Test
-    fun generator_fails_closed_for_null_nonnullable_async_projected_runtime_class_result() {
-        val renderer = KotlinProjectionRenderer()
-        val returnBinding = KotlinProjectionAbiTypeBinding(
-            kind = KotlinProjectionAbiValueKind.MappedAsyncOperation,
-            typeName = "Windows.Foundation.IAsyncOperation<Sample.Foundation.WidgetResult>",
-            typeArguments = listOf(
-                KotlinProjectionAbiTypeBinding(
-                    kind = KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
-                    typeName = "Sample.Foundation.WidgetResult",
-                    resolvedTypeName = "Sample.Foundation.WidgetResult",
-                    interfaceId = Guid("33333333-4444-5555-6666-777777777777"),
-                ),
-            ),
-        )
-
-        val expression = renderer.asyncReferenceExpression(returnBinding, CodeBlock.of("__pointer")).toString()
-
-        assertTrue(expression, expression.contains("if (io.github.composefluent.winrt.runtime.PlatformAbi.isNull(__operationResultPointer)) error(\"WINRT_E_NULL_ABI_RETURN\") else {"))
-        assertTrue(expression, expression.contains("val __operationResultRef = io.github.composefluent.winrt.runtime.IUnknownReference("))
-        assertTrue(expression, expression.contains("sample.foundation.WidgetResult.Metadata.wrap(__operationInspectable)"))
+        val source = typedAsyncSource(nullable)
+        assertTrue(source, source.contains("fromOwnedOperation<sample.foundation.WidgetResult?>"))
+        assertTrue(source, source.contains("slot: Int): WidgetResult? ="))
+        assertFalse(source, source.contains("WINRT_E_NULL_ABI_RETURN"))
     }
 
     @Test

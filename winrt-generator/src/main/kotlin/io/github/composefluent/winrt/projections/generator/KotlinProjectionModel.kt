@@ -1343,15 +1343,6 @@ internal fun integralAbiCarrierExpression(type: WinRTIntegralType, expression: C
     return integralCarrierToKotlinExpression(type, carrierExpression)
 }
 
-internal fun integralResultSlotAllocation(type: WinRTIntegralType, scopeName: String): CodeBlock =
-    when (integralAbiDescriptor(type).abiSizeBytes) {
-        1 -> CodeBlock.of("%T.allocateInt8Slot(%L)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        2 -> CodeBlock.of("%T.allocateBytes(%L, 2)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        4 -> CodeBlock.of("%T.allocateInt32Slot(%L)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        8 -> CodeBlock.of("%T.allocateInt64Slot(%L)", PLATFORM_ABI_CLASS_NAME, scopeName)
-        else -> error("Unsupported WinRT integral ABI width for $type")
-    }
-
 internal enum class StructFieldLayout { Adapter, AlignedFields, PackedWord }
 
 internal fun WinRTTypeDefinition.structFieldLayout(fields: List<WinRTFieldDefinition>): StructFieldLayout {

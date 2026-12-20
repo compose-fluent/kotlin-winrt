@@ -926,7 +926,7 @@ internal class KotlinExpectActualProjectionRenderer(
         return copy(
             returnRecipePlan = recipePlan.copy(
                 outputCodecs = recipePlan.outputCodecs +
-                    (recipePlan.recipe to outputCodec.copy(body = codecBody)),
+                    (recipePlan.recipe to outputCodec.copy(renderedBody = lazyOf(codecBody))),
             ),
         )
     }
