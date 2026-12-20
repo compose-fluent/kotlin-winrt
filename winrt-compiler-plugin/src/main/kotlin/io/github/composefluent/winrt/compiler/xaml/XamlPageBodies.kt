@@ -90,10 +90,12 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                     listOf(item.id, io.github.composefluent.winrt.metadata.WinUIXamlDeclarations.designConnectionSignature(item), item.scopeId,
                         if (item.isTemplateChild) 1 else 0, if (item.isScopeRoot) 1 else 0, if (item.isControlTemplateScope()) 1 else 0).joinToString("|")
                 }
-                +irReturn(irString(contract))
+                +irReturn(irIfThenElse(pluginContext.irBuiltIns.stringType, xamlDevelopmentBuild(pluginContext),
+                    irString(contract), irString("")))
             }
             val designConnect = function(xamlDesignConnectName)
             designConnect.body = DeclarationIrBuilder(pluginContext, designConnect.symbol).irBlockBody {
+                +skipXamlDesignInProduction(pluginContext)
                 val arguments = designConnect.parameters.filter { it.kind == IrParameterKind.Regular }
                 if (page.hasCompiledBindings()) {
                     val stateGetter = requireNotNull(properties.getValue(xamlBindingStateName.asString()).getter)
@@ -423,6 +425,14 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
     }
 
 }
+
+/** Use the artifact policy, not a live preview session. Native links one KLIB in both modes. */
+internal fun IrBuilderWithScope.xamlDevelopmentBuild(context: IrPluginContext): IrExpression =
+    irCall(context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),
+        Name.identifier("isWinUIXamlDevelopmentBuild"))).single())
+
+internal fun IrBuilderWithScope.skipXamlDesignInProduction(context: IrPluginContext): IrExpression =
+    irIfThen(context.irBuiltIns.unitType, irEquals(xamlDevelopmentBuild(context), irBoolean(false)), irReturn(irUnit()))
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun IrBuilderWithScope.xamlFunctionReference(

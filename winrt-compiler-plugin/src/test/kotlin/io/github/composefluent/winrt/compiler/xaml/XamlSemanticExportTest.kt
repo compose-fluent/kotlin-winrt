@@ -127,9 +127,12 @@ class XamlSemanticExportTest {
             val location = WinUIXamlSourceLocation(1, 1)
             val control = "Microsoft.UI.Xaml.Controls.Page"
             val event = WinUIXamlEventDeclaration("Changed", "onChanged", control, "Microsoft.UI.Xaml.Handler", location)
+            val binding = WinUIXamlBindingDeclaration("Text", control, "String", "OneTime",
+                WinUIXamlBindingExpression("member", "title", receiver = WinUIXamlBindingExpression("root")), location)
             val page = WinUIXamlPageDeclaration("probe.MainPage", "MainPage.xaml", control, false,
-                listOf("events", "named-elements"), listOf(
-                    WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child")))
+                listOf("events", "named-elements", "compiled-bindings"), listOf(
+                    WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child",
+                        scopeId = 1, bindings = listOf(binding))))
             val schema = WinUIXamlDeclarations.SCHEMA_VERSION
             val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema, listOf(page), emptyList()))
             val input = File(root, "declarations.json").apply { writeText(declarations) }
@@ -157,6 +160,13 @@ class XamlSemanticExportTest {
             File(root, "App.kt").writeText("""
                 package microsoft.ui.xaml
                 fun interface Handler { fun invoke(sender: Any?, args: Any?) }
+                class Window
+                open class FrameworkElement {
+                    fun addLoading(handler: Handler) = 1L
+                    fun removeLoading(token: Long) {}
+                    fun addUnloaded(handler: Handler) = 2L
+                    fun removeUnloaded(token: Long) {}
+                }
                 class Application { companion object Metadata {
                     fun loadComponent(page: Any, uri: windows.foundation.Uri) {
                         (page as microsoft.ui.xaml.markup.IComponentConnector).connect(1, microsoft.ui.xaml.controls.Page())
@@ -166,16 +176,19 @@ class XamlSemanticExportTest {
             File(root, "Page.kt").writeText("""
                 package microsoft.ui.xaml.controls
                 import microsoft.ui.xaml.Handler
-                open class Page {
+                open class Page : microsoft.ui.xaml.FrameworkElement() {
+                    var text = ""
                     var callback: Handler? = null
                     fun addChanged(value: Handler): Long { check(callback == null); callback = value; return 42L }
                     fun removeChanged(token: Long) { check(token == 42L && callback != null); callback = null }
                 }
             """.trimIndent())
             File(root, "MainPage.kt").writeText("""
+                @file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
                 package probe
                 import microsoft.ui.xaml.controls.Page
                 class MainPage : Page() {
+                    var title = "normal"
                     var starts = 0
                     var calls = 0
                     override fun initializeComponent() { starts++; super.initializeComponent(); super.initializeComponent() }
@@ -186,11 +199,25 @@ class XamlSemanticExportTest {
                     page._kotlinXamlCompleteConstruction()
                     check(page.starts == 1)
                     val original = page.child
+                    page.updateBindings()
+                    check(original.text == "normal")
                     original.callback!!.invoke(original, null)
                     page.connect(1, Page())
                     check(original.callback == null)
                     page.child.callback!!.invoke(page.child, null)
                     check(page.calls == 2)
+                    val dev = io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()
+                    check(page._kotlinXamlDesignConnections().isNotEmpty() == dev)
+                    val preview = Page()
+                    val current = page.child
+                    page._kotlinXamlConnectDesign(1, preview)
+                    check(page.child === if (dev) preview else current)
+                    check((preview.callback != null) == dev)
+                    page.title = "changed"
+                    page.updateDesignBindings("1:Text")
+                    page.updateBindings()
+                    check(page.child.text == if (dev) "" else "changed")
+                    page.stopDesignBindings()
                 }
             """.trimIndent())
             val output = File(root, "classes")

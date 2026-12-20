@@ -133,13 +133,15 @@ internal class XamlCompiledBindingBodies(
                     if (binding.isLoad || !connection.isScopeRoot || connection.isTemplateChild || binding.declaringTypeName in classes) return assignment
                     return irBlock {
                         +assignment
-                        val copy = irTemporary(irCall(stateClass.functions.single { it.name.asString() == "designTarget" }).apply {
-                            dispatchReceiver = state(); arguments[1] = irInt(connection.id)
+                        +irIfThen(pluginContext.irBuiltIns.unitType, xamlDevelopmentBuild(pluginContext), irBlock {
+                            val copy = irTemporary(irCall(stateClass.functions.single { it.name.asString() == "designTarget" }).apply {
+                                dispatchReceiver = state(); arguments[1] = irInt(connection.id)
+                            })
+                            +irIfThen(pluginContext.irBuiltIns.unitType, irNotEquals(irGet(copy), irNull(copy.type)),
+                                targetAssignment(this, binding, requireNotNull(setter),
+                                    convert(irImplicitCast(irGet(copy), pluginContext.irBuiltIns.anyType), owner.defaultType, this, location),
+                                    convert(irGet(value), targetType, this, location)))
                         })
-                        +irIfThen(pluginContext.irBuiltIns.unitType, irNotEquals(irGet(copy), irNull(copy.type)),
-                            targetAssignment(this, binding, requireNotNull(setter),
-                                convert(irImplicitCast(irGet(copy), pluginContext.irBuiltIns.anyType), owner.defaultType, this, location),
-                                convert(irGet(value), targetType, this, location)))
                     }
                 }
                 return if (targetPresent == null || binding.isLoad) setValue() else irIfThenElse(
@@ -229,7 +231,9 @@ internal class XamlCompiledBindingBodies(
         val enabled = irCall(requireNotNull(pluginContext.referenceClass(xamlBindingStateId)).owner.functions.single {
             it.name.asString() == "isDesignBindingEnabled"
         }).apply { dispatchReceiver = state(); arguments[1] = irInt(connection.id); arguments[2] = irString(binding.name) }
-        +irIfThen(pluginContext.irBuiltIns.unitType, enabled,
+        val shouldAssign = irIfThenElse(pluginContext.irBuiltIns.booleanType, xamlDevelopmentBuild(pluginContext),
+            enabled, irBoolean(true))
+        +irIfThen(pluginContext.irBuiltIns.unitType, shouldAssign,
             if (binding.mode == "OneTime") irIfThen(pluginContext.irBuiltIns.unitType, initial, body) else body)
     }
 
@@ -425,6 +429,7 @@ internal class XamlCompiledBindingBodies(
         fun lifecycle(name: Name, stateMethod: String) {
             val function = method(klass, name)
             function.body = DeclarationIrBuilder(pluginContext, function.symbol).irBlockBody {
+                if (name == xamlStopDesignBindingsName) +skipXamlDesignInProduction(pluginContext)
                 +irCall(stateClass.functions.single { it.name.asString() == stateMethod }).apply {
                     val receiver = requireNotNull(function.dispatchReceiverParameter)
                     dispatchReceiver = irGetField(irGet(receiver), state)
@@ -439,6 +444,7 @@ internal class XamlCompiledBindingBodies(
         lifecycle(xamlStopDesignBindingsName, "stopDesignBindings")
         val design = method(klass, xamlDesignBindingsName)
         design.body = DeclarationIrBuilder(pluginContext, design.symbol).irBlockBody {
+            +skipXamlDesignInProduction(pluginContext)
             val receiver = requireNotNull(design.dispatchReceiverParameter)
             +irCall(stateClass.functions.single { it.name.asString() == "configureDesignBindings" }).apply {
                 dispatchReceiver = irGetField(irGet(receiver), state)
