@@ -1481,51 +1481,10 @@ internal fun WinRTMethodDefinition.isOrdinaryProjectedMethod(): Boolean =
 internal fun WinRTMethodDefinition.isOrdinaryProjectedStaticMethod(): Boolean =
     isStatic && !isSpecialName && !isRuntimeSpecialName
 
-internal fun KotlinProjectionDelegateInvokeShape.isSupportedOutboundDelegateShape(): Boolean =
-    interfaceId != null &&
-        parameterBindings.all { it.typeBinding.isSupportedDelegateCallbackBinding() } &&
-        returnBinding.isSupportedProjectedDelegateReturnBinding()
-
 internal fun KotlinProjectionDelegateInvokeShape.isSupportedProjectedDelegateShape(): Boolean =
     interfaceId != null &&
         parameterBindings.all { it.typeBinding.isSupportedProjectedDelegateBinding() } &&
         returnBinding.isSupportedProjectedDelegateReturnBinding()
-
-internal fun KotlinProjectionAbiTypeBinding.isSupportedDelegateCallbackBinding(): Boolean = when (kind) {
-    KotlinProjectionAbiValueKind.String,
-    KotlinProjectionAbiValueKind.Boolean,
-    KotlinProjectionAbiValueKind.Int8,
-    KotlinProjectionAbiValueKind.UInt8,
-    KotlinProjectionAbiValueKind.Int16,
-    KotlinProjectionAbiValueKind.UInt16,
-    KotlinProjectionAbiValueKind.Int32,
-    KotlinProjectionAbiValueKind.UInt32,
-    KotlinProjectionAbiValueKind.Int64,
-    KotlinProjectionAbiValueKind.UInt64,
-    KotlinProjectionAbiValueKind.Float,
-    KotlinProjectionAbiValueKind.Double,
-    KotlinProjectionAbiValueKind.Char16,
-    KotlinProjectionAbiValueKind.GuidValue,
-    KotlinProjectionAbiValueKind.Struct,
-    KotlinProjectionAbiValueKind.Object,
-    KotlinProjectionAbiValueKind.ProjectedInterface,
-    KotlinProjectionAbiValueKind.ProjectedRuntimeClass,
-    KotlinProjectionAbiValueKind.MappedAsyncAction,
-    KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress,
-    KotlinProjectionAbiValueKind.MappedAsyncOperation,
-    KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress,
-    KotlinProjectionAbiValueKind.MappedIterable,
-    KotlinProjectionAbiValueKind.MappedVector,
-    KotlinProjectionAbiValueKind.MappedMap,
-    KotlinProjectionAbiValueKind.MappedVectorView,
-    KotlinProjectionAbiValueKind.MappedMapView,
-    KotlinProjectionAbiValueKind.Array,
-    KotlinProjectionAbiValueKind.GenericParameter,
-    KotlinProjectionAbiValueKind.UnknownReference,
-    KotlinProjectionAbiValueKind.InspectableReference -> true
-    KotlinProjectionAbiValueKind.Enum -> enumUnderlyingType?.isSupportedProjectedEnumAbi() == true
-    else -> false
-}
 
 internal fun KotlinProjectionAbiTypeBinding.isSupportedProjectedDelegateBinding(): Boolean = when (kind) {
     KotlinProjectionAbiValueKind.String,

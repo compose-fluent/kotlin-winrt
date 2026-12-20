@@ -4454,7 +4454,7 @@ private fun KotlinProjectionRenderer.supportsProjectedDelegateObjectMarshaller(
     invokeShape: KotlinProjectionDelegateInvokeShape,
 ): Boolean =
     plan.type.genericParameterCount == 0 &&
-        invokeShape.isSupportedOutboundDelegateShape() &&
+        invokeShape.isSupportedProjectedDelegateShape() &&
         invokeShape.parameterBindings.all { binding -> supportsProjectedDelegateObjectMarshallerArgument(binding.typeBinding) }
 
 /**
