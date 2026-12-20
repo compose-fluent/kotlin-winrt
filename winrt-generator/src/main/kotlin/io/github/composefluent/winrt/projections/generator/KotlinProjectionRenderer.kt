@@ -757,7 +757,7 @@ class KotlinProjectionRenderer(
     ): Map<String, String> {
         if (plan.type.implementedInterfaces.isEmpty()) return emptyMap()
         val owners = mutableMapOf<String, String>()
-        plan.visitRequiredInterfaces(genericArguments, includeMapped = false) { instance, rawName, _, _ ->
+        plan.type.visitRequiredInterfaces(plan, genericArguments, includeMapped = false) { instance, rawName, _, _ ->
             owners[instance] = "_${rawName.substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
         }
         return owners
@@ -2262,28 +2262,6 @@ class KotlinProjectionRenderer(
                 .addCode("__propertyChangedNotifier.removePropertyChanged(handler)\n")
                 .build(),
         )
-    }
-
-    private fun WinRTPropertyDefinition.isMappedCollectionRuntimeProperty(
-        plan: KotlinTypeProjectionPlan,
-        mappedCollectionMemberNames: Set<String>,
-    ): Boolean {
-        if (name !in mappedCollectionMemberNames) {
-            return false
-        }
-        val getterIsMapped = !hasNativeProjectionGetterAccessor() ||
-            plan.instanceMemberBindings
-                .firstOrNull { it.bindingName == "${name.uppercase()}_GETTER_SLOT" }
-                ?.isMappedCollectionOrIteratorBinding == true
-        val setterIsMapped = !hasNativeProjectionSetterAccessor() ||
-            plan.instanceMemberBindings
-                .firstOrNull { it.bindingName == "${name.uppercase()}_SETTER_SLOT" }
-                ?.isMappedCollectionOrIteratorBinding == true
-        if (getterIsMapped && setterIsMapped) {
-            return name in mappedCollectionRuntimeMethodNames(plan)
-        }
-        return name in mappedCollectionRuntimeMethodNames(plan) &&
-            (plan.mutableCollectionBindings.isNotEmpty() || plan.readOnlyCollectionBindings.isNotEmpty())
     }
 
     private data class RequiredIteratorBinding(

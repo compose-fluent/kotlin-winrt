@@ -36,6 +36,28 @@ class KotlinSupportNodeSharingTest {
     }
 
     @Test
+    fun mapped_vector_does_not_consume_an_append_overload_declared_on_another_interface() {
+        fun append(argument: String) = WinRTMethodDefinition("Append", "Unit", methodRowId = 6,
+            parameters = listOf(WinRTParameterDefinition("item", argument)))
+        val vector = WinRTTypeDefinition("Windows.Foundation.Collections", "IVector", WinRTTypeKind.Interface,
+            iid = Guid("f8594eb4-bca0-4d20-b865-5cf7f5d9b373"), genericParameterCount = 1, methods = listOf(append("T0")))
+        val widget = WinRTTypeDefinition("Sample", "IWidget", WinRTTypeKind.Interface,
+            iid = Guid("c704f8b9-7421-4e3f-85cd-f5ebdb06a007"), methods = listOf(append("Int32")),
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition("${vector.qualifiedName}<String>")))
+        for (row in listOf(null, 8)) {
+            val owner = WinRTTypeDefinition("Sample", "Widget", WinRTTypeKind.RuntimeClass,
+                defaultInterfaceName = widget.qualifiedName,
+                implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(widget.qualifiedName, isDefault = true)),
+                methods = listOf(append("Int32").copy(methodRowId = row)))
+            val model = WinRTMetadataModel(listOf(WinRTNamespace(vector.namespace, listOf(vector)),
+                WinRTNamespace(owner.namespace, listOf(widget, owner))))
+            val code = KotlinProjectionGenerator().generate(model).single { it.relativePath.endsWith("/Widget.kt") }.contents
+            assertTrue(code, "MutableList<String>" in code)
+            assertTrue(code, "override fun append(item: Int)" in code)
+        }
+    }
+
+    @Test
     fun collection_planning_retains_closed_elements_and_the_first_owner_across_a_diamond() {
         val iid = Guid("8140acb4-a90f-4bbb-b853-fbcb585a80f8")
         fun contract(name: String, vararg bases: String) = WinRTTypeDefinition(

@@ -52,29 +52,30 @@ internal fun WinRTTypeDefinition.forEachInterfaceBase(
 
 // Runtime classes need mapped bases for collection and iterator forwarding. Interface
 // proxies already delegate those to the runtime. Both select owners in first-use order.
-internal fun KotlinTypeProjectionPlan.visitRequiredInterfaces(
+internal fun WinRTTypeDefinition.visitRequiredInterfaces(
+    plan: KotlinTypeProjectionPlan,
     arguments: List<WinRTTypeRef>,
     includeMapped: Boolean,
     consume: (name: String, rawName: String, declaration: WinRTTypeDefinition?, arguments: List<WinRTTypeRef>) -> Unit,
 ) {
-    if (type.implementedInterfaces.isEmpty()) return
+    if (implementedInterfaces.isEmpty()) return
     val visited = hashSetOf<String>()
     val path = hashSetOf<String>()
     fun visit(owner: WinRTTypeDefinition, ownerArguments: List<WinRTTypeRef>) {
         path.add(owner.qualifiedName)
-        owner.forEachInterfaceBase(this, ownerArguments, includeMapped) { rawName, baseArguments, _ ->
+        owner.forEachInterfaceBase(plan, ownerArguments, includeMapped) { rawName, baseArguments, _ ->
             if (rawName in path) return@forEachInterfaceBase
             val instance = if (baseArguments.isEmpty()) rawName else {
                 baseArguments.joinToString(prefix = "$rawName<", postfix = ">") { it.typeName }
             }
             if (!visited.add(instance)) return@forEachInterfaceBase
-            val base = typesByQualifiedName[rawName]
+            val base = plan.typesByQualifiedName[rawName]
             consume(instance, rawName, base, baseArguments)
             if (base != null && base.implementedInterfaces.isNotEmpty()) visit(base, baseArguments)
         }
         path.remove(owner.qualifiedName)
     }
-    visit(type, arguments)
+    visit(this, arguments)
 }
 
 internal class RequiredForwardInterfaceType(
@@ -89,7 +90,7 @@ internal class RequiredForwardInterfaceType(
 internal fun KotlinTypeProjectionPlan.requiredForwardInterfaces(): List<RequiredForwardInterfaceType> {
     if (type.kind != WinRTTypeKind.RuntimeClass || type.implementedInterfaces.isEmpty()) return emptyList()
     return buildList {
-        visitRequiredInterfaces(emptyList(), includeMapped = true) { instance, _, base, arguments ->
+        type.visitRequiredInterfaces(this@requiredForwardInterfaces, emptyList(), includeMapped = true) { instance, _, base, arguments ->
             if (base != null) add(RequiredForwardInterfaceType(instance, base, arguments))
         }
     }
