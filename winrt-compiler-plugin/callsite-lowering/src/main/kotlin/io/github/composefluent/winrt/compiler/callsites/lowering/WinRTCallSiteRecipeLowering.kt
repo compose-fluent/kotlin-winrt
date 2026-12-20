@@ -139,7 +139,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         resolver.classSymbol(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME)
     }
 
-    private val platformAbiClass by lazy {
+    private val platformAbi by lazy {
         resolver.classSymbol(WINRT_PLATFORM_ABI_FQ_NAME)
     }
 
@@ -230,53 +230,32 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
-    private val scalarScratchFrameReadPointer: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readPointer",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readPointer", listOf(), "io.github.composefluent.winrt.runtime.RawAddress"),
-        ) ?: abortCallSiteLowering()
-    }
+    // Successful accesses only index a fixed-size table. Missing optional symbols are
+    // recorded by CallSiteSymbolResolver, like other unavailable runtime entry points.
+    private val scalarReads = carrierTable()
+    private val structReads = carrierTable()
+    private val platformReads = carrierTable()
+    private val platformWrites = carrierTable()
 
-    private val scalarScratchFrameReadInt8: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readInt8",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readInt8", listOf(), "kotlin.Byte"),
-        ) ?: abortCallSiteLowering()
-    }
+    private fun carrierTable() = arrayOfNulls<IrSimpleFunctionSymbol>(WinRTProjectionCallSiteAbiCarrier.entries.size)
 
-    private val scalarScratchFrameReadInt16: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readInt16",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readInt16", listOf(), "kotlin.Short"),
-        ) ?: abortCallSiteLowering()
-    }
+    private val WinRTProjectionCallSiteAbiCarrier.accessorSuffix: String
+        get() = when (this) {
+            WinRTProjectionCallSiteAbiCarrier.ADDRESS -> "Pointer"
+            WinRTProjectionCallSiteAbiCarrier.INT8 -> "Int8"
+            WinRTProjectionCallSiteAbiCarrier.INT16 -> "Int16"
+            WinRTProjectionCallSiteAbiCarrier.INT32 -> "Int32"
+            WinRTProjectionCallSiteAbiCarrier.INT64 -> "Int64"
+            WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> "Float"
+            WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> "Double"
+        }
 
-    private val scalarScratchFrameReadInt32: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readInt32",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readInt32", listOf(), "kotlin.Int"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val scalarScratchFrameReadInt64: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readInt64",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readInt64", listOf(), "kotlin.Long"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val scalarScratchFrameReadFloat: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readFloat",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readFloat", listOf(), "kotlin.Float"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val scalarScratchFrameReadDouble: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeScalarScratchFrame.readDouble",
-            resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "readDouble", listOf(), "kotlin.Double"),
-        ) ?: abortCallSiteLowering()
+    private inline fun Array<IrSimpleFunctionSymbol?>.resolve(
+        carrier: WinRTProjectionCallSiteAbiCarrier,
+        find: (suffix: String, type: String) -> IrSimpleFunctionSymbol?,
+    ): IrSimpleFunctionSymbol? {
+        this[carrier.ordinal]?.let { return it }
+        return find(carrier.accessorSuffix, carrier.kotlinCarrierFqName.asString())?.also { this[carrier.ordinal] = it }
     }
 
     private val scalarScratchFrameClose: IrSimpleFunctionSymbol by lazy {
@@ -345,46 +324,18 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         structFrame?.propertyGetter("pointer")
     }
 
-    private val structScratchFrameReadInt8Carrier: IrSimpleFunctionSymbol? by lazy {
-        structFrame?.let {
-            resolver.function(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME, "readInt8Carrier", listOf(), "kotlin.Byte")
-    }
-    }
-
-    private val structScratchFrameReadInt16Carrier: IrSimpleFunctionSymbol? by lazy {
-        structFrame?.let {
-            resolver.function(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME, "readInt16Carrier", listOf(), "kotlin.Short")
-    }
-    }
-
-    private val structScratchFrameReadInt32Carrier: IrSimpleFunctionSymbol? by lazy {
-        structFrame?.let {
-            resolver.function(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME, "readInt32Carrier", listOf(), "kotlin.Int")
-    }
-    }
-
-    private val structScratchFrameReadInt64Carrier: IrSimpleFunctionSymbol? by lazy {
-        structFrame?.let {
-            resolver.function(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME, "readInt64Carrier", listOf(), "kotlin.Long")
-    }
-    }
-
     private val structScratchFrameClose: IrSimpleFunctionSymbol? by lazy {
         structFrame?.let {
             resolver.function(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME, "close", listOf(), "kotlin.Unit")
     }
     }
 
-    private val platformAbi: IrClassSymbol? by lazy {
-        platformAbiClass
-    }
-
     private val platformAbiNullPointerGetter: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.propertyGetter("nullPointer")
+        platformAbi?.propertyGetter("nullPointer")
     }
 
     private val platformAbiNullComPtrGetter: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.propertyGetter("nullComPtr")
+        platformAbi?.propertyGetter("nullComPtr")
     }
 
     private val rawComPtrAsAddress: IrSimpleFunctionSymbol? by lazy {
@@ -395,92 +346,20 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         resolver.function(WINRT_RAW_ADDRESS_FQ_NAME, "asRawComPtr", emptyList(), "io.github.composefluent.winrt.runtime.RawComPtr")
     }
 
-    private val platformAbiReadPointer: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readPointer", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "io.github.composefluent.winrt.runtime.RawAddress")
-    }
-    }
-
-    private val platformAbiReadInt8: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readInt8", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Byte")
-    }
-    }
-
-    private val platformAbiReadInt16: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readInt16", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Short")
-    }
-    }
-
-    private val platformAbiReadInt32: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readInt32", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Int")
-    }
-    }
-
-    private val platformAbiReadInt64: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readInt64", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Long")
-    }
-    }
-
-    private val platformAbiReadFloat: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readFloat", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Float")
-    }
-    }
-
-    private val platformAbiReadDouble: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readDouble", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Double")
-    }
-    }
-
     private val platformAbiReadGuid: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readGuid", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "io.github.composefluent.winrt.runtime.Guid") }
+        platformAbi?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "readGuid", listOf("io.github.composefluent.winrt.runtime.RawAddress"), "io.github.composefluent.winrt.runtime.Guid") }
     }
 
     private val platformAbiSlice: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "slice", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Long", "kotlin.Long"), "io.github.composefluent.winrt.runtime.RawAddress") }
-    }
-
-    private val platformAbiWritePointer: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let {
-            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writePointer", listOf("io.github.composefluent.winrt.runtime.RawAddress", "io.github.composefluent.winrt.runtime.RawAddress"), "kotlin.Unit")
-    }
-    }
-
-    private val platformAbiWriteInt8: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeInt8", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Byte"), "kotlin.Unit") }
-    }
-
-    private val platformAbiWriteInt16: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeInt16", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Short"), "kotlin.Unit") }
-    }
-
-    private val platformAbiWriteInt32: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeInt32", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Int"), "kotlin.Unit") }
-    }
-
-    private val platformAbiWriteInt64: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeInt64", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Long"), "kotlin.Unit") }
-    }
-
-    private val platformAbiWriteFloat: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeFloat", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Float"), "kotlin.Unit") }
-    }
-
-    private val platformAbiWriteDouble: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeDouble", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Double"), "kotlin.Unit") }
+        platformAbi?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "slice", listOf("io.github.composefluent.winrt.runtime.RawAddress", "kotlin.Long", "kotlin.Long"), "io.github.composefluent.winrt.runtime.RawAddress") }
     }
 
     private val platformAbiWriteGuid: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeGuid", listOf("io.github.composefluent.winrt.runtime.RawAddress", "io.github.composefluent.winrt.runtime.Guid"), "kotlin.Unit") }
+        platformAbi?.let { resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "writeGuid", listOf("io.github.composefluent.winrt.runtime.RawAddress", "io.github.composefluent.winrt.runtime.Guid"), "kotlin.Unit") }
     }
 
     private val platformAbiIsNullPointer: IrSimpleFunctionSymbol? by lazy {
-        platformAbiClass?.functionNamedWithRegularParameterTypes(
+        platformAbi?.functionNamedWithRegularParameterTypes(
             "isNull",
             listOf(WINRT_RAW_ADDRESS_FQ_NAME),
         )
@@ -488,10 +367,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
 
     private val iWinRTObjectNativeObjectGetter: IrSimpleFunctionSymbol? by lazy {
         iWinRTObject?.propertyGetter("nativeObject")
-    }
-
-    private val iWinRTObjectGetObjectReferenceForType: IrSimpleFunctionSymbol? by lazy {
-        iWinRTObject?.let { resolver.function(WINRT_IWINRT_OBJECT_FQ_NAME, "getObjectReferenceForType", listOf("io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "io.github.composefluent.winrt.runtime.ComObjectReference") }
     }
 
     private val tryAcquireWinRTManagedProjectionCallLease: IrSimpleFunctionSymbol by lazy {
@@ -606,13 +481,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         requiredCallSiteSymbol(
             "WinRTAbiArray.allocateInput",
             resolver.function(requireNotNull(winRTAbiArrayCompanion.owner.fqNameWhenAvailable), "allocateInput", listOf("kotlin.Int", "kotlin.Int", "kotlin.Int"), "io.github.composefluent.winrt.runtime.WinRTAbiArray"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val winRTAbiArrayLengthGetter: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "WinRTAbiArray.length",
-            winRTAbiArray.propertyGetter("length"),
         ) ?: abortCallSiteLowering()
     }
 
@@ -1864,17 +1732,12 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         carrier: WinRTProjectionCallSiteAbiCarrier,
         value: IrExpression,
     ): IrExpression? {
-        val symbol = when (carrier) {
-            WinRTProjectionCallSiteAbiCarrier.ADDRESS -> platformAbiWritePointer
-            WinRTProjectionCallSiteAbiCarrier.INT8 -> platformAbiWriteInt8
-            WinRTProjectionCallSiteAbiCarrier.INT16 -> platformAbiWriteInt16
-            WinRTProjectionCallSiteAbiCarrier.INT32 -> platformAbiWriteInt32
-            WinRTProjectionCallSiteAbiCarrier.INT64 -> platformAbiWriteInt64
-            WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> platformAbiWriteFloat
-            WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> platformAbiWriteDouble
+        val abi = platformAbi ?: return null
+        val symbol = platformWrites.resolve(carrier) { suffix, type ->
+            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "write$suffix", listOf(WINRT_RAW_ADDRESS_FQ_NAME.asString(), type), "kotlin.Unit")
         } ?: return null
         return builder.irCall(symbol).apply {
-            arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
+            arguments[0] = builder.irGetObject(abi)
             arguments[1] = address
             arguments[2] = value
         }
@@ -1885,17 +1748,12 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         address: IrExpression,
         carrier: WinRTProjectionCallSiteAbiCarrier,
     ): IrExpression? {
-        val symbol = when (carrier) {
-            WinRTProjectionCallSiteAbiCarrier.ADDRESS -> platformAbiReadPointer
-            WinRTProjectionCallSiteAbiCarrier.INT8 -> platformAbiReadInt8
-            WinRTProjectionCallSiteAbiCarrier.INT16 -> platformAbiReadInt16
-            WinRTProjectionCallSiteAbiCarrier.INT32 -> platformAbiReadInt32
-            WinRTProjectionCallSiteAbiCarrier.INT64 -> platformAbiReadInt64
-            WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> platformAbiReadFloat
-            WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> platformAbiReadDouble
+        val abi = platformAbi ?: return null
+        val symbol = platformReads.resolve(carrier) { suffix, type ->
+            resolver.function(WINRT_PLATFORM_ABI_FQ_NAME, "read$suffix", listOf(WINRT_RAW_ADDRESS_FQ_NAME.asString()), type)
         } ?: return null
         return builder.irCall(symbol).apply {
-            arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
+            arguments[0] = builder.irGetObject(abi)
             arguments[1] = address
         }
     }
@@ -3597,23 +3455,15 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         val elementSize = arrayElementSizeBytes(elementRecipe) ?: return null
         val error = resolver.topLevelFunction(FqName("kotlin"), "error", listOf("kotlin.Any"), "kotlin.Nothing") ?: return null
         val isNull = platformAbiIsNullPointer ?: return null
-        val readLength = platformAbiReadInt32 ?: return null
-        val readData = platformAbiReadPointer ?: return null
 
         return builder.irBlock(resultType = returnType) {
             val length = irTemporary(
-                builder.irCall(readLength).apply {
-                    arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                    arguments[1] = addresses[0]
-                },
+                readCarrier(builder, addresses[0], WinRTProjectionCallSiteAbiCarrier.INT32) ?: return null,
                 nameHint = "resultArrayLength",
                 isMutable = false,
             )
             val data = irTemporary(
-                builder.irCall(readData).apply {
-                    arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                    arguments[1] = addresses[1]
-                },
+                readCarrier(builder, addresses[1], WinRTProjectionCallSiteAbiCarrier.ADDRESS) ?: return null,
                 nameHint = "resultArrayData",
                 isMutable = false,
             )
@@ -3685,23 +3535,15 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         val addresses = storage.addresses.takeIf { it.size == 2 } ?: return null
         val elementRecipe = recipe.children.singleOrNull() ?: return null
         val elementSize = arrayElementSizeBytes(elementRecipe) ?: return null
-        val readLength = platformAbiReadInt32 ?: return null
-        val readData = platformAbiReadPointer ?: return null
         val isNull = platformAbiIsNullPointer ?: return null
         return builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
             val length = irTemporary(
-                builder.irCall(readLength).apply {
-                    arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                    arguments[1] = addresses[0]
-                },
+                readCarrier(builder, addresses[0], WinRTProjectionCallSiteAbiCarrier.INT32) ?: return null,
                 nameHint = "ownedArrayLength",
                 isMutable = false,
             )
             val data = irTemporary(
-                builder.irCall(readData).apply {
-                    arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                    arguments[1] = addresses[1]
-                },
+                readCarrier(builder, addresses[1], WinRTProjectionCallSiteAbiCarrier.ADDRESS) ?: return null,
                 nameHint = "ownedArrayData",
                 isMutable = false,
             )
@@ -4056,36 +3898,18 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         storage: OutputStorage,
     ): IrExpression? {
         storage.directScalarValue?.let { return it }
+        val carrier = recipe.valueCarrier ?: return null
         val frame = storage.scalarFrames.singleOrNull()
         if (frame != null) {
-            val symbol = when (recipe.valueCarrier) {
-                WinRTProjectionCallSiteAbiCarrier.ADDRESS -> scalarScratchFrameReadPointer
-                WinRTProjectionCallSiteAbiCarrier.INT8 -> scalarScratchFrameReadInt8
-                WinRTProjectionCallSiteAbiCarrier.INT16 -> scalarScratchFrameReadInt16
-                WinRTProjectionCallSiteAbiCarrier.INT32 -> scalarScratchFrameReadInt32
-                WinRTProjectionCallSiteAbiCarrier.INT64 -> scalarScratchFrameReadInt64
-                WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> scalarScratchFrameReadFloat
-                WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> scalarScratchFrameReadDouble
-                null -> return null
-            }
+            val symbol = scalarReads.resolve(carrier) { suffix, type ->
+                requiredCallSiteSymbol(
+                    "NativeScalarScratchFrame.read$suffix",
+                    resolver.function(WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME, "read$suffix", emptyList(), type),
+                )
+            } ?: abortCallSiteLowering()
             return builder.irCall(symbol).apply { arguments[0] = builder.irGet(frame) }
         }
-        val address = storage.addresses.singleOrNull() ?: return null
-        val symbol = when (recipe.valueCarrier) {
-            WinRTProjectionCallSiteAbiCarrier.ADDRESS -> platformAbiReadPointer
-            WinRTProjectionCallSiteAbiCarrier.INT8 -> platformAbiReadInt8
-            WinRTProjectionCallSiteAbiCarrier.INT16 -> platformAbiReadInt16
-            WinRTProjectionCallSiteAbiCarrier.INT32 -> platformAbiReadInt32
-            WinRTProjectionCallSiteAbiCarrier.INT64 -> platformAbiReadInt64
-            WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> platformAbiReadFloat
-            WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> platformAbiReadDouble
-            null -> return null
-        } ?: return null
-        val abi = platformAbi ?: return null
-        return builder.irCall(symbol).apply {
-            arguments[0] = builder.irGetObject(abi)
-            arguments[1] = address
-        }
+        return readCarrier(builder, storage.addresses.singleOrNull() ?: return null, carrier)
     }
 
     private fun structCarrier(
@@ -4094,15 +3918,15 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         pointer: IrExpression,
         carrier: WinRTProjectionCallSiteAbiCarrier,
     ): IrExpression? {
-        if (carrier == WinRTProjectionCallSiteAbiCarrier.ADDRESS) return pointer
-        val symbol = when (carrier) {
-            WinRTProjectionCallSiteAbiCarrier.INT8 -> structScratchFrameReadInt8Carrier
-            WinRTProjectionCallSiteAbiCarrier.INT16 -> structScratchFrameReadInt16Carrier
-            WinRTProjectionCallSiteAbiCarrier.INT32 -> structScratchFrameReadInt32Carrier
-            WinRTProjectionCallSiteAbiCarrier.INT64 -> structScratchFrameReadInt64Carrier
-            WinRTProjectionCallSiteAbiCarrier.ADDRESS,
-            WinRTProjectionCallSiteAbiCarrier.FLOAT32,
-            WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> return null
+        when (carrier) {
+            WinRTProjectionCallSiteAbiCarrier.ADDRESS -> return pointer
+            WinRTProjectionCallSiteAbiCarrier.FLOAT32, WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> return null
+            else -> Unit
+        }
+        val symbol = structReads.resolve(carrier) { suffix, type ->
+            structFrame?.let {
+                resolver.function(WINRT_NATIVE_STRUCT_SCRATCH_FRAME_FQ_NAME, "read${suffix}Carrier", emptyList(), type)
+            }
         } ?: return null
         return builder.irCall(symbol).apply { arguments[0] = builder.irGet(frame) }
     }
