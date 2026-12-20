@@ -1380,6 +1380,54 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun retirement_uses_final_xaml_pegs_but_host_requests_always_run_the_collection_protocol() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val ref = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
+            assertTrue(ref.tryInitializeReferenceTracker())
+            var unpins = 0
+            val witness = ManagedComHostState.Standalone({}, object : ManagedComRootReference {
+                override val trackerPinMayBeSoleRoot: Boolean get() = false
+                override fun tryPin(knownManagedValue: Any?) = true
+                override fun unpin() { unpins++ }
+            })
+            val candidate = ManagedComHostState.Standalone({}, object : ManagedComRootReference {
+                override fun tryPin(knownManagedValue: Any?) = true
+                override fun unpin() = Unit
+            })
+            val budget = ReferenceTrackerManager.GRAPH_GROWTH_BUDGET
+            val pressure = List(budget + budget / 2) { ManagedComHostState.Standalone {} }
+            try {
+                witness.addTrackerReference()
+                candidate.addTrackerReference()
+                pressure.forEach { it.addTrackerReference() }
+                host.onFindTargetsCompleted = { candidate.setTrackerPeg(true) }
+                ReferenceTrackerManager.afterContentRetired()
+                assertEquals(1, host.managerTrackingCompletedCalls)
+                assertEquals(0, unpins)
+                host.onFindTargetsCompleted = null
+                ReferenceTrackerManager.collect()
+                assertEquals(1, unpins)
+                pressure.forEach { it.releaseTrackerReference() }
+                ReferenceTrackerManager.collect()
+                assertEquals(2, unpins)
+                candidate.setTrackerPeg(false)
+                pressure.forEach { it.addTrackerReference() }
+                ReferenceTrackerManager.afterContentRetired()
+                assertEquals(3, unpins)
+                assertEquals(4, host.managerTrackingCompletedCalls)
+            } finally {
+                host.onFindTargetsCompleted = null
+                for (item in pressure + witness + candidate) {
+                    if (item.currentTrackerReferenceCount() > 0) item.releaseTrackerReference()
+                    item.releaseBaselineReference()
+                }
+                ref.close()
+                host.releaseDisconnectedReferenceSources()
+            }
+        }
+    }
+
+    @Test
     fun only_outstanding_graph_growth_after_dispatched_retirement_requests_an_extra_walk() {
         RuntimeScope.initializeSingleThreaded().use {
             FakeReferenceTrackerHost.create().use { host ->
@@ -1621,6 +1669,7 @@ class ReferenceTrackerInteropTest {
         var releaseDisconnectedOnDisconnect: Boolean = false
         var onDisconnect: (() -> Unit)? = null
         var onReferenceTrackingStarted: (() -> Unit)? = null
+        var onFindTargetsCompleted: (() -> Unit)? = null
 
         fun releaseDisconnectedReferenceSources() {
             assertEquals(
@@ -1747,6 +1796,7 @@ class ReferenceTrackerInteropTest {
         private fun findTrackerTargetsCompleted(args: List<Any?>): Int {
             assertEquals(0, args[1] as Int)
             managerFindTargetsCompletedCalls++
+            onFindTargetsCompleted?.invoke()
             return if (failFindTrackerTargetsCompleted) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
         }
 

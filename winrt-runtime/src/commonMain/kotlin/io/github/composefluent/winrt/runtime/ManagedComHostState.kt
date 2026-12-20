@@ -15,9 +15,15 @@ internal interface ManagedComRootReference {
     fun tryPinTracker(): Boolean = tryPin(null)
 
     fun unpinTracker() = unpin()
+
+    // A custom root may not distinguish COM pins from tracker pins. In that case
+    // a retirement must conservatively allow the collector to decide.
+    val trackerPinMayBeSoleRoot: Boolean get() = true
 }
 
 private object PermanentlyPinnedManagedComRootReference : ManagedComRootReference {
+    override val trackerPinMayBeSoleRoot: Boolean get() = false
+
     override fun tryPin(knownManagedValue: Any?): Boolean = true
 
     override fun unpin() = Unit
@@ -71,7 +77,13 @@ internal sealed class ManagedComHostState(
     // publication suffices for readers without an extra AtomicInt per CCW.
     @kotlin.concurrent.Volatile
     private var trackerReferenceCount = 0
+    @kotlin.concurrent.Volatile
     private var trackerPegged = false
+
+    // Scheduling hint only. A snapshot may outlive its native storage, so this
+    // must not read the embedded COM counter or resolve a weak managed target.
+    internal fun needsTrackerCollection(): Boolean =
+        trackerReferenceCount != 0 && !trackerPegged && trackerPinMayBeSoleRoot
 
     fun addReference(knownManagedValue: Any? = null): Int =
         tryAddReference(knownManagedValue) ?: 0
@@ -655,6 +667,7 @@ internal sealed class ManagedComHostState(
         override fun unpin() = rootReference.unpin()
         override fun tryPinTracker(): Boolean = rootReference.tryPinTracker()
         override fun unpinTracker() = rootReference.unpinTracker()
+        override val trackerPinMayBeSoleRoot: Boolean get() = rootReference.trackerPinMayBeSoleRoot
     }
 }
 

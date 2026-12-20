@@ -60,6 +60,9 @@ class ManagedComTrackerOwnershipTest {
             assertEquals(0, host.currentReferenceCount())
             assertEquals(1, host.currentTrackerReferenceCount())
             assertNull(host.strongValue)
+            assertFalse(host.needsTrackerCollection())
+            assertEquals(0, call(ReferenceTrackerTargetVftblSlots.Unpeg))
+            assertTrue(host.needsTrackerCollection())
 
             // Exercise the actual JVM stub or mingwX64 vtable. A managed acquisition
             // would pin the target itself and hide a missed ownership transition.
@@ -73,6 +76,7 @@ class ManagedComTrackerOwnershipTest {
                 tracker.pointer
             }
             val root = host.strongValue
+            assertFalse(host.needsTrackerCollection())
             try {
                 if (trackerFirst) assertEquals(0, call(ReferenceTrackerTargetVftblSlots.ReleaseFromReferenceTracker))
                 assertEquals(0, cleaned.load())
@@ -86,11 +90,13 @@ class ManagedComTrackerOwnershipTest {
                 if (!trackerFirst) {
                     assertEquals(0, cleaned.load())
                     assertNull(host.strongValue)
+                    assertTrue(host.needsTrackerCollection())
                     assertEquals(0, call(ReferenceTrackerTargetVftblSlots.ReleaseFromReferenceTracker))
                 }
             }
             assertEquals(1, cleaned.load())
             assertFalse(host.tryBeginInboundCachePublication())
+            assertFalse(host.needsTrackerCollection())
             assertSame(target, root)
             assertNull(host.strongValue)
             winRTKeepAlive(target)

@@ -157,6 +157,11 @@ internal sealed class ManagedComInboundBinding(
         trackerValue = null
     }
 
+    // A live COM owner has its own root. A cleared tracker value cannot be
+    // collected again. Never acquire a fresh strong reference through get().
+    override val trackerPinMayBeSoleRoot: Boolean
+        get() = trackerValue != null && strongValue == null
+
     internal fun attach(
         objectMemory: RawAddress,
         objectMemoryView: OwnedNativeAllocation? = null,

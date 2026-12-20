@@ -258,15 +258,19 @@ internal object ReferenceTrackerManager {
                     if (afterRetirement && completed < 0) walkFailed = true else checkSucceeded(completed)
                 }
                 if (!walkFailed) {
-                    // Unlike CLR dependent handles, Kotlin owns the edges on each RCW. Only
-                    // remove global pins after every edge and every XAML root peg is published.
-                    setGlobalPegging(false)
-                    PlatformFinalization.collectForReferenceTracking()
+                    // XAML may peg roots during FindTrackerTargetsCompleted. Only now can
+                    // a voluntary retirement tell whether dropping global pins could help.
+                    // A racing ownership change can postpone a review, never prove death.
+                    if (!afterRetirement || hasCollectibleTrackerRoots()) {
+                        setGlobalPegging(false)
+                        PlatformFinalization.collectForReferenceTracking()
+                    }
+                    // A normal platform collection may already have cleared sources.
                     disconnectCollectedSources()
                 }
             } finally {
                 try {
-                    setGlobalPegging(true)
+                    if (!isGlobalPeggingEnabled) setGlobalPegging(true)
                 } finally {
                     checkSucceeded(
                         ComVtableInvoker.invoke(manager, ReferenceTrackerManagerVftblSlots.ReferenceTrackingCompleted),
@@ -291,6 +295,9 @@ internal object ReferenceTrackerManager {
             }
         }
     }
+
+    private fun hasCollectibleTrackerRoots(): Boolean =
+        lock.withLock { graph.targetSnapshot() }.any { it.needsTrackerCollection() }
 
     private fun setGlobalPegging(enabled: Boolean) {
         isGlobalPeggingEnabled = enabled
