@@ -144,6 +144,16 @@ private fun KotlinProjectionRenderer.asyncOperationExpression(
     }.build()
 }
 
+internal fun KotlinProjectionRenderer.detachAsyncResult(
+    binding: KotlinProjectionAbiTypeBinding,
+    value: CodeBlock,
+): CodeBlock? {
+    val iid = asyncInterfaceId(binding) ?: return null
+    return CodeBlock.of(
+        "%T.detachCCWForObject(%L, %L)", COM_WRAPPERS_SUPPORT_CLASS_NAME, value, retainProjectionMetadata(iid),
+    )
+}
+
 internal fun KotlinProjectionRenderer.asyncInterfaceId(binding: KotlinProjectionAbiTypeBinding): CodeBlock? {
     val generic = when (binding.kind) {
         KotlinProjectionAbiValueKind.MappedAsyncAction ->
@@ -153,6 +163,8 @@ internal fun KotlinProjectionRenderer.asyncInterfaceId(binding: KotlinProjection
         KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric
         else -> return null
     }
+    val arity = if (binding.kind == KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress) 2 else 1
+    if (binding.typeArguments.size != arity) return null
     return asyncId(binding, generic)
 }
 

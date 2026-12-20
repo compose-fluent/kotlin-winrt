@@ -1792,7 +1792,7 @@ class KotlinProjectionSupportRenderer private constructor(
             ) {
                 "Support renderer requires authored factory binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to map to a factory method body before rendering server activation factory definitions."
             }
-            authoredCcwBindingUnsupportedReason(typeRenderer, interfacePlan.type, binding)?.let { reason ->
+            authoredCcwBindingUnsupportedReason(typeRenderer, binding)?.let { reason ->
                 throw IllegalArgumentException(
                     "Support renderer requires authored factory binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to use supported authored ABI metadata before rendering server activation factory definitions; unsupported $reason.",
                 )
@@ -1834,7 +1834,7 @@ class KotlinProjectionSupportRenderer private constructor(
             ?: error(
                 "Support renderer requires authored factory binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to map to a factory method body before rendering server activation factory definitions.",
             )
-        authoredCcwBindingUnsupportedReason(typeRenderer, interfacePlan.type, binding)?.let { reason ->
+        authoredCcwBindingUnsupportedReason(typeRenderer, binding)?.let { reason ->
             error(
                 "Support renderer requires authored factory binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to be validated before rendering server activation factory definitions; unsupported $reason.",
             )
@@ -1853,7 +1853,8 @@ class KotlinProjectionSupportRenderer private constructor(
             )
         }
         val projectedType = ClassName(runtimeClassPlan.packageName, runtimeClassPlan.type.name)
-        val receiveArrayParameterName = method.receiveArrayResultParameter()?.name
+        val receiveArray = binding.authoredReceiveArray()
+        val receiveArrayParameterName = receiveArray?.name
         val code = CodeBlock.builder()
         code.add("try {\n")
         code.indent()
@@ -1868,7 +1869,7 @@ class KotlinProjectionSupportRenderer private constructor(
             )
         }
         val invocation = authoringServerFactoryInvocationCode(projectedType, method, binding, receiveArrayParameterName, kind)
-        val returnBinding = authoringCcwProjectedReturnBinding(interfacePlan, binding) ?: binding.returnBinding
+        val returnBinding = receiveArray?.typeBinding ?: binding.returnBinding
         fun addPostInvocationParameterWrites() {
             binding.parameterBindings.forEachIndexed { index, parameter ->
                 if (parameter.name == receiveArrayParameterName ||
@@ -3014,7 +3015,7 @@ class KotlinProjectionSupportRenderer private constructor(
         binding: KotlinProjectionInstanceMemberBinding,
         semanticHelpers: WinRTMetadataSemanticHelpers,
     ): CodeBlock {
-        val reason = authoredCcwBindingUnsupportedReason(typeRenderer, interfacePlan.type, binding)
+        val reason = authoredCcwBindingUnsupportedReason(typeRenderer, binding)
         check(reason == null) {
             "Support renderer requires authored CCW binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to be validated before rendering authoring CCW definitions; unsupported $reason."
         }
@@ -3028,7 +3029,8 @@ class KotlinProjectionSupportRenderer private constructor(
         semanticHelpers: WinRTMetadataSemanticHelpers,
     ): CodeBlock {
         val interfaceType = interfacePlan.type
-        val receiveArrayParameterName = authoringCcwReceiveArrayReturnParameter(interfaceType, binding)?.name
+        val receiveArray = binding.authoredReceiveArray()
+        val receiveArrayParameterName = receiveArray?.name
         val code = CodeBlock.builder()
         code.add("try {\n")
         code.indent()
@@ -3043,7 +3045,7 @@ class KotlinProjectionSupportRenderer private constructor(
             )
         }
         val invocation = authoringCcwInvocationCode(runtimeClassPlan, interfaceType, binding, semanticHelpers)
-        val returnBinding = authoringCcwProjectedReturnBinding(interfacePlan, binding) ?: binding.returnBinding
+        val returnBinding = receiveArray?.typeBinding ?: binding.returnBinding
         if (returnBinding.kind == KotlinProjectionAbiValueKind.Unit) {
             code.add("%L\n", invocation)
             binding.parameterBindings.forEachIndexed { index, parameter ->
@@ -3095,28 +3097,6 @@ class KotlinProjectionSupportRenderer private constructor(
         return code.build()
     }
 
-    private fun authoringCcwProjectedReturnBinding(
-        interfacePlan: KotlinTypeProjectionPlan,
-        binding: KotlinProjectionInstanceMemberBinding,
-    ): KotlinProjectionAbiTypeBinding? {
-        val interfaceType = interfacePlan.type
-        interfaceType.methods
-            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .firstOrNull { method -> binding.bindingName == method.abiSlotConstantName(interfaceType.methods) }
-            ?.let { method ->
-                method.receiveArrayResultParameter()?.let { receiveArrayParameter ->
-                    return planner.classifyAbiTypeBinding(receiveArrayParameter.typeName, interfaceType.namespace, interfacePlan.typesByQualifiedName)
-                }
-                return planner.classifyAbiTypeBinding(method.returnTypeName, interfaceType.namespace, interfacePlan.typesByQualifiedName)
-            }
-        interfaceType.properties.firstOrNull { property ->
-            binding.bindingName == "${property.name.uppercase()}_GETTER_SLOT"
-        }?.let { property ->
-            return planner.classifyAbiTypeBinding(property.typeName, interfaceType.namespace, interfacePlan.typesByQualifiedName)
-        }
-        return null
-    }
-
     private fun authoringCcwInvocationCode(
         runtimeClassPlan: KotlinTypeProjectionPlan,
         interfaceType: WinRTTypeDefinition,
@@ -3127,7 +3107,7 @@ class KotlinProjectionSupportRenderer private constructor(
             .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
             .firstOrNull { method -> binding.bindingName == method.abiSlotConstantName(interfaceType.methods) }
             ?.let { method ->
-                val receiveArrayParameterName = method.receiveArrayResultParameter()?.name
+                val receiveArrayParameterName = binding.authoredReceiveArray()?.name
                 val requiresAuthoringInvokeBridge =
                     runtimeClassPlan.requiresAuthoringInvokeBridge(binding.slotInterfaceQualifiedName)
                 val targetMethodName = if (requiresAuthoringInvokeBridge) {
@@ -3207,15 +3187,6 @@ class KotlinProjectionSupportRenderer private constructor(
                 matches(implementation.interfaceName) && implementation.isOverridable
             }
     }
-
-    private fun authoringCcwReceiveArrayReturnParameter(
-        interfaceType: WinRTTypeDefinition,
-        binding: KotlinProjectionInstanceMemberBinding,
-    ): io.github.composefluent.winrt.metadata.WinRTParameterDefinition? =
-        interfaceType.methods
-            .filter(WinRTMethodDefinition::isOrdinaryProjectedMethod)
-            .firstOrNull { method -> binding.bindingName == method.abiSlotConstantName(interfaceType.methods) }
-            ?.receiveArrayResultParameter()
 
     private fun authoringCcwAbiArgumentCount(parameters: List<KotlinProjectionAbiParameterBinding>): Int =
         parameters.sumOf(::authoringCcwAbiArgumentCount)
@@ -3738,43 +3709,10 @@ class KotlinProjectionSupportRenderer private constructor(
         outExpression: String,
         valueExpression: String,
     ): CodeBlock {
-        val interfaceId = authoringCcwAsyncReferenceInterfaceIdCode(binding)
+        val result = typeRenderer.detachAsyncResult(binding, CodeBlock.of("%L", valueExpression))
             ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI async return ${binding.describeAbiKind()}")
-        return CodeBlock.of(
-            "%T.writePointer(%L, %T.detachCCWForObject(%L, %L))",
-            PLATFORM_ABI_CLASS_NAME,
-            outExpression,
-            COM_WRAPPERS_SUPPORT_CLASS_NAME,
-            valueExpression,
-            interfaceId,
-        )
+        return CodeBlock.of("%T.writePointer(%L, %L)", PLATFORM_ABI_CLASS_NAME, outExpression, result)
     }
-
-    private fun authoringCcwAsyncReferenceInterfaceIdCode(
-        binding: KotlinProjectionAbiTypeBinding,
-    ): CodeBlock? =
-        when (binding.kind) {
-            KotlinProjectionAbiValueKind.MappedAsyncAction ->
-                CodeBlock.of("%T.IAsyncAction", WINRT_ASYNC_INTERFACE_IDS_CLASS_NAME)
-            KotlinProjectionAbiValueKind.MappedAsyncActionWithProgress -> {
-                val progressBinding = binding.typeArguments.singleOrNull() ?: return null
-                val progressSignature = typeRenderer.asyncOperationResultTypeSignature(progressBinding) ?: return null
-                CodeBlock.of("%T.interfaceId(%L)", WINRT_ASYNC_ACTION_WITH_PROGRESS_REFERENCE_CLASS_NAME, progressSignature)
-            }
-            KotlinProjectionAbiValueKind.MappedAsyncOperation -> {
-                val resultBinding = binding.typeArguments.singleOrNull() ?: return null
-                val resultSignature = typeRenderer.asyncOperationResultTypeSignature(resultBinding) ?: return null
-                CodeBlock.of("%T.interfaceId(%L)", WINRT_ASYNC_OPERATION_REFERENCE_CLASS_NAME, resultSignature)
-            }
-            KotlinProjectionAbiValueKind.MappedAsyncOperationWithProgress -> {
-                val resultBinding = binding.typeArguments.getOrNull(0) ?: return null
-                val progressBinding = binding.typeArguments.getOrNull(1) ?: return null
-                val resultSignature = typeRenderer.asyncOperationResultTypeSignature(resultBinding) ?: return null
-                val progressSignature = typeRenderer.asyncOperationResultTypeSignature(progressBinding) ?: return null
-                CodeBlock.of("%T.interfaceId(%L, %L)", WINRT_ASYNC_OPERATION_WITH_PROGRESS_REFERENCE_CLASS_NAME, resultSignature, progressSignature)
-            }
-            else -> null
-        }
 
     private fun authoringCcwWriteCustomObjectReturnCode(
         binding: KotlinProjectionAbiTypeBinding,

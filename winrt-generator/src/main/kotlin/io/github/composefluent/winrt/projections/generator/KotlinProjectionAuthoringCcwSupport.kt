@@ -2,15 +2,12 @@ package io.github.composefluent.winrt.projections.generator
 
 import com.squareup.kotlinpoet.CodeBlock
 import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
-import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
-import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 
 internal fun authoredCcwBindingUnsupportedReason(
     typeRenderer: KotlinProjectionRenderer,
-    interfaceType: WinRTTypeDefinition,
     binding: KotlinProjectionInstanceMemberBinding,
 ): String? {
-    val receiveArrayParameterName = authoredCcwReceiveArrayReturnParameter(interfaceType, binding)?.name
+    val receiveArrayParameterName = binding.authoredReceiveArray()?.name
     binding.parameterBindings
         .firstOrNull { parameter ->
             parameter.category == WinRTMetadataParameterCategory.ReceiveArray &&
@@ -30,13 +27,10 @@ internal fun authoredCcwBindingUnsupportedReason(
     return null
 }
 
-internal fun authoredCcwReceiveArrayReturnParameter(
-    interfaceType: WinRTTypeDefinition,
-    binding: KotlinProjectionInstanceMemberBinding,
-): WinRTParameterDefinition? =
-    interfaceType.methods
-        .firstOrNull { method -> method.isOrdinaryProjectedMethod() && binding.bindingName == method.abiSlotConstantName(interfaceType.methods) }
-        ?.receiveArrayResultParameter()
+internal fun KotlinProjectionInstanceMemberBinding.authoredReceiveArray(): KotlinProjectionAbiParameterBinding? =
+    liftedReceiveArrayParameter(parameterBindings, returnBinding.kind == KotlinProjectionAbiValueKind.Unit) {
+        it.category == WinRTMetadataParameterCategory.ReceiveArray
+    }
 
 private fun authoredCcwAbiBindingUnsupportedReason(
     typeRenderer: KotlinProjectionRenderer,

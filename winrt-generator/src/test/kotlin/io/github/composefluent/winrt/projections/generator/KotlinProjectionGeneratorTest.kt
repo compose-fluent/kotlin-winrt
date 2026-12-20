@@ -6346,17 +6346,20 @@ class KotlinProjectionGeneratorTest {
             ),
         )
 
-        val ccwFactories = KotlinProjectionGenerator(
+        val files = KotlinProjectionGenerator(
             emitSupportFiles = true,
             projectionContext = WinRTMetadataProjectionContext(sources = emptyList(), component = true),
+        ).generate(model)
+        val ccwFactories = files.single { it.relativePath.endsWith("WinRTAuthoringCcwFactories.kt") }.contents
+        val iid = ParameterizedInterfaceId.createFromParameterizedInterface(
+            io.github.composefluent.winrt.runtime.WinRTAsyncInterfaceIds.IAsyncOperationGeneric,
+            WinRTTypeSignature.enum("Sample.Foundation.WidgetResult", WinRTTypeSignature.int32()),
         )
-            .generate(model)
-            .single { it.relativePath.endsWith("WinRTAuthoringCcwFactories.kt") }
-            .contents
-
-        assertTrue(ccwFactories, ccwFactories.contains("ComWrappersSupport.detachCCWForObject(__result"))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTAsyncOperationReference.interfaceId("))
-        assertTrue(ccwFactories, ccwFactories.contains("WinRTTypeSignature"))
+        val resultIid = Regex("""detachCCWForObject\(__result,\s*WinRTModulePlatformAbiCall\.(metadata_[a-f0-9]{16})\)""")
+        val metadata = requireNotNull(resultIid.find(ccwFactories)) { ccwFactories }.groupValues[1]
+        val support = files.single { it.relativePath.endsWith("WinRTModulePlatformAbiCall.kt") }.contents
+        assertTrue(support, support.contains("val $metadata: Guid = Guid(\"$iid\")"))
+        assertFalse(ccwFactories, ccwFactories.contains("WinRTAsyncOperationReference.interfaceId("))
         assertTrue(ccwFactories, ccwFactories.contains("PlatformAbi.writePointer(rawArgs[0] as RawAddress"))
         assertFalse(ccwFactories, ccwFactories.contains("unsupported return IAsyncOperation(Sample.Foundation.WidgetResult)"))
         assertFalse(ccwFactories, ccwFactories.contains("unsupportedAuthoringAbi"))

@@ -376,9 +376,7 @@ internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
         call.add("%L", delegateCallbackArgumentCode(index, parameter.typeBinding))
     }
     val invoke = call.add(")").build()
-    asyncInterfaceId(shape.returnBinding)?.let { iid ->
-        return CodeBlock.of("%T.detachCCWForObject(%L, %L)", COM_WRAPPERS_SUPPORT_CLASS_NAME, invoke, retainProjectionMetadata(iid))
-    }
+    detachAsyncResult(shape.returnBinding, invoke)?.let { return it }
     if (!isSupportedCollectionReturn(shape.returnBinding)) return invoke
     // The boxed IUNKNOWN writer transfers a raw result. A Kotlin collection needs its closed ABI.
     return collectionProjectionCall(shape.returnBinding, "fromManaged", invoke, hoistMetadata = true)
