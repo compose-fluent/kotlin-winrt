@@ -861,186 +861,37 @@ internal fun KotlinProjectionMutableCollectionBinding.asReadOnlyEntryBinding(): 
     )
 }
 
-internal fun KotlinProjectionReadOnlyCollectionKind.abiName(): String = when (this) {
-    KotlinProjectionReadOnlyCollectionKind.Iterable -> "IIterable"
-    KotlinProjectionReadOnlyCollectionKind.VectorView -> "IVectorView"
-    KotlinProjectionReadOnlyCollectionKind.MapView -> "IMapView"
+internal fun isSupportedCollectionReturn(binding: KotlinProjectionAbiTypeBinding): Boolean {
+    val mapping = mappedTypeByAbiKind(binding.kind) ?: return false
+    if (mapping.readOnlyCollectionKind == null && mapping.mutableCollectionKind == null) return false
+    mapping.requireCollectionArguments(binding.typeArguments, binding.typeName, "return")
+    return true
 }
 
-internal fun KotlinProjectionReadOnlyCollectionKind.ownerDelegatePropertyName(ownerInterface: String): String {
-    val ownerSuffix = ownerInterface.collectionOwnerSuffix()
-    return when (this) {
-        KotlinProjectionReadOnlyCollectionKind.Iterable -> "__${ownerSuffix}IterableCollection"
-        KotlinProjectionReadOnlyCollectionKind.VectorView -> "__${ownerSuffix}VectorViewCollection"
-        KotlinProjectionReadOnlyCollectionKind.MapView -> "__${ownerSuffix}MapViewCollection"
+// Classify the element or key/value pair before building a facade. Results need validation only.
+internal fun KotlinProjectionMappedType.requireCollectionArguments(
+    arguments: List<KotlinProjectionAbiTypeBinding>,
+    context: String,
+    location: String,
+) {
+    // Bindable collections have an implicit Any? element and no ABI adapter parameter.
+    val count = if (isBindableCollectionMapping()) 1 else requireNotNull(callSiteAdapter).inputTypeArgumentAdapterCount
+    val family = if (mutableCollectionKind == null) "read-only" else "mutable"
+    require(arguments.size == count) {
+        val arity = if (count == 1) "1 type argument" else "$count type arguments"
+        "Generator $family collection parity requires ${abiQualifiedName.substringAfterLast('.')} $location binding on " +
+            "$context to carry $arity before projection rendering; found ${arguments.size}."
     }
-}
-
-internal fun KotlinProjectionReadOnlyCollectionKind.returnDelegatePropertyName(): String = when (this) {
-    KotlinProjectionReadOnlyCollectionKind.Iterable -> "__mappedIterableReturn"
-    KotlinProjectionReadOnlyCollectionKind.VectorView -> "__mappedVectorViewReturn"
-    KotlinProjectionReadOnlyCollectionKind.MapView -> "__mappedMapViewReturn"
-}
-
-internal fun KotlinProjectionMutableCollectionKind.abiName(): String = when (this) {
-    KotlinProjectionMutableCollectionKind.Vector -> "IVector"
-    KotlinProjectionMutableCollectionKind.Map -> "IMap"
-}
-
-internal fun KotlinProjectionMutableCollectionKind.ownerDelegatePropertyName(ownerInterface: String): String {
-    val ownerSuffix = ownerInterface.collectionOwnerSuffix()
-    return when (this) {
-        KotlinProjectionMutableCollectionKind.Vector -> "__${ownerSuffix}VectorCollection"
-        KotlinProjectionMutableCollectionKind.Map -> "__${ownerSuffix}MapCollection"
-    }
-}
-
-internal fun String.collectionOwnerSuffix(): String =
-    substringAfterLast('.')
-        .filter(Char::isLetterOrDigit)
-        .replaceFirstChar(Char::lowercase)
-
-internal fun KotlinProjectionMutableCollectionKind.returnDelegatePropertyName(): String = when (this) {
-    KotlinProjectionMutableCollectionKind.Vector -> "__mappedVectorReturn"
-    KotlinProjectionMutableCollectionKind.Map -> "__mappedMapReturn"
-}
-
-internal fun createReadOnlyCollectionBindingPlan(
-    collectionKind: KotlinProjectionReadOnlyCollectionKind,
-    ownerInterfaceQualifiedName: String,
-    ownerCachePropertyName: String,
-    slotInterfaceQualifiedName: String,
-    delegatePropertyName: String,
-    typeArguments: List<KotlinProjectionAbiTypeBinding>,
-    errorContext: String,
-    requireSupportedBinding: Boolean,
-    bindingLocationLabel: String = "",
-): KotlinProjectionReadOnlyCollectionBinding? =
-    when (collectionKind) {
-        KotlinProjectionReadOnlyCollectionKind.Iterable,
-        KotlinProjectionReadOnlyCollectionKind.VectorView -> {
-            val bindingTargetPrefix = if (bindingLocationLabel.isBlank()) "" else "$bindingLocationLabel "
-            if (requireSupportedBinding) {
-                require(typeArguments.size == 1) {
-                    "Generator read-only collection parity requires ${collectionKind.abiName()} ${bindingTargetPrefix}binding on $errorContext to carry 1 type argument before projection rendering; found ${typeArguments.size}."
-                }
-            }
-            val elementBinding = typeArguments.singleOrNull() ?: return null
-            if (requireSupportedBinding) {
-                require(elementBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                    "Generator read-only collection parity does not yet support ${collectionKind.abiName()} ${bindingTargetPrefix}element ${elementBinding.describeAbiKind()} on $errorContext."
-                }
-            } else if (!elementBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                return null
-            }
-            KotlinProjectionReadOnlyCollectionBinding(
-                kind = collectionKind,
-                ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-                ownerCachePropertyName = ownerCachePropertyName,
-                slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-                delegatePropertyName = delegatePropertyName,
-                elementBinding = elementBinding,
-            )
-        }
-
-        KotlinProjectionReadOnlyCollectionKind.MapView -> {
-            val bindingTargetPrefix = if (bindingLocationLabel.isBlank()) "" else "$bindingLocationLabel "
-            if (requireSupportedBinding) {
-                require(typeArguments.size == 2) {
-                    "Generator read-only collection parity requires ${collectionKind.abiName()} ${bindingTargetPrefix}binding on $errorContext to carry 2 type arguments before projection rendering; found ${typeArguments.size}."
-                }
-            }
-            val keyBinding = typeArguments.getOrNull(0) ?: return null
-            val valueBinding = typeArguments.getOrNull(1) ?: return null
-            if (requireSupportedBinding) {
-                require(keyBinding.isSupportedReadOnlyCollectionKeyBinding()) {
-                    "Generator read-only collection parity does not yet support ${collectionKind.abiName()} ${bindingTargetPrefix}key ${keyBinding.describeAbiKind()} on $errorContext."
-                }
-                require(valueBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                    "Generator read-only collection parity does not yet support ${collectionKind.abiName()} ${bindingTargetPrefix}value ${valueBinding.describeAbiKind()} on $errorContext."
-                }
-            } else if (!keyBinding.isSupportedReadOnlyCollectionKeyBinding() || !valueBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                return null
-            }
-            KotlinProjectionReadOnlyCollectionBinding(
-                kind = collectionKind,
-                ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-                ownerCachePropertyName = ownerCachePropertyName,
-                slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-                delegatePropertyName = delegatePropertyName,
-                keyBinding = keyBinding,
-                valueBinding = valueBinding,
-            )
+    for (index in arguments.indices) {
+        val argument = arguments[index]
+        val key = count == 2 && index == 0
+        require(if (key) argument.isSupportedReadOnlyCollectionKeyBinding() else argument.isSupportedReadOnlyCollectionElementBinding()) {
+            val role = if (key) "key" else if (count == 1) "element" else "value"
+            "Generator $family collection parity does not yet support ${abiQualifiedName.substringAfterLast('.')} " +
+                "$location $role ${argument.describeAbiKind()} on $context."
         }
     }
-
-internal fun createMutableCollectionBindingPlan(
-    collectionKind: KotlinProjectionMutableCollectionKind,
-    ownerInterfaceQualifiedName: String,
-    ownerCachePropertyName: String,
-    slotInterfaceQualifiedName: String,
-    delegatePropertyName: String,
-    typeArguments: List<KotlinProjectionAbiTypeBinding>,
-    errorContext: String,
-    requireSupportedBinding: Boolean,
-    bindingLocationLabel: String = "",
-): KotlinProjectionMutableCollectionBinding? =
-    when (collectionKind) {
-        KotlinProjectionMutableCollectionKind.Vector -> {
-            val bindingTargetPrefix = if (bindingLocationLabel.isBlank()) "" else "$bindingLocationLabel "
-            if (requireSupportedBinding) {
-                require(typeArguments.size == 1) {
-                    "Generator mutable collection parity requires ${collectionKind.abiName()} ${bindingTargetPrefix}binding on $errorContext to carry 1 type argument before projection rendering; found ${typeArguments.size}."
-                }
-            }
-            val elementBinding = typeArguments.singleOrNull() ?: return null
-            if (requireSupportedBinding) {
-                require(elementBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                    "Generator mutable collection parity does not yet support ${collectionKind.abiName()} ${bindingTargetPrefix}element ${elementBinding.describeAbiKind()} on $errorContext."
-                }
-            } else if (!elementBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                return null
-            }
-            KotlinProjectionMutableCollectionBinding(
-                kind = collectionKind,
-                ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-                ownerCachePropertyName = ownerCachePropertyName,
-                slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-                delegatePropertyName = delegatePropertyName,
-                elementBinding = elementBinding,
-            )
-        }
-
-        KotlinProjectionMutableCollectionKind.Map -> {
-            val bindingTargetPrefix = if (bindingLocationLabel.isBlank()) "" else "$bindingLocationLabel "
-            if (requireSupportedBinding) {
-                require(typeArguments.size == 2) {
-                    "Generator mutable collection parity requires ${collectionKind.abiName()} ${bindingTargetPrefix}binding on $errorContext to carry 2 type arguments before projection rendering; found ${typeArguments.size}."
-                }
-            }
-            val keyBinding = typeArguments.getOrNull(0) ?: return null
-            val valueBinding = typeArguments.getOrNull(1) ?: return null
-            if (requireSupportedBinding) {
-                require(keyBinding.isSupportedReadOnlyCollectionKeyBinding()) {
-                    "Generator mutable collection parity does not yet support ${collectionKind.abiName()} ${bindingTargetPrefix}key ${keyBinding.describeAbiKind()} on $errorContext."
-                }
-                require(valueBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                    "Generator mutable collection parity does not yet support ${collectionKind.abiName()} ${bindingTargetPrefix}value ${valueBinding.describeAbiKind()} on $errorContext."
-                }
-            } else if (!keyBinding.isSupportedReadOnlyCollectionKeyBinding() || !valueBinding.isSupportedReadOnlyCollectionElementBinding()) {
-                return null
-            }
-            KotlinProjectionMutableCollectionBinding(
-                kind = collectionKind,
-                ownerInterfaceQualifiedName = ownerInterfaceQualifiedName,
-                ownerCachePropertyName = ownerCachePropertyName,
-                slotInterfaceQualifiedName = slotInterfaceQualifiedName,
-                delegatePropertyName = delegatePropertyName,
-                keyBinding = keyBinding,
-                valueBinding = valueBinding,
-            )
-        }
-    }
+}
 
 internal fun WinRTIntegralType.isSupportedProjectedEnumAbi(): Boolean =
     true

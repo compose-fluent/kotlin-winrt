@@ -71,14 +71,18 @@ internal class KotlinProjectionMemberPlanner(
                 else -> emptyList()
             }
             if (!shapes.add(kind to arguments.map { it.resolvedTypeName })) return@forEachInterface
+            mapping.requireCollectionArguments(arguments, owner, "owner")
             val cache = if (bindable) "_inner" else ownerCachePropertyName(name, default)
+            val suffix = owner.substringAfterLast('.').filter(Char::isLetterOrDigit).replaceFirstChar(Char::lowercase)
+            val property = "__${suffix}${kind.name}Collection"
+            val element = arguments.singleOrNull()
+            val key = if (element == null) arguments.first() else null
+            val value = arguments.getOrNull(1)
             mapping.mutableCollectionKind?.let {
-                createMutableCollectionBindingPlan(it, owner, cache, raw, it.ownerDelegatePropertyName(owner),
-                    arguments, owner, requireSupportedBinding = true, bindingLocationLabel = "owner")?.let(mutableCollections::add)
+                mutableCollections += KotlinProjectionMutableCollectionBinding(it, owner, cache, raw, property, element, key, value)
             }
             mapping.readOnlyCollectionKind?.let {
-                createReadOnlyCollectionBindingPlan(it, owner, cache, raw, it.ownerDelegatePropertyName(owner),
-                    arguments, owner, requireSupportedBinding = true, bindingLocationLabel = "owner")?.let(readOnlyCollections::add)
+                readOnlyCollections += KotlinProjectionReadOnlyCollectionBinding(it, owner, cache, raw, property, element, key, value)
             }
         }
         val vectors = readOnlyCollections.filter { it.kind == KotlinProjectionReadOnlyCollectionKind.VectorView }

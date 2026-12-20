@@ -807,51 +807,12 @@ private fun KotlinProjectionRenderer.asyncNonNullMappedCollectionResultReadbackE
     )
 }
 
-internal fun KotlinProjectionRenderer.isSupportedCollectionReturn(binding: KotlinProjectionAbiTypeBinding): Boolean =
-    readOnlyCollectionBindingForReturn(binding) != null || mutableCollectionBindingForReturn(binding) != null
-
 internal fun KotlinProjectionRenderer.asyncEnumResultReadbackExpression(
     resultBinding: KotlinProjectionAbiTypeBinding,
 ): CodeBlock? {
     val enumType = resolvedReturnClassName(resultBinding) ?: return null
     val readback = integralPlatformReadExpression(resultBinding.enumUnderlyingType ?: return null, CodeBlock.of("__operationResultOut"))
     return CodeBlock.of("%T.Metadata.fromAbi(%L)", enumType, readback)
-}
-
-internal fun KotlinProjectionRenderer.readOnlyCollectionBindingForReturn(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): KotlinProjectionReadOnlyCollectionBinding? {
-    val mappedType = mappedTypeByAbiKind(returnBinding.kind) ?: return null
-    val collectionKind = mappedType.readOnlyCollectionKind ?: return null
-    return createReadOnlyCollectionBindingPlan(
-        collectionKind = collectionKind,
-        ownerInterfaceQualifiedName = returnBinding.typeName,
-        ownerCachePropertyName = "__collectionRef",
-        slotInterfaceQualifiedName = returnBinding.resolvedTypeName,
-        delegatePropertyName = collectionKind.returnDelegatePropertyName(),
-        typeArguments = returnBinding.typeArguments,
-        errorContext = returnBinding.typeName,
-        requireSupportedBinding = true,
-        bindingLocationLabel = "return",
-    )
-}
-
-internal fun KotlinProjectionRenderer.mutableCollectionBindingForReturn(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): KotlinProjectionMutableCollectionBinding? {
-    val mappedType = mappedTypeByAbiKind(returnBinding.kind) ?: return null
-    val collectionKind = mappedType.mutableCollectionKind ?: return null
-    return createMutableCollectionBindingPlan(
-        collectionKind = collectionKind,
-        ownerInterfaceQualifiedName = returnBinding.typeName,
-        ownerCachePropertyName = "__collectionRef",
-        slotInterfaceQualifiedName = returnBinding.resolvedTypeName,
-        delegatePropertyName = collectionKind.returnDelegatePropertyName(),
-        typeArguments = returnBinding.typeArguments,
-        errorContext = returnBinding.typeName,
-        requireSupportedBinding = true,
-        bindingLocationLabel = "return",
-    )
 }
 
 internal fun KotlinProjectionRenderer.collectionReferenceAdapterCode(
@@ -1091,20 +1052,3 @@ private fun KotlinProjectionRenderer.mappedCollectionArgumentProjectedType(
             .copy(nullable = typeBinding.isNullableAbiTypeName)
         else -> resolveValueTypeName(typeBinding)
     }
-
-internal fun KotlinProjectionRenderer.bindableCollectionReturnReadback(
-    returnBinding: KotlinProjectionAbiTypeBinding,
-): CodeBlock? {
-    val projectionClass = when (returnBinding.kind) {
-        KotlinProjectionAbiValueKind.MappedBindableIterable -> WINRT_BINDABLE_ITERABLE_PROJECTION_CLASS_NAME
-        KotlinProjectionAbiValueKind.MappedBindableVector -> WINRT_BINDABLE_VECTOR_PROJECTION_CLASS_NAME
-        KotlinProjectionAbiValueKind.MappedBindableVectorView -> WINRT_BINDABLE_VECTOR_VIEW_PROJECTION_CLASS_NAME
-        else -> return null
-    }
-    return CodeBlock.of(
-        "return %T.fromAbi(%T.readPointer(__resultOut)) ?: error(%S)\n",
-        projectionClass,
-        PLATFORM_ABI_CLASS_NAME,
-        "Expected non-null bindable collection from ABI return for ${returnBinding.resolvedTypeName}.",
-    )
-}
