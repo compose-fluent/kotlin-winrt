@@ -216,6 +216,37 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun publisher_can_remove_a_subscription_after_the_last_com_reference_was_released() {
+        val notifier = TestPropertyChangedNotifier()
+        val id = IID.MUX_INotifyPropertyChanged
+        var calls = 0
+        WinRTDelegateBridge.createUnitDelegate(IID.MUX_PropertyChangedEventHandler,
+            listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { calls++ }.use { callback ->
+            callback.createReference().use { caller ->
+                val pointer = caller.pointer.asRawAddress()
+                val initial = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                for (view in listOf(id, IID.WUX_INotifyPropertyChanged)) {
+                    val publisher = ComWrappersSupport.createCCWForObject(notifier, id)
+                    val address = publisher.pointer.asRawAddress()
+                    val token = publisher.use { StandardDelegates.addEventHandler(it, 6, pointer) }
+                    assertNull(WinRTInspectableComObject.tryProbeReferenceCount(address))
+                    assertEquals(initial + 1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    notifier.raise(null, null)
+                    assertEquals(1, calls)
+                    ComWrappersSupport.createCCWForObject(notifier, view).use { next ->
+                        StandardDelegates.removeEventHandler(next, 7, token)
+                        StandardDelegates.removeEventHandler(next, 7, token)
+                    }
+                    assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                    notifier.raise(null, null)
+                    assertEquals(1, calls)
+                    calls = 0
+                }
+            }
+        }
+    }
+
+    @Test
     fun property_event_tokens_are_local_to_a_publisher_and_shared_across_its_xaml_views() {
         val first = TestPropertyChangedNotifier()
         val second = TestPropertyChangedNotifier()

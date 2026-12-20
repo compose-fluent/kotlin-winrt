@@ -2352,7 +2352,7 @@ object ComWrappersSupport {
         value: Any,
         allowCompact: Boolean = false,
         firstInterfaceId: Guid? = null,
-    ) : ManagedProjectionCcwCleanup(), WinRTManagedProjectionAbiSource {
+    ) : ManagedProjectionCcwCleanup(), WinRTManagedProjectionAbiSource, CcwEventOwner {
         private val defaultHost = atomic<WinRTInspectableComObject?>(null)
         private val compactOwner: CompactManagedCcwOwner?
         override val compactLifetime: CompactManagedCcwOwner? get() = compactOwner
@@ -2535,6 +2535,9 @@ object ComWrappersSupport {
         ): WinRTProjectionMarshaler? =
             defaultHostOrNull()?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
 
+        override fun eventTables(create: Boolean): CcwEventTables? =
+            (if (create) slowStateOrCreate() else slowState)?.events
+
         private fun slowStateOrCreate(): CachedCcwSlowState {
             slowState?.let { return it }
             return ComWrappersSupport.ccwSlowStateCreationLock.withLock {
@@ -2555,6 +2558,7 @@ object ComWrappersSupport {
         var specializedHosts: MutableMap<CcwMetadataKey, WinRTInspectableComObject>? = null,
     ) {
         val lock = PlatformLock()
+        val events = CcwEventTables()
         var weakReferenceSlot: ManagedWeakReferenceSlot? = null
     }
 

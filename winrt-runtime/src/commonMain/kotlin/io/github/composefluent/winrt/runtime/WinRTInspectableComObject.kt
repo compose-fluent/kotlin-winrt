@@ -127,8 +127,36 @@ data class WinRTInspectableInterfaceDefinition(
     val baseKind: WinRTComInterfaceBaseKind = WinRTComInterfaceBaseKind.IInspectable,
 )
 
-/** A declaration owns one key. Each publishing COM identity owns the corresponding table. */
+/** A declaration owns the key. Subscriptions belong to the managed publisher. */
 internal class CcwEventKey<T : Any>(val typeIdentity: String)
+
+internal interface CcwEventOwner {
+    fun eventTables(create: Boolean): CcwEventTables?
+}
+
+internal class CcwEventTables {
+    private val events = atomic<PublishedEvent<*>?>(null)
+
+    private class PublishedEvent<T : Any>(val key: CcwEventKey<T>, val next: PublishedEvent<*>?) {
+        val table = EventRegistrationTokenTable.create<T>(key.typeIdentity)
+    }
+
+    // MUX and WUX views share their declaration key. No lock spans a user callback.
+    @Suppress("UNCHECKED_CAST")
+    fun <T : Any> eventTokens(key: CcwEventKey<T>, create: Boolean): EventRegistrationTokenTable<T>? {
+        while (true) {
+            val head = events.value
+            var entry = head
+            while (entry != null) {
+                if (entry.key === key) return entry.table as EventRegistrationTokenTable<T>
+                entry = entry.next
+            }
+            if (!create) return null
+            val added = PublishedEvent(key, head)
+            if (events.compareAndSet(head, added)) return added.table
+        }
+    }
+}
 
 internal data class WinRTInspectableInfoSnapshot(
     val runtimeClassName: String?,
@@ -620,27 +648,12 @@ internal class WinRTInspectableComObject private constructor(
     private fun directQueryInterfaceForwardTarget(): RawAddress =
         optionalState.value?.directForwardTarget() ?: RawAddress.Null
 
-    private class PublishedEvent<T : Any>(val key: CcwEventKey<T>, val next: PublishedEvent<*>?) {
-        val table = EventRegistrationTokenTable.create<T>(key.typeIdentity)
-    }
-
-    // MUX and WUX views of one event use the same key. Several interfaces can
-    // publish independent events through a single host. An immutable chain keeps
-    // the common one-event case free of maps and avoids locking across callbacks.
-    @Suppress("UNCHECKED_CAST")
     internal fun <T : Any> eventTokens(key: CcwEventKey<T>, create: Boolean): EventRegistrationTokenTable<T>? {
-        val extras = if (create) getOrCreateOptionalState() else optionalState.value ?: return null
-        while (true) {
-            val head = extras.events.value
-            var entry = head
-            while (entry != null) {
-                if (entry.key === key) return entry.table as EventRegistrationTokenTable<T>
-                entry = entry.next
-            }
-            if (!create) return null
-            val added = PublishedEvent(key, head)
-            if (extras.events.compareAndSet(head, added)) return added.table
-        }
+        // Cached hosts may retire between add and remove. Standalone hosts own their own tables.
+        val owner = cleanupState as? CcwEventOwner
+        val events = if (owner != null) owner.eventTables(create)
+        else (if (create) getOrCreateOptionalState() else optionalState.value)?.events
+        return events?.eventTokens(key, create)
     }
 
     private fun getOrCreateOptionalState(): OptionalHostState {
@@ -654,7 +667,7 @@ internal class WinRTInspectableComObject private constructor(
         val fallback: ((Guid) -> RawAddress?)?,
         initialForwardTarget: ComObjectReference?,
     ) {
-        val events = atomic<PublishedEvent<*>?>(null)
+        val events = CcwEventTables()
         @kotlin.concurrent.Volatile
         var forwardTarget = initialForwardTarget
         var weakForwardTarget: PlatformManagedWeakReference<ComObjectReference>? = null
