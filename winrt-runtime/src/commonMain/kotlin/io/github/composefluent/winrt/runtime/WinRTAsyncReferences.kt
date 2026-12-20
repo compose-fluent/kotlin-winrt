@@ -313,6 +313,42 @@ object WinRTAsyncProjectionInterop {
         return ComWrappersSupport.withProjectionFailureCleanup(owner) { construct(owner) }
     }
 
+    // A callback lends its pointer only until it returns. Resolve the closed shape before
+    // retaining it, then let the same owner as an ABI result take care of failure cleanup.
+    private inline fun <T> fromBorrowedAbi(pointer: RawAddress, adopt: (RawAddress) -> T): T? =
+        if (PlatformAbi.isNull(pointer)) null else adopt(retainBorrowedComPointer(pointer.asRawComPtr()).asRawAddress())
+
+    fun fromBorrowedAction(pointer: RawAddress): WinRTAsyncActionReference? =
+        fromBorrowedAbi(pointer, ::fromOwnedAction)
+
+    fun <T> fromBorrowedOperation(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        completedHandlerInterfaceId: Guid,
+        resultReader: (WinRTAsyncOperationReference<T>) -> T,
+    ): WinRTAsyncOperationReference<T>? = fromBorrowedAbi(pointer) {
+        fromOwnedOperation(it, interfaceId, completedHandlerInterfaceId, resultReader)
+    }
+
+    fun <TProgress> fromBorrowedActionWithProgress(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        progressHandlerInterfaceId: Guid,
+        completedHandlerInterfaceId: Guid,
+    ): WinRTAsyncActionWithProgressReference<TProgress>? = fromBorrowedAbi(pointer) {
+        fromOwnedActionWithProgress(it, interfaceId, progressHandlerInterfaceId, completedHandlerInterfaceId)
+    }
+
+    fun <T, TProgress> fromBorrowedOperationWithProgress(
+        pointer: RawAddress,
+        interfaceId: Guid,
+        progressHandlerInterfaceId: Guid,
+        completedHandlerInterfaceId: Guid,
+        resultReader: (WinRTAsyncOperationWithProgressReference<T, TProgress>) -> T,
+    ): WinRTAsyncOperationWithProgressReference<T, TProgress>? = fromBorrowedAbi(pointer) {
+        fromOwnedOperationWithProgress(it, interfaceId, progressHandlerInterfaceId, completedHandlerInterfaceId, resultReader)
+    }
+
     fun fromOwnedAction(pointer: RawAddress): WinRTAsyncActionReference =
         fromOwnedAbi(pointer, WinRTAsyncInterfaceIds.IAsyncAction, ::WinRTAsyncActionReference)
 

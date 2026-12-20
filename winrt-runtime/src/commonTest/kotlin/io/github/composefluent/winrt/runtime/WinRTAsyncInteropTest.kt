@@ -17,6 +17,39 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class WinRTAsyncInteropTest {
+    @Test
+    fun borrowed_async_inputs_survive_the_callback_and_preserve_null() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        fun <T : WinRTAsyncInfoReference> verify(source: T, project: (RawAddress) -> T?, read: (T) -> Unit) {
+            assertNull(project(RawAddress.Null))
+            val pointer = source.pointer.asRawAddress()
+            var releases = 0
+            checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction { releases++ }
+            val retained = checkNotNull(project(pointer))
+            retained.use {
+                assertEquals(2u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                source.comPtr.close()
+                assertEquals(0, releases)
+                read(it)
+            }
+            assertEquals(1, releases)
+        }
+        verify(AsyncInfo.completedAction(), WinRTAsyncProjectionInterop::fromBorrowedAction) { it.getResults() }
+        val operation = AsyncInfo.fromResult(7, signature) { value, out -> PlatformAbi.writeInt32(out, value) }
+        verify(operation, { pointer ->
+            WinRTAsyncProjectionInterop.fromBorrowedOperation<Int>(
+                pointer,
+                WinRTAsyncOperationReference.interfaceId(signature),
+                WinRTAsyncOperationReference.completedHandlerInterfaceId(signature),
+            ) { result -> result.comPtr.withCallPointer { instance ->
+                RawAbiResultSupport.int32Result { out ->
+                    ComVtableInvoker.invokeArgs(instance, WinRTAsyncOperationVftblSlots.GetResults, out)
+                }
+            } }
+        }) { assertEquals(7, it.getResults()) }
+    }
+
     // Generated C++/WinRT consume methods adopt the async pointer written by the producer.
     @Test
     fun generated_async_output_factories_consume_one_reference_and_preserve_the_result() {
