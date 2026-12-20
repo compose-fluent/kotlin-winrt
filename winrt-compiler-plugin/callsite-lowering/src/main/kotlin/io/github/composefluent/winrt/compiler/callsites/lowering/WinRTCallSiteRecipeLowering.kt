@@ -1010,8 +1010,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             }) {
             return null
         }
-        val carriers = inputSlots.flatMap { folded -> folded.slot.abiCarriers }
-        if (carriers.size > MAX_SCALAR_RESULT_ARGUMENT_WORD_COUNT) return null
+        if (inputSlots.size > MAX_SCALAR_RESULT_ARGUMENT_WORD_COUNT) return null
         val resultCarrier = resultSlot.recipe.abiCarriers.single()
         val recordHResultReader = winRTScalarResultHResult
         val wideFloat64Reader = winRTWideScalarResultFloat64
@@ -1038,10 +1037,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             index = 0,
             parameters = parameters,
             pluginContext = pluginContext,
-            values = emptyList(),
             directInputs = emptyList(),
             keepAliveOwners = emptyList(),
-        ) { inputValues, inputDirectInputs, inputKeepAliveOwners ->
+        ) { inputDirectInputs, inputKeepAliveOwners ->
             val instance = receiverPointer()
             val packedCall = if (packedValueReader != null) {
                 directCallBackend.emitPackedScalarResultDirect(
@@ -1196,7 +1194,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             isMutable = false,
                             origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
                         )
-                        val preparedResult = PreparedResult(
+                        val preparedResult = PreparedStorage(
                             slot = resultSlot,
                             storage = OutputStorage(
                                 addresses = emptyList(),
@@ -1252,7 +1250,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             )
                             +checkCallResult(builder, hResult)
                         }
-                        PreparedResult(
+                        PreparedStorage(
                             slot = resultSlot,
                             storage = OutputStorage(
                                 addresses = emptyList(),
@@ -1290,7 +1288,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             )
                             +checkCallResult(builder, hResult)
                         }
-                        PreparedResult(
+                        PreparedStorage(
                             slot = resultSlot,
                             storage = OutputStorage(
                                 addresses = listOf(builder.irGet(valueAddress)),
@@ -1331,12 +1329,11 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         index: Int,
         parameters: List<IrValueParameter>,
         pluginContext: IrPluginContext,
-        values: List<IrExpression>,
         directInputs: List<WinRTDirectCallInput>,
         keepAliveOwners: List<IrExpression>,
-        continuation: (List<IrExpression>, List<WinRTDirectCallInput>, List<IrExpression>) -> IrExpression?,
+        continuation: (List<WinRTDirectCallInput>, List<IrExpression>) -> IrExpression?,
     ): IrExpression? {
-        if (index == slots.size) return continuation(values, directInputs, keepAliveOwners)
+        if (index == slots.size) return continuation(directInputs, keepAliveOwners)
         val folded = slots[index]
         val parameterIndex = folded.functionParameterIndex ?: return null
         val slot = folded.slot
@@ -1349,11 +1346,8 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             pluginContext = pluginContext,
             nativeHStringInput = if (directCallBackend.supportsNativeRecipeThunks) NativeHStringInput.Recipe else NativeHStringInput.ReferenceFrame,
         ) { prepared ->
-            if (prepared.abiValues.size != slot.abiCarriers.size ||
-                prepared.postCall != null
-            ) {
-                return@emitInputRecipe null
-            }
+            if (prepared.postCall != null) return@emitInputRecipe null
+            val inputs = prepared.directInputsFor(slot) ?: return@emitInputRecipe null
             emitScalarInputSlots(
                 builder = builder,
                 function = function,
@@ -1361,8 +1355,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 index = index + 1,
                 parameters = parameters,
                 pluginContext = pluginContext,
-                values = values + prepared.abiValues,
-                directInputs = directInputs + directInputsForPrepared(slot.recipe, prepared),
+                directInputs = directInputs + inputs,
                 keepAliveOwners = keepAliveOwners + prepared.keepAliveOwners,
                 continuation = continuation,
             )
@@ -1453,76 +1446,29 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         continuation: (LoweringState) -> IrExpression?,
     ): IrExpression? {
         val slot = folded.slot
-        if (slot.direction.isProjectedResult) {
-            if (state.result != null) return null
-            return emitOutputStorage(
-                builder = builder,
-                function = function,
-                recipe = slot.recipe,
-                clear = descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.IGNORE ||
-                    slot.ownership ==
-                    WinRTProjectionCallSiteOwnership.OWNED,
-                pluginContext = pluginContext,
-            ) { storage ->
-                continuation(
-                    state.copy(
-                        abiArguments = state.abiArguments + storage.addresses,
-                        directInputs = state.directInputs + standardDirectInputs(
-                            slot.abiCarriers,
-                            storage.addresses,
-                        ),
-                        allocatedOutputs = state.allocatedOutputs + PreparedStorage(slot, storage),
-                        result = PreparedResult(slot, storage),
-                    ),
-                )
+        val value = folded.functionParameterIndex?.let { builder.irGet(parameters[it]) }
+        // Result and caller-owned slots have no Kotlin parameter. OUT has an explicit holder.
+        if (value == null || slot.direction == WinRTProjectionCallSiteSlotDirection.OUT) {
+            val projectedType = if (value == null) null else {
+                val holderType = value.type as? IrSimpleType ?: return null
+                if (holderType.classFqName != WINRT_OUT_FQ_NAME) return null
+                holderType.arguments.singleOrNull()?.typeOrNull ?: return null
             }
-        }
-
-        if (slot.direction == WinRTProjectionCallSiteSlotDirection.CALLER_OUT) {
             return emitOutputStorage(
                 builder = builder,
                 function = function,
                 recipe = slot.recipe,
-                clear = descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.IGNORE ||
-                    slot.ownership ==
-                    WinRTProjectionCallSiteOwnership.OWNED,
+                clear = slot.ownership == WinRTProjectionCallSiteOwnership.OWNED ||
+                    (value == null && descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.IGNORE),
                 pluginContext = pluginContext,
             ) { storage ->
+                val inputs = standardDirectInputs(slot.abiCarriers, storage.addresses) ?: return@emitOutputStorage null
+                val output = if (value == null) PreparedStorage(slot, storage)
+                    else PreparedOutput(slot, value, requireNotNull(projectedType), storage)
                 continuation(
                     state.copy(
-                        abiArguments = state.abiArguments + storage.addresses,
-                        directInputs = state.directInputs + standardDirectInputs(
-                            slot.abiCarriers,
-                            storage.addresses,
-                        ),
-                        allocatedOutputs = state.allocatedOutputs + PreparedStorage(slot, storage),
-                        callerOutputs = state.callerOutputs + PreparedCallerOutput(slot, storage),
-                    ),
-                )
-            }
-        }
-
-        val value = builder.irGet(parameters[requireNotNull(folded.functionParameterIndex)])
-        if (slot.direction == WinRTProjectionCallSiteSlotDirection.OUT) {
-            val holderType = value.type as? IrSimpleType ?: return null
-            if (holderType.classFqName != WINRT_OUT_FQ_NAME) return null
-            val projectedType = holderType.arguments.singleOrNull()?.typeOrNull ?: return null
-            return emitOutputStorage(
-                builder = builder,
-                function = function,
-                recipe = slot.recipe,
-                clear = slot.ownership == WinRTProjectionCallSiteOwnership.OWNED,
-                pluginContext = pluginContext,
-            ) { storage ->
-                continuation(
-                    state.copy(
-                        abiArguments = state.abiArguments + storage.addresses,
-                        directInputs = state.directInputs + standardDirectInputs(
-                            slot.abiCarriers,
-                            storage.addresses,
-                        ),
-                        allocatedOutputs = state.allocatedOutputs + PreparedStorage(slot, storage),
-                        outputs = state.outputs + PreparedOutput(slot, value, projectedType, storage),
+                        directInputs = state.directInputs + inputs,
+                        allocatedOutputs = state.allocatedOutputs + output,
                     ),
                 )
             }
@@ -1535,13 +1481,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 value = value,
                 pluginContext = pluginContext,
             ) { address, postCall, keepAliveOwners ->
+                val inputs = standardDirectInputs(slot.abiCarriers, listOf(address)) ?: return@emitReferenceStorage null
                 continuation(
                     state.copy(
-                        abiArguments = state.abiArguments + address,
-                        directInputs = state.directInputs + standardDirectInputs(
-                            slot.abiCarriers,
-                            listOf(address),
-                        ),
+                        directInputs = state.directInputs + inputs,
                         postCalls = state.postCalls + listOfNotNull(postCall),
                         keepAliveOwners = state.keepAliveOwners + keepAliveOwners,
                     ),
@@ -1565,10 +1508,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 else -> NativeHStringInput.Recipe
             },
         ) { prepared ->
+            val inputs = prepared.directInputsFor(slot) ?: return@emitInputRecipe null
             continuation(
                 state.copy(
-                    abiArguments = state.abiArguments + prepared.abiValues,
-                    directInputs = state.directInputs + directInputsForPrepared(slot.recipe, prepared),
+                    directInputs = state.directInputs + inputs,
                     postCalls = state.postCalls + listOfNotNull(prepared.postCall),
                     keepAliveOwners = state.keepAliveOwners + prepared.keepAliveOwners,
                 ),
@@ -2770,10 +2713,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         pluginContext: IrPluginContext,
         state: LoweringState,
     ): IrExpression? {
-        val carriers = descriptor.slots.flatMap(WinRTProjectionCallSiteSlot::abiCarriers)
-        if (carriers.size != state.abiArguments.size) return null
-        val directInputs = state.directInputs.takeIf { inputs -> inputs.size == carriers.size }
-            ?: standardDirectInputs(carriers, state.abiArguments)
         if (canUseSimpleResultInvocation(descriptor, state)) {
             return emitSimpleResultInvocation(
                 builder = builder,
@@ -2782,8 +2721,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 parameters = parameters,
                 pluginContext = pluginContext,
                 state = state,
-                carriers = carriers,
-                directInputs = directInputs,
             )
         }
         val allocatedOwnedOutputs = state.allocatedOutputs.filter { output ->
@@ -2799,7 +2736,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 parameters = parameters,
                 pluginContext = pluginContext,
                 state = state,
-                directInputs = directInputs,
                 owners = owners,
                 ownedOutputs = emptyList(),
             )
@@ -2828,7 +2764,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     parameters = parameters,
                     pluginContext = pluginContext,
                     state = state,
-                    directInputs = directInputs,
                     owners = owners,
                     ownedOutputs = ownedOutputs,
                 ) ?: return null,
@@ -2858,7 +2793,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         parameters: List<IrValueParameter>,
         pluginContext: IrPluginContext,
         state: LoweringState,
-        directInputs: List<WinRTDirectCallInput>,
         owners: List<IrExpression>,
         ownedOutputs: List<OwnedOutputState>,
     ): IrExpression? = builder.irBlock(resultType = function.returnType) {
@@ -2869,7 +2803,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 ownerFunction = function,
                 instance = state.receiverPointer(),
                 slot = builder.irGet(parameters[1]),
-                inputs = directInputs,
+                inputs = state.directInputs,
             ) ?: return null,
             nameHint = "hr",
             isMutable = false,
@@ -2882,9 +2816,12 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             +checkCallResult(builder, hResult)
         }
         state.postCalls.forEach { postCall -> +(postCall() ?: return null) }
-        state.outputs.forEach { output ->
-            +(assignOutput(builder, function, output, ownedOutputs, pluginContext) ?: return null)
+        state.allocatedOutputs.forEach { output ->
+            if (output is PreparedOutput) {
+                +(assignOutput(builder, function, output, ownedOutputs, pluginContext) ?: return null)
+            }
         }
+        val result = state.result
         when {
             descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.RETURN -> +builder.irGet(hResult)
             callerOwnedConstructor != null -> +(
@@ -2897,12 +2834,12 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     pluginContext,
                 ) ?: return null
             )
-            state.result != null -> +(
+            result != null -> +(
                 decodeResult(
                     builder,
                     function,
                     function.returnType,
-                    state.result,
+                    result,
                     ownedOutputs,
                     pluginContext,
                 ) ?: return null
@@ -2921,11 +2858,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         state: LoweringState,
     ): Boolean {
         val result = state.result ?: return false
-        if (state.outputs.isNotEmpty() || state.callerOutputs.isNotEmpty()) {
-            return false
-        }
-        if (state.postCalls.isNotEmpty()) return false
-        if (state.allocatedOutputs.size != 1 || state.allocatedOutputs.single().slot != result.slot) return false
+        if (state.allocatedOutputs.size != 1 || state.postCalls.isNotEmpty()) return false
         if (result.slot.ownership != WinRTProjectionCallSiteOwnership.NONE &&
             !result.slot.isSingleConsumingOwnedProjection(descriptor)
         ) {
@@ -2942,8 +2875,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         parameters: List<IrValueParameter>,
         pluginContext: IrPluginContext,
         state: LoweringState,
-        carriers: List<WinRTProjectionCallSiteAbiCarrier>,
-        directInputs: List<WinRTDirectCallInput>,
     ): IrExpression? {
         val result = state.result ?: return null
         val consumingOwnedProjection = result.slot.isSingleConsumingOwnedProjection(descriptor)
@@ -2954,7 +2885,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             ownerFunction = function,
             instance = instance,
             slot = builder.irGet(parameters[1]),
-            inputs = directInputs,
+            inputs = state.directInputs,
         ) ?: return null
         return builder.irBlock(resultType = function.returnType) {
             val hResult = irTemporary(
@@ -2999,7 +2930,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     private fun emitResultHResultCheck(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
-        result: PreparedResult,
+        result: PreparedStorage,
         hResult: IrVariable,
         consumingOwnedProjection: Boolean,
         pluginContext: IrPluginContext,
@@ -3042,8 +2973,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     ): IrExpression? {
         return builder.irBlock(resultType = function.returnType) {
             val constructorParameters = constructor.owner.regularParameters()
-            if (state.callerOutputs.size != constructorParameters.size) return null
-            val values = state.callerOutputs.zip(constructorParameters).mapIndexed { index, (output, parameter) ->
+            val callerOutputs = state.allocatedOutputs.filter { it.slot.direction == WinRTProjectionCallSiteSlotDirection.CALLER_OUT }
+            if (callerOutputs.size != constructorParameters.size) return null
+            val values = callerOutputs.mapIndexed { index, output ->
+                val parameter = constructorParameters[index]
                 +claimConsumingOutput(builder, output.slot, output.storage, ownedOutputs)
                 irTemporary(
                     decodeDirectResult(
@@ -3073,7 +3006,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 isMutable = false,
                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
             )
-            state.callerOutputs.forEach { output ->
+            callerOutputs.forEach { output ->
                 +(completeOwnedOutput(builder, function, output.slot, output.storage, ownedOutputs, pluginContext) ?: return null)
             }
             +builder.irGet(result)
@@ -3087,12 +3020,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         primaryFailure: IrVariable,
         pluginContext: IrPluginContext,
     ): IrExpression? {
-        val actions = ownedOutputs.asReversed().map { (output, claimed) ->
+        val actions = ownedOutputs.asReversed().map { state ->
+            val output = state.output
             val cleanup = cleanupOwnedRecipe(builder, function, output.slot.recipe, output.storage, pluginContext)
                 ?: return null
             builder.irIfThen(
                 pluginContext.irBuiltIns.unitType,
-                builder.irNotEquals(builder.irGet(claimed), builder.irBoolean(true)),
+                builder.irNotEquals(builder.irGet(state.claimed), builder.irBoolean(true)),
                 cleanup,
             )
         }
@@ -3315,7 +3249,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
         returnType: IrType,
-        result: PreparedResult,
+        result: PreparedStorage,
         ownedOutputs: List<OwnedOutputState>,
         pluginContext: IrPluginContext,
     ): IrExpression? = builder.irBlock(resultType = returnType) {
@@ -4333,59 +4267,49 @@ private class CallSiteLoweringAborted(detail: String?) : RuntimeException(detail
 
 private fun abortCallSiteLowering(detail: String? = null): Nothing = throw CallSiteLoweringAborted(detail)
 
-private data class FoldedSlot(
+private class FoldedSlot(
     val slot: WinRTProjectionCallSiteSlot,
     val functionParameterIndex: Int?,
 )
 
 private data class LoweringState(
     val receiverPointer: () -> IrExpression,
-    val abiArguments: List<IrExpression> = emptyList(),
     val directInputs: List<WinRTDirectCallInput> = emptyList(),
     val postCalls: List<() -> IrExpression?> = emptyList(),
     val keepAliveOwners: List<IrExpression> = emptyList(),
     val allocatedOutputs: List<PreparedStorage> = emptyList(),
-    val outputs: List<PreparedOutput> = emptyList(),
-    val callerOutputs: List<PreparedCallerOutput> = emptyList(),
-    val result: PreparedResult? = null,
-)
+) {
+    // WinRTProjectionCallSiteDescriptor places the only projected result last.
+    val result: PreparedStorage?
+        get() = allocatedOutputs.lastOrNull()?.takeIf { it.slot.direction.isProjectedResult }
+}
 
-private data class PreparedStorage(
+private open class PreparedStorage(
     val slot: WinRTProjectionCallSiteSlot,
     val storage: OutputStorage,
 )
 
-private data class PreparedInput(
+private class PreparedInput(
     val abiValues: List<IrExpression>,
     val directInputs: List<WinRTDirectCallInput> = emptyList(),
     val postCall: (() -> IrExpression?)? = null,
     val keepAliveOwners: List<IrExpression> = emptyList(),
 )
 
-private data class PreparedOutput(
-    val slot: WinRTProjectionCallSiteSlot,
+private class PreparedOutput(
+    slot: WinRTProjectionCallSiteSlot,
     val holder: IrExpression,
     val projectedType: IrType,
-    val storage: OutputStorage,
-)
+    storage: OutputStorage,
+) : PreparedStorage(slot, storage)
 
-private data class PreparedResult(
-    val slot: WinRTProjectionCallSiteSlot,
-    val storage: OutputStorage,
-)
-
-private data class PreparedCallerOutput(
-    val slot: WinRTProjectionCallSiteSlot,
-    val storage: OutputStorage,
-)
-
-private data class OwnedOutputState(
+private class OwnedOutputState(
     val output: PreparedStorage,
     // Set before consuming a reference or disposing aggregate storage, even if that operation throws.
     val claimed: IrVariable,
 )
 
-private data class OutputStorage(
+private class OutputStorage(
     val addresses: List<IrExpression>,
     val scalarFrames: List<IrVariable>,
     val structFrame: IrVariable?,
@@ -4395,8 +4319,8 @@ private data class OutputStorage(
 private fun standardDirectInputs(
     carriers: List<WinRTProjectionCallSiteAbiCarrier>,
     values: List<IrExpression>,
-): List<WinRTDirectCallInput> {
-    if (carriers.size != values.size) return emptyList()
+): List<WinRTDirectCallInput>? {
+    if (carriers.size != values.size) return null
     return carriers.zip(values) { carrier, value ->
         WinRTDirectCallInput(
             carrier = carrier,
@@ -4406,13 +4330,12 @@ private fun standardDirectInputs(
     }
 }
 
-private fun directInputsForPrepared(
-    recipe: WinRTProjectionCallSiteRecipe,
-    prepared: PreparedInput,
-): List<WinRTDirectCallInput> =
-    prepared.directInputs.ifEmpty {
-        standardDirectInputs(recipe.abiCarriers, prepared.abiValues)
-    }
+private fun PreparedInput.directInputsFor(slot: WinRTProjectionCallSiteSlot): List<WinRTDirectCallInput>? {
+    val carriers = slot.abiCarriers
+    if (directInputs.isEmpty()) return standardDirectInputs(carriers, abiValues)
+    // A pinned HSTRING carries two words but still represents one ABI argument.
+    return directInputs.takeIf { abiValues.size == carriers.size && it.size == carriers.size }
+}
 
 private val WinRTProjectionCallSiteAbiCarrier.directInputKindForLowering: WinRTDirectCallInputKind
     get() = when (this) {
