@@ -14,6 +14,32 @@ import io.github.composefluent.winrt.metadata.metadataParameterCategoryFor
 import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
 
+internal class StaticMethodSignature(private val method: WinRTMethodDefinition) {
+    override fun hashCode(): Int = 31 * method.name.hashCode() + method.parameters.size
+
+    override fun equals(other: Any?): Boolean =
+        other is StaticMethodSignature && method.matchesMethodSignature(other.method)
+}
+
+internal fun KotlinTypeProjectionPlan.indexStaticMethods(): Map<StaticMethodSignature, KotlinProjectionStaticMemberBinding> {
+    if (staticMemberBindings.isEmpty()) return emptyMap()
+    val byOwner = staticMemberBindings.filter { it.signatureDescriptor != null }.groupBy { it.slotInterfaceQualifiedName }
+    return buildMap {
+        for ((owner, bindings) in byOwner) {
+            val methods = typesByQualifiedName[owner]?.methods ?: continue
+            val slots = bindings.associateBy { it.slotConstantName }
+            for (method in methods) {
+                if (!method.isProjectedCallableMethod()) continue
+                val binding = slots[method.abiSlotConstantName(methods)] ?: continue
+                putIfAbsent(StaticMethodSignature(method), binding)
+            }
+        }
+    }
+}
+
+internal fun KotlinTypeProjectionPlan.staticMethodBinding(method: WinRTMethodDefinition): KotlinProjectionStaticMemberBinding? =
+    staticMethods[StaticMethodSignature(method)]
+
 /** Resolves the instance and static surfaces of one declaration against its WinMD interfaces. */
 internal class KotlinProjectionMemberPlanner(
     private val type: WinRTTypeDefinition,
@@ -105,10 +131,21 @@ internal class KotlinProjectionMemberPlanner(
                 if (method.isProjectedCallableMethod()) counts[method.name] = (counts[method.name] ?: 0) + 1
             }
         }
-        // Preserve method/property/event order across interfaces and the first matching slot.
+        // Row IDs and synthetic ordinals are local to a metadata file or interface.
+        // Disambiguate Kotlin constants only. The declaring interface keeps its ABI slot.
+        val claimed = hashMapOf<String, WinRTMethodDefinition>()
         for (owner in declarations) {
             for (method in owner.methods) {
-                if (method.isProjectedCallableMethod()) bindMethod(sites, method.copy(isStatic = true), owner, counts)
+                if (!method.isProjectedCallableMethod()) continue
+                val base = method.staticBindingSlotConstantName(owner.methods, counts)
+                var name = base
+                var suffix = 2
+                while (true) {
+                    val previous = claimed.putIfAbsent(name, method) ?: break
+                    if (previous.matchesMethodSignature(method)) break
+                    name = "${base.removeSuffix("_SLOT")}_${suffix++}_SLOT"
+                }
+                bindMethod(sites, method.copy(isStatic = true), owner, name)
             }
         }
         for (owner in declarations) {
@@ -174,7 +211,7 @@ internal class KotlinProjectionMemberPlanner(
         sites: List<DeclaringInterface>,
         method: WinRTMethodDefinition,
         staticOwner: WinRTTypeDefinition? = null,
-        nameCounts: Map<String, Int> = emptyMap(),
+        staticSlotName: String? = null,
     ) {
         for (site in sites) {
             val target = site.members ?: continue
@@ -184,11 +221,7 @@ internal class KotlinProjectionMemberPlanner(
             }
             if (staticOwner == null && match == null) continue
             val signature = semanticHelpers.signatureWriterDescriptor(method)
-            val name = if (staticOwner == null) {
-                method.abiSlotConstantName(type.methods)
-            } else {
-                method.staticBindingSlotConstantName(staticOwner.methods, nameCounts)
-            }
+            val name = staticSlotName ?: method.abiSlotConstantName(type.methods)
             val parameters = if (staticOwner == null) method.parameters.map {
                 KotlinProjectionAbiParameterBinding(it.name, classify(it.typeName), metadataParameterCategoryFor(it))
             } else signature.parameters.map {

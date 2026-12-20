@@ -60,6 +60,31 @@ class KotlinProjectionSignatureMetadataTest {
     }
 
     @Test
+    fun static_overloads_with_the_same_local_row_keep_their_own_interface_and_slot() {
+        for (row in listOf(null, 17)) {
+            fun owner(argument: String, id: Int) = WinRTTypeDefinition(
+                "Sample", "I${argument}Statics", WinRTTypeKind.Interface,
+                iid = Guid("22334455-6677-8899-aabb-ccddeeff000$id"),
+                methods = listOf(WinRTMethodDefinition(
+                    "Read", "Int", listOf(WinRTParameterDefinition("value", argument)), methodRowId = row,
+                )),
+            )
+            val owners = listOf(owner("Int", 1), owner("Long", 2))
+            val store = WinRTTypeDefinition(
+                "Sample", "Store", WinRTTypeKind.RuntimeClass,
+                activation = WinRTActivationShape(staticInterfaceNames = owners.map { it.qualifiedName }),
+                methods = owners.map { it.methods.single().copy(isStatic = true) },
+            )
+            val model = WinRTMetadataModel(listOf(WinRTNamespace("Sample", owners + store)))
+            val plan = KotlinProjectionPlanner().plan(model).single { it.type.name == "Store" }
+            val bindings = store.methods.map { checkNotNull(plan.staticMethodBinding(it)) }
+            assertEquals(owners.map { it.qualifiedName }, bindings.map { it.slotInterfaceQualifiedName })
+            assertEquals(2, bindings.map { it.bindingName }.distinct().size)
+            assertTrue(bindings.all { it.slotConstantName == "READ_SLOT" })
+        }
+    }
+
+    @Test
     fun vector_of_object_uses_the_same_signature_after_generic_substitution() {
         val iid = WinRTCollectionInterfaceIds.iVector
         val element = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Object, "System.Object?")

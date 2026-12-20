@@ -908,10 +908,10 @@ class KotlinProjectionGenerator(
             if (isActivationFactoryCreateMethod(plan, method)) {
                 return@forEach
             }
-            val bindingName = staticMethodBindingName(plan, method)
-            val binding = plan.staticMemberBindings.firstOrNull { it.bindingName == bindingName }
+            val binding = plan.staticMethodBinding(method)
             if (binding == null) {
                 require(method.methodRowId == null) {
+                    val bindingName = staticMethodBindingName(plan, method)
                     "Generator requires runtime class ${plan.type.qualifiedName} static method ${method.name} binding $bindingName to be present before projection rendering."
                 }
                 return@forEach

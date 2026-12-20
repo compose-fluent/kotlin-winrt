@@ -295,13 +295,6 @@ internal fun KotlinProjectionRenderer.buildMetadataCompanionShell(
         }
         .build()
 
-private class StaticMethodSignature(private val method: WinRTMethodDefinition) {
-    override fun hashCode(): Int = 31 * method.name.hashCode() + method.parameters.size
-
-    override fun equals(other: Any?): Boolean =
-        other is StaticMethodSignature && method.matchesMethodSignature(other.method)
-}
-
 internal fun mergedStaticMethods(
     plan: KotlinTypeProjectionPlan,
     staticMethods: List<WinRTMethodDefinition>,
@@ -379,9 +372,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
             .addCode("return Metadata.wrap(ActivationFactory.activate())\n")
             .build()
     }
-    val binding = plan.staticMemberBindings.firstOrNull {
-        it.bindingName == staticMethodBindingName(plan, method)
-    } ?: return null
+    val binding = plan.staticMethodBinding(method) ?: return null
     val invocation = renderBoundStaticInvocation(binding)
     return FunSpec.builder(method.projectedMethodName())
         .addProjectedAttributeAnnotations(binding.projectedAttributes)
@@ -399,26 +390,7 @@ internal fun KotlinProjectionRenderer.renderBoundStaticMethod(
 internal fun staticMethodBindingName(
     plan: KotlinTypeProjectionPlan,
     method: WinRTMethodDefinition,
-): String {
-    val declaringStaticMethod = plan.staticInterfaceNames
-        .mapNotNull(plan.typesByQualifiedName::get)
-        .firstNotNullOfOrNull { staticInterface ->
-            staticInterface.methods
-                .firstOrNull { it.matchesMethodSignature(method) }
-                ?.let { staticInterface to it }
-        }
-    return if (declaringStaticMethod != null) {
-        val (staticInterface, staticMethod) = declaringStaticMethod
-        val staticInterfaces = plan.staticInterfaceNames.mapNotNull(plan.typesByQualifiedName::get)
-        val staticMethodNameCounts = staticInterfaces
-            .flatMap { interfaceType -> interfaceType.methods.filter(WinRTMethodDefinition::isProjectedCallableMethod) }
-            .groupingBy(WinRTMethodDefinition::name)
-            .eachCount()
-        "STATIC_${staticMethod.staticBindingSlotConstantName(staticInterface.methods, staticMethodNameCounts)}"
-    } else {
-        "STATIC_${method.abiSlotConstantName(plan.type.methods)}"
-    }
-}
+): String = plan.staticMethodBinding(method)?.bindingName ?: "STATIC_${method.abiSlotConstantName(plan.type.methods)}"
 
 internal fun isActivationFactoryCreateMethod(
     plan: KotlinTypeProjectionPlan,

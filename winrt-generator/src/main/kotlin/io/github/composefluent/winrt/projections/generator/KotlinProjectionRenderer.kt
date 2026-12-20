@@ -398,8 +398,7 @@ class KotlinProjectionRenderer(
         val staticProperties = plan.type.properties.filter { it.isStatic }
         mergedStaticMethods(plan, staticMethods).filter { retainsStaticMember(plan, it.projectedMethodName()) }
             .filterNot { isActivationFactoryCreateMethod(plan, it) }.forEach { method ->
-            plan.staticMemberBindings.firstOrNull { it.bindingName == staticMethodBindingName(plan, method) }
-                ?.let { collectCallSite(prepareBoundStaticInvocation(it)) }
+            plan.staticMethodBinding(method)?.let { collectCallSite(prepareBoundStaticInvocation(it)) }
         }
         mergedStaticProperties(plan, staticProperties).filter { retainsStaticMember(plan, it.name.replaceFirstChar(Char::lowercase)) }.forEach { property ->
             val getter = plan.staticMemberBindings.firstOrNull { it.bindingName == "STATIC_${property.name.uppercase()}_GETTER_SLOT" }

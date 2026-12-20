@@ -477,6 +477,7 @@ data class KotlinTypeProjectionPlan(
     val useWinUIXamlTypeRedirects: Boolean = false,
 ) {
     internal val referenceNames = InterfaceReferenceNames(requiredInterfaceAugmentationDescriptor?.requiredInterfaceNames.orEmpty())
+    internal val staticMethods = indexStaticMethods()
 
     internal fun ownerCachePropertyName(owner: String) = referenceNames.property(owner, defaultInterfaceName)
 }
