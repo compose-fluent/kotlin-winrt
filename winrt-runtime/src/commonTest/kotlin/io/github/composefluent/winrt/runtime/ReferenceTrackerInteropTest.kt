@@ -1390,9 +1390,10 @@ class ReferenceTrackerInteropTest {
                 override fun tryPin(knownManagedValue: Any?) = true
                 override fun unpin() { unpins++ }
             })
+            var candidateUnpins = 0
             val candidate = ManagedComHostState.Standalone({}, object : ManagedComRootReference {
                 override fun tryPin(knownManagedValue: Any?) = true
-                override fun unpin() = Unit
+                override fun unpin() { candidateUnpins++ }
             })
             val budget = ReferenceTrackerManager.GRAPH_GROWTH_BUDGET
             val pressure = List(budget + budget / 2) { ManagedComHostState.Standalone {} }
@@ -1404,6 +1405,7 @@ class ReferenceTrackerInteropTest {
                 ReferenceTrackerManager.afterContentRetired()
                 assertEquals(1, host.managerTrackingCompletedCalls)
                 assertEquals(0, unpins)
+                assertEquals(0, candidateUnpins)
                 host.onFindTargetsCompleted = null
                 ReferenceTrackerManager.collect()
                 assertEquals(1, unpins)
@@ -1413,7 +1415,8 @@ class ReferenceTrackerInteropTest {
                 candidate.setTrackerPeg(false)
                 pressure.forEach { it.addTrackerReference() }
                 ReferenceTrackerManager.afterContentRetired()
-                assertEquals(3, unpins)
+                assertEquals(2, unpins)
+                assertEquals(1, candidateUnpins)
                 assertEquals(4, host.managerTrackingCompletedCalls)
             } finally {
                 host.onFindTargetsCompleted = null

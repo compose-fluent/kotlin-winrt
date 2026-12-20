@@ -261,8 +261,7 @@ internal object ReferenceTrackerManager {
                     // XAML may peg roots during FindTrackerTargetsCompleted. Only now can
                     // a voluntary retirement tell whether dropping global pins could help.
                     // A racing ownership change can postpone a review, never prove death.
-                    if (!afterRetirement || hasCollectibleTrackerRoots()) {
-                        setGlobalPegging(false)
+                    if (unpegForCollection(afterRetirement)) {
                         PlatformFinalization.collectForReferenceTracking()
                     }
                     // A normal platform collection may already have cleared sources.
@@ -270,6 +269,7 @@ internal object ReferenceTrackerManager {
                 }
             } finally {
                 try {
+                    // Restore the current membership, including any racing peg changes.
                     if (!isGlobalPeggingEnabled) setGlobalPegging(true)
                 } finally {
                     checkSucceeded(
@@ -296,13 +296,27 @@ internal object ReferenceTrackerManager {
         }
     }
 
-    private fun hasCollectibleTrackerRoots(): Boolean =
-        lock.withLock { graph.targetSnapshot() }.any { it.needsTrackerCollection() }
+    private fun unpegForCollection(afterRetirement: Boolean): Boolean {
+        // The host always requests a collection, including when there are no targets.
+        if (!afterRetirement) {
+            setGlobalPegging(false)
+            return true
+        }
+        var unpegged = false
+        for (target in lock.withLock { graph.targetSnapshot() }) {
+            if (!target.needsTrackerCollection()) continue
+            if (!unpegged) {
+                isGlobalPeggingEnabled = false
+                unpegged = true
+            }
+            target.updateTrackerRoot()
+        }
+        return unpegged
+    }
 
     private fun setGlobalPegging(enabled: Boolean) {
         isGlobalPeggingEnabled = enabled
-        val snapshot = lock.withLock { graph.targetSnapshot() }
-        snapshot.forEach { it.updateTrackerRoot() }
+        lock.withLock { graph.targetSnapshot() }.forEach { it.updateTrackerRoot() }
     }
 
     private fun walkTrackerSources(): Boolean {
