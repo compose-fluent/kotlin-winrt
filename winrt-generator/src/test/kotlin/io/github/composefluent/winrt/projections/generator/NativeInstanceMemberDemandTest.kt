@@ -220,7 +220,12 @@ class NativeInstanceMemberDemandTest {
             nativeInstanceMemberDemand = demand,
         ).generate(withConsumer).filter { it.relativePath.contains("ProjectedInterfaceCcwFactories") }
         assertTrue(ccwFiles(unused).isEmpty())
-        assertTrue(ccwFiles(demand).isNotEmpty())
+        val source = ccwFiles(demand).single().contents
+        val declarations = Regex("""fun\s+(invokeWinRTInbound_\w+)\(""").findAll(source).map { it.groupValues[1] }.toList()
+        val entries = Regex("""::(invokeWinRTInbound_\w+)""").findAll(source).map { it.groupValues[1] }.toList()
+        assertTrue(entries.isNotEmpty())
+        assertEquals(entries.distinct(), entries)
+        assertEquals(entries.sorted(), declarations.sorted())
         assertTrue(ccwFiles(null).isNotEmpty())
     }
 

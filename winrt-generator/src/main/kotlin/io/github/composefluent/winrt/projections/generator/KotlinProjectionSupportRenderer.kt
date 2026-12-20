@@ -2386,17 +2386,15 @@ class KotlinProjectionSupportRenderer private constructor(
             .addImport("io.github.composefluent.winrt.runtime", "abiLayout")
             .addImport("io.github.composefluent.winrt.runtime", "RawAddress")
         return renderCcwFile(fileBuilder) {
-            entries.sortedBy { plan -> plan.type.qualifiedName }.forEach { plan ->
-                projectedInterfaceInboundCallSiteFunctions(plan, semanticHelpers).forEach(fileBuilder::addFunction)
-                fileBuilder.addType(
-                    projectedInterfaceCcwDefinitionHolder(plan, semanticHelpers, supportOwnerIdentity),
-                )
+            val ordered = entries.sortedBy { it.type.qualifiedName }
+            for (plan in ordered) {
+                fileBuilder.addType(projectedInterfaceCcwDefinitionHolder(fileBuilder, plan, semanticHelpers, supportOwnerIdentity))
             }
             fileBuilder.addType(
                 TypeSpec.objectBuilder(className.simpleName)
                     .addModifiers(KModifier.INTERNAL)
                     .apply {
-                        entries.sortedBy { plan -> plan.type.qualifiedName }.forEach { plan ->
+                        ordered.forEach { plan ->
                             addFunction(projectedInterfaceCcwRegisterFunction(plan, supportOwnerIdentity))
                         }
                     }
@@ -2406,6 +2404,7 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun projectedInterfaceCcwDefinitionHolder(
+        file: FileSpec.Builder,
         plan: KotlinTypeProjectionPlan,
         semanticHelpers: WinRTMetadataSemanticHelpers,
         supportOwnerIdentity: String?,
@@ -2423,12 +2422,7 @@ class KotlinProjectionSupportRenderer private constructor(
             .add("interfaceId = %T(%S),\n", GUID_CLASS_NAME, interfaceId.toString())
             .add(
                 "methods = %L,\n",
-                authoringCcwInterfaceMethodsCode(
-                    plan,
-                    plan,
-                    semanticHelpers,
-                    useInboundCallSites = true,
-                ),
+                authoringCcwInterfaceMethodsCode(file, plan, plan, semanticHelpers),
             )
             .unindent()
             .add("),\n")
@@ -2464,14 +2458,6 @@ class KotlinProjectionSupportRenderer private constructor(
             )
             .build()
     }
-
-    private fun projectedInterfaceInboundCallSiteFunctions(
-        plan: KotlinTypeProjectionPlan,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-    ): List<FunSpec> = plan.instanceMemberBindings
-        .mapNotNull { binding ->
-            inboundCallSiteFunctionForBinding(plan, plan, binding, semanticHelpers)
-        }
 
     private fun inboundCallSiteFunctionForBinding(
         runtimeClassPlan: KotlinTypeProjectionPlan,
@@ -2614,9 +2600,9 @@ class KotlinProjectionSupportRenderer private constructor(
         runtimeClassPlan: KotlinTypeProjectionPlan,
         interfacePlan: KotlinTypeProjectionPlan,
         binding: KotlinProjectionInstanceMemberBinding,
-    ): String = "invokeWinRTInbound_" + listOf(
+    ): String = "invokeWinRTInbound_" + listOfNotNull(
         runtimeClassPlan.type.qualifiedName,
-        interfacePlan.type.qualifiedName,
+        interfacePlan.type.qualifiedName.takeUnless { runtimeClassPlan === interfacePlan },
         binding.bindingName,
     ).joinToString("_") { identity ->
         identity.replace('.', '_').replace('`', '_').lowercase()
@@ -2645,32 +2631,9 @@ class KotlinProjectionSupportRenderer private constructor(
         return renderCcwFile(fileBuilder) {
             val plansByQualifiedName = plans.associateBy { it.type.qualifiedName }
             entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
-                plan.type.implementedInterfaces
-                    .map { implementation -> implementation.interfaceName.substringBefore('<') }
-                    .distinct()
-                    .sorted()
-                    .filterNot(::isRuntimeAppendedAuthoringInterfaceName)
-                    .map { interfaceName ->
-                        plansByQualifiedName[interfaceName]
-                            ?: throw IllegalArgumentException(
-                                "Support renderer requires authored runtime class ${plan.type.qualifiedName} CCW interface $interfaceName to have a projection plan before rendering inbound CallSites.",
-                            )
-                    }
-                    .forEach { interfacePlan ->
-                        interfacePlan.instanceMemberBindings.forEach { binding ->
-                            inboundCallSiteFunctionForBinding(plan, interfacePlan, binding, semanticHelpers)
-                                ?.let(fileBuilder::addFunction)
-                        }
-                    }
+                val holder = authoringCcwDefinitionHolder(fileBuilder, plan, plansByQualifiedName, semanticHelpers, supportOwnerIdentity)
                 fileBuilder.addFunction(authoringCcwQueryInterfaceFunction(plan))
-                fileBuilder.addType(
-                    authoringCcwDefinitionHolder(
-                        plan,
-                        plansByQualifiedName,
-                        semanticHelpers,
-                        supportOwnerIdentity,
-                    ),
-                )
+                fileBuilder.addType(holder)
             }
             fileBuilder.addType(
                 TypeSpec.objectBuilder("WinRTAuthoringCcwFactories")
@@ -2682,6 +2645,7 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun authoringCcwDefinitionHolder(
+        file: FileSpec.Builder,
         plan: KotlinTypeProjectionPlan,
         plansByQualifiedName: Map<String, KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
@@ -2694,6 +2658,7 @@ class KotlinProjectionSupportRenderer private constructor(
                 PropertySpec.builder("definition", WINRT_CCW_DEFINITION_CLASS_NAME)
                     .initializer(
                         authoringCcwDefinitionCode(
+                        file,
                             plan,
                             defaultInterface,
                             plansByQualifiedName,
@@ -2706,6 +2671,7 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun authoringCcwDefinitionCode(
+        file: FileSpec.Builder,
         plan: KotlinTypeProjectionPlan,
         defaultInterface: String?,
         plansByQualifiedName: Map<String, KotlinTypeProjectionPlan>,
@@ -2716,6 +2682,8 @@ class KotlinProjectionSupportRenderer private constructor(
         code.indent()
         code.add("interfaceDefinitions = listOf(\n")
         code.indent()
+        // Closed forms share the same raw interface methods. Emit their private callbacks once per class.
+        val methods = mutableMapOf<String, CodeBlock>()
         plan.type.implementedInterfaces
             .map { it.interfaceName }
             .distinct()
@@ -2723,22 +2691,17 @@ class KotlinProjectionSupportRenderer private constructor(
             .filterNot(::isRuntimeAppendedAuthoringInterfaceName)
             .forEach { interfaceName ->
                 val rawInterfaceName = interfaceName.substringBefore('<')
-                val interfacePlan = plansByQualifiedName[rawInterfaceName]
-                    ?: throw IllegalArgumentException(
-                        "Support renderer requires authored runtime class ${plan.type.qualifiedName} CCW interface $rawInterfaceName to have a projection plan before rendering authoring CCW definitions.",
-                    )
+                val entries = methods.getOrPut(rawInterfaceName) {
+                    val interfacePlan = plansByQualifiedName[rawInterfaceName]
+                        ?: throw IllegalArgumentException(
+                            "Support renderer requires authored runtime class ${plan.type.qualifiedName} CCW interface $rawInterfaceName to have a projection plan before rendering inbound CallSites.",
+                        )
+                    authoringCcwInterfaceMethodsCode(file, plan, interfacePlan, semanticHelpers)
+                }
                 code.add("%T(\n", WINRT_INSPECTABLE_INTERFACE_DEFINITION_CLASS_NAME)
                 code.indent()
                 code.add("interfaceId = %L,\n", authoringInterfaceIdCode(interfaceName, plan))
-                code.add(
-                    "methods = %L,\n",
-                    authoringCcwInterfaceMethodsCode(
-                        plan,
-                        interfacePlan,
-                        semanticHelpers,
-                        useInboundCallSites = true,
-                    ),
-                )
+                code.add("methods = %L,\n", entries)
                 code.unindent()
                 code.add("),\n")
             }
@@ -2819,10 +2782,10 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun authoringCcwInterfaceMethodsCode(
+        file: FileSpec.Builder,
         runtimeClassPlan: KotlinTypeProjectionPlan,
         interfacePlan: KotlinTypeProjectionPlan,
         semanticHelpers: WinRTMetadataSemanticHelpers,
-        useInboundCallSites: Boolean = false,
     ): CodeBlock {
         if (interfacePlan.instanceMemberBindings.isEmpty()) {
             return CodeBlock.of("emptyList()")
@@ -2849,17 +2812,13 @@ class KotlinProjectionSupportRenderer private constructor(
             code.add("%T(\n", WINRT_INSPECTABLE_METHOD_DEFINITION_CLASS_NAME)
             code.indent()
             code.add("signature = %L,\n", authoringCcwMethodSignatureCode(binding))
-            val event = authoringCcwEventForBinding(interfacePlan.type, binding)
-            val inboundCallSitePlan = if (event != null) null else directInboundCallSitePlan(
-                binding,
-                interfacePlan.type.namespace,
-                semanticHelpers,
-            )
-            if (useInboundCallSites && (event != null || inboundCallSitePlan != null)) {
+            val inbound = inboundCallSiteFunctionForBinding(runtimeClassPlan, interfacePlan, binding, semanticHelpers)
+            if (inbound != null) {
+                file.addFunction(inbound)
                 code.add(
                     "abiEntryPoint = %M(::%L),\n",
                     WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME,
-                    inboundCallSiteFunctionName(runtimeClassPlan, interfacePlan, binding),
+                    inbound.name,
                 )
             } else {
                 code.add("managedHandler = { managedValue, rawArgs ->\n")
@@ -2874,7 +2833,6 @@ class KotlinProjectionSupportRenderer private constructor(
                         runtimeClassPlan = runtimeClassPlan,
                         interfacePlan = interfacePlan,
                         binding = binding,
-                        event = event,
                         semanticHelpers = semanticHelpers,
                     ),
                 )
@@ -3098,56 +3056,13 @@ class KotlinProjectionSupportRenderer private constructor(
         runtimeClassPlan: KotlinTypeProjectionPlan,
         interfacePlan: KotlinTypeProjectionPlan,
         binding: KotlinProjectionInstanceMemberBinding,
-        event: WinRTEventDefinition?,
         semanticHelpers: WinRTMetadataSemanticHelpers,
     ): CodeBlock {
-        return if (event != null) {
-            authoringCcwEventHandlerCode(event, binding)
-        } else if (authoredCcwBindingIsSupported(typeRenderer, interfacePlan.type, binding)) {
-            authoringCcwOrdinaryMemberHandlerCode(runtimeClassPlan, interfacePlan, binding, semanticHelpers)
-        } else {
-            val reason = authoredCcwBindingUnsupportedReason(typeRenderer, interfacePlan.type, binding)
-                ?: "unsupported authored ABI shape"
-            error(
-                "Support renderer requires authored CCW binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to be validated before rendering authoring CCW definitions; unsupported $reason.",
-            )
+        val reason = authoredCcwBindingUnsupportedReason(typeRenderer, interfacePlan.type, binding)
+        check(reason == null) {
+            "Support renderer requires authored CCW binding ${interfacePlan.type.qualifiedName}.${binding.bindingName} to be validated before rendering authoring CCW definitions; unsupported $reason."
         }
-    }
-    private fun authoringCcwEventHandlerCode(
-        event: WinRTEventDefinition,
-        binding: KotlinProjectionInstanceMemberBinding,
-    ): CodeBlock {
-        val code = CodeBlock.builder()
-        code.add("try {\n")
-        code.indent()
-        if (binding.bindingName.endsWith("_ADD_SLOT")) {
-            val handlerParameter = binding.parameterBindings.singleOrNull()
-            if (handlerParameter == null) {
-                code.add("%T.E_INVALIDARG.value\n", KNOWN_HRESULTS_CLASS_NAME)
-            } else {
-                code.add(
-                    "val handler = %L\n",
-                    authoringCcwDecodeDelegateArgumentCode(
-                        binding = handlerParameter.typeBinding,
-                        index = 0,
-                    ),
-                )
-                code.add("val token = value.add%L(handler)\n", event.name)
-                code.add("%T.Metadata.copyTo(token, rawArgs[1] as %T)\n", EVENT_REGISTRATION_TOKEN_CLASS_NAME, RAW_ADDRESS_CLASS_NAME)
-                code.add("%T.S_OK.value\n", KNOWN_HRESULTS_CLASS_NAME)
-            }
-        } else {
-            code.add("value.remove%L(%T(rawArgs[0] as Long))\n", event.name, EVENT_REGISTRATION_TOKEN_CLASS_NAME)
-            code.add("%T.S_OK.value\n", KNOWN_HRESULTS_CLASS_NAME)
-        }
-        code.unindent()
-        code.add("} catch (error: %T) {\n", Throwable::class.asClassName())
-        code.indent()
-        code.add("%T.setErrorInfo(error)\n", EXCEPTION_HELPERS_CLASS_NAME)
-        code.add("%T.hResultFromException(error).value\n", EXCEPTION_HELPERS_CLASS_NAME)
-        code.unindent()
-        code.add("}\n")
-        return code.build()
+        return authoringCcwOrdinaryMemberHandlerCode(runtimeClassPlan, interfacePlan, binding, semanticHelpers)
     }
 
     private fun authoringCcwOrdinaryMemberHandlerCode(
