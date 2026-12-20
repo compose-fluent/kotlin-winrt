@@ -8,7 +8,6 @@ import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
 import io.github.composefluent.winrt.metadata.WinRTFieldDefinition
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
@@ -19,7 +18,6 @@ import io.github.composefluent.winrt.metadata.filterProjectionSurface
 import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.isWinRTGuidTypeName
 import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
-import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.metadata.winRTFundamentalTypeForName
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
 import io.github.composefluent.winrt.runtime.ActivationFactory
@@ -380,6 +378,10 @@ class KotlinProjectionGenerator(
             .filter { plan -> plan.type.kind == WinRTTypeKind.RuntimeClass }
             .flatMap { plan -> plan.staticInterfaceNames }
             .toSet()
+        val factoryTypes = mutableMapOf<Boolean, KotlinProjectionAbiTypes>()
+        fun factoryTypesFor(plan: KotlinTypeProjectionPlan) = factoryTypes.getOrPut(plan.useWinUIXamlTypeRedirects) {
+            KotlinProjectionAbiTypes(plan.typesByQualifiedName, plan.useWinUIXamlTypeRedirects, inputs.helpers)
+        }
         plans.forEach { plan ->
             if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds) {
                 plan.activatableFactoryInterfaceName?.let { factoryName ->
@@ -390,7 +392,7 @@ class KotlinProjectionGenerator(
                     require(plan.activatableFactoryInterfaceIid != null) {
                         "Generator requires runtime class ${plan.type.qualifiedName} activatable factory interface $factoryName to carry metadata IID before projection rendering."
                     }
-                    validateFactoryCreateBindingContracts(plan, factoryType)
+                    for (call in plan.activationMethods) validateFactoryMethod(plan, call, factoryTypesFor(plan))
                 }
             }
             if (KotlinProjectionCompanionKind.StaticInterfaces in plan.companionKinds) {
@@ -513,8 +515,8 @@ class KotlinProjectionGenerator(
                     require(factory.iid != null) {
                         "Generator requires runtime class ${plan.type.qualifiedName} composable factory interface ${factory.qualifiedName} to carry metadata IID before projection rendering."
                     }
-                    validateComposableFactoryCreateBindingContracts(plan, factoryType)
                 }
+                for (call in plan.composableMethods) validateFactoryMethod(plan, call, factoryTypesFor(plan))
             }
         }
     }
@@ -748,96 +750,22 @@ class KotlinProjectionGenerator(
         }
     }
 
-    private fun validateFactoryCreateBindingContracts(
+    private fun validateFactoryMethod(
         plan: KotlinTypeProjectionPlan,
-        factoryType: WinRTTypeDefinition,
+        call: KotlinProjectionFactoryMethod,
+        types: KotlinProjectionAbiTypes,
     ) {
-        factoryType.methods
-            .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-            .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-            .forEach { method ->
-                validateFactoryCreateAbiBindingContract(
-                    plan = plan,
-                    factoryType = factoryType,
-                    method = method,
-                    returnBinding = KotlinProjectionAbiTypeBinding(
-                        kind = KotlinProjectionAbiValueKind.InspectableReference,
-                        typeName = IINSPECTABLE_REFERENCE_CLASS_NAME.canonicalName,
-                    ),
-                    parameters = method.parameters,
-                )
-            }
-    }
-
-    private fun validateComposableFactoryCreateBindingContracts(
-        plan: KotlinTypeProjectionPlan,
-        factoryType: WinRTTypeDefinition,
-    ) {
-        factoryType.methods
-            .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-            .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-            .forEach { method ->
-                val userParameters = requireComposableFactoryUserParameters(plan, factoryType, method)
-                validateFactoryCreateAbiBindingContract(
-                    plan = plan,
-                    factoryType = factoryType,
-                    method = method,
-                    returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-                    parameters = userParameters,
-                )
-            }
-    }
-
-    private fun requireComposableFactoryUserParameters(
-        plan: KotlinTypeProjectionPlan,
-        factoryType: WinRTTypeDefinition,
-        method: WinRTMethodDefinition,
-    ): List<WinRTParameterDefinition> {
-        require(method.parameters.size >= 2) {
-            "Generator requires runtime class ${plan.type.qualifiedName} composable factory interface ${factoryType.qualifiedName} method ${method.name} to end with baseInterface and innerInterface object parameters before projection rendering."
+        require(call.parameters != null) {
+            "Generator requires runtime class ${plan.type.qualifiedName} composable factory interface ${call.owner.qualifiedName} method ${call.method.name} to end with baseInterface and innerInterface object parameters before projection rendering."
         }
-        val trailing = method.parameters.takeLast(2)
-        require(trailing.all { parameter -> isWinRTObjectTypeName(parameter.type.typeName) }) {
-            "Generator requires runtime class ${plan.type.qualifiedName} composable factory interface ${factoryType.qualifiedName} method ${method.name} to end with baseInterface and innerInterface object parameters before projection rendering."
-        }
-        return method.parameters.dropLast(2)
-    }
-
-    private fun validateFactoryCreateAbiBindingContract(
-        plan: KotlinTypeProjectionPlan,
-        factoryType: WinRTTypeDefinition,
-        method: WinRTMethodDefinition,
-        returnBinding: KotlinProjectionAbiTypeBinding,
-        parameters: List<WinRTParameterDefinition>,
-    ) {
         validateProjectedAbiBindingContract(
             plan = plan,
-            bindingName = "${factoryType.qualifiedName}.${method.name}",
-            returnBinding = returnBinding,
-            parameterBindings = parameters.map { parameter ->
-                KotlinProjectionAbiParameterBinding(
-                    name = parameter.name,
-                    typeBinding = KotlinProjectionPlanner(useWinUIXamlTypeRedirects = plan.requiresWinUIXamlTypeRedirects()).classifyAbiTypeBinding(
-                        typeName = parameter.typeName,
-                        currentNamespace = factoryType.namespace,
-                        typesByQualifiedName = plan.typesByQualifiedName,
-                    ),
-                )
-            },
+            bindingName = call.bindingName,
+            returnBinding = if (call.composable == null) {
+                KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.InspectableReference, IINSPECTABLE_REFERENCE_CLASS_NAME.canonicalName)
+            } else KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
+            parameterBindings = call.bindParameters(types),
         )
-    }
-
-    private fun composableFactoryUserParameters(
-        method: WinRTMethodDefinition,
-    ): Pair<WinRTMethodDefinition, List<WinRTParameterDefinition>>? {
-        if (isWinRTVoidTypeName(method.returnType.typeName) || method.parameters.size < 2) {
-            return null
-        }
-        val trailing = method.parameters.takeLast(2)
-        if (trailing.any { parameter -> !isWinRTObjectTypeName(parameter.type.typeName) }) {
-            return null
-        }
-        return method to method.parameters.dropLast(2)
     }
 
     private fun validateInstanceMethodBindingContracts(plan: KotlinTypeProjectionPlan) {

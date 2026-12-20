@@ -137,6 +137,43 @@ class KotlinProjectionSignatureMetadataTest {
     }
 
     @Test
+    fun factory_methods_share_the_signature_and_slot_of_their_declared_owner() {
+        val reference = WinRTTypeDefinition(
+            "Windows.Foundation", "IReference", WinRTTypeKind.Interface,
+            iid = IREFERENCE_GENERIC_INTERFACE_ID, genericParameterCount = 1,
+        )
+        val parameter = WinRTParameterDefinition("width", "Windows.Foundation.IReference<Float>")
+        val owner = WinRTTypeDefinition(
+            "Sample", "IWidgetFactory", WinRTTypeKind.Interface,
+            iid = Guid("22334455-6677-8899-aabb-ccddeeff0001"),
+            methods = listOf(
+                WinRTMethodDefinition("Ignore", "Int", methodRowId = 7),
+                WinRTMethodDefinition("Create", "Sample.Widget", listOf(parameter), methodRowId = 8),
+            ),
+        )
+        val face = WinRTTypeDefinition("Sample", "IWidget", WinRTTypeKind.Interface,
+            iid = Guid("22334455-6677-8899-aabb-ccddeeff0002"))
+        val widget = WinRTTypeDefinition(
+            "Sample", "Widget", WinRTTypeKind.RuntimeClass, defaultInterfaceName = face.qualifiedName,
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(face.qualifiedName, isDefault = true)),
+            activation = WinRTActivationShape(isActivatable = true, activatableFactoryInterfaceName = owner.qualifiedName),
+        )
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("Windows.Foundation", listOf(reference)),
+            WinRTNamespace("Sample", listOf(owner, face, widget))))
+        val plans = KotlinProjectionPlanner().plan(model)
+        val plan = plans.single { it.type.name == "Widget" }
+        val operation = plan.activationMethods.single()
+        val types = KotlinProjectionAbiTypes(plan.typesByQualifiedName, false, model.semanticHelpers())
+        val binding = operation.bindParameters(types).single().typeBinding
+        assertEquals(parameterizedProjectionSignature(IREFERENCE_GENERIC_INTERFACE_ID, "f4"), binding.guidSignature)
+        val factory = plans.single { it.type.name == "IWidgetFactory" }
+        val member = factory.instanceMemberBindings.single { it.slotConstantName == operation.slotName }
+        assertEquals(7, member.slot)
+        assertEquals(member.parameterBindings.single().typeBinding.guidSignature, binding.guidSignature)
+        KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
+    }
+
+    @Test
     fun closed_handle_requires_the_same_nested_iids_as_the_projection() {
         val element = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.String, "String", guidSignature = "string")
         val ids = WinRTCollectionInterfaceIds

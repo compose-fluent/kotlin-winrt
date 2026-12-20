@@ -9,8 +9,6 @@ import io.github.composefluent.winrt.metadata.WinRTProjectedAttributeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
-import io.github.composefluent.winrt.metadata.isWinRTObjectTypeName
-import io.github.composefluent.winrt.metadata.isWinRTVoidTypeName
 import io.github.composefluent.winrt.runtime.ActivationFactory
 import io.github.composefluent.winrt.runtime.RawAddress
 import io.github.composefluent.winrt.runtime.WinRTTypeSignature
@@ -670,301 +668,189 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                         )
                     }
                 }
-                renderComposableFactoryCreateFunctions(plan).forEach(::addFunction)
-                renderDerivedComposableFactoryCreateFunctions(plan).forEach(::addFunction)
+                renderComposableFactoryCreateFunctions(plan, derived = false).forEach(::addFunction)
+                renderComposableFactoryCreateFunctions(plan, derived = true).forEach(::addFunction)
             }
             .build()
 }
 
 internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinTypeProjectionPlan): List<FunSpec> {
     if (!retainsFactories(plan)) return emptyList()
-    val factoryType = plan.activatableFactoryInterfaceName?.let(plan.typesByQualifiedName::get) ?: return emptyList()
-    return factoryType.methods
-        .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-        .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-        .map { method ->
-            FunSpec.constructorBuilder()
-                .addParameters(method.parameters.map { parameter -> ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build() })
+    return plan.activationMethods.map { operation ->
+        FunSpec.constructorBuilder()
+            .addParameters(factoryParameters(operation.method.parameters))
+            .callThisConstructor(
+                CodeBlock.of(
+                    "ActivationFactory.%L(%L), kotlin.Unit",
+                    operation.name,
+                    operation.method.parameters.joinToString(", ") { it.name },
+                ),
+            )
+            .build()
+    }
+}
+
+private fun KotlinProjectionRenderer.factoryParameters(parameters: List<WinRTParameterDefinition>) =
+    parameters.map { ParameterSpec.builder(it.name, resolveValueTypeName(it.typeName)).build() }
+
+internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinTypeProjectionPlan): List<FunSpec> {
+    if (!retainsFactories(plan)) return emptyList()
+    return plan.composableMethods.mapNotNull { operation ->
+        val userParameters = operation.parameters ?: return@mapNotNull null
+        val factory = checkNotNull(operation.composable)
+        val constructor = FunSpec.constructorBuilder()
+            .addParameters(factoryParameters(userParameters))
+            .apply {
+                if (!factory.isVisible) {
+                    addModifiers(KModifier.PROTECTED)
+                }
+            }
+        if (plan.supportsDerivedComposableConstruction()) {
+            val projectedClassName = ClassName(plan.packageName, plan.type.name)
+            run {
+                val arguments = userParameters.joinToString(", ") { parameter -> parameter.name }
+                constructor.callThisConstructor(CodeBlock.of("%T.Instance", DERIVED_COMPOSED_CLASS_NAME))
+                constructor.addCode(
+                    "if (this::class == %T::class) {\n",
+                    projectedClassName,
+                )
+                constructor.addStatement("    nativeObject = ComposableFactory.%L(%L)", operation.name, arguments)
+                constructor.addStatement("    %T.registerComposableWrapper(this, nativeObject)", COM_WRAPPERS_SUPPORT_CLASS_NAME)
+                constructor.addCode("} else {\n")
+                constructor.addStatement("    %T.ensureInitialized()", WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME)
+                constructor.addStatement(
+                    "    _composableReference = ComposableFactory.%LForSubclass(this, %L%L)",
+                    operation.name,
+                    CodeBlock.of("Metadata.DEFAULT_INTERFACE_IID"),
+                    if (arguments.isBlank()) "" else ", $arguments",
+                )
+                constructor.addStatement("    nativeObject = requireNotNull(_composableReference).instance")
+                constructor.addCode("}\n")
+                constructor.build()
+            }
+        } else {
+            constructor
                 .callThisConstructor(
                     CodeBlock.of(
-                        "ActivationFactory.%L(%L), kotlin.Unit",
-                        factoryCreateFunctionName(method),
-                        method.parameters.joinToString(", ") { parameter -> parameter.name },
+                        "ComposableFactory.%L(%L), kotlin.Unit",
+                        operation.name,
+                        userParameters.joinToString(", ") { parameter -> parameter.name },
                     ),
                 )
                 .build()
         }
+    }
 }
 
-internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinTypeProjectionPlan): List<FunSpec> {
-    if (!retainsFactories(plan)) return emptyList()
-    return plan.composableFactoryBindings
-        .flatMap { factory ->
-            val factoryType = plan.typesByQualifiedName[factory.qualifiedName] ?: return@flatMap emptyList()
-            factoryType.methods
-                .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-                .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-                .mapNotNull(::composableUserParameters)
-                .map { (method, userParameters) -> factory to method to userParameters }
-        }
-        .map { (factoryAndMethod, userParameters) ->
-            val (factory, method) = factoryAndMethod
-            val constructor = FunSpec.constructorBuilder()
-                .addParameters(userParameters.map { parameter -> ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build() })
-                .apply {
-                    if (!factory.isVisible) {
-                        addModifiers(KModifier.PROTECTED)
-                    }
-                }
-            if (plan.supportsDerivedComposableConstruction()) {
-                val projectedClassName = ClassName(plan.packageName, plan.type.name)
-                run {
-                    val arguments = userParameters.joinToString(", ") { parameter -> parameter.name }
-                    constructor.callThisConstructor(CodeBlock.of("%T.Instance", DERIVED_COMPOSED_CLASS_NAME))
-                    constructor.addCode(
-                        "if (this::class == %T::class) {\n",
-                        projectedClassName,
-                    )
-                    constructor.addStatement("    nativeObject = ComposableFactory.%L(%L)", factoryCreateFunctionName(method), arguments)
-                    constructor.addStatement("    %T.registerComposableWrapper(this, nativeObject)", COM_WRAPPERS_SUPPORT_CLASS_NAME)
-                    constructor.addCode("} else {\n")
-                    constructor.addStatement("    %T.ensureInitialized()", WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME)
-                    constructor.addStatement(
-                        "    _composableReference = ComposableFactory.%LForSubclass(this, %L%L)",
-                        factoryCreateFunctionName(method),
-                        CodeBlock.of("Metadata.DEFAULT_INTERFACE_IID"),
-                        if (arguments.isBlank()) "" else ", $arguments",
-                    )
-                    constructor.addStatement("    nativeObject = requireNotNull(_composableReference).instance")
-                    constructor.addCode("}\n")
-                    constructor.build()
-                }
-            } else {
-                constructor
-                    .callThisConstructor(
-                        CodeBlock.of(
-                            "ComposableFactory.%L(%L), kotlin.Unit",
-                            factoryCreateFunctionName(method),
-                            userParameters.joinToString(", ") { parameter -> parameter.name },
-                        ),
-                    )
-                    .build()
-            }
-        }
-}
-
-private fun KotlinProjectionRenderer.prepareActivationFactoryCall(
+private fun KotlinProjectionRenderer.prepareFactoryCall(
     plan: KotlinTypeProjectionPlan,
-    factoryType: WinRTTypeDefinition,
-    method: WinRTMethodDefinition,
+    operation: KotlinProjectionFactoryMethod,
+    derived: Boolean = false,
 ): KotlinProjectionAbiCallPlan {
-    val returnBinding = KotlinProjectionAbiTypeBinding(
-        kind = KotlinProjectionAbiValueKind.InspectableReference,
-        typeName = IINSPECTABLE_REFERENCE_CLASS_NAME.canonicalName,
-    )
-    // CsWinRT write_factory_constructors attaches the factory's declared default interface
-    // directly. Keep that WinMD identity even though this helper returns an owning raw reference.
-    val factoryReturnBinding = if (plan.defaultInterfaceIid != null) {
-        returnBinding.copy(
+    val parameters = operation.bindParameters(abiTypesFor(plan.typesByQualifiedName))
+    val composable = operation.composable != null
+    val result = if (composable) {
+        KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit")
+    } else {
+        val reference = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.InspectableReference, IINSPECTABLE_REFERENCE_CLASS_NAME.canonicalName,
+        )
+        // Preserve the declared default interface when returning an owning raw reference.
+        if (plan.defaultInterfaceIid == null) reference else reference.copy(
             resolvedTypeName = resolveTypeName(plan.type.qualifiedName).toString(),
             sourceTypeKind = plan.type.kind,
             interfaceId = plan.defaultInterfaceIid,
         )
-    } else returnBinding
-    val parameterBindings = method.parameters.map { parameter ->
-        KotlinProjectionAbiParameterBinding(
-            parameter.name,
-            KotlinProjectionPlanner(useWinUIXamlTypeRedirects = useWinUIXamlTypeRedirects)
-                .classifyAbiTypeBinding(parameter.typeName, factoryType.namespace, plan.typesByQualifiedName),
-        )
     }
     return requireAbiCallPlan(
-        bindingName = "${factoryType.qualifiedName}.${method.name}",
-        returnBinding = factoryReturnBinding,
-        parameterBindings = parameterBindings,
-        suppressHResultCheck = method.isNoException,
+        bindingName = operation.bindingName,
+        returnBinding = result,
+        parameterBindings = if (composable) parameters + composableBaseInterfaceBinding() else parameters,
+        suppressHResultCheck = !derived && operation.method.isNoException,
     )
 }
 
 internal fun KotlinProjectionRenderer.collectFactoryCallSites(plan: KotlinTypeProjectionPlan) {
     if (!retainsFactories(plan)) return
-    plan.activatableFactoryInterfaceName?.let(plan.typesByQualifiedName::get)?.let { factoryType ->
-        factoryType.methods.filter(WinRTMethodDefinition::isProjectedCallableMethod)
-            .filter { it.returnType.typeName == plan.type.qualifiedName }
-            .forEach { collectCallSite(prepareActivationFactoryCall(plan, factoryType, it)) }
+    for (operation in plan.activationMethods) collectCallSite(prepareFactoryCall(plan, operation))
+    for (operation in plan.composableMethods) {
+        if (operation.parameters == null) continue
+        collectCallSite(prepareFactoryCall(plan, operation), callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME)
+        if (plan.supportsDerivedComposableConstruction()) {
+            collectCallSite(prepareFactoryCall(plan, operation, derived = true),
+                callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME)
+        }
     }
-    plan.composableFactoryBindings.forEach { factory ->
-        val factoryType = plan.typesByQualifiedName[factory.qualifiedName] ?: return@forEach
-        factoryType.methods.filter(WinRTMethodDefinition::isProjectedCallableMethod)
-            .filter { it.returnType.typeName == plan.type.qualifiedName }
-            .mapNotNull(::composableUserParameters)
-            .forEach { (method, parameters) ->
-                collectCallSite(prepareComposableFactoryCall(plan, factoryType, method, parameters, derived = false),
-                    callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME)
-                if (plan.supportsDerivedComposableConstruction()) {
-                    collectCallSite(prepareComposableFactoryCall(plan, factoryType, method, parameters, derived = true),
-                        callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME)
+}
+
+internal fun KotlinProjectionRenderer.renderActivationFactoryCreateFunctions(plan: KotlinTypeProjectionPlan): List<FunSpec> =
+    plan.activationMethods.map { operation ->
+        val invocation = renderInlineAbiInvocation(
+            invokeTargetExpression = if (plan.activatableFactoryInterfaceIid != null) "_factoryInterface" else "acquire()",
+            slotExpression = metadataSlotExpression(operation.owner.qualifiedName, operation.slotName),
+            callPlan = prepareFactoryCall(plan, operation),
+        )
+        FunSpec.builder(operation.name)
+            .addModifiers(KModifier.INTERNAL)
+            .addParameters(factoryParameters(operation.method.parameters))
+            .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
+            .addCode("%L\n", invocation)
+            .build()
+    }
+
+private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
+    plan: KotlinTypeProjectionPlan,
+    derived: Boolean,
+): List<FunSpec> {
+    if (derived && !plan.supportsDerivedComposableConstruction()) return emptyList()
+    return plan.composableMethods.mapNotNull { operation ->
+        val parameters = operation.parameters ?: return@mapNotNull null
+        FunSpec.builder(if (derived) "${operation.name}ForSubclass" else operation.name)
+            .addModifiers(KModifier.INTERNAL)
+            .apply {
+                if (derived) {
+                    addParameter("value", ANY)
+                    addParameter("outerInterfaceId", GUID_CLASS_NAME)
                 }
             }
+            .addParameters(factoryParameters(parameters))
+            .returns(if (derived) WINRT_COMPOSABLE_OBJECT_REFERENCE_CLASS_NAME else IINSPECTABLE_REFERENCE_CLASS_NAME)
+            .addCode("%L\n", renderComposableFactoryInvocation(plan, operation, derived))
+            .build()
     }
-}
-
-internal fun KotlinProjectionRenderer.renderActivationFactoryCreateFunctions(plan: KotlinTypeProjectionPlan): List<FunSpec> {
-    val factoryType = plan.activatableFactoryInterfaceName?.let(plan.typesByQualifiedName::get) ?: return emptyList()
-    return factoryType.methods
-        .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-        .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-        .map { method ->
-            val callPlan = prepareActivationFactoryCall(plan, factoryType, method)
-            val invocation = renderInlineAbiInvocation(
-                invokeTargetExpression =
-                    if (plan.activatableFactoryInterfaceIid != null) "_factoryInterface" else "acquire()",
-                slotExpression = metadataSlotExpression(factoryType.qualifiedName, method.abiSlotConstantName(factoryType.methods)),
-                callPlan = callPlan,
-            )
-            FunSpec.builder(factoryCreateFunctionName(method))
-                .addModifiers(KModifier.INTERNAL)
-                .addParameters(method.parameters.map { parameter -> ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build() })
-                .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
-                .addCode("%L\n", invocation)
-                .build()
-        }
-}
-
-internal fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(plan: KotlinTypeProjectionPlan): List<FunSpec> {
-    return plan.composableFactoryBindings
-        .flatMap { factory ->
-            val factoryType = plan.typesByQualifiedName[factory.qualifiedName] ?: return@flatMap emptyList()
-            factoryType.methods
-                .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-                .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-                .mapNotNull(::composableUserParameters)
-                .map { (method, userParameters) -> Triple(factory, factoryType, method to userParameters) }
-        }
-        .map { (factory, factoryType, methodAndUserParameters) ->
-            val (method, userParameters) = methodAndUserParameters
-            FunSpec.builder(factoryCreateFunctionName(method))
-                .addModifiers(KModifier.INTERNAL)
-                .addParameters(userParameters.map { parameter -> ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build() })
-                .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
-                .addCode(
-                    "%L\n",
-                    renderComposableFactoryInvocation(plan, factory, factoryType, method, userParameters),
-                )
-                .build()
-        }
-}
-
-private fun KotlinProjectionRenderer.renderDerivedComposableFactoryCreateFunctions(plan: KotlinTypeProjectionPlan): List<FunSpec> {
-    if (!plan.supportsDerivedComposableConstruction()) {
-        return emptyList()
-    }
-    return plan.composableFactoryBindings
-        .flatMap { factory ->
-            val factoryType = plan.typesByQualifiedName[factory.qualifiedName] ?: return@flatMap emptyList()
-            factoryType.methods
-                .filter(WinRTMethodDefinition::isProjectedCallableMethod)
-                .filter { method -> method.returnType.typeName == plan.type.qualifiedName }
-                .mapNotNull(::composableUserParameters)
-                .map { (method, userParameters) -> Triple(factory, factoryType, method to userParameters) }
-        }
-        .map { (factory, factoryType, methodAndUserParameters) ->
-            val (method, userParameters) = methodAndUserParameters
-            FunSpec.builder("${factoryCreateFunctionName(method)}ForSubclass")
-                .addModifiers(KModifier.INTERNAL)
-                .addParameter("value", ANY)
-                .addParameter("outerInterfaceId", GUID_CLASS_NAME)
-                .addParameters(userParameters.map { parameter -> ParameterSpec.builder(parameter.name, resolveValueTypeName(parameter.typeName)).build() })
-                .returns(WINRT_COMPOSABLE_OBJECT_REFERENCE_CLASS_NAME)
-                .addCode(
-                    "%L\n",
-                    renderDerivedComposableFactoryInvocation(plan, factory, factoryType, method, userParameters),
-                )
-                .build()
-        }
-}
-
-private fun KotlinProjectionRenderer.prepareComposableFactoryCall(
-    plan: KotlinTypeProjectionPlan,
-    factoryType: WinRTTypeDefinition,
-    method: WinRTMethodDefinition,
-    userParameters: List<WinRTParameterDefinition>,
-    derived: Boolean,
-): KotlinProjectionAbiCallPlan {
-    val parameterBindings = userParameters.map { parameter ->
-        KotlinProjectionAbiParameterBinding(
-            parameter.name,
-            KotlinProjectionPlanner(useWinUIXamlTypeRedirects = useWinUIXamlTypeRedirects)
-                .classifyAbiTypeBinding(parameter.typeName, factoryType.namespace, plan.typesByQualifiedName),
-        )
-    }
-    return requireAbiCallPlan(
-        bindingName = "${factoryType.qualifiedName}.${method.name}",
-        returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
-        parameterBindings = parameterBindings + composableBaseInterfaceBinding(),
-        suppressHResultCheck = !derived && method.isNoException,
-    )
-}
-
-private fun KotlinProjectionRenderer.renderDerivedComposableFactoryInvocation(
-    plan: KotlinTypeProjectionPlan,
-    factory: KotlinProjectionComposableFactoryBinding,
-    factoryType: WinRTTypeDefinition,
-    method: WinRTMethodDefinition,
-    userParameters: List<WinRTParameterDefinition>,
-): CodeBlock {
-    val typedCallPlan = prepareComposableFactoryCall(plan, factoryType, method, userParameters, derived = true)
-    val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
-    val invocation = composeTypedProjectionCallSite(
-        callPlan = typedCallPlan,
-        callSiteSupport = support,
-        callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME,
-    )
-    val call = support.typedInvocation(
-        referenceExpression = "__factory",
-        slotExpression = metadataSlotExpression(
-            factoryType.qualifiedName,
-            method.abiSlotConstantName(factoryType.methods),
-        ),
-        invocation = invocation,
-    )
-    return CodeBlock.builder()
-        .add("val __factory = %L\n", composableFactoryCachePropertyName(factory))
-        .add(
-            "return %T.createComposableCCWForObject(value, outerInterfaceId, DEFAULT_INTERFACE_IID) { __baseInterface ->\n",
-            COM_WRAPPERS_SUPPORT_CLASS_NAME,
-        )
-        .indent()
-        .add("%L\n", call)
-        .unindent()
-        .add("}\n")
-        .build()
 }
 
 private fun KotlinProjectionRenderer.renderComposableFactoryInvocation(
     plan: KotlinTypeProjectionPlan,
-    factory: KotlinProjectionComposableFactoryBinding,
-    factoryType: WinRTTypeDefinition,
-    method: WinRTMethodDefinition,
-    userParameters: List<WinRTParameterDefinition>,
+    operation: KotlinProjectionFactoryMethod,
+    derived: Boolean,
 ): CodeBlock {
-    val typedCallPlan = prepareComposableFactoryCall(plan, factoryType, method, userParameters, derived = false)
     val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
     val invocation = composeTypedProjectionCallSite(
-        callPlan = typedCallPlan,
+        callPlan = prepareFactoryCall(plan, operation, derived),
         callSiteSupport = support,
         callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME,
     )
     val call = support.typedInvocation(
         referenceExpression = "__factory",
-        slotExpression = metadataSlotExpression(
-            factoryType.qualifiedName,
-            method.abiSlotConstantName(factoryType.methods),
-        ),
+        slotExpression = metadataSlotExpression(operation.owner.qualifiedName, operation.slotName),
         invocation = invocation,
     )
-    return CodeBlock.builder()
-        .add("val __factory = %L\n", composableFactoryCachePropertyName(factory))
+    val code = CodeBlock.builder()
+        .add("val __factory = %L\n", composableFactoryCachePropertyName(checkNotNull(operation.composable)))
+    if (derived) {
+        return code
+            .add(
+                "return %T.createComposableCCWForObject(value, outerInterfaceId, DEFAULT_INTERFACE_IID) { __baseInterface ->\n",
+                COM_WRAPPERS_SUPPORT_CLASS_NAME,
+            )
+            .indent()
+            .add("%L\n", call)
+            .unindent()
+            .add("}\n")
+            .build()
+    }
+    return code
         .add("val __baseInterface = %T.nullPointer\n", PLATFORM_ABI_CLASS_NAME)
         .add("val __factoryResult = %L\n", call)
         .add("return %T.attachComposableFactoryResult(__factoryResult, DEFAULT_INTERFACE_IID", COM_WRAPPERS_SUPPORT_CLASS_NAME)
@@ -980,20 +866,6 @@ private fun KotlinProjectionRenderer.renderComposableFactoryInvocation(
         .add(")\n")
         .build()
 }
-
-private fun composableUserParameters(method: WinRTMethodDefinition): Pair<WinRTMethodDefinition, List<WinRTParameterDefinition>>? {
-    if (isWinRTVoidTypeName(method.returnType.typeName) || method.parameters.size < 2) {
-        return null
-    }
-    val trailing = method.parameters.takeLast(2)
-    if (trailing.any { parameter -> !isWinRTObjectTypeName(parameter.type.typeName) }) {
-        return null
-    }
-    return method to method.parameters.dropLast(2)
-}
-
-private fun factoryCreateFunctionName(method: WinRTMethodDefinition): String =
-    method.name.replaceFirstChar(Char::lowercase)
 
 private fun composableFactoryIidConstantName(factory: KotlinProjectionComposableFactoryBinding): String =
     generatedLocalIdentifier(

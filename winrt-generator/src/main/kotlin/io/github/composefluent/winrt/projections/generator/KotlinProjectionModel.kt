@@ -478,6 +478,9 @@ data class KotlinTypeProjectionPlan(
 ) {
     internal val referenceNames = InterfaceReferenceNames(requiredInterfaceAugmentationDescriptor?.requiredInterfaceNames.orEmpty())
     internal val staticMethods = indexStaticMethods()
+    internal val activationMethods = factoryMethods(activatableFactoryInterfaceName)
+    internal val composableMethods = if (composableFactoryBindings.isEmpty()) emptyList() else
+        composableFactoryBindings.flatMap { factoryMethods(it.qualifiedName, it) }
 
     internal fun ownerCachePropertyName(owner: String) = referenceNames.property(owner, defaultInterfaceName)
 }
