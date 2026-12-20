@@ -16,12 +16,12 @@ import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
 
 /** Resolves the instance and static surfaces of one declaration against its WinMD interfaces. */
 internal class KotlinProjectionMemberPlanner(
-    private val planner: KotlinProjectionPlanner,
     private val type: WinRTTypeDefinition,
-    private val typesByQualifiedName: Map<String, WinRTTypeDefinition>,
+    private val abiTypes: KotlinProjectionAbiTypes,
     private val semanticHelpers: WinRTMetadataSemanticHelpers,
     private val slotCache: MutableMap<String, List<KotlinProjectionAbiSlotBinding>>,
 ) {
+    private val typesByQualifiedName = abiTypes.typesByQualifiedName
     private val instances = linkedMapOf<String, KotlinProjectionInstanceMemberBinding>()
     private val statics = linkedMapOf<String, KotlinProjectionStaticMemberBinding>()
     val instanceBindings get() = instances.values.toList()
@@ -65,7 +65,7 @@ internal class KotlinProjectionMemberPlanner(
             val arguments = when {
                 '<' in name && name.endsWith('>') ->
                     splitGenericArguments(name.substringAfter('<').substringBeforeLast('>')).map {
-                        planner.classifyAbiTypeBinding(it, namespace, typesByQualifiedName)
+                        abiTypes.classify(it, namespace)
                     }
                 bindable -> listOf(KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Object, "Any?", "System.Object"))
                 (definition?.genericParameterCount ?: 0) > 0 -> return@forEachInterface
@@ -351,7 +351,7 @@ internal class KotlinProjectionMemberPlanner(
         }
     }
 
-    private fun classify(name: String) = planner.classifyAbiTypeBinding(name, type.namespace, typesByQualifiedName)
+    private fun classify(name: String) = abiTypes.classify(name, type.namespace)
 
     private fun unitType() = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit")
 
@@ -419,11 +419,7 @@ internal class KotlinProjectionMemberPlanner(
         val substitutedType = WinRTTypeRef.fromDisplayName(binding.typeName)
             .substituteTypeParameters(genericArguments)
             .normalized()
-        return planner.classifyAbiTypeBinding(
-            typeName = substitutedType.typeName,
-            currentNamespace = currentNamespace,
-            typesByQualifiedName = typesByQualifiedName,
-        )
+        return abiTypes.classify(substitutedType.typeName, currentNamespace)
     }
 
     private fun KotlinProjectionAbiTypeBinding.containsGenericParameter(): Boolean =

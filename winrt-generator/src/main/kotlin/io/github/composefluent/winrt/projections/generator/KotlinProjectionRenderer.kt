@@ -1147,19 +1147,18 @@ class KotlinProjectionRenderer(
         visit(plan.type, genericArguments)
     }
 
+    private var abiTypes: KotlinProjectionAbiTypes? = null
+
     internal fun renderAbiTypeBinding(
         typeName: String,
         typesByQualifiedName: Map<String, WinRTTypeDefinition> = emptyMap(),
         currentNamespace: String? = null,
-    ): KotlinProjectionAbiTypeBinding =
-        KotlinProjectionPlanner(
-            useWinUIXamlTypeRedirects = useWinUIXamlTypeRedirects,
-            guidSignatureHelpers = guidSignatureHelpers,
-        ).classifyAbiTypeBinding(
-            typeName = redirectedAbiTypeExpression(typeName),
-            currentNamespace = currentNamespace.orEmpty(),
-            typesByQualifiedName = typesByQualifiedName,
-        )
+    ): KotlinProjectionAbiTypeBinding {
+        val index = abiTypes?.takeIf { it.typesByQualifiedName === typesByQualifiedName }
+            ?: KotlinProjectionAbiTypes(typesByQualifiedName, useWinUIXamlTypeRedirects, guidSignatureHelpers)
+                .also { abiTypes = it }
+        return index.classify(typeName, currentNamespace.orEmpty())
+    }
 
     internal fun renderClassShell(plan: KotlinTypeProjectionPlan): TypeSpec = when {
         KotlinProjectionSpecializationKind.AttributeClass in plan.specializationKinds -> renderAttributeClassShell(plan)
