@@ -40,6 +40,28 @@ private fun invokeStaticLongDelegate(
 
 class WinRTDelegateBridgeTest {
     @Test
+    fun callback_interface_decoding_borrows_the_same_pointer_without_retaining_it() {
+        assertEquals(RawAddress.Null, WinRTDelegateBridge.borrowedInterfaceAbi(null))
+        assertFailsWith<IllegalStateException> { WinRTDelegateBridge.borrowedInterfaceAbi("invalid") }
+        val handle = WinRTDelegateBridge.createUnitDelegate(
+            Guid("ed4220ca-a86f-49d6-a33f-f466dff3fa54"), emptyList(),
+        ) {}
+        var releases = 0
+        handle.addCleanupAction { releases++ }
+        handle.use {
+            it.createReference().use { ref ->
+                val pointer = ref.pointer.asRawAddress()
+                assertEquals(pointer, WinRTDelegateBridge.borrowedInterfaceAbi(ref))
+                assertEquals(pointer, WinRTDelegateBridge.borrowedInterfaceAbi(ref.pointer))
+                assertEquals(pointer, WinRTDelegateBridge.borrowedInterfaceAbi(pointer))
+                ref.invoke(emptyList())
+                assertEquals(0, releases)
+            }
+        }
+        assertEquals(1, releases)
+    }
+
+    @Test
     fun delegate_callback_survives_native_ownership_through_the_shared_binding() {
         // CsWinRT EventHandler.Do_Abi_Invoke retrieves the delegate from its CCW;
         // the native reference, rather than redundant weak wrappers, pins the target.

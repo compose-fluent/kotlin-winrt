@@ -591,14 +591,7 @@ internal object WinRTDelegateAbiMarshaller {
                 } else {
                     // CsWinRT ComWrappersSupport.GetRuntimeClassForTypeCreation retains the
                     // declared type when selecting the RCW for a borrowed callback argument.
-                    val value = abiArguments[abiIndex]
-                    val pointer = when (value) {
-                        null -> PlatformAbi.nullPointer
-                        is RawAddress -> value
-                        is RawComPtr -> value.asRawAddress()
-                        is ComObjectReference -> value.pointer.asRawAddress()
-                        else -> error("Expected a projected delegate parameter pointer.")
-                    }
+                    val pointer = WinRTDelegateBridge.borrowedInterfaceAbi(abiArguments[abiIndex])
                     ComWrappersSupport.createRcwForComObject(pointer, typeHandle)
                 })
                 abiIndex += 1

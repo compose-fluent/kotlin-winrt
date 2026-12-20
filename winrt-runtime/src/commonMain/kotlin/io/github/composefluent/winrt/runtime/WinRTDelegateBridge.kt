@@ -1,6 +1,18 @@
 package io.github.composefluent.winrt.runtime
 
 object WinRTDelegateBridge {
+    /**
+     * Borrows a projected callback argument for immediate ABI decoding.
+     * The caller keeps the reference alive. Never store or release this address.
+     */
+    fun borrowedInterfaceAbi(value: Any?): RawAddress = when (value) {
+        null -> RawAddress.Null
+        is RawAddress -> value
+        is RawComPtr -> value.asRawAddress()
+        is ComObjectReference -> value.pointer.asRawAddress()
+        else -> error("Expected a projected delegate parameter pointer.")
+    }
+
     /** Prepares the fixed interface entries once for a generated closed delegate type. */
     fun prepareDelegateStatic(
         descriptor: WinRTDelegateDescriptor,
