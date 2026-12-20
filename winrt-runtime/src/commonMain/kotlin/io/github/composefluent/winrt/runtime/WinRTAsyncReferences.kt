@@ -472,7 +472,7 @@ private object AsyncCompletedHandlers {
         descriptor: WinRTDelegateDescriptor,
         callback: (T, WinRTAsyncStatus) -> Unit,
     ): WinRTDelegateHandle {
-        val target = AsyncCompletedCallback(operation, callback)
+        val target = if (callback is WinRTAsyncAwaitState<*, *>) callback.completion else UserCompletion(operation, callback)
         return WinRTDelegateHandle(
             descriptor = descriptor,
             callback = target,
@@ -482,23 +482,32 @@ private object AsyncCompletedHandlers {
     }
 }
 
-private class AsyncCompletedCallback<T : WinRTAsyncInfoReference>(
+private abstract class AsyncCompletedCallback : (List<Any?>) -> Unit {
+    abstract fun complete(status: WinRTAsyncStatus)
+    override fun invoke(arguments: List<Any?>) = complete(WinRTAsyncStatus.fromAbi(arguments[1] as Int))
+}
+
+private class UserCompletion<T : WinRTAsyncInfoReference>(
     private val operation: T,
     private val callback: (T, WinRTAsyncStatus) -> Unit,
-) : (List<Any?>) -> Unit {
-    fun complete(status: Int) = callback(operation, WinRTAsyncStatus.fromAbi(status))
+) : AsyncCompletedCallback() {
+    override fun complete(status: WinRTAsyncStatus) = callback(operation, status)
+}
 
-    override fun invoke(arguments: List<Any?>) = complete(arguments[1] as Int)
+private class AwaitCompletion(@Volatile var pending: WinRTAsyncAwaitState<*, *>?) : AsyncCompletedCallback() {
+    override fun complete(status: WinRTAsyncStatus) {
+        pending?.observe(status)
+    }
 }
 
 @Suppress("UNUSED_PARAMETER")
 @WinRTProjectionInboundCallSite(returnAbiType = "kotlin.Unit")
 private fun invokeAsyncCompleted(
-    target: AsyncCompletedCallback<*>,
+    target: AsyncCompletedCallback,
     @WinRTProjectionParameter sender: RawAddress,
     @WinRTProjectionParameter status: Int,
 ) {
-    target.complete(status)
+    target.complete(WinRTAsyncStatus.fromAbi(status))
     TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
@@ -532,6 +541,9 @@ private class WinRTAsyncAwaitState<R : WinRTAsyncInfoReference, T>(
 ) : (R, WinRTAsyncStatus) -> Unit {
     private object Finished
     private val registration = atomic<Any?>(null)
+    // A COM client can keep its own Completed reference after registration closes.
+    // Publish the target before registration so cancellation can always detach it.
+    val completion = AwaitCompletion(this)
 
     // The poll and callback may race, even inside GetResults. Cancellation can still
     // cancel the operation and retire the handler while a terminal read is in flight.
@@ -577,7 +589,7 @@ private class WinRTAsyncAwaitState<R : WinRTAsyncInfoReference, T>(
         if (claimTerminalRead()) deliver(Result.failure(failure))
     }
 
-    private fun observe(status: WinRTAsyncStatus) {
+    fun observe(status: WinRTAsyncStatus) {
         if (status == WinRTAsyncStatus.Started || !claimTerminalRead()) return
         val result = runCatching {
             when (status) {
@@ -595,6 +607,7 @@ private class WinRTAsyncAwaitState<R : WinRTAsyncInfoReference, T>(
     private inline fun complete(block: () -> Unit) {
         val previous = registration.getAndSet(Finished)
         if (previous === Finished) return
+        completion.pending = null
         try {
             block()
         } finally {

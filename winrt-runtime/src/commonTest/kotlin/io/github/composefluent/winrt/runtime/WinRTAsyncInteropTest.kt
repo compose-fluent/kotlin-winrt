@@ -1144,6 +1144,33 @@ class WinRTAsyncInteropTest {
     }
 
     @Test
+    fun retained_completed_delegate_releases_the_finished_await() {
+        if (!PlatformRuntime.isWindows) return
+        for (cancel in listOf(false, true)) {
+            val (handler, action, context) = retainedCompletion(cancel)
+            handler.use {
+                repeat(4) { PlatformFinalization.collectForReferenceTracking() }
+                assertNull(action.get())
+                assertNull(context.get())
+                winRTKeepAlive(it)
+            }
+        }
+    }
+
+    private fun retainedCompletion(cancel: Boolean) = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val context = kotlinx.coroutines.CoroutineName("await")
+        AsyncInfo.runAction(this) { gate.await() }.use { action ->
+            val waiter = launch(context, start = CoroutineStart.UNDISPATCHED) { action.await() }
+            // Model a native client that owns the handler independently of the await registration.
+            val handler = checkNotNull(action.getCompletedHandler())
+            if (cancel) waiter.cancel() else gate.complete(Unit)
+            waiter.join()
+            Triple(handler, ManagedWeakTarget.of(action), ManagedWeakTarget.of(context))
+        }
+    }
+
+    @Test
     fun await_retires_the_handler_after_a_failed_setter_or_status_poll() {
         PlatformAbi.confinedScope().use { scope ->
             val failure = WinRTIllegalStateException("setup failed", KnownHResults.E_FAIL)
