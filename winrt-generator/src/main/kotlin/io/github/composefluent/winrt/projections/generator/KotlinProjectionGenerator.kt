@@ -1694,8 +1694,11 @@ internal fun List<KotlinProjectionFile>.groupByPackage(
         }
 
 private const val MAX_GROUPED_PROJECTION_BODY_CHARS = 220_000
-// Native link inputs have no published JVM file facades. Split large packages before
-// formatting a series of oversized parent shards that would immediately be discarded.
+// Keep the existing hash boundaries for JVM facades and Native inline IR. For other
+// files, budget KotlinPoet's import pass by direct declarations, before it formats
+// the same oversized tree at each split. Reference stubs fit more members per file.
+private const val IMPLEMENTATION_SHARD_MEMBERS = 640
+private const val REFERENCE_SHARD_MEMBERS = 896
 private const val MAX_NATIVE_SHARD_SOURCES = 24
 
 // Count the UTF-16 units emitted by FileSpec.toString(). When the implementation
@@ -1776,9 +1779,13 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
 ): List<KotlinProjectionFile> {
     if (isEmpty()) return emptyList()
     val fileName = packageName.replace('.', '_') + suffix
-    if ((layout != PackageLayout.NativeImplementation || size <= MAX_NATIVE_SHARD_SOURCES) &&
-        fitsInStableShard(packageDeclaredNames)
-    ) {
+    val fixedOwners = layout != PackageLayout.NativeImplementation && any { it.file.requiresImplementationLayout() }
+    val withinBudget = size == 1 || fixedOwners || when (layout) {
+        PackageLayout.Implementation -> sumOf { it.memberCount } <= IMPLEMENTATION_SHARD_MEMBERS
+        PackageLayout.Reference -> sumOf { it.memberCount } <= REFERENCE_SHARD_MEMBERS
+        PackageLayout.NativeImplementation -> size <= MAX_NATIVE_SHARD_SOURCES
+    }
+    if (withinBudget && fitsInStableShard(packageDeclaredNames)) {
         val merged = FileSpec.builder(packageName, fileName)
             .apply { first().file.comment.takeUnless { it.isEmpty() }?.let { addFileComment("%L", it) } }
             .addAnnotations(flatMap { it.file.annotations }.distinct())
@@ -1792,7 +1799,7 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
         // JVM top-level owners and Native inline IR both record source file identity.
         // Remaining references need only the size of the declarations we will write.
         val reference = layout == PackageLayout.Reference
-        val stripAfterSizing = reference && merged.requiresImplementationLayout()
+        val stripAfterSizing = reference && fixedOwners
         val source = if (reference && !stripAfterSizing) merged.referenceDeclarations() else merged
         val contents = if (size == 1) null else source.renderBoundedShard(retain = !stripAfterSizing)
         if (size == 1 || contents != null || source.fitsPublishedFacade()) {
@@ -1828,6 +1835,9 @@ private fun List<KotlinPoetGeneratedFile>.renderStablePackageShards(
 private class KotlinPoetGeneratedFile(source: KotlinProjectionFile) {
     val file = requireNotNull(source.kotlinPoetFile) {
         "Projection file ${source.relativePath} is missing its KotlinPoet structure."
+    }
+    val memberCount = file.members.sumOf { member ->
+        if (member is TypeSpec) 1 + member.funSpecs.size + member.propertySpecs.size else 1
     }
     val imports = file.toBuilder().imports
     val targets = imports.importedTargetsBySimpleName()

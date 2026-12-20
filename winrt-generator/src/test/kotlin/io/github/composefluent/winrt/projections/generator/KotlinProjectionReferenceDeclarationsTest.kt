@@ -39,6 +39,30 @@ class KotlinProjectionReferenceDeclarationsTest {
         }
     }
 
+    @Test fun dense_type_groups_split_early_only_when_no_facade_or_inline_path_is_published() {
+        val methods = List(500) { FunSpec.builder("m$it").addModifiers(KModifier.ABSTRACT).build() }
+        val types = listOf("First", "Second").map { name ->
+            FileSpec.builder("probe", name)
+                .addType(TypeSpec.interfaceBuilder(name).addFunctions(methods).build())
+                .build().projectionFile()
+        }
+        val facade = FileSpec.builder("probe", "Adapter")
+            .addFunction(FunSpec.builder("adapt").build()).build().projectionFile()
+        val inline = FileSpec.builder("probe", "Api").addType(
+            TypeSpec.classBuilder("Api").addFunction(
+                FunSpec.builder("version").addModifiers(KModifier.INLINE).returns(INT).addStatement("return 1").build()
+            ).build()
+        ).build().projectionFile()
+        for (layout in listOf(PackageLayout.Implementation, PackageLayout.Reference)) {
+            val split = types.groupByPackage(layout)
+            assertEquals(2, split.size)
+            assertEquals(split, types.reversed().groupByPackage(layout))
+            for (fixed in listOf(facade, inline)) {
+                assertEquals("probe/probe.kt", (types + fixed).groupByPackage(layout).single().relativePath)
+            }
+        }
+    }
+
     @Test fun repeated_reference_bodies_share_one_private_stub_unless_a_member_shadows_it() {
         fun file(count: Int, shadow: Boolean = false): FileSpec {
             val type = TypeSpec.classBuilder("Api")
