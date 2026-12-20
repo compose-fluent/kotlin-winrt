@@ -751,8 +751,8 @@ class KotlinProjectionRenderer(
     ): Map<String, String> {
         if (plan.type.implementedInterfaces.isEmpty()) return emptyMap()
         val owners = mutableMapOf<String, String>()
-        plan.type.visitRequiredInterfaces(plan, genericArguments, includeMapped = false) { instance, rawName, _, _ ->
-            owners[instance] = "_${rawName.substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+        plan.type.visitRequiredInterfaces(plan, genericArguments, includeMapped = false) { instance, _, _, _ ->
+            owners[instance] = plan.referenceNames.property(instance)
         }
         return owners
     }
@@ -1424,7 +1424,7 @@ class KotlinProjectionRenderer(
                     "Metadata.acquireInterface(nativeObject, %L)"
                 }
             builder.addObjectReferenceCacheProperty(
-                name = binding.referencePropertyName(),
+                name = plan.referenceNames.property(binding.qualifiedName),
                 type = IUNKNOWN_REFERENCE_CLASS_NAME,
                 createReference = runtimeClassObjectReferenceCacheInitializer(
                     objectReferencePlan,
@@ -1854,10 +1854,7 @@ class KotlinProjectionRenderer(
             if (!canRenderInterfaceProxy(interfacePlan)) {
                 return@mapNotNull null
             }
-            val expectedOwnerCache = requiredForwardOwnerCache(
-                bindings.first().ownerInterfaceQualifiedName,
-                plan.defaultInterfaceName,
-            )
+            val expectedOwnerCache = plan.ownerCachePropertyName(bindings.first().ownerInterfaceQualifiedName)
             // C++/WinRT consumes a property through the declaring interface's ABI slot.
             // For a property-only interface the class already owns that exact queried
             // reference. The bound-property emitter can use it for both accessors.
@@ -1895,7 +1892,7 @@ class KotlinProjectionRenderer(
                 rawInterfaceName = rawInterfaceName,
                 interfaceName = bindings.first().ownerInterfaceQualifiedName,
                 ownerCachePropertyName = ownerCachePropertyName,
-                projectionPropertyName = "_${interfaceType.name.replaceFirstChar(Char::lowercase)}Projection",
+                projectionPropertyName = plan.referenceNames.property(rawInterfaceName) + "Projection",
                 usesFastAbiDefaultInterface = ownerCachePropertyName == "_defaultInterface" &&
                     plan.fastAbiClassDescriptor?.containsOtherInterface(rawInterfaceName) == true,
             )
@@ -2286,7 +2283,7 @@ class KotlinProjectionRenderer(
                     ?.let { elementBinding ->
                         RequiredIteratorBinding(
                             elementBinding = elementBinding,
-                            ownerCachePropertyName = requiredForwardOwnerCache(required.interfaceName, plan.defaultInterfaceName),
+                            ownerCachePropertyName = plan.ownerCachePropertyName(required.interfaceName),
                         )
                     }
             }
@@ -2416,7 +2413,6 @@ class KotlinProjectionRenderer(
                     mappedType?.isBindableCollectionMapping() == true
             }
             .filterNot { required -> required.interfaceName in existingCacheNames }
-            .distinctBy { required -> required.interfaceName.substringBefore('<') }
             .map { required ->
                 KotlinProjectionInterfaceBinding(
                     qualifiedName = required.interfaceName,
@@ -2432,7 +2428,7 @@ class KotlinProjectionRenderer(
         hasDefaultReference: Boolean,
         implemented: List<KotlinProjectionInterfaceBinding>,
     ) {
-        val emitted = implemented.mapTo(mutableSetOf()) { it.referencePropertyName() }
+        val emitted = implemented.mapTo(mutableSetOf()) { plan.referenceNames.property(it.qualifiedName) }
         if (hasDefaultReference) emitted.add("_defaultInterface")
 
         fun addCache(name: String, owner: String, slot: String? = null) {
@@ -2457,7 +2453,7 @@ class KotlinProjectionRenderer(
         // Publish each cache once, in the same order as the corresponding declarations.
         for (binding in requiredInterfaceCacheBindings(plan, interfaces)) {
             if (binding.iid != null && !isRuntimeOwnedMappedTypeName(binding.qualifiedName)) {
-                addCache(binding.referencePropertyName(), binding.qualifiedName)
+                addCache(plan.referenceNames.property(binding.qualifiedName), binding.qualifiedName)
             }
         }
         for (binding in collectionSlotBindings(plan.mutableCollectionBindings, plan.readOnlyCollectionBindings)) {
@@ -3430,9 +3426,6 @@ class KotlinProjectionRenderer(
         return body.build()
     }
 
-    private fun KotlinProjectionInterfaceBinding.referencePropertyName(): String =
-        "_${qualifiedName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
-
     private fun addMarshalingInterfaceResolver(
         builder: TypeSpec.Builder,
         plan: KotlinTypeProjectionPlan,
@@ -3459,7 +3452,7 @@ class KotlinProjectionRenderer(
         for ((word, candidates) in interfaces.groupBy { requireNotNull(it.iid).abiLowBits.toInt() }) {
             resolver.beginControlFlow("%L ->", word)
             for (binding in candidates) {
-                val field = binding.referencePropertyName() + "Cache"
+                val field = plan.referenceNames.property(binding.qualifiedName) + "Cache"
                 resolver.beginControlFlow(
                     "if (type.projectedTypeName == %S && type.interfaceId == %L)",
                     projectionClassName(binding.qualifiedName).canonicalName,

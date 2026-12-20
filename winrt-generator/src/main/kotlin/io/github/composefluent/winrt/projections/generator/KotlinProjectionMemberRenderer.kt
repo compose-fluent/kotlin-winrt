@@ -905,7 +905,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardMethod(
     }
     val callPlan = prepareRequiredForwardMethodCall(plan, slotInterfaceType, method) ?: return null
     val slotConstantName = method.abiSlotConstantName(slotInterfaceType.methods)
-    val referenceExpression = requiredForwardOwnerCache(ownerInterfaceName, plan.defaultInterfaceName)
+    val referenceExpression = plan.ownerCachePropertyName(ownerInterfaceName)
     val slotExpression = metadataSlotExpression(slotInterfaceType, slotConstantName)
     val invocation = renderInlineAbiInvocation(
         invokeTargetExpression = referenceExpression,
@@ -986,7 +986,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     property.getter?.let { getter ->
         val callPlan = prepareRequiredForwardPropertyCall(plan, getter, setter = false) ?: return null
         val invocation = renderInlineAbiInvocation(
-            invokeTargetExpression = requiredForwardOwnerCache(getter.ownerInterfaceName, plan.defaultInterfaceName),
+            invokeTargetExpression = plan.ownerCachePropertyName(getter.ownerInterfaceName),
             slotExpression = metadataSlotExpression(getter.slotInterfaceType.qualifiedName, "${getter.property.name.uppercase()}_GETTER_SLOT"),
             callPlan = callPlan,
         ) ?: return null
@@ -997,7 +997,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
         )
     }
     property.setter?.let { setter ->
-        val referenceExpression = requiredForwardOwnerCache(setter.ownerInterfaceName, plan.defaultInterfaceName)
+        val referenceExpression = plan.ownerCachePropertyName(setter.ownerInterfaceName)
         val slotExpression = metadataSlotExpression(setter.slotInterfaceType.qualifiedName, "${setter.property.name.uppercase()}_SETTER_SLOT")
         val invocation = renderInlineAbiInvocation(
             invokeTargetExpression = referenceExpression,
@@ -1013,16 +1013,6 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
     }
     return builder.build()
 }
-
-internal fun requiredForwardOwnerCache(
-    ownerInterfaceName: String,
-    defaultInterfaceName: String?,
-): String =
-    if (ownerInterfaceName == defaultInterfaceName) {
-        "_defaultInterface"
-    } else {
-        "_${ownerInterfaceName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
-    }
 
 internal fun WinRTMethodDefinition.projectedMethodName(): String =
     name.replaceFirstChar(Char::lowercase)

@@ -28,6 +28,7 @@ internal class KotlinProjectionMemberPlanner(
     val staticBindings get() = statics.values.toList()
     val abiSlotBindings = slots(type)
     val augmentation = semanticHelpers.requiredInterfaceAugmentationDescriptor(type)
+    private val referenceNames = InterfaceReferenceNames(augmentation.requiredInterfaceNames)
     val readOnlyCollections = mutableListOf<KotlinProjectionReadOnlyCollectionBinding>()
     val mutableCollections = mutableListOf<KotlinProjectionMutableCollectionBinding>()
 
@@ -72,7 +73,7 @@ internal class KotlinProjectionMemberPlanner(
             }
             if (!shapes.add(kind to arguments.map { it.resolvedTypeName })) return@forEachInterface
             mapping.requireCollectionArguments(arguments, owner, "owner")
-            val cache = if (bindable) "_inner" else ownerCachePropertyName(name, default)
+            val cache = if (bindable) "_inner" else referenceNames.property(name, default)
             val suffix = owner.substringAfterLast('.').filter(Char::isLetterOrDigit).replaceFirstChar(Char::lowercase)
             val property = "__${suffix}${kind.name}Collection"
             val element = arguments.singleOrNull()
@@ -331,7 +332,7 @@ internal class KotlinProjectionMemberPlanner(
             ))
         } else {
             val defaultInterface = if (event && '<' in site.owner) null else instanceOwners.firstOrNull()
-            val cache = if (mapped) ownerCachePropertyName(site.owner, null)
+            val cache = if (mapped) referenceNames.property(site.owner, null)
                 else fastAbiOwnerCachePropertyName(site.slotInterfaceName, defaultInterface)
             instances.putIfAbsent(name, KotlinProjectionInstanceMemberBinding(
                 bindingName = name,
@@ -401,9 +402,9 @@ internal class KotlinProjectionMemberPlanner(
         val slotInterface = typesByQualifiedName[slotInterfaceName.substringBefore('<')]
         val fastAbiClass = slotInterface?.let(semanticHelpers::getFastAbiClassForInterface)
         return if (fastAbiClass?.containsOtherInterface(slotInterfaceName.substringBefore('<')) == true && defaultInterfaceName != null) {
-            ownerCachePropertyName(defaultInterfaceName, defaultInterfaceName)
+            referenceNames.property(defaultInterfaceName, defaultInterfaceName)
         } else {
-            ownerCachePropertyName(slotInterfaceName, defaultInterfaceName)
+            referenceNames.property(slotInterfaceName, defaultInterfaceName)
         }
     }
 
@@ -435,9 +436,24 @@ internal class KotlinProjectionMemberPlanner(
             } == true
 }
 
-internal fun ownerCachePropertyName(interfaceName: String, defaultInterfaceName: String?): String =
-    if (interfaceName == defaultInterfaceName) {
-        "_defaultInterface"
-    } else {
-        "_${interfaceName.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+// Names are local to a projected type. Interfaces in different namespaces and
+// distinct closed instances can have the same short name but different vtables.
+internal class InterfaceReferenceNames(owners: List<String>) {
+    private val names = if (owners.size < 2) emptyMap() else buildMap {
+        val used = mutableSetOf<String>()
+        for (owner in owners) {
+            if (containsKey(owner)) continue
+            val base = baseName(owner)
+            var name = base
+            var suffix = 2
+            while (!used.add(name)) name = "${base}_${suffix++}"
+            put(owner, name)
+        }
     }
+
+    fun property(owner: String, defaultInterface: String? = null): String =
+        if (owner == defaultInterface) "_defaultInterface" else names[owner] ?: baseName(owner)
+
+    private fun baseName(owner: String) =
+        "_${owner.substringBefore('<').substringAfterLast('.').replaceFirstChar(Char::lowercase)}"
+}

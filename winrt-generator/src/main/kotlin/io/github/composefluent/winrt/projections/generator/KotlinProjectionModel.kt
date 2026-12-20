@@ -474,7 +474,11 @@ data class KotlinTypeProjectionPlan(
     val projectedAttributes: List<WinRTProjectedAttributeDescriptor> = emptyList(),
     val companionKinds: List<KotlinProjectionCompanionKind> = emptyList(),
     val useWinUIXamlTypeRedirects: Boolean = false,
-)
+) {
+    internal val referenceNames = InterfaceReferenceNames(requiredInterfaceAugmentationDescriptor?.requiredInterfaceNames.orEmpty())
+
+    internal fun ownerCachePropertyName(owner: String) = referenceNames.property(owner, defaultInterfaceName)
+}
 
 data class KotlinProjectionInterfaceBinding(
     val qualifiedName: String,

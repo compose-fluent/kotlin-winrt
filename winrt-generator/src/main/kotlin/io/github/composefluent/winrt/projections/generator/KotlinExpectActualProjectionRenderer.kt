@@ -567,7 +567,7 @@ internal class KotlinExpectActualProjectionRenderer(
             if (interfaceType.qualifiedName in delegatedInterfaceNames) {
                 return@forEach
             }
-            val cacheName = "_${interfaceType.name.replaceFirstChar(Char::lowercase)}"
+            val cacheName = plan.referenceNames.property(interfaceType.qualifiedName)
             builder.addManagedValueCacheProperty(
                 name = cacheName,
                 type = baseRenderer.resolveTypeName(interfaceType.qualifiedName),

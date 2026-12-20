@@ -10,6 +10,35 @@ import org.junit.Test
 
 class KotlinSupportNodeSharingTest {
     @Test
+    fun same_named_interfaces_use_their_own_vtables_in_proxies_and_runtime_classes() {
+        fun origin(side: String, id: String) = WinRTTypeDefinition("Sample.$side", "IOrigin", WinRTTypeKind.Interface,
+            iid = Guid(id), methods = listOf(WinRTMethodDefinition("Read$side", "Int", methodRowId = 10)))
+        val left = origin("Left", "11223344-5566-7788-99aa-bbccddeeff01")
+        val right = origin("Right", "11223344-5566-7788-99aa-bbccddeeff02")
+        val reader = WinRTTypeDefinition("Sample", "IReader", WinRTTypeKind.Interface,
+            iid = Guid("11223344-5566-7788-99aa-bbccddeeff03"),
+            implementedInterfaces = listOf(left, right).map { WinRTInterfaceImplementationDefinition(it.qualifiedName) })
+        val wrapper = WinRTTypeDefinition("Sample", "Reader", WinRTTypeKind.RuntimeClass,
+            defaultInterfaceName = reader.qualifiedName,
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition(reader.qualifiedName, isDefault = true)))
+        val model = WinRTMetadataModel(listOf(
+            WinRTNamespace(left.namespace, listOf(left)), WinRTNamespace(right.namespace, listOf(right)),
+            WinRTNamespace("Sample", listOf(reader, wrapper)),
+        ))
+        val files = KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
+        val jvm = KotlinProjectionGenerator(generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm)
+            .generate(model).single { it.relativePath == "jvmMain/kotlin/sample/IReader.kt" }
+        val common = files.associateBy { it.relativePath }
+        for (file in listOf(common.getValue("sample/IReader.kt"), common.getValue("sample/Reader.kt"), jvm)) {
+            val source = file.contents.replace(Regex("\\s+"), "")
+            assertTrue(source, source.contains("nativeObject,LeftIOrigin.Metadata.IID"))
+            assertTrue(source, source.contains("nativeObject,RightIOrigin.Metadata.IID"))
+            assertTrue(source, source.contains("_iOrigin,LeftIOrigin.Metadata.READLEFT_SLOT"))
+            assertTrue(source, source.contains("_iOrigin_2,RightIOrigin.Metadata.READRIGHT_SLOT"))
+        }
+    }
+
+    @Test
     fun required_interfaces_close_each_edge_once_and_stop_recursive_generic_expansion() {
         val base = WinRTTypeDefinition("Sample", "IBase", WinRTTypeKind.Interface,
             iid = Guid("9df7d137-0cfa-40a2-a326-b3fde3dedf59"),
