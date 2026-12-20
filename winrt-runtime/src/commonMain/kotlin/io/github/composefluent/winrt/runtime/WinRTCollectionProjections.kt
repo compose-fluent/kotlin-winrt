@@ -34,16 +34,23 @@ open class WinRTReferenceValueAdapter<T>(
             cachedCollections ?: CollectionLayouts(this).also { cachedCollections = it }
         }
 
-    // Keys can be process-wide singletons. A weak last hit lets sequential callers
-    // reuse both layouts without keeping an arbitrary value adapter or its closures alive.
+    // A process-wide key adapter must not keep a value adapter or its closures alive.
     @kotlin.concurrent.Volatile
-    private var lastMapHosts: PlatformManagedWeakReference<MapHostLayouts<T, *>>? = null
+    private var lastMapLayouts: PlatformManagedWeakReference<MapLayouts<T, *>>? = null
 
     @Suppress("UNCHECKED_CAST")
-    internal fun <V> mapHosts(values: WinRTReferenceValueAdapter<V>): MapHostLayouts<T, V> {
-        val current = lastMapHosts?.get()
-        if (current != null && current.values === values) return current as MapHostLayouts<T, V>
-        return MapHostLayouts(this, values).also { lastMapHosts = PlatformManagedWeakReference(it) }
+    internal fun <V> mapLayouts(values: WinRTReferenceValueAdapter<V>): MapLayouts<T, V> {
+        val current = lastMapLayouts?.get()
+        if (current != null && current.values === values) return current as MapLayouts<T, V>
+        return MapLayouts(this, values).also { lastMapLayouts = PlatformManagedWeakReference(it) }
+    }
+
+    // Equivalent adapters share only an RCW's type handle. The caller still supplies
+    // the mapping for cache lookup and conversion. CCWs require the exact adapter.
+    internal fun mapType(values: WinRTReferenceValueAdapter<*>, mutable: Boolean): WinRTTypeHandle {
+        val recent = lastMapLayouts?.get()
+        val layouts = if (recent != null && recent.matchesType(values)) recent else mapLayouts(values)
+        return if (mutable) layouts.mapType else layouts.viewType
     }
 
     internal open val supportsPreviousRuntimeClass: Boolean get() = false
@@ -1135,6 +1142,32 @@ fun interface WinRTClosedCollectionReader<out T> {
     fun fromAbi(pointer: RawAddress): T?
 }
 
+// A key adapter only holds a weak hint to the last pair. A live Kotlin-backed
+// map can keep these handles through its slots. Pure native maps need no slots.
+internal class MapLayouts<K, V>(
+    val keys: WinRTReferenceValueAdapter<K>,
+    val values: WinRTReferenceValueAdapter<V>,
+) {
+    @kotlin.concurrent.Volatile
+    private var cachedMapType: WinRTTypeHandle? = null
+    val mapType: WinRTTypeHandle
+        get() = cachedMapType ?: mapTypeHandle(keys, values).also { cachedMapType = it }
+
+    @kotlin.concurrent.Volatile
+    private var cachedViewType: WinRTTypeHandle? = null
+    val viewType: WinRTTypeHandle
+        get() = cachedViewType ?: mapViewTypeHandle(keys, values).also { cachedViewType = it }
+
+    fun matchesType(other: WinRTReferenceValueAdapter<*>): Boolean =
+        values === other ||
+            (values.typeSignature === other.typeSignature && values.projectedTypeName == other.projectedTypeName)
+
+    @kotlin.concurrent.Volatile
+    private var cachedHosts: MapHostLayouts<K, V>? = null
+    val hosts: MapHostLayouts<K, V>
+        get() = cachedHosts ?: MapHostLayouts(this).also { cachedHosts = it }
+}
+
 object WinRTReadOnlyDictionaryProjection {
     fun <K, V> referenceAdapter(
         name: String,
@@ -1144,13 +1177,13 @@ object WinRTReadOnlyDictionaryProjection {
         val signature = WinRTCollectionInterfaceIds.mapViewSignature(key.typeSignature, value.typeSignature)
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = mapViewTypeHandle(key, value, iid)
-        val layouts by lazy { key.mapHosts(value) }
+        val hosts by lazy { key.mapLayouts(value).hosts }
         return OwnedInterfaceAdapter(name, signature, type,
             ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping),
             { read(it, key, value, iid) { type } ?: emptyMap() },
             { source ->
                 existingMapReference(source, key, value, iid, mutable = false)?.acquireOwnedPointer()?.asRawAddress()
-                    ?: layouts.view(iid).detachCollection(source)
+                    ?: hosts.view(iid).detachCollection(source)
             })
     }
 
@@ -1214,7 +1247,7 @@ object WinRTReadOnlyDictionaryProjection {
         if (value == null) return null
         val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = false)
         return reference?.let(::marshalBorrowedProjectionReference)
-            ?: keyAdapter.mapHosts(valueAdapter).view(interfaceId).marshalCollection(value)
+            ?: keyAdapter.mapLayouts(valueAdapter).hosts.view(interfaceId).marshalCollection(value)
     }
 
     fun <K, V> fromManaged(
@@ -1226,7 +1259,7 @@ object WinRTReadOnlyDictionaryProjection {
         if (value == null) return RawAddress.Null
         val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = false)
         return reference?.acquireOwnedPointer()?.asRawAddress()
-            ?: keyAdapter.mapHosts(valueAdapter).view(interfaceId).detachCollection(value)
+            ?: keyAdapter.mapLayouts(valueAdapter).hosts.view(interfaceId).detachCollection(value)
     }
 
     fun <K, V> fromBorrowedAbi(
@@ -1249,9 +1282,11 @@ object WinRTReadOnlyDictionaryProjection {
         interfaceId: Guid?,
         borrowed: Boolean,
     ): FromAbiHelper<K, V>? {
-        val iid = interfaceId ?: mapViewInterfaceId(keyAdapter, valueAdapter)
+        if (PlatformAbi.isNull(pointer)) return null
+        val type = if (interfaceId == null) keyAdapter.mapType(valueAdapter, mutable = false) else null
+        val iid = interfaceId ?: checkNotNull(type).interfaceId
         return read(pointer, keyAdapter, valueAdapter, iid, borrowed = borrowed) {
-            mapViewTypeHandle(keyAdapter, valueAdapter, iid)
+            type ?: mapViewTypeHandle(keyAdapter, valueAdapter, iid)
         }
     }
 
@@ -1321,13 +1356,13 @@ object WinRTDictionaryProjection {
         val signature = WinRTCollectionInterfaceIds.mapSignature(key.typeSignature, value.typeSignature)
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = mapTypeHandle(key, value, iid)
-        val layouts by lazy { key.mapHosts(value) }
+        val hosts by lazy { key.mapLayouts(value).hosts }
         return OwnedInterfaceAdapter(name, signature, type,
             ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping),
             { read(it, key, value, iid) { type } ?: linkedMapOf() },
             { source ->
                 existingMapReference(source, key, value, iid, mutable = true)?.acquireOwnedPointer()?.asRawAddress()
-                    ?: layouts.map(iid).detachCollection(source)
+                    ?: hosts.map(iid).detachCollection(source)
             })
     }
 
@@ -1402,7 +1437,7 @@ object WinRTDictionaryProjection {
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
     ): List<WinRTInspectableInterfaceDefinition> =
-        MapHostLayouts(keyAdapter, valueAdapter).map(interfaceId).interfaceDefinitions
+        keyAdapter.mapLayouts(valueAdapter).hosts.map(interfaceId).interfaceDefinitions
 
     fun <K, V> createMarshaler(
         value: MutableMap<K, V>?,
@@ -1413,7 +1448,7 @@ object WinRTDictionaryProjection {
         if (value == null) return null
         val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = true)
         return reference?.let(::marshalBorrowedProjectionReference)
-            ?: keyAdapter.mapHosts(valueAdapter).map(interfaceId).marshalCollection(value)
+            ?: keyAdapter.mapLayouts(valueAdapter).hosts.map(interfaceId).marshalCollection(value)
     }
 
     fun <K, V> fromManaged(
@@ -1425,7 +1460,7 @@ object WinRTDictionaryProjection {
         if (value == null) return RawAddress.Null
         val reference = existingMapReference(value, keyAdapter, valueAdapter, interfaceId, mutable = true)
         return reference?.acquireOwnedPointer()?.asRawAddress()
-            ?: keyAdapter.mapHosts(valueAdapter).map(interfaceId).detachCollection(value)
+            ?: keyAdapter.mapLayouts(valueAdapter).hosts.map(interfaceId).detachCollection(value)
     }
 
     fun <K, V> fromBorrowedAbi(
@@ -1448,9 +1483,11 @@ object WinRTDictionaryProjection {
         interfaceId: Guid?,
         borrowed: Boolean,
     ): FromAbiHelper<K, V>? {
-        val iid = interfaceId ?: mapInterfaceId(keyAdapter, valueAdapter)
+        if (PlatformAbi.isNull(pointer)) return null
+        val type = if (interfaceId == null) keyAdapter.mapType(valueAdapter, mutable = true) else null
+        val iid = interfaceId ?: checkNotNull(type).interfaceId
         return read(pointer, keyAdapter, valueAdapter, iid, borrowed = borrowed) {
-            mapTypeHandle(keyAdapter, valueAdapter, iid)
+            type ?: mapTypeHandle(keyAdapter, valueAdapter, iid)
         }
     }
 
@@ -1511,16 +1548,6 @@ object WinRTDictionaryProjection {
     }
 }
 
-private fun <K, V> mapViewInterfaceId(
-    keyAdapter: WinRTReferenceValueAdapter<K>,
-    valueAdapter: WinRTReferenceValueAdapter<V>,
-): Guid = WinRTCollectionInterfaceIds.mapView(keyAdapter.typeSignature, valueAdapter.typeSignature)
-
-private fun <K, V> mapInterfaceId(
-    keyAdapter: WinRTReferenceValueAdapter<K>,
-    valueAdapter: WinRTReferenceValueAdapter<V>,
-): Guid = WinRTCollectionInterfaceIds.map(keyAdapter.typeSignature, valueAdapter.typeSignature)
-
 private fun iterableTypeHandle(
     adapter: WinRTReferenceValueAdapter<*>,
     interfaceId: Guid = WinRTCollectionInterfaceIds.iterable(adapter.typeSignature),
@@ -1547,33 +1574,34 @@ private fun <K, V> existingMapReference(
     mutable: Boolean,
 ): ComObjectReference? {
     if (value !is IWinRTObject && value !is ComObjectReference) return null
-    val iid = interfaceId ?: if (mutable) mapInterfaceId(keys, values) else mapViewInterfaceId(keys, values)
+    val type = if (interfaceId == null) keys.mapType(values, mutable) else null
+    val iid = interfaceId ?: checkNotNull(type).interfaceId
     val known = if (mutable) (value as? WinRTDictionaryProjection.FromAbiHelper<*, *>)?.nativeObject
         else (value as? WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *>)?.nativeObject
     if (known != null && known.interfaceId == iid) return known
     return WinRTBorrowedReferenceSupport.tryGetReference(value, iid) {
-        if (mutable) mapTypeHandle(keys, values, iid) else mapViewTypeHandle(keys, values, iid)
+        type ?: if (mutable) mapTypeHandle(keys, values, iid) else mapViewTypeHandle(keys, values, iid)
     }
 }
 
 private fun <K, V> mapViewTypeHandle(
     keyAdapter: WinRTReferenceValueAdapter<K>,
     valueAdapter: WinRTReferenceValueAdapter<V>,
-    interfaceId: Guid? = null,
+    interfaceId: Guid = WinRTCollectionInterfaceIds.mapView(keyAdapter.typeSignature, valueAdapter.typeSignature),
 ): WinRTTypeHandle =
     WinRTTypeHandle(
         "kotlin.collections.Map<${keyAdapter.projectedTypeName}, ${valueAdapter.projectedTypeName}>",
-        interfaceId ?: mapViewInterfaceId(keyAdapter, valueAdapter),
+        interfaceId,
     )
 
 private fun <K, V> mapTypeHandle(
     keyAdapter: WinRTReferenceValueAdapter<K>,
     valueAdapter: WinRTReferenceValueAdapter<V>,
-    interfaceId: Guid? = null,
+    interfaceId: Guid = WinRTCollectionInterfaceIds.map(keyAdapter.typeSignature, valueAdapter.typeSignature),
 ): WinRTTypeHandle =
     WinRTTypeHandle(
         "kotlin.collections.MutableMap<${keyAdapter.projectedTypeName}, ${valueAdapter.projectedTypeName}>",
-        interfaceId ?: mapInterfaceId(keyAdapter, valueAdapter),
+        interfaceId,
     )
 
 private fun <K, V> readPair(

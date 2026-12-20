@@ -3,10 +3,10 @@ package io.github.composefluent.winrt.runtime
 // An iterable cursor snapshots each entry when it advances. Its key/value CCW can
 // outlive both the cursor and the source map.
 @Suppress("UNCHECKED_CAST")
-internal class MapHostLayouts<K, V>(
-    private val keys: WinRTReferenceValueAdapter<K>,
-    val values: WinRTReferenceValueAdapter<V>,
-) {
+internal class MapHostLayouts<K, V>(private val layouts: MapLayouts<K, V>) {
+    private val keys = layouts.keys
+    private val values = layouts.values
+
     private val iterable = managedIterableInterfaceDefinition(winRTKeyValuePairAdapter(keys, values)) { target ->
         (target as Map<K, V>).entries.asSequence().map { ProjectionEntrySnapshot(it.key, it.value) }.iterator()
     }
@@ -23,9 +23,6 @@ internal class MapHostLayouts<K, V>(
         KnownHResults.S_OK.value
     }
 
-    private val mapId by lazy { WinRTCollectionInterfaceIds.map(keys.typeSignature, values.typeSignature) }
-    private val viewId by lazy { WinRTCollectionInterfaceIds.mapView(keys.typeSignature, values.typeSignature) }
-
     @kotlin.concurrent.Volatile
     private var cachedMap: WinRTCcwDefinition? = null
 
@@ -33,7 +30,7 @@ internal class MapHostLayouts<K, V>(
     private var cachedView: WinRTCcwDefinition? = null
 
     fun map(id: Guid? = null): WinRTCcwDefinition {
-        val iid = id ?: mapId
+        val iid = id ?: layouts.mapType.interfaceId
         cachedMap?.let { if (it.defaultInterfaceId == iid) return it }
         val definition = WinRTInspectableInterfaceDefinition(
             iid,
@@ -70,7 +67,7 @@ internal class MapHostLayouts<K, V>(
     }
 
     fun view(id: Guid? = null): WinRTCcwDefinition {
-        val iid = id ?: viewId
+        val iid = id ?: layouts.viewType.interfaceId
         cachedView?.let { if (it.defaultInterfaceId == iid) return it }
         val split = managedCollectionMethod(ComMethodSignatures.HResult_Ptr_Ptr) { target, first, second, _, _, _, _ ->
             split(target as Map<K, V>, RawAddress(first), RawAddress(second))

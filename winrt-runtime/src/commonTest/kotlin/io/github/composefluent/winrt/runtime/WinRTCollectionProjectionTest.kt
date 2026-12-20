@@ -1130,6 +1130,25 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun map_readers_preserve_the_requested_type_name_for_the_same_abi_signature() {
+        val keys = WinRTReferenceValueAdapters.string
+        fun numbers(name: String) = WinRTReferenceValueAdapters.valueType(Int::class, name, WinRTTypeSignature.int32())
+        val source = numbers("Source.Int")
+        val target = numbers("Target.Int")
+        val items = mutableMapOf("a" to 42)
+        val map = WinRTDictionaryProjection.fromManaged(items, keys, source)
+        checkNotNull(WinRTDictionaryProjection.fromAbi(map, keys, target)).use {
+            assertEquals(mapTypeHandleFor(keys, target), it.primaryTypeHandle)
+            assertEquals(42, it["a"])
+        }
+        val view = WinRTReadOnlyDictionaryProjection.fromManaged(items, keys, source)
+        checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(view, keys, target)).use {
+            assertEquals(mapViewTypeHandleFor(keys, target), it.primaryTypeHandle)
+            assertEquals(42, it["a"])
+        }
+    }
+
+    @Test
     fun dictionary_projection_preserves_each_requested_value_mapping_on_the_same_interface() {
         val strings = WinRTReferenceValueAdapters.string
         data class TextValue(val text: String)
