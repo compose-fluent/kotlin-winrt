@@ -511,19 +511,11 @@ internal object XamlSystemProjectionRuntimeHooks {
     }
 
     private fun registerCcwFactories() {
-        ComWrappersSupport.registerCcwFactory(ICommand::class) { value ->
-            createCommandDefinition(value as ICommand)
-        }
-        ComWrappersSupport.registerCcwFactory(INotifyPropertyChanged::class) { value ->
-            createPropertyChangedNotifierDefinition(value as INotifyPropertyChanged)
-        }
-        ComWrappersSupport.registerCcwFactory(INotifyCollectionChanged::class) { value ->
-            createCollectionChangedNotifierDefinition(value as INotifyCollectionChanged)
-        }
+        CcwFactoryRegistry.registerSharedDefinition(ICommand::class, ::createCommandDefinition)
+        CcwFactoryRegistry.registerSharedDefinition(INotifyPropertyChanged::class, ::createPropertyChangedNotifierDefinition)
+        CcwFactoryRegistry.registerSharedDefinition(INotifyCollectionChanged::class, ::createCollectionChangedNotifierDefinition)
         if (XamlProjectionConfiguration.supportsWinUIOnlyTypes) {
-            ComWrappersSupport.registerCcwFactory(INotifyDataErrorInfo::class) { value ->
-                createDataErrorInfoDefinition(value as INotifyDataErrorInfo)
-            }
+            CcwFactoryRegistry.registerSharedDefinition(INotifyDataErrorInfo::class, ::createDataErrorInfoDefinition)
             CcwFactoryRegistry.registerSharedDefinition(IXamlServiceProvider::class, ::createServiceProviderDefinition)
         }
         CcwFactoryRegistry.registerSharedDefinition(ICustomProperty::class, ::createCustomPropertyDefinition)
@@ -1099,26 +1091,22 @@ private fun invokeDataErrorsChanged(
     TODO("Lowered while compiling the WinRT inbound CallSite")
 }
 
-private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativeCommandChangedHandler>("CanExecuteChangedEventHandler")
+private fun createCommandDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativeCommandChangedHandler>("CanExecuteChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.ICommand,
                 methods = listOf(
-                    tokenTable.addMethod(command, ICommand::addCanExecuteChanged, ::NativeCommandChangedHandler),
-                    tokenTable.removeMethod(command, ICommand::removeCanExecuteChanged),
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
+                    event.addMethod(::NativeCommandChangedHandler),
+                    event.removeMethod(),
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { target, rawArgs ->
                         val parameter = decodeBorrowedInspectable(rawArgs[0] as RawAddress)
-                        PlatformAbi.writeInt8(rawArgs[1] as RawAddress, if (command.canExecute(parameter)) 1 else 0)
+                        PlatformAbi.writeInt8(rawArgs[1] as RawAddress, if ((target as ICommand).canExecute(parameter)) 1 else 0)
                         KnownHResults.S_OK.value
                     },
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        command.execute(decodeBorrowedInspectable(rawArgs[0] as RawAddress))
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { target, rawArgs ->
+                        (target as ICommand).execute(decodeBorrowedInspectable(rawArgs[0] as RawAddress))
                         KnownHResults.S_OK.value
                     },
                 ),
@@ -1128,15 +1116,15 @@ private fun createCommandDefinition(command: ICommand): WinRTCcwDefinition {
     )
 }
 
-private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyChanged): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativePropertyChangedHandler>("PropertyChangedEventHandler")
-    val remove = tokenTable.removeMethod(notifier, INotifyPropertyChanged::removePropertyChanged)
+private fun createPropertyChangedNotifierDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativePropertyChangedHandler>("PropertyChangedEventHandler")
+    val remove = event.removeMethod()
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.MUX_INotifyPropertyChanged,
                 methods = listOf(
-                    tokenTable.addMethod(notifier, INotifyPropertyChanged::addPropertyChanged) {
+                    event.addMethod {
                         NativePropertyChangedHandler(it, useWuxDelegate = false)
                     },
                     remove,
@@ -1145,7 +1133,7 @@ private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyCha
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.WUX_INotifyPropertyChanged,
                 methods = listOf(
-                    tokenTable.addMethod(notifier, INotifyPropertyChanged::addPropertyChanged) {
+                    event.addMethod {
                         NativePropertyChangedHandler(it, useWuxDelegate = true)
                     },
                     remove,
@@ -1156,15 +1144,15 @@ private fun createPropertyChangedNotifierDefinition(notifier: INotifyPropertyCha
     )
 }
 
-private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectionChanged): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativeCollectionChangedHandler>("NotifyCollectionChangedEventHandler")
-    val remove = tokenTable.removeMethod(notifier, INotifyCollectionChanged::removeCollectionChanged)
+private fun createCollectionChangedNotifierDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativeCollectionChangedHandler>("NotifyCollectionChangedEventHandler")
+    val remove = event.removeMethod()
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.MUX_INotifyCollectionChanged,
                 methods = listOf(
-                    tokenTable.addMethod(notifier, INotifyCollectionChanged::addCollectionChanged) {
+                    event.addMethod {
                         NativeCollectionChangedHandler(it, useWuxDelegate = false)
                     },
                     remove,
@@ -1173,7 +1161,7 @@ private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectio
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.WUX_INotifyCollectionChanged,
                 methods = listOf(
-                    tokenTable.addMethod(notifier, INotifyCollectionChanged::addCollectionChanged) {
+                    event.addMethod {
                         NativeCollectionChangedHandler(it, useWuxDelegate = true)
                     },
                     remove,
@@ -1184,26 +1172,22 @@ private fun createCollectionChangedNotifierDefinition(notifier: INotifyCollectio
     )
 }
 
-private fun createDataErrorInfoDefinition(dataErrorInfo: INotifyDataErrorInfo): WinRTCcwDefinition {
-    val tokenTable = EventRegistrationTokenTable.create<NativeDataErrorsChangedHandler>("DataErrorsChangedEventHandler")
+private fun createDataErrorInfoDefinition(): WinRTCcwDefinition {
+    val event = CcwEventKey<NativeDataErrorsChangedHandler>("DataErrorsChangedEventHandler")
     return WinRTCcwDefinition(
         interfaceDefinitions = listOf(
             WinRTInspectableInterfaceDefinition(
                 interfaceId = IID.INotifyDataErrorInfo,
                 methods = listOf(
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
-                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if (dataErrorInfo.hasErrors) 1 else 0)
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { target, rawArgs ->
+                        PlatformAbi.writeInt8(rawArgs[0] as RawAddress, if ((target as INotifyDataErrorInfo).hasErrors) 1 else 0)
                         KnownHResults.S_OK.value
                     },
-                    tokenTable.addMethod(dataErrorInfo, INotifyDataErrorInfo::addErrorsChanged, ::NativeDataErrorsChangedHandler),
-                    tokenTable.removeMethod(dataErrorInfo, INotifyDataErrorInfo::removeErrorsChanged),
-                    WinRTInspectableMethodDefinition(
-                        signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                    ) { rawArgs ->
+                    event.addMethod(::NativeDataErrorsChangedHandler),
+                    event.removeMethod(),
+                    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { target, rawArgs ->
                         val propertyName = decodeBorrowedString(rawArgs[0] as RawAddress)
-                        val result = dataErrorInfo.getErrors(propertyName)
+                        val result = (target as INotifyDataErrorInfo).getErrors(propertyName)
                         (rawArgs[1] as RawAddress).writeReturnedPointer(
                             WinRTBindableIterableProjection.fromManaged(result?.toList()),
                         )
@@ -1420,6 +1404,9 @@ private abstract class NativeAbiEventHandler<T>(
     } else handlerPointer,
     interfaceId,
 ), EventHandler<T> {
+    abstract fun subscribe(target: Any?)
+    abstract fun unsubscribe(target: Any?)
+
     protected fun invokeWithAbi(
         sender: Any?,
         argsPointer: RawAddress,
@@ -1439,6 +1426,9 @@ private class NativeCommandChangedHandler(
         handlerPointer,
         XamlEventDelegates.command.interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as ICommand).addCanExecuteChanged(this)
+    override fun unsubscribe(target: Any?) = (target as ICommand).removeCanExecuteChanged(this)
+
     override fun invoke(
         sender: Any?,
         args: Any?,
@@ -1456,6 +1446,9 @@ private class NativePropertyChangedHandler(
         handlerPointer,
         XamlEventDelegates.property(useWuxDelegate).interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as INotifyPropertyChanged).addPropertyChanged(this)
+    override fun unsubscribe(target: Any?) = (target as INotifyPropertyChanged).removePropertyChanged(this)
+
     private val eventArgsInterfaceId =
         if (useWuxDelegate) {
             wuxPropertyChangedEventArgsInterfaceId
@@ -1480,6 +1473,9 @@ private class NativeCollectionChangedHandler(
         handlerPointer,
         XamlEventDelegates.collection(useWuxDelegate).interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as INotifyCollectionChanged).addCollectionChanged(this)
+    override fun unsubscribe(target: Any?) = (target as INotifyCollectionChanged).removeCollectionChanged(this)
+
     private val eventArgsInterfaceId =
         if (useWuxDelegate) {
             IID.WUX_INotifyCollectionChangedEventArgs
@@ -1503,6 +1499,9 @@ private class NativeDataErrorsChangedHandler(
         handlerPointer,
         XamlEventDelegates.dataErrors.interfaceId,
     ) {
+    override fun subscribe(target: Any?) = (target as INotifyDataErrorInfo).addErrorsChanged(this)
+    override fun unsubscribe(target: Any?) = (target as INotifyDataErrorInfo).removeErrorsChanged(this)
+
     override fun invoke(
         sender: Any?,
         args: DataErrorsChangedEventArgs?,
@@ -1513,35 +1512,30 @@ private class NativeDataErrorsChangedHandler(
     }
 }
 
-private fun <P : Any, H : NativeAbiEventHandler<*>> EventRegistrationTokenTable<H>.addMethod(
-    publisher: P,
-    subscribe: (P, H) -> Unit,
+private fun <H : NativeAbiEventHandler<*>> CcwEventKey<H>.addMethod(
     wrap: (RawAddress) -> H,
 ): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { arguments ->
+    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { host, publisher, arguments ->
         val result = arguments[1] as RawAddress
         if (PlatformAbi.isNull(result)) return@WinRTInspectableMethodDefinition KnownHResults.E_POINTER.value
         PlatformAbi.writeInt64(result, 0L)
+        val table = checkNotNull(host.eventTokens(this, create = true))
         val handler = wrap(arguments[0] as RawAddress)
-        // The table takes ownership only after the publisher accepts this exact callable.
         // No table lock is held across user code, including a reentrant subscription.
         ComWrappersSupport.withProjectionFailureCleanup(handler) {
-            val token = addEventHandler(handler)
-            ComWrappersSupport.withProjectionFailureCleanup({ removeEventHandler(token) }) {
-                subscribe(publisher, handler)
+            val token = table.addEventHandler(handler)
+            ComWrappersSupport.withProjectionFailureCleanup({ table.removeEventHandler(token) }) {
+                handler.subscribe(publisher)
+                EventRegistrationToken.copyTo(token, result)
             }
-            EventRegistrationToken.copyTo(token, result)
         }
         KnownHResults.S_OK.value
     }
 
-private fun <P : Any, H : NativeAbiEventHandler<*>> EventRegistrationTokenTable<H>.removeMethod(
-    publisher: P,
-    unsubscribe: (P, H) -> Unit,
-): WinRTInspectableMethodDefinition =
-    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { arguments ->
+private fun <H : NativeAbiEventHandler<*>> CcwEventKey<H>.removeMethod(): WinRTInspectableMethodDefinition =
+    WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { host, publisher, arguments ->
         val token = EventRegistrationToken(arguments[0] as Long)
-        removeEventHandler(token)?.use { handler -> unsubscribe(publisher, handler) }
+        host.eventTokens(this, create = false)?.removeEventHandler(token)?.use { it.unsubscribe(publisher) }
         KnownHResults.S_OK.value
     }
 

@@ -127,6 +127,9 @@ data class WinRTInspectableInterfaceDefinition(
     val baseKind: WinRTComInterfaceBaseKind = WinRTComInterfaceBaseKind.IInspectable,
 )
 
+/** A declaration owns one key. Each publishing COM identity owns the corresponding table. */
+internal class CcwEventKey<T : Any>(val typeIdentity: String)
+
 internal data class WinRTInspectableInfoSnapshot(
     val runtimeClassName: String?,
     val interfaceIds: List<Guid>,
@@ -141,7 +144,7 @@ internal class WinRTInspectableComObject private constructor(
     weakManagedValue: Boolean,
     deferManagedWeakReference: Boolean,
     borrowReady: Boolean,
-    externalInterfaces: ExternalInterfaceState?,
+    externalInterfaces: OptionalHostState?,
     private var cleanupAction: ((Any?) -> Unit)?,
     initialNativeReference: Boolean,
     initialInboundPublication: Boolean,
@@ -182,10 +185,9 @@ internal class WinRTInspectableComObject private constructor(
     internal val managedValue: Any? get() = get()
     @kotlin.concurrent.Volatile
     private var lastStaticCallLease: WinRTProjectionMarshaler? = null
-    // CsWinRT's WindowsRuntimeObject owns custom QI/inner-object forwarding;
-    // ordinary delegate CCWs use only their prepared interface entries. Keep
-    // those optional instance resources out of every ordinary host allocation.
-    private val externalInterfaceState = atomic(externalInterfaces)
+    // Forwarding, custom QI and event subscriptions are optional instance resources.
+    // Keep ordinary hosts and delegate CCWs free of per-feature storage.
+    private val optionalState = atomic(externalInterfaces)
     private var cleanupState: Any? = null
     private var cleanupStateAction: ((Any, Any?) -> Unit)? = null
     @kotlin.concurrent.Volatile
@@ -227,7 +229,7 @@ internal class WinRTInspectableComObject private constructor(
         val bulkAttachment = useBulkManagedComInterfaceAttachment
         val storage = hostOwnedMemory
         val queryInterfaceTableStorageOffsetBytes = ccwShape.queryTableOffset(reserveNumericPayload)
-        val fixedLayout = externalInterfaceState.value == null
+        val fixedLayout = optionalState.value == null
         val rejectUnlistedIids = fixedLayout && !FeatureSwitches.traceCcw
         val reused = if (fixedLayout) {
             tryReuseManagedComHostLayout(
@@ -502,7 +504,7 @@ internal class WinRTInspectableComObject private constructor(
         if (existing != null && existing.host !== this) {
             return
         }
-        val external = getOrCreateExternalInterfaceState()
+        val external = getOrCreateOptionalState()
         val aliases = external.pointerAliases ?: mutableSetOf<Long>().also { external.pointerAliases = it }
         if (!aliases.add(key)) {
             return
@@ -516,11 +518,11 @@ internal class WinRTInspectableComObject private constructor(
 
     internal fun retireExternalPointerAlias(pointer: RawAddress) {
         val key = PlatformAbi.pointerKey(pointer)
-        if (externalInterfaceState.value?.pointerAliases?.remove(key) == true) removeExternalAlias(key)
+        if (optionalState.value?.pointerAliases?.remove(key) == true) removeExternalAlias(key)
     }
 
     internal fun clearExternalPointerAliases() {
-        val aliases = externalInterfaceState.value?.pointerAliases ?: return
+        val aliases = optionalState.value?.pointerAliases ?: return
         aliases.forEach(::removeExternalAlias)
         aliases.clear()
     }
@@ -536,7 +538,7 @@ internal class WinRTInspectableComObject private constructor(
     internal fun setQueryInterfaceForwardTarget(reference: ComObjectReference?, weak: Boolean = false) {
         // The resource owner retains the inner. The CCW must not retain its RCW's
         // managed tracker graph through a forwarding wrapper.
-        val external = getOrCreateExternalInterfaceState()
+        val external = getOrCreateOptionalState()
         external.forwardTarget = reference.takeUnless { weak }
         external.weakForwardTarget = reference?.takeIf { weak }?.let(::PlatformManagedWeakReference)
         val publisher = external.tablePublisher
@@ -599,7 +601,7 @@ internal class WinRTInspectableComObject private constructor(
     }
 
     private fun queryExternalInterface(interfaceId: Guid): NativePointerResult {
-        val external = externalInterfaceState.value
+        val external = optionalState.value
             ?: return NativePointerResult(KnownHResults.E_NOINTERFACE.value, PlatformAbi.nullPointer)
         external.fallback
             ?.invoke(interfaceId)
@@ -616,19 +618,43 @@ internal class WinRTInspectableComObject private constructor(
     }
 
     private fun directQueryInterfaceForwardTarget(): RawAddress =
-        externalInterfaceState.value?.directForwardTarget() ?: RawAddress.Null
+        optionalState.value?.directForwardTarget() ?: RawAddress.Null
 
-    private fun getOrCreateExternalInterfaceState(): ExternalInterfaceState {
-        externalInterfaceState.value?.let { return it }
-        val created = ExternalInterfaceState(null, null)
-        return if (externalInterfaceState.compareAndSet(null, created)) created
-        else requireNotNull(externalInterfaceState.value)
+    private class PublishedEvent<T : Any>(val key: CcwEventKey<T>, val next: PublishedEvent<*>?) {
+        val table = EventRegistrationTokenTable.create<T>(key.typeIdentity)
     }
 
-    private class ExternalInterfaceState(
+    // MUX and WUX views of one event use the same key. Several interfaces can
+    // publish independent events through a single host. An immutable chain keeps
+    // the common one-event case free of maps and avoids locking across callbacks.
+    @Suppress("UNCHECKED_CAST")
+    internal fun <T : Any> eventTokens(key: CcwEventKey<T>, create: Boolean): EventRegistrationTokenTable<T>? {
+        val extras = if (create) getOrCreateOptionalState() else optionalState.value ?: return null
+        while (true) {
+            val head = extras.events.value
+            var entry = head
+            while (entry != null) {
+                if (entry.key === key) return entry.table as EventRegistrationTokenTable<T>
+                entry = entry.next
+            }
+            if (!create) return null
+            val added = PublishedEvent(key, head)
+            if (extras.events.compareAndSet(head, added)) return added.table
+        }
+    }
+
+    private fun getOrCreateOptionalState(): OptionalHostState {
+        optionalState.value?.let { return it }
+        val created = OptionalHostState(null, null)
+        return if (optionalState.compareAndSet(null, created)) created
+        else requireNotNull(optionalState.value)
+    }
+
+    private class OptionalHostState(
         val fallback: ((Guid) -> RawAddress?)?,
         initialForwardTarget: ComObjectReference?,
     ) {
+        val events = atomic<PublishedEvent<*>?>(null)
         @kotlin.concurrent.Volatile
         var forwardTarget = initialForwardTarget
         var weakForwardTarget: PlatformManagedWeakReference<ComObjectReference>? = null
@@ -922,7 +948,7 @@ internal class WinRTInspectableComObject private constructor(
         // Do not reuse a host with custom cleanup, forwarding or weak state.
         if (!weak || weakReference != null || cleanupState == null ||
             cleanupStateAction != null ||
-            cleanupAction != null || lastStaticCallLease != null || externalInterfaceState.value != null
+            cleanupAction != null || lastStaticCallLease != null || optionalState.value != null
         ) return false
         clearGeneratedDelegateCache(peek())
         nativeCaptureFactory = null
@@ -995,7 +1021,7 @@ internal class WinRTInspectableComObject private constructor(
         // cache before external releases or user cleanup can marshal this target
         // again; a reentrant publisher must never wait for this cleanup to return.
         if (state != null && stateAction == null) clearGeneratedDelegateCache(managedValue)
-        val external = externalInterfaceState.value
+        val external = optionalState.value
         clearExternalPointerAliases()
         // Final COM/tracker release has already closed inbound publication. The
         // binding is removed below and the storage is returned to its allocator; clearing
@@ -1208,7 +1234,7 @@ internal class WinRTInspectableComObject private constructor(
             val shape = shapeCacheKey?.let(::cachedShape)
                 ?: ManagedCcwShape.create(interfaceDefinitions, hiddenInterfaceDefinitions, defaultInterfaceId)
             val external = if (queryInterfaceFallback != null || initialQueryInterfaceForwardTarget != null) {
-                ExternalInterfaceState(queryInterfaceFallback, initialQueryInterfaceForwardTarget)
+                OptionalHostState(queryInterfaceFallback, initialQueryInterfaceForwardTarget)
             } else null
             // Cross-apartment forwarder resolution can fail. Resolve it before acquiring native storage or a GC root.
             val forwardTarget = external?.directForwardTarget() ?: RawAddress.Null

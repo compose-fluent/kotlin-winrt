@@ -216,6 +216,38 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun property_event_tokens_are_local_to_a_publisher_and_shared_across_its_xaml_views() {
+        val first = TestPropertyChangedNotifier()
+        val second = TestPropertyChangedNotifier()
+        val id = IID.MUX_INotifyPropertyChanged
+        var calls = 0
+        ComWrappersSupport.createCCWForObject(first, id).use { source ->
+            ComWrappersSupport.createCCWForObject(second, id).use { other ->
+                val layout = CcwFactoryRegistry.findStaticDefinitions(first).single()
+                kotlin.test.assertSame(layout, CcwFactoryRegistry.findStaticDefinitions(second).single())
+                WinRTDelegateBridge.createUnitDelegate(IID.MUX_PropertyChangedEventHandler,
+                    listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)) { calls++ }.use { callback ->
+                    callback.createReference().use { caller ->
+                        val pointer = caller.pointer.asRawAddress()
+                        val initial = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                        val token = StandardDelegates.addEventHandler(source, 6, pointer)
+                        StandardDelegates.removeEventHandler(other, 7, token)
+                        first.raise(null, null)
+                        second.raise(null, null)
+                        assertEquals(1, calls)
+                        source.queryInterface(IID.WUX_INotifyPropertyChanged).getOrThrow().use { alias ->
+                            StandardDelegates.removeEventHandler(alias, 7, token)
+                        }
+                        assertEquals(initial, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                        first.raise(null, null)
+                        assertEquals(1, calls)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun native_property_changed_tokens_release_the_same_callable_that_was_subscribed() {
         // CsWinRT's INotifyPropertyChangedImpl puts the same managed handler in the table and
         // the subscription. C++/WinRT's remove slot relinquishes that subscription's COM ref.
