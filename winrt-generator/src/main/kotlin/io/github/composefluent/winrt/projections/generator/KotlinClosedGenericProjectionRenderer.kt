@@ -158,9 +158,8 @@ private fun KotlinProjectionRenderer.renderClosedGenericProjectionHelper(entry: 
     val projectedType = resolveValueTypeName(binding).copy(nullable = false)
     val typeSignature = abiTypeSignature(binding)
         ?: error("Closed generic projection '${binding.typeName}' has no parameterized WinRT signature.")
-    val interfaceId = binding.closedTypeHandleIid()?.let {
-        CodeBlock.of("%T(%S)", GUID_CLASS_NAME, it.toString())
-    } ?: CodeBlock.of("%T.createFromSignature(%L)", PARAMETERIZED_INTERFACE_ID_CLASS_NAME, typeSignature)
+    val interfaceId = binding.verifiedClosedIid()?.literal()
+        ?: CodeBlock.of("%T.createFromSignature(%L)", PARAMETERIZED_INTERFACE_ID_CLASS_NAME, typeSignature)
     val mappedAdapterArguments = mappedAdapter?.let { adapter ->
         require(binding.typeArguments.size == adapter.typeArgumentCount) {
             "Mapped closed generic '${binding.typeName}' requires ${adapter.typeArgumentCount} type arguments."

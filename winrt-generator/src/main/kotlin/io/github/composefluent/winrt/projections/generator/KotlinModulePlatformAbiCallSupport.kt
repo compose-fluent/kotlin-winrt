@@ -197,8 +197,8 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     )
 
     // A validated GUID literal cannot depend on a projection or another shard.
-    internal fun registerClosedIid(key: String, iid: Guid): CodeBlock =
-        registerMetadata("closed-interface-id|$key", GUID_CLASS_NAME, iid.literal(), deferredInitialization = false)
+    internal fun registerClosedIid(identity: String, iid: Guid): CodeBlock =
+        registerMetadata(identity, GUID_CLASS_NAME, iid.literal(), deferredInitialization = false)
 
     private fun registerMetadata(
         identity: String,

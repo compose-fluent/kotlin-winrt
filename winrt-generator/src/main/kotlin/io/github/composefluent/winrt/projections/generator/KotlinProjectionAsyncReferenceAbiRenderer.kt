@@ -296,11 +296,18 @@ internal fun KotlinProjectionRenderer.abiTypeSignature(
     )
 }
 
+private fun KotlinProjectionRenderer.closedModuleIid(binding: KotlinProjectionAbiTypeBinding, prefix: String): CodeBlock? {
+    val support = modulePlatformAbiCalls?.takeIf { it.sharesTypedInputs } ?: return null
+    val iid = binding.verifiedClosedIid() ?: return null
+    return support.registerClosedIid(binding.moduleMetadataIdentity(prefix), iid)
+}
+
 internal fun KotlinProjectionRenderer.collectionInterfaceIdCode(
     binding: KotlinProjectionAbiTypeBinding,
     hoistMetadata: Boolean = false,
 ): CodeBlock? {
     if (binding.mappedSignature !is MappedInterfaceSignature.Collection) return null
+    if (hoistMetadata) closedModuleIid(binding, "collection-interface-id")?.let { return it }
     val typeSignature = abiTypeSignature(binding, hoistMetadata) ?: return null
     val expression = CodeBlock.of(
         "%T.createFromSignature(%L)",
@@ -343,6 +350,7 @@ internal fun KotlinProjectionRenderer.referenceInterfaceIdCode(
     hoistMetadata: Boolean = false,
 ): CodeBlock? {
     val genericInterfaceId = binding.interfaceId ?: return null
+    if (hoistMetadata) closedModuleIid(binding, "parameterized-interface-id")?.let { return it }
     val elementSignature = binding.typeArguments.singleOrNull()?.let { abiTypeSignature(it) } ?: return null
     val expression = CodeBlock.of(
         "%T.createFromParameterizedInterface(%T(%S), %L)",

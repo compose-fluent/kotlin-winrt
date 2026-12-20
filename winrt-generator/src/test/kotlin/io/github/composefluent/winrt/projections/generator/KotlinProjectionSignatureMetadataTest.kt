@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.runtime.Guid
+import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTCollectionInterfaceIds
 import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 import org.junit.Assert.assertEquals
@@ -170,7 +171,34 @@ class KotlinProjectionSignatureMetadataTest {
         val member = factory.instanceMemberBindings.single { it.slotConstantName == operation.slotName }
         assertEquals(7, member.slot)
         assertEquals(member.parameterBindings.single().typeBinding.guidSignature, binding.guidSignature)
-        KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
+        val support = KotlinProjectionGenerator(emitSupportFiles = true).generate(model)
+            .single { it.relativePath.endsWith("WinRTModulePlatformAbiCall.kt") }.contents
+        val expected = ParameterizedInterfaceId.createFromParameterizedInterface(
+            IREFERENCE_GENERIC_INTERFACE_ID, WinRTTypeSignature.float32(),
+        )
+        assertTrue(support, support.contains("Guid(\"$expected\")"))
+    }
+
+    @Test
+    fun closed_reference_iids_require_matching_value_layouts() {
+        fun reference(element: KotlinProjectionAbiTypeBinding) = KotlinProjectionAbiTypeBinding(
+            KotlinProjectionAbiValueKind.Reference, "Windows.Foundation.IReference<${element.typeName}>",
+            interfaceId = IREFERENCE_GENERIC_INTERFACE_ID, typeArguments = listOf(element),
+            guidSignature = parameterizedProjectionSignature(IREFERENCE_GENERIC_INTERFACE_ID, checkNotNull(element.guidSignature)),
+        )
+        val number = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Float, "Float", guidSignature = "f4")
+        val mode = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Enum, "Sample.Mode",
+            enumUnderlyingType = WinRTIntegralType.UInt32, guidSignature = "enum(Sample.Mode;u4)")
+        val item = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Struct, "Sample.Item",
+            structFieldBindings = listOf(number, mode), guidSignature = "struct(Sample.Item;f4;enum(Sample.Mode;u4))")
+        val expected = ParameterizedInterfaceId.createFromParameterizedInterface(
+            IREFERENCE_GENERIC_INTERFACE_ID, WinRTTypeSignature.struct("Sample.Item", WinRTTypeSignature.float32(),
+                WinRTTypeSignature.enum("Sample.Mode", WinRTTypeSignature.uint32())),
+        )
+        assertEquals(expected, reference(item).verifiedClosedIid())
+        assertEquals(null, reference(item.copy(structFieldBindings = listOf(mode, number))).verifiedClosedIid())
+        assertEquals(null, reference(mode.copy(enumUnderlyingType = WinRTIntegralType.Int32)).verifiedClosedIid())
+        assertEquals(null, reference(number.copy(guidSignature = "i4")).verifiedClosedIid())
     }
 
     @Test
@@ -187,10 +215,10 @@ class KotlinProjectionSignatureMetadataTest {
             guidSignature = item.guidSignature?.let { parameterizedProjectionSignature(ids.iIterator, it) },
         )
         val expected = ids.iterator(ids.vectorSignature(WinRTTypeSignature.string()))
-        assertEquals(expected, iterator(vector).closedTypeHandleIid())
-        assertEquals(null, iterator(vector.copy(guidSignature = null)).closedTypeHandleIid())
+        assertEquals(expected, iterator(vector).verifiedClosedIid())
+        assertEquals(null, iterator(vector.copy(guidSignature = null)).verifiedClosedIid())
         val view = vector.copy(guidSignature = parameterizedProjectionSignature(ids.iVectorView, "string"))
-        assertEquals(null, iterator(view).closedTypeHandleIid())
+        assertEquals(null, iterator(view).verifiedClosedIid())
     }
 
     @Test

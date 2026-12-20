@@ -70,23 +70,41 @@ private fun KotlinProjectionAbiTypeBinding.hasUnmappedIidArgument(): Boolean =
         (kind == KotlinProjectionAbiValueKind.ProjectedInterface && customObjectAbi(this) == null &&
             typeArguments.all { it.hasUnmappedIidArgument() })
 
-// Closed helpers already own a TYPE_HANDLE, so a literal here creates no extra module
-// metadata. Verify nested mapped interfaces against the IDs used by their KMP adapters.
-internal fun KotlinProjectionAbiTypeBinding.closedTypeHandleIid(): Guid? {
+// A metadata IID is safe to embed only if every argument has the same signature
+// in the generated projection, including mapped interfaces and value layouts.
+internal fun KotlinProjectionAbiTypeBinding.verifiedClosedIid(): Guid? {
     if (typeArguments.isEmpty()) return null
     return projectedSignature()?.let(ParameterizedInterfaceId::createFromSignature)
 }
 
 private fun KotlinProjectionAbiTypeBinding.projectedSignature(): String? {
     val signature = guidSignature ?: return null
-    if (kind == KotlinProjectionAbiValueKind.Struct) {
-        return signature.takeIf { structFieldBindings.isNotEmpty() && structFieldBindings.all { it.projectedSignature() != null } }
+    if (kind == KotlinProjectionAbiValueKind.Enum) {
+        val underlying = winRTFundamentalTypeForName(enumUnderlyingType?.name ?: "Int32") ?: return null
+        return signature.takeIf { it == "enum($resolvedTypeName;${underlying.guidSignatureFragment()})" }
     }
-    if (typeArguments.isEmpty()) return signature.takeIf { hasUnmappedIidArgument() }
-    val generic = if (kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
-        interfaceId?.takeIf { customObjectAbi(this) == null }
-    } else {
-        (mappedSignature as? MappedInterfaceSignature.Collection)?.takeIf { it.roles.size == typeArguments.size }?.iid
+    if (kind == KotlinProjectionAbiValueKind.Struct) {
+        if (structFieldBindings.isEmpty()) return null
+        val fields = structFieldBindings.map { it.projectedSignature() ?: return null }
+        return signature.takeIf { it == "struct($resolvedTypeName;${fields.joinToString(";")})" }
+    }
+    if (typeArguments.isEmpty()) {
+        val projected = when (kind) {
+            KotlinProjectionAbiValueKind.Object -> WinRTTypeSignature.object_().render()
+            KotlinProjectionAbiValueKind.GuidValue -> WinRTTypeSignature.guidValue().render()
+            KotlinProjectionAbiValueKind.ProjectedInterface ->
+                interfaceId?.takeIf { customObjectAbi(this) == null }?.let { WinRTTypeSignature.guid(it).render() }
+            KotlinProjectionAbiValueKind.ProjectedRuntimeClass ->
+                signature.takeIf { hasGeneratedRuntimeClassSignature() && it.startsWith("rc($resolvedTypeName;") }
+            else -> winRTFundamentalTypeForName(typeName)?.takeIf { it.toProjectionAbiValueKind() == kind }?.guidSignatureFragment()
+        }
+        return signature.takeIf { it == projected }
+    }
+    val generic = when (kind) {
+        KotlinProjectionAbiValueKind.ProjectedInterface -> interfaceId?.takeIf { customObjectAbi(this) == null }
+        KotlinProjectionAbiValueKind.Reference, KotlinProjectionAbiValueKind.ReferenceArray ->
+            interfaceId?.takeIf { typeArguments.size == 1 }
+        else -> (mappedSignature as? MappedInterfaceSignature.Collection)?.takeIf { it.roles.size == typeArguments.size }?.iid
     } ?: return null
     val arguments = typeArguments.map { it.projectedSignature() ?: return null }
     return signature.takeIf { it == parameterizedProjectionSignature(generic, *arguments.toTypedArray()) }
@@ -156,7 +174,7 @@ internal fun Guid.literal(): CodeBlock = CodeBlock.of("%T(%S)", GUID_CLASS_NAME,
 
 private fun KotlinProjectionRenderer.projectionIid(iid: Guid, key: String): CodeBlock {
     val support = modulePlatformAbiCalls
-    if (support?.sharesTypedInputs == true) return support.registerClosedIid(key, iid)
+    if (support?.sharesTypedInputs == true) return support.registerClosedIid("closed-interface-id|$key", iid)
     val initializer = iid.literal()
     return fileIids?.reference(iid, initializer) ?: initializer
 }
