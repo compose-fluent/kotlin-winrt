@@ -159,15 +159,6 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
             stateGetter.body = DeclarationIrBuilder(pluginContext, stateGetter.symbol).irBlockBody {
                 +irReturn(irGetField(irGet(requireNotNull(stateGetter.dispatchReceiverParameter)), state))
             }
-            val constructionProperty = properties.getValue(xamlConstructionStateName.asString())
-            val constructionState = requireNotNull(constructionProperty.backingField)
-            constructionState.initializer = DeclarationIrBuilder(pluginContext, constructionState.symbol).run {
-                irExprBody(irCallConstructor(stateClass.constructors.single().symbol, emptyList()))
-            }
-            val constructionGetter = requireNotNull(constructionProperty.getter)
-            constructionGetter.body = DeclarationIrBuilder(pluginContext, constructionGetter.symbol).irBlockBody {
-                +irReturn(irGetField(irGet(requireNotNull(constructionGetter.dispatchReceiverParameter)), constructionState))
-            }
             val load = function(xamlLoadName)
             val localRegistrars = classes.values.filter { it.fqNameWhenAvailable?.parent()?.asString() ==
                 "io.github.composefluent.winrt.generated.xaml" && it.name.asString().startsWith("KotlinXamlApplicationDefinitions") }
@@ -224,7 +215,7 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                 }
             }
             val initialize = function(xamlInitializeName)
-            val stateLoad = stateClass.functions.single { it.name.asString() == "load" }
+            val stateLoad = stateClass.functions.single { it.name.asString() == "loadMarkup" }
             initialize.body = DeclarationIrBuilder(pluginContext, initialize.symbol).irBlockBody {
                 +irCall(stateLoad.symbol).apply {
                     dispatchReceiver = irGetField(irGet(requireNotNull(initialize.dispatchReceiverParameter)), state)
@@ -232,11 +223,12 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                 }
             }
             val complete = function(xamlConstructionName)
-            val userInitialize = klass.functions.single { it.name.asString() == "initializeComponent" }
+            val dispatch = stateClass.functions.single { it.name.asString() == "completeConstruction" }
             complete.body = DeclarationIrBuilder(pluginContext, complete.symbol).irBlockBody {
-                +irCall(stateLoad.symbol).apply {
-                    dispatchReceiver = irGetField(irGet(requireNotNull(complete.dispatchReceiverParameter)), constructionState)
-                    arguments[1] = xamlFunctionReference(pluginContext, userInitialize, irGet(requireNotNull(complete.dispatchReceiverParameter)))
+                val receiver = requireNotNull(complete.dispatchReceiverParameter)
+                +irCall(dispatch.symbol).apply {
+                    dispatchReceiver = irGetField(irGet(receiver), state)
+                    arguments[1] = irGet(receiver)
                 }
             }
             val binding = function(xamlBindingName)
