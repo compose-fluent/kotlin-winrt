@@ -77,6 +77,14 @@ class KotlinCollectionDelegateOwnershipTest {
         val substituted = view.substituteGenericTypeArguments(listOf(string))
         val direct = renderer.buildCallSiteRecipe(view).outputCodecs.values.single().body
         assertTrue(renderer.buildCallSiteRecipe(substituted).outputCodecs.values.single().body == direct)
+        // A discarded recipe must not pin its IID. An IR provider, however, names the
+        // same reader from outside the generated Kotlin source and needs its dependencies.
+        val layout = KotlinProjectionGenerationLayout.SingleSourceSet
+        assertTrue(support.renderFiles(layout).isEmpty())
+        val provider = requireNotNull(renderer.vectorSizeReaderProvider(view))
+        val source = support.renderFiles(layout).joinToString("\n") { it.contents }
+        assertTrue(source, source.contains("val ${provider.substringAfterLast('.')}"))
+        assertTrue(source, source.contains(WinRTCollectionInterfaceIds.vectorView(WinRTTypeSignature.string()).toString()))
     }
 
     @Test

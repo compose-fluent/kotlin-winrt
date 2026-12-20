@@ -90,7 +90,7 @@ internal fun closedVectorSignature(genericIid: Guid, element: KotlinProjectionAb
 }
 
 internal fun KotlinProjectionRenderer.closedVectorViewInterfaceId(element: KotlinProjectionAbiTypeBinding): CodeBlock? =
-    closedVectorSignature(WinRTCollectionInterfaceIds.iVectorView, element)?.let(::hoistClosedProjectionIid)
+    closedVectorSignature(WinRTCollectionInterfaceIds.iVectorView, element)?.let(::closedProjectionIid)
 
 internal fun KotlinProjectionRenderer.closedMapInterfaceId(
     genericIid: Guid,
@@ -110,7 +110,7 @@ internal fun KotlinProjectionRenderer.closedMapIterationArguments(binding: Kotli
     val entry = closedMapSignature(WinRTCollectionInterfaceIds.iKeyValuePair, binding.typeArguments[0], binding.typeArguments[1])
         ?: return emptyList()
     return listOf(WinRTCollectionInterfaceIds.iIterable, WinRTCollectionInterfaceIds.iIterator).map { iid ->
-        hoistClosedProjectionIid(parameterizedProjectionSignature(iid, entry))
+        closedProjectionIid(parameterizedProjectionSignature(iid, entry))
     }
 }
 

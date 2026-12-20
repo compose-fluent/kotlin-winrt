@@ -382,6 +382,7 @@ internal fun KotlinProjectionRenderer.delegateCallbackInvocationCode(
     if (!isSupportedCollectionReturn(shape.returnBinding)) return invoke
     // The boxed IUNKNOWN writer transfers a raw result. A Kotlin collection needs its closed ABI.
     return collectionProjectionCall(shape.returnBinding, "fromManaged", invoke, hoistMetadata = true)
+        ?.let(::retainProjectionMetadata)
         ?: error("Missing collection ABI for delegate result ${shape.returnBinding.describeAbiKind()}")
 }
 
@@ -499,6 +500,7 @@ private fun KotlinProjectionRenderer.borrowedDelegateProjection(
     val pointer = CodeBlock.of("%T.borrowedInterfaceAbi(%L)", WINRT_DELEGATE_BRIDGE_CLASS_NAME, reference)
     return borrowedReferenceExpression(binding, pointer)
         ?: collectionProjectionCall(binding, "fromBorrowedAbi", pointer, hoistMetadata = true)
+            ?.let(::retainProjectionMetadata)
         ?: error("Missing projection ABI for delegate ${binding.describeAbiKind()}")
 }
 
@@ -523,6 +525,7 @@ internal fun KotlinProjectionRenderer.collectionMarshalerCode(
 ): CodeBlock? {
     if (!isSupportedCollectionReturn(typeBinding)) return null
     return collectionProjectionCall(typeBinding, "createMarshaler", valueExpression, hoistMetadata = true)
+        ?.let(::retainProjectionMetadata)
 }
 
 internal fun KotlinProjectionRenderer.delegateEnumCallbackArgumentCode(

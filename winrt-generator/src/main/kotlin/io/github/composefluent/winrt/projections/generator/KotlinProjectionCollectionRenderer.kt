@@ -92,6 +92,7 @@ private fun KotlinProjectionRenderer.collectionDelegateInitializer(
     // Bindable projections query the borrowed reference. Typed projections consume an owned pointer.
     val input = if (bindable) CodeBlock.of("%L", owner) else CodeBlock.of("%L.acquireOwnedPointer().asRawAddress()", owner)
     val projection = collectionProjectionCall(mapping, arguments, "fromAbi", input, hoistMetadata = true)
+        ?.let(::retainProjectionMetadata)
         ?: error("Missing runtime collection element ABI for ${mapping.abiQualifiedName}")
     return if (bindable) CodeBlock.of("%L\n", projection)
     else CodeBlock.of("%L ?: error(%S)\n", projection, "WINRT_E_NULL_ABI_RETURN")
@@ -145,9 +146,7 @@ private fun KotlinProjectionRenderer.collectionProjectionCall(
     if (arguments.size != count) return null
     val call = CodeBlock.builder().add("%T.%L(%L", owner, operation, value)
     for (element in arguments) {
-        val codec = collectionReferenceAdapterCode(element, hoistMetadata) ?: return null
-        if (hoistMetadata) modulePlatformAbiCalls?.retainMetadataReference(codec)
-        call.add(", %L", codec)
+        call.add(", %L", collectionReferenceAdapterCode(element, hoistMetadata) ?: return null)
     }
     if (operation == adapter.fromAbiFunctionName && count == 2) {
         val generic = if (mapping.mutableCollectionKind != null) WinRTCollectionInterfaceIds.iMap
