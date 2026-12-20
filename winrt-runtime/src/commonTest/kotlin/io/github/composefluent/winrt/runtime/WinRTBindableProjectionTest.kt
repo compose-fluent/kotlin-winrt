@@ -98,19 +98,14 @@ class WinRTBindableProjectionTest {
     fun bindable_vector_helpers_mutate_managed_list_and_project_back() {
         val managed = mutableListOf<Any?>("one", 2, null)
         val abi = WinRTBindableVectorProjection.fromManaged(managed)
-
-        ComObjectReference(
-            abi.asRawComPtr(),
-            WinRTBindableInterfaceIds.IBindableVector,
-            preventReleaseOnDispose = true,
-        ).use { borrowed ->
-            WinRTBindableVectorProjection.fromAbi(borrowed.acquireOwnedPointer().asRawAddress())!!.use { projected ->
-                projected[1] = "two"
-                projected.add("three")
-                assertEquals(listOf("one", "two", null, "three"), projected.toList())
-            }
+        var releases = 0
+        checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(abi)).host.addCleanupAction { releases++ }
+        WinRTBindableVectorProjection.fromAbi(abi)!!.use { projected ->
+            projected[1] = "two"
+            projected.add("three")
+            assertEquals(listOf("one", "two", null, "three"), projected.toList())
         }
-
+        assertEquals(1, releases)
         assertEquals(listOf<Any?>("one", "two", null, "three"), managed)
     }
 
@@ -133,6 +128,8 @@ class WinRTBindableProjectionTest {
                         track(b)
                         assertEquals(2u, a.size())
                         assertEquals(1u, b.size())
+                        second += "change"
+                        assertEquals(2u, b.size())
                         assertEquals(true to 0u, a.indexOf(PlatformAbi.nullPointer))
                         assertEquals(false to 0u, b.indexOf(PlatformAbi.nullPointer))
                         assertEquals("two", WinRTBindableObjectMarshaller.fromOwnedReference(b.getAtOrNull(0u)))

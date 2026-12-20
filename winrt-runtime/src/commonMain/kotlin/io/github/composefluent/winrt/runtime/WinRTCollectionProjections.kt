@@ -26,6 +26,14 @@ open class WinRTReferenceValueAdapter<T>(
     // A custom adapter can override marshaling independently of its projected name and ABI.
     internal open val projectionMapping: Any? = Any()
 
+    @kotlin.concurrent.Volatile
+    private var cachedCollectionHosts: CollectionHostLayouts<T>? = null
+
+    internal val collectionHosts: CollectionHostLayouts<T>
+        get() = cachedCollectionHosts ?: withObjectReferenceLock(this) {
+            cachedCollectionHosts ?: CollectionHostLayouts(this).also { cachedCollectionHosts = it }
+        }
+
     internal open val supportsPreviousRuntimeClass: Boolean get() = false
 
     // A miss leaves this map's ABI result owned, including on nullable layers.
@@ -645,7 +653,9 @@ object WinRTIterableProjection {
         val type = iterableTypeHandle(element, iid)
         return OwnedInterfaceAdapter(name, signature, type, ClosedProjectionShape(iid, element.projectionMapping),
             { readOwned(it, element, iid) { type } ?: emptyList() },
-            { value -> acquireProjectedAbiOr(value, type) { ToAbiHelper(value, element, iid).detachReference() } })
+            { value ->
+                acquireProjectedAbiOr(value, type) { element.collectionHosts.iterableLayout.detachCollection(value) }
+            })
     }
 
     class FromAbiHelper<T> internal constructor(
@@ -668,38 +678,6 @@ object WinRTIterableProjection {
         }
     }
 
-    internal class ToAbiHelper<T>(
-        private val managed: Iterable<T>,
-        private val elementAdapter: WinRTReferenceValueAdapter<T>,
-        private val interfaceId: Guid = iterableInterfaceId(elementAdapter),
-    ) {
-        private val host = createCollectionHost(
-            managedValue = managed,
-            defaultInterfaceId = interfaceId,
-            interfaceDefinitions = listOf(
-                WinRTInspectableInterfaceDefinition(
-                    interfaceId = interfaceId,
-                    methods = listOf(
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { resultOutWord, _, _, _, _, _, _ ->
-                            val resultOut = RawAddress(resultOutWord)
-                            resultOut.writeReturnedPointer(
-                                WinRTIteratorProjection.detachReference(managed.iterator(), elementAdapter),
-                            )
-                            KnownHResults.S_OK.value
-                        },
-                    ),
-                ),
-            ),
-        )
-
-        fun createMarshaler(): WinRTCollectionProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, interfaceId)
-
-        fun detachReference(): RawAddress = host.detachReference(interfaceId)
-    }
-
     fun <T> createMarshaler(
         value: Iterable<T>?,
         elementAdapter: WinRTReferenceValueAdapter<T>,
@@ -707,8 +685,8 @@ object WinRTIterableProjection {
         if (value == null) {
             return null
         }
-        borrowedProjectionMarshaler(value, iterableTypeHandle(elementAdapter))?.let { return it }
-        return ToAbiHelper(value, elementAdapter).createMarshaler()
+        val hosts = elementAdapter.collectionHosts
+        return borrowedProjectionMarshaler(value, hosts.iterableType) ?: hosts.iterableLayout.marshalCollection(value)
     }
 
     fun <T> fromManaged(
@@ -718,9 +696,8 @@ object WinRTIterableProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            acquireProjectedAbiOr(value, iterableTypeHandle(elementAdapter)) {
-                ToAbiHelper(value, elementAdapter).detachReference()
-            }
+            val hosts = elementAdapter.collectionHosts
+            acquireProjectedAbiOr(value, hosts.iterableType) { hosts.iterableLayout.detachCollection(value) }
         }
 
     fun <T> fromAbi(
@@ -759,6 +736,7 @@ object WinRTIteratorProjection {
         element: WinRTReferenceValueAdapter<T>,
     ): WinRTReferenceValueAdapter<Iterator<T>> {
         val type = iteratorTypeHandle(element, interfaceId)
+        val layout by lazy { iteratorLayout(interfaceId, element) }
         return object : OwnedInterfaceAdapter<Iterator<T>>(name, signature, type,
             collectionShape = ClosedProjectionShape(interfaceId, element.projectionMapping),
             fromOwned = { pointer ->
@@ -766,7 +744,7 @@ object WinRTIteratorProjection {
                 val owner = createReferenceForOwnedInterfaceResult(pointer, interfaceId, createReference = ::WinRTIteratorReference)
                 ComWrappersSupport.withProjectionFailureCleanup(owner) { FromAbiHelper(owner, element, type) }
             },
-            detach = { ToAbiHelper(it, element, interfaceId).detachReference() },
+            detach = { layout.detachCollection(ManagedCollectionIterator(it)) },
         ) {
             // next() delays MoveNext until the following read. Expose the Kotlin cursor
             // through the iterator host so a native consumer starts at the next element.
@@ -824,68 +802,10 @@ object WinRTIteratorProjection {
         }
     }
 
-    internal class ToAbiHelper<T>(
-        managed: Iterator<T>,
-        private val elementAdapter: WinRTReferenceValueAdapter<T>,
-        private val interfaceId: Guid = iteratorInterfaceId(elementAdapter),
-    ) {
-        private val state = IteratorState(managed)
-        private val host = createCollectionHost(
-            managedValue = state,
-            defaultInterfaceId = interfaceId,
-            interfaceDefinitions = listOf(
-                WinRTInspectableInterfaceDefinition(
-                    interfaceId = interfaceId,
-                    methods = listOf(
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { resultOutWord, _, _, _, _, _, _ ->
-                            val resultOut = RawAddress(resultOutWord)
-                            if (!state.hasCurrent) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            resultOut.writeManagedValue(state.current(), elementAdapter)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { outWord, _, _, _, _, _, _ ->
-                            RawAddress(outWord).writeBoolean(state.hasCurrent)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { outWord, _, _, _, _, _, _ ->
-                            state.moveNext()
-                            RawAddress(outWord).writeBoolean(state.hasCurrent)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                        ) { capacityWord, itemsOutWord, countOutWord, _, _, _, _ ->
-                            val capacity = capacityWord.toInt()
-                            val itemsOut = RawAddress(itemsOutWord)
-                            val countOut = RawAddress(countOutWord)
-                            val written = state.getMany(capacity)
-                            itemsOut.writeManagedValues(written, elementAdapter)
-                            countOut.writeUInt32(written.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
-                    ),
-                ),
-            ),
-        )
-
-        fun createMarshaler(): WinRTCollectionProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, interfaceId)
-
-        fun detachReference(): RawAddress = host.detachReference(interfaceId)
-    }
-
     fun <T> detachReference(
         managed: Iterator<T>,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-    ): RawAddress = ToAbiHelper(managed, elementAdapter).detachReference()
+    ): RawAddress = elementAdapter.collectionHosts.iteratorLayout.detachCollection(ManagedCollectionIterator(managed))
 
     fun <T> fromReference(
         reference: IUnknownReference,
@@ -903,49 +823,10 @@ object WinRTIteratorProjection {
     fun <T> createReference(
         managed: Iterator<T>,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-    ): IUnknownReference =
-        IUnknownReference(
-            detachReference(managed, elementAdapter).asRawComPtr(),
-            iteratorInterfaceId(elementAdapter),
-        )
-
-    private class IteratorState<T>(
-        managed: Iterator<T>,
-    ) {
-        private val iterator = managed
-        var hasCurrent: Boolean = iterator.hasNext()
-            private set
-        private var currentValue: T? = if (hasCurrent) iterator.next() else null
-
-        fun currentOrNull(): T? = currentValue
-
-        fun current(): T {
-            check(hasCurrent) { "Iterator current value is not available." }
-            @Suppress("UNCHECKED_CAST")
-            return currentValue as T
-        }
-
-        fun moveNext(): Boolean {
-            hasCurrent = iterator.hasNext()
-            currentValue = if (hasCurrent) iterator.next() else null
-            return hasCurrent
-        }
-
-        fun getMany(capacity: Int): List<T> {
-            require(capacity >= 0) { "capacity must be non-negative." }
-            if (capacity == 0 || !hasCurrent) {
-                return emptyList()
-            }
-            val written = mutableListOf<T>()
-            written.add(current())
-            while (written.size < capacity && moveNext()) {
-                written.add(current())
-            }
-            if (written.size >= capacity) {
-                moveNext()
-            }
-            return written
-        }
+    ): IUnknownReference {
+        val layout = elementAdapter.collectionHosts.iteratorLayout
+        val pointer = layout.detachCollection(ManagedCollectionIterator(managed))
+        return IUnknownReference(pointer.asRawComPtr(), layout.defaultInterfaceId)
     }
 }
 
@@ -956,7 +837,9 @@ object WinRTReadOnlyListProjection {
         val type = vectorViewTypeHandle(element, iid)
         return OwnedInterfaceAdapter(name, signature, type, ClosedProjectionShape(iid, element.projectionMapping),
             { readOwned(it, element, iid) { type } ?: emptyList() },
-            { value -> acquireProjectedAbiOr(value, type) { ToAbiHelper(value, element, iid).detachReference() } })
+            { value ->
+                acquireProjectedAbiOr(value, type) { element.collectionHosts.viewLayout.detachCollection(value) }
+            })
     }
 
     class FromAbiHelper<T> internal constructor(
@@ -983,63 +866,6 @@ object WinRTReadOnlyListProjection {
         }
     }
 
-    internal class ToAbiHelper<T>(
-        private val managed: List<T>,
-        private val elementAdapter: WinRTReferenceValueAdapter<T>,
-        private val interfaceId: Guid = vectorViewInterfaceId(elementAdapter),
-    ) {
-        private val host = createCollectionHost(
-            managedValue = managed,
-            defaultInterfaceId = interfaceId,
-            interfaceDefinitions = listOf(
-                iterableInterfaceDefinition(
-                    elementAdapter = elementAdapter,
-                    iteratorFactory = { managed.iterator() },
-                ),
-                WinRTInspectableInterfaceDefinition(
-                    interfaceId = interfaceId,
-                    methods = listOf(
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-                        ) { indexWord, resultOutWord, _, _, _, _, _ ->
-                            val index = indexWord.toUInt()
-                            val resultOut = RawAddress(resultOutWord)
-                            if (index >= managed.size.toUInt()) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            val value = managed[index.toInt()]
-                            resultOut.writeManagedValue(value, elementAdapter)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { outWord, _, _, _, _, _, _ ->
-                            RawAddress(outWord).writeUInt32(managed.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(elementAdapter.elementAbiKind, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                        ) { valueWord, indexOutWord, foundOutWord, _, _, _, _ ->
-                            val value = elementAdapter.readElementWord(valueWord)
-                            val indexOut = RawAddress(indexOutWord)
-                            val foundOut = RawAddress(foundOutWord)
-                            val index = managed.indexOf(value)
-                            foundOut.writeBoolean(index >= 0)
-                            indexOut.writeUInt32(if (index >= 0) index.toUInt() else 0u)
-                            KnownHResults.S_OK.value
-                        },
-                        vectorGetManyMethod(managed, elementAdapter),
-                    ),
-                ),
-            ),
-        )
-
-        fun createMarshaler(): WinRTCollectionProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, interfaceId)
-
-        fun detachReference(): RawAddress = host.detachReference(interfaceId)
-    }
-
     fun <T> createMarshaler(
         value: List<T>?,
         elementAdapter: WinRTReferenceValueAdapter<T>,
@@ -1047,8 +873,8 @@ object WinRTReadOnlyListProjection {
         if (value == null) {
             return null
         }
-        borrowedProjectionMarshaler(value, vectorViewTypeHandle(elementAdapter))?.let { return it }
-        return ToAbiHelper(value, elementAdapter).createMarshaler()
+        val hosts = elementAdapter.collectionHosts
+        return borrowedProjectionMarshaler(value, hosts.viewType) ?: hosts.viewLayout.marshalCollection(value)
     }
 
     fun <T> fromManaged(
@@ -1058,9 +884,8 @@ object WinRTReadOnlyListProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            acquireProjectedAbiOr(value, vectorViewTypeHandle(elementAdapter)) {
-                ToAbiHelper(value, elementAdapter).detachReference()
-            }
+            val hosts = elementAdapter.collectionHosts
+            acquireProjectedAbiOr(value, hosts.viewType) { hosts.viewLayout.detachCollection(value) }
         }
 
     fun <T> fromAbi(
@@ -1187,142 +1012,11 @@ object WinRTListProjection {
         }
     }
 
-    internal class ToAbiHelper<T>(
-        private val managed: MutableList<T>,
-        private val descriptor: Descriptor<T>,
-    ) {
-        private val elementAdapter = descriptor.elementAdapter
-        private val host = createCollectionHost(
-            managedValue = managed,
-            defaultInterfaceId = descriptor.interfaceId,
-            interfaceDefinitions = listOf(
-                iterableInterfaceDefinition(
-                    elementAdapter = elementAdapter,
-                    iteratorFactory = { managed.iterator() },
-                ),
-                WinRTInspectableInterfaceDefinition(
-                    interfaceId = descriptor.interfaceId,
-                    methods = listOf(
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-                        ) { indexWord, resultOutWord, _, _, _, _, _ ->
-                            val index = indexWord.toUInt()
-                            val resultOut = RawAddress(resultOutWord)
-                            if (index >= managed.size.toUInt()) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            val value = managed[index.toInt()]
-                            resultOut.writeManagedValue(value, elementAdapter)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { outWord, _, _, _, _, _, _ ->
-                            RawAddress(outWord).writeUInt32(managed.size.toUInt())
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-                        ) { resultOutWord, _, _, _, _, _, _ ->
-                            val resultOut = RawAddress(resultOutWord)
-                            resultOut.writeReturnedPointer(
-                                WinRTReadOnlyListProjection.ToAbiHelper(managed.toList(), elementAdapter).detachReference(),
-                            )
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(elementAdapter.elementAbiKind, ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
-                        ) { valueWord, indexOutWord, foundOutWord, _, _, _, _ ->
-                            val value = elementAdapter.readElementWord(valueWord)
-                            val indexOut = RawAddress(indexOutWord)
-                            val foundOut = RawAddress(foundOutWord)
-                            val index = managed.indexOf(value)
-                            foundOut.writeBoolean(index >= 0)
-                            indexOut.writeUInt32(if (index >= 0) index.toUInt() else 0u)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, elementAdapter.elementAbiKind),
-                        ) { indexWord, valueWord, _, _, _, _, _ ->
-                            val index = indexWord.toUInt()
-                            val value = elementAdapter.readElementWord(valueWord)
-                            if (index.toInt() !in managed.indices) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            managed[index.toInt()] = value
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, elementAdapter.elementAbiKind),
-                        ) { indexWord, valueWord, _, _, _, _, _ ->
-                            val index = indexWord.toUInt()
-                            val value = elementAdapter.readElementWord(valueWord)
-                            if (index.toInt() > managed.size) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            managed.add(index.toInt(), value)
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32),
-                        ) { indexWord, _, _, _, _, _, _ ->
-                            val index = indexWord.toUInt()
-                            if (index.toInt() !in managed.indices) {
-                                return@collectionMethod KnownHResults.E_BOUNDS.value
-                            }
-                            managed.removeAt(index.toInt())
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(elementAdapter.elementAbiKind),
-                        ) { valueWord, _, _, _, _, _, _ ->
-                            managed.add(elementAdapter.readElementWord(valueWord))
-                            KnownHResults.S_OK.value
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(),
-                        ) { _, _, _, _, _, _, _ ->
-                            if (managed.isEmpty()) {
-                                KnownHResults.E_BOUNDS.value
-                            } else {
-                                managed.removeAt(managed.lastIndex)
-                                KnownHResults.S_OK.value
-                            }
-                        },
-                        collectionMethod(
-                            signature = ComMethodSignature.of(),
-                        ) { _, _, _, _, _, _, _ ->
-                            managed.clear()
-                            KnownHResults.S_OK.value
-                        },
-                        vectorGetManyMethod(managed, elementAdapter),
-                        collectionMethod(
-                            signature = ComMethodSignature.of(ComAbiValueKind.Int32, ComAbiValueKind.Pointer),
-                        ) { sizeWord, itemsInWord, _, _, _, _, _ ->
-                            val size = sizeWord.toInt()
-                            val itemsIn = RawAddress(itemsInWord)
-                            managed.clear()
-                            repeat(size) { index ->
-                                managed += elementAdapter.readElement(elementAdapter.elementAt(itemsIn, index))
-                            }
-                            KnownHResults.S_OK.value
-                        },
-                    ),
-                ),
-            ),
-        )
-
-        fun createMarshaler(): WinRTCollectionProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, descriptor.interfaceId)
-
-        fun detachReference(): RawAddress = host.detachReference(descriptor.interfaceId)
-    }
-
     fun <T> createMarshaler(
         value: MutableList<T>?,
         elementAdapter: WinRTReferenceValueAdapter<T>,
     ): WinRTCollectionProjectionMarshaler? =
-        createMarshaler(value, descriptor(elementAdapter))
+        value?.let { createMarshaler(it, elementAdapter.collectionHosts.vectorDescriptor) }
 
     fun <T> createMarshaler(
         value: MutableList<T>?,
@@ -1332,13 +1026,14 @@ object WinRTListProjection {
             return null
         }
         borrowedProjectionMarshaler(value, descriptor.typeHandle)?.let { return it }
-        return ToAbiHelper(value, descriptor).createMarshaler()
+        return descriptor.elementAdapter.collectionHosts.vectorLayout.marshalCollection(value)
     }
 
     fun <T> fromManaged(
         value: MutableList<T>?,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-    ): RawAddress = fromManaged(value, descriptor(elementAdapter))
+    ): RawAddress =
+        if (value == null) RawAddress.Null else fromManaged(value, elementAdapter.collectionHosts.vectorDescriptor)
 
     fun <T> fromManaged(
         value: MutableList<T>?,
@@ -1348,7 +1043,7 @@ object WinRTListProjection {
             PlatformAbi.nullPointer
         } else {
             acquireProjectedAbiOr(value, descriptor.typeHandle) {
-                ToAbiHelper(value, descriptor).detachReference()
+                descriptor.elementAdapter.collectionHosts.vectorLayout.detachCollection(value)
             }
         }
 
@@ -1921,7 +1616,7 @@ private fun <K, V> keyValuePairInterfaceId(
     valueAdapter: WinRTReferenceValueAdapter<V>,
 ): Guid = WinRTCollectionInterfaceIds.keyValuePair(keyAdapter.typeSignature, valueAdapter.typeSignature)
 
-private fun <T> iterableTypeHandle(
+internal fun <T> iterableTypeHandle(
     adapter: WinRTReferenceValueAdapter<T>,
     interfaceId: Guid = iterableInterfaceId(adapter),
 ): WinRTTypeHandle =
@@ -1932,7 +1627,7 @@ private fun <T> iteratorTypeHandle(
     interfaceId: Guid = iteratorInterfaceId(adapter),
 ): WinRTTypeHandle = WinRTTypeHandle("kotlin.collections.Iterator<${adapter.projectedTypeName}>", interfaceId)
 
-private fun <T> vectorViewTypeHandle(
+internal fun <T> vectorViewTypeHandle(
     adapter: WinRTReferenceValueAdapter<T>,
     interfaceId: Guid = vectorViewInterfaceId(adapter),
 ): WinRTTypeHandle = WinRTTypeHandle("kotlin.collections.List<${adapter.projectedTypeName}>", interfaceId)
@@ -2096,16 +1791,14 @@ private inline fun ComMethodSignature.withCollectionWords(
 private fun ComMethodSignature.collectionWord(arguments: List<Any?>, index: Int): Long =
     if (index < arguments.size) ComAbiWord.fromDynamic(explicitParameterKinds[index], arguments[index]) else 0L
 
-private fun managedIterableInterfaceDefinition(
+internal fun managedIterableInterfaceDefinition(
     elementAdapter: WinRTReferenceValueAdapter<*>,
     iteratorFactory: (Any?) -> Iterator<*>,
 ): WinRTInspectableInterfaceDefinition =
     WinRTInspectableInterfaceDefinition(
         interfaceId = iterableInterfaceId(elementAdapter),
         methods = listOf(
-            managedCollectionMethod(
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer),
-            ) { value, resultOutWord, _, _, _, _, _ ->
+            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { value, resultOutWord, _, _, _, _, _ ->
                 val resultOut = RawAddress(resultOutWord)
                 @Suppress("UNCHECKED_CAST")
                 resultOut.writeReturnedPointer(
@@ -2118,43 +1811,6 @@ private fun managedIterableInterfaceDefinition(
             },
         ),
     )
-
-private fun <T> vectorGetManyMethod(values: List<T>, adapter: WinRTReferenceValueAdapter<T>) =
-    collectionMethod(ComMethodSignatures.HResult_Int32_Int32_Ptr_Ptr) { startWord, capacityWord, itemsOut, countOut, _, _, _ ->
-        val start = startWord.toInt()
-        val capacity = capacityWord.toInt()
-        require(start >= 0) { "Requested element count $start is less than zero." }
-        require(capacity >= 0) { "Requested element count $capacity is less than zero." }
-        val count = minOf(capacity, (values.size - start).coerceAtLeast(0))
-        if (count > 0) {
-            // A marshaler can reenter the collection. Capture only this batch before writing any element.
-            val snapshot = ArrayList<T>(count)
-            if (values is RandomAccess) {
-                for (index in start until start + count) snapshot.add(values[index])
-            } else {
-                val cursor = values.listIterator(start)
-                while (snapshot.size < count) snapshot.add(cursor.next())
-            }
-            RawAddress(itemsOut).writeManagedValues(snapshot, adapter)
-        }
-        RawAddress(countOut).writeUInt32(count.toUInt())
-        KnownHResults.S_OK.value
-    }
-
-private fun <T> RawAddress.writeManagedValues(
-    values: List<T>,
-    adapter: WinRTReferenceValueAdapter<T>,
-) {
-    var writtenCount = 0
-    try {
-        while (writtenCount < values.size) {
-            writeManagedValue(values[writtenCount], adapter, writtenCount)
-            writtenCount++
-        }
-    } catch (error: Throwable) {
-        adapter.rollbackElements(this, writtenCount, error)
-    }
-}
 
 private fun <T> RawAddress.writeManagedValue(
     value: T,

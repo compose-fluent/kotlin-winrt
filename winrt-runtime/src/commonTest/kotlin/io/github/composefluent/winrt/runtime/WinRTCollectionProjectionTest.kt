@@ -9,6 +9,74 @@ import kotlin.test.assertTrue
 
 class WinRTCollectionProjectionTest {
     @Test
+    fun vector_slots_distinguish_the_receiver_and_adapter_even_for_the_same_interface() {
+        val strings = WinRTReferenceValueAdapters.string
+        val decorated = object : WinRTReferenceValueAdapter<String>(
+            strings.projectedTypeName, strings.typeSignature, { error("unused") }, { error("unused") },
+        ) {
+            override val abiValueIsComReference = false
+            override fun createOutputMarshaler(value: String) = strings.createOutputMarshaler("[$value]")
+            override fun disposeAbi(pointer: RawAddress) = strings.disposeAbi(pointer)
+        }
+        val iid = vectorInterfaceIdFor(strings)
+        val viewId = vectorViewInterfaceIdFor(strings)
+        var releases = 0
+        fun track(reference: ComObjectReference) {
+            val binding = checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(reference.pointer.asRawAddress()))
+            binding.host.addCleanupAction { releases++ }
+        }
+        fun checkCollection(item: String, adapter: WinRTReferenceValueAdapter<String>, expected: String) {
+            val source = mutableListOf(item, "tail")
+            WinRTVectorReference(WinRTListProjection.fromManaged(source, adapter), iid).use { vector ->
+                track(vector)
+                vector.getView(viewId).use { snapshot ->
+                    track(snapshot)
+                    vector.removeAt(1u)
+                    assertEquals(1u, vector.size())
+                    assertEquals(2u, snapshot.size())
+                    assertEquals(expected, vector.getElement(0u, strings))
+                    assertEquals(expected, snapshot.getElement(0u, strings))
+                }
+            }
+            val iterable = WinRTIterableProjection.fromManaged(source, adapter)
+            WinRTIterableReference(iterable, iterableInterfaceIdFor(strings)).use { owner ->
+                track(owner)
+                owner.first(iteratorInterfaceIdFor(strings)).use { cursor ->
+                    track(cursor)
+                    assertEquals(expected, cursor.currentElement(strings))
+                    assertTrue(!cursor.moveNext())
+                }
+            }
+        }
+        checkCollection("left", strings, "left")
+        checkCollection("middle", decorated, "[middle]")
+        checkCollection("right", strings, "right")
+        checkCollection("last", decorated, "[last]")
+        assertEquals(16, releases)
+    }
+
+    @Test
+    fun vector_rejects_unsigned_positions_before_projecting_the_element_or_mutating_the_list() {
+        val strings = WinRTReferenceValueAdapters.string
+        var reads = 0
+        val adapter = object : WinRTReferenceValueAdapter<String>(
+            strings.projectedTypeName, strings.typeSignature, { error("unused") }, { error("unused") },
+        ) {
+            override fun projectAbi(pointer: RawAddress): String = "value".also { reads++ }
+        }
+        val list = mutableListOf<String>()
+        val abi = WinRTListProjection.fromManaged(list, adapter)
+        WinRTVectorReference(abi, vectorInterfaceIdFor(adapter)).use { vector ->
+            assertFailsWith<WinRTIndexOutOfBoundsException> { vector.setAt(UInt.MAX_VALUE, RawAddress.Null) }
+            assertFailsWith<WinRTIndexOutOfBoundsException> { vector.insertAt(UInt.MAX_VALUE, RawAddress.Null) }
+            assertEquals(0, reads)
+            vector.insertAt(0u, RawAddress.Null)
+            assertEquals(1, reads)
+            assertEquals(listOf("value"), list)
+        }
+    }
+
+    @Test
     fun string_vector_append_keeps_borrowed_input_through_nested_append_and_close() {
         val descriptor = WinRTListProjection.descriptor(WinRTReferenceValueAdapters.string)
         val observed = mutableListOf<String>()

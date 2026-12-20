@@ -95,28 +95,21 @@ object WinRTBindableIterableProjection {
         }
     }
 
-    internal class ToAbiHelper(managed: Iterable<Any?>) {
-        private val host = createCollectionHost(managed, BindableCollectionAbi.iterableLayout)
-
-        fun createMarshaler(): WinRTBindableProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableIterable)
-
-        fun detachReference(): RawAddress = host.detachReference(WinRTBindableInterfaceIds.IBindableIterable)
-    }
-
     fun createMarshaler(value: Iterable<Any?>?): WinRTBindableProjectionMarshaler? {
         if (value == null) {
             return null
         }
         borrowedProjectionMarshaler(value, bindableIterableTypeHandle)?.let { return it }
-        return ToAbiHelper(value).createMarshaler()
+        return BindableCollectionAbi.iterableLayout.marshalCollection(value)
     }
 
     fun fromManaged(value: Iterable<Any?>?): RawAddress =
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            acquireProjectedAbiOr(value, bindableIterableTypeHandle) { ToAbiHelper(value).detachReference() }
+            acquireProjectedAbiOr(value, bindableIterableTypeHandle) {
+                BindableCollectionAbi.iterableLayout.detachCollection(value)
+            }
         }
 
     fun fromAbi(pointer: RawAddress): FromAbiHelper? =
@@ -153,57 +146,22 @@ object WinRTBindableIteratorProjection {
         }
     }
 
-    private val iteratorDefinition = WinRTInspectableInterfaceDefinition(
-        interfaceId = WinRTBindableInterfaceIds.IBindableIterator,
-        methods = listOf(
-            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
-                val state = target as ManagedIteratorState
-                if (!state.hasCurrent) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-                RawAddress(result).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(state.currentValue))
+    private val layout = iteratorLayout(
+        WinRTBindableInterfaceIds.IBindableIterator,
+        current = { target, result, _, _, _, _, _ ->
+            val state = target as ManagedCollectionIterator<*>
+            if (!state.hasCurrent) {
+                KnownHResults.E_BOUNDS.value
+            } else {
+                RawAddress(result).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(state.current()))
                 KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
-                RawAddress(result).writeBoolean((target as ManagedIteratorState).hasCurrent)
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
-                RawAddress(result).writeBoolean((target as ManagedIteratorState).moveNext())
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr_Ptr) { _, _, _, _, _, _, _ ->
-                KnownHResults.E_NOTIMPL.value
-            },
-        ),
+            }
+        },
+        getMany = { _, _, _, _, _, _, _ -> KnownHResults.E_NOTIMPL.value },
     )
-    private val iteratorLayout = WinRTCcwDefinition(listOf(iteratorDefinition), iteratorDefinition.interfaceId)
-
-    internal class ToAbiHelper(managed: Iterator<Any?>) {
-        private val host = createCollectionHost(ManagedIteratorState(managed), iteratorLayout)
-
-        fun createMarshaler(): WinRTBindableProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableIterator)
-
-        fun detachReference(): RawAddress = host.detachReference(WinRTBindableInterfaceIds.IBindableIterator)
-    }
 
     internal fun detachReference(managed: Iterator<Any?>): RawAddress =
-        ToAbiHelper(managed).detachReference()
-
-    private class ManagedIteratorState(
-        iterator: Iterator<Any?>,
-    ) {
-        private val iterator = iterator
-        var hasCurrent: Boolean = iterator.hasNext()
-            private set
-        var currentValue: Any? = if (hasCurrent) iterator.next() else null
-            private set
-
-        fun moveNext(): Boolean {
-            hasCurrent = iterator.hasNext()
-            currentValue = if (hasCurrent) iterator.next() else null
-            return hasCurrent
-        }
-    }
+        layout.detachCollection(ManagedCollectionIterator(managed))
 
     private class IteratorState(
         private val iterator: WinRTBindableIteratorReference,
@@ -255,28 +213,21 @@ object WinRTBindableVectorViewProjection {
         }
     }
 
-    internal class ToAbiHelper(managed: List<Any?>) {
-        private val host = createCollectionHost(managed, BindableCollectionAbi.viewLayout)
-
-        fun createMarshaler(): WinRTBindableProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableVectorView)
-
-        fun detachReference(): RawAddress = host.detachReference(WinRTBindableInterfaceIds.IBindableVectorView)
-    }
-
     fun createMarshaler(value: List<Any?>?): WinRTBindableProjectionMarshaler? {
         if (value == null) {
             return null
         }
         borrowedProjectionMarshaler(value, bindableVectorViewTypeHandle)?.let { return it }
-        return ToAbiHelper(value).createMarshaler()
+        return BindableCollectionAbi.viewLayout.marshalCollection(value)
     }
 
     fun fromManaged(value: List<Any?>?): RawAddress =
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            acquireProjectedAbiOr(value, bindableVectorViewTypeHandle) { ToAbiHelper(value).detachReference() }
+            acquireProjectedAbiOr(value, bindableVectorViewTypeHandle) {
+                BindableCollectionAbi.viewLayout.detachCollection(value)
+            }
         }
 
     fun fromAbi(pointer: RawAddress): FromAbiHelper? =
@@ -344,27 +295,21 @@ object WinRTBindableVectorProjection {
         }
     }
 
-    internal class ToAbiHelper(managed: MutableList<Any?>) {
-        private val host = createCollectionHost(managed, BindableCollectionAbi.vectorLayout)
-        fun createMarshaler(): WinRTBindableProjectionMarshaler =
-            WinRTProjectionMarshaler.hosted(host, WinRTBindableInterfaceIds.IBindableVector)
-
-        fun detachReference(): RawAddress = host.detachReference(WinRTBindableInterfaceIds.IBindableVector)
-    }
-
     fun createMarshaler(value: MutableList<Any?>?): WinRTBindableProjectionMarshaler? {
         if (value == null) {
             return null
         }
         borrowedProjectionMarshaler(value, bindableVectorTypeHandle)?.let { return it }
-        return ToAbiHelper(value).createMarshaler()
+        return BindableCollectionAbi.vectorLayout.marshalCollection(value)
     }
 
     fun fromManaged(value: MutableList<Any?>?): RawAddress =
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            acquireProjectedAbiOr(value, bindableVectorTypeHandle) { ToAbiHelper(value).detachReference() }
+            acquireProjectedAbiOr(value, bindableVectorTypeHandle) {
+                BindableCollectionAbi.vectorLayout.detachCollection(value)
+            }
         }
 
     fun fromAbi(pointer: RawAddress): FromAbiHelper? =
@@ -384,7 +329,12 @@ object WinRTBindableVectorProjection {
 internal fun bindableVectorDefinition(): WinRTInspectableInterfaceDefinition = BindableCollectionAbi.vector
 internal fun bindableIterableDefinition(): WinRTInspectableInterfaceDefinition = BindableCollectionAbi.iterable
 
-private object BindableCollectionAbi {
+private object BindableCollectionAbi : CollectionVectorSlots<Any?>(ComAbiValueKind.Pointer) {
+    override fun read(word: Long): Any? = WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(word))
+    override fun write(destination: RawAddress, value: Any?) =
+        destination.writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(value))
+    override fun createView(source: List<Any?>): RawAddress = viewLayout.detachCollection(source)
+
     val iterable = WinRTInspectableInterfaceDefinition(
         interfaceId = WinRTBindableInterfaceIds.IBindableIterable,
         methods = listOf(
@@ -397,79 +347,9 @@ private object BindableCollectionAbi {
     )
     val iterableLayout = WinRTCcwDefinition(listOf(iterable), iterable.interfaceId)
 
-    private val getAt = managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr) { target, index, result, _, _, _, _ ->
-        val list = target as List<*>
-        val position = index.toInt()
-        if (position !in list.indices) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-        RawAddress(result).writeReturnedPointer(WinRTBindableObjectMarshaller.fromManaged(list[position]))
-        KnownHResults.S_OK.value
-    }
-    private val size = managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
-        RawAddress(result).writeUInt32((target as List<*>).size.toUInt())
-        KnownHResults.S_OK.value
-    }
-    private val indexOf = managedCollectionMethod(ComMethodSignatures.HResult_Ptr_Ptr_Ptr) { target, raw, index, found, _, _, _ ->
-        val value = WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw))
-        val position = (target as List<*>).indexOf(value)
-        RawAddress(found).writeBoolean(position >= 0)
-        RawAddress(index).writeUInt32(position.coerceAtLeast(0).toUInt())
-        KnownHResults.S_OK.value
-    }
-    private val view = WinRTInspectableInterfaceDefinition(
-        interfaceId = WinRTBindableInterfaceIds.IBindableVectorView,
-        methods = listOf(getAt, size, indexOf),
-    )
+    private val view = view(WinRTBindableInterfaceIds.IBindableVectorView)
     val viewLayout = WinRTCcwDefinition(listOf(iterable, view), view.interfaceId)
-
-    @Suppress("UNCHECKED_CAST")
-    val vector = WinRTInspectableInterfaceDefinition(
-        interfaceId = WinRTBindableInterfaceIds.IBindableVector,
-        methods = listOf(
-            getAt,
-            size,
-            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, result, _, _, _, _, _ ->
-                val reference = WinRTBindableVectorViewProjection.ToAbiHelper(target as List<*>).detachReference()
-                RawAddress(result).writeReturnedPointer(reference)
-                KnownHResults.S_OK.value
-            },
-            indexOf,
-            managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr) { target, index, raw, _, _, _, _ ->
-                val list = target as MutableList<Any?>
-                val position = index.toInt()
-                if (position !in list.indices) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-                list[position] = WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw))
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult_Int32_Ptr) { target, index, raw, _, _, _, _ ->
-                val list = target as MutableList<Any?>
-                val position = index.toInt()
-                if (position !in 0..list.size) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-                list.add(position, WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw)))
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult_Int32) { target, index, _, _, _, _, _ ->
-                val list = target as MutableList<*>
-                val position = index.toInt()
-                if (position !in list.indices) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-                list.removeAt(position)
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { target, raw, _, _, _, _, _ ->
-                (target as MutableList<Any?>).add(WinRTBindableObjectMarshaller.fromBorrowedAbi(RawAddress(raw)))
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult) { target, _, _, _, _, _, _ ->
-                val list = target as MutableList<*>
-                if (list.isEmpty()) return@managedCollectionMethod KnownHResults.E_BOUNDS.value
-                list.removeAt(list.lastIndex)
-                KnownHResults.S_OK.value
-            },
-            managedCollectionMethod(ComMethodSignatures.HResult) { target, _, _, _, _, _, _ ->
-                (target as MutableList<*>).clear()
-                KnownHResults.S_OK.value
-            },
-        ),
-    )
+    val vector = vector(WinRTBindableInterfaceIds.IBindableVector)
     val vectorLayout = WinRTCcwDefinition(listOf(iterable, vector), vector.interfaceId)
 }
 
