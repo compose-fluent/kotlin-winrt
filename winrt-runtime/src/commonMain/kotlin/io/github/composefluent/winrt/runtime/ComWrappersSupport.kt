@@ -2428,7 +2428,7 @@ object ComWrappersSupport {
                 defaultHostOrNull()
             } else {
                 slowState?.let { state ->
-                    state.lock.withLock { state.specializedHosts?.get(metadataKey) }
+                    state.activeLock?.withLock { state.specializedHosts?.get(metadataKey) }
                 }
             }
 
@@ -2496,7 +2496,7 @@ object ComWrappersSupport {
             projectionState = null
             attached?.detachBinding(this)
             val specializedHosts = slowState?.let { state ->
-                state.lock.withLock {
+                state.activeLock?.withLock {
                     state.weakReferenceSlot?.close()
                     state.weakReferenceSlot = null
                     state.specializedHosts?.values?.toList().orEmpty().also {
@@ -2536,7 +2536,7 @@ object ComWrappersSupport {
             defaultHostOrNull()?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
 
         override fun eventTables(create: Boolean): CcwEventTables? =
-            (if (create) slowStateOrCreate() else slowState)?.events
+            if (create) slowStateOrCreate() else slowState
 
         private fun slowStateOrCreate(): CachedCcwSlowState {
             slowState?.let { return it }
@@ -2556,9 +2556,18 @@ object ComWrappersSupport {
 
     private class CachedCcwSlowState(
         var specializedHosts: MutableMap<CcwMetadataKey, WinRTInspectableComObject>? = null,
-    ) {
-        val lock = PlatformLock()
-        val events = CcwEventTables()
+    ) : CcwEventTables() {
+        // An event-only publisher needs no platform lock. All weak slots and specialized
+        // hosts are installed under this lock, so a read or final cleanup can skip it
+        // while it is absent. A pre-populated specialized host starts with its lock.
+        @kotlin.concurrent.Volatile
+        var activeLock: PlatformLock? = if (specializedHosts == null) null else PlatformLock()
+            private set
+
+        val lock: PlatformLock
+            get() = activeLock ?: ccwSlowStateCreationLock.withLock {
+                activeLock ?: PlatformLock().also { activeLock = it }
+            }
         var weakReferenceSlot: ManagedWeakReferenceSlot? = null
     }
 

@@ -134,7 +134,7 @@ internal interface CcwEventOwner {
     fun eventTables(create: Boolean): CcwEventTables?
 }
 
-internal class CcwEventTables {
+internal open class CcwEventTables {
     private val events = atomic<PublishedEvent<*>?>(null)
 
     private class PublishedEvent<T : Any>(val key: CcwEventKey<T>, val next: PublishedEvent<*>?) {
@@ -652,7 +652,7 @@ internal class WinRTInspectableComObject private constructor(
         // Cached hosts may retire between add and remove. Standalone hosts own their own tables.
         val owner = cleanupState as? CcwEventOwner
         val events = if (owner != null) owner.eventTables(create)
-        else (if (create) getOrCreateOptionalState() else optionalState.value)?.events
+        else if (create) getOrCreateOptionalState() else optionalState.value
         return events?.eventTokens(key, create)
     }
 
@@ -666,8 +666,7 @@ internal class WinRTInspectableComObject private constructor(
     private class OptionalHostState(
         val fallback: ((Guid) -> RawAddress?)?,
         initialForwardTarget: ComObjectReference?,
-    ) {
-        val events = CcwEventTables()
+    ) : CcwEventTables() {
         @kotlin.concurrent.Volatile
         var forwardTarget = initialForwardTarget
         var weakForwardTarget: PlatformManagedWeakReference<ComObjectReference>? = null
