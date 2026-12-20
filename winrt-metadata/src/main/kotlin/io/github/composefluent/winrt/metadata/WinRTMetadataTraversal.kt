@@ -271,11 +271,15 @@ class WinRTMetadataProjectionInventoryBuilder private constructor(
     private val typesByQualifiedName = buildTypesByQualifiedName(model)
 
     fun build(): WinRTMetadataProjectionInventory {
+        // Normalize each prefix set once for this inventory. A later build may
+        // receive different contents through the context's read-only Set views.
+        val filter = context.filter
+        val additionFilter = context.additionFilter
         val baseTypeMappings = linkedMapOf<String, WinRTBaseTypeMapping>()
         val eventSourceMappings = linkedMapOf<String, WinRTEventSourceMapping>()
         val authoredMetadataTypeMappings = linkedMapOf<String, WinRTAuthoredMetadataTypeMapping>()
         val namespaces = model.namespaces.map { namespace ->
-            buildNamespace(namespace, baseTypeMappings, eventSourceMappings, authoredMetadataTypeMappings)
+            buildNamespace(namespace, filter, additionFilter, baseTypeMappings, eventSourceMappings, authoredMetadataTypeMappings)
         }
         val genericTypeInstantiationInventory = helpers.genericTypeInstantiationInventory(context)
         val projectionFileWritten = namespaces.any(WinRTNamespaceProjectionInventory::projectionFileWritten)
@@ -296,7 +300,7 @@ class WinRTMetadataProjectionInventoryBuilder private constructor(
                 baseTypeMappingHelperRequired = baseTypeMappings.isNotEmpty(),
                 authoringMetadataTypeMappingHelperRequired = context.component && authoredMetadataTypeMappings.isNotEmpty(),
                 baseStringHelpersRequired = projectionFileWritten,
-                comInteropHelpersRequired = projectionFileWritten && context.filter.includes("Windows"),
+                comInteropHelpersRequired = projectionFileWritten && filter.includes("Windows"),
                 namespaceAdditionsRequired = namespaceAdditions.isNotEmpty(),
             ),
         )
@@ -304,6 +308,8 @@ class WinRTMetadataProjectionInventoryBuilder private constructor(
 
     private fun buildNamespace(
         namespace: WinRTNamespace,
+        filter: WinRTMetadataFilter,
+        additionFilter: WinRTMetadataFilter,
         baseTypeMappings: MutableMap<String, WinRTBaseTypeMapping>,
         eventSourceMappings: MutableMap<String, WinRTEventSourceMapping>,
         authoredMetadataTypeMappings: MutableMap<String, WinRTAuthoredMetadataTypeMapping>,
@@ -311,7 +317,7 @@ class WinRTMetadataProjectionInventoryBuilder private constructor(
         val projectedTypes = mutableListOf<WinRTProjectedTypeInventory>()
         val skippedTypes = mutableListOf<WinRTSkippedTypeInventory>()
         namespace.types.forEach { type ->
-            if (!context.filter.includes(type)) {
+            if (!filter.includes(type)) {
                 skippedTypes += WinRTSkippedTypeInventory(type, WinRTSkippedTypeReason.Filtered)
                 return@forEach
             }
@@ -375,7 +381,7 @@ class WinRTMetadataProjectionInventoryBuilder private constructor(
             types = namespace.types,
             projectedTypes = projectedTypes.sortedBy { it.type.name },
             skippedTypes = skippedTypes.sortedBy { it.type.name },
-            additionsIncluded = context.additionFilter.includes(namespace.name),
+            additionsIncluded = additionFilter.includes(namespace.name),
             requiresAbi = projectedTypes.any(WinRTProjectedTypeInventory::requiresAbi),
         )
     }

@@ -352,8 +352,9 @@ object WinRTComInteropAdapters {
             return emptyList()
         }
         val namespaceSet = projectedNamespaces.toSet()
+        val additionFilter = context.additionFilter
         val candidateAdapters = all.filter { adapter ->
-            adapter.namespace in namespaceSet && context.additionFilter.includes(adapter.activationTypeName)
+            adapter.namespace in namespaceSet && additionFilter.includes(adapter.activationTypeName)
         }
         if (candidateAdapters.isEmpty()) {
             return emptyList()

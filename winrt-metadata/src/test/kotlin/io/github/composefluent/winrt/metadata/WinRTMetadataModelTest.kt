@@ -3285,6 +3285,33 @@ class WinRTMetadataModelTest {
     }
 
     @Test
+    fun projection_inventory_resolves_prefixes_per_build_and_rechecks_its_input_sets() {
+        val include = object : AbstractSet<String>() {
+            var scans = 0
+            var prefix = "  Sample.Left  "
+            override val size = 1
+            override fun iterator(): Iterator<String> {
+                scans++
+                return listOf(prefix).iterator()
+            }
+        }
+        val model = WinRTMetadataModel(listOf("Sample.Left", "Sample.Right").map { namespace ->
+            WinRTNamespace(namespace, List(32) { WinRTTypeDefinition(namespace, "Value$it", WinRTTypeKind.Struct) })
+        })
+        val builder = WinRTMetadataProjectionInventoryBuilder.create(model, WinRTMetadataProjectionContext(
+            sources = emptyList(), include = include, additionExclude = setOf(" Sample.Left "),
+        ))
+        val first = builder.build()
+        assertEquals(listOf(32, 0), first.namespaces.map { it.projectedTypes.size })
+        assertFalse(first.namespaces.first().additionsIncluded)
+        assertTrue("Repeated include normalization: ${include.scans}", include.scans < 32)
+        include.prefix = "Sample.Right"
+        val second = builder.build()
+        assertEquals(listOf(0, 32), second.namespaces.map { it.projectedTypes.size })
+        assertTrue(second.namespaces.last().additionsIncluded)
+    }
+
+    @Test
     fun projection_inventory_uses_exact_type_selection_to_trigger_namespace_additions_without_local_metadata() {
         val inventory = WinRTMetadataModel(namespaces = emptyList()).projectionInventory(
             WinRTMetadataProjectionContext(
