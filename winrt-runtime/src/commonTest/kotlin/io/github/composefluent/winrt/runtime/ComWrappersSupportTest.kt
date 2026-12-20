@@ -299,6 +299,12 @@ class ComWrappersSupportTest {
                 val typedFailure = IllegalStateException("typed")
                 ComWrappersSupport.registerTypedRcwFactory(type) { throw typedFailure }
                 verify(type, typedFailure)
+                assertSame(typedFailure, assertFailsWith<IllegalStateException> {
+                    WinRTSystemProjectionMarshalers.objectFromOwnedAbi(
+                        host.acquireReference(type.interfaceId), type, String::class,
+                    )
+                })
+                assertEquals(before, host.currentReferenceCount())
                 val classFailure = IllegalStateException("runtime class")
                 ComWrappersSupport.registerRuntimeClassFactory(name) { throw classFailure }
                 verify(null, classFailure)

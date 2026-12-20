@@ -159,6 +159,18 @@ object WinRTSystemProjectionMarshalers {
         TypeProjection.disposeAbi(source)
     }
 
+    /** Consumes a transferred reference, including managed identity hits and failed casts. */
+    fun <T : Any> objectFromOwnedAbi(
+        pointer: RawAddress,
+        typeHandle: WinRTTypeHandle,
+        expectedType: KClass<T>,
+    ): T? = try {
+        objectFromAbi(pointer, typeHandle, expectedType)
+    } finally {
+        disposeComAbi(pointer)
+    }
+
+    /** Borrows a COM argument. A native projection acquires any reference it needs to retain. */
     fun <T : Any> objectFromAbi(
         pointer: RawAddress,
         typeHandle: WinRTTypeHandle,

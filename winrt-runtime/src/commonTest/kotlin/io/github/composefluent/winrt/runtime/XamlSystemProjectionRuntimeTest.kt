@@ -156,6 +156,25 @@ class XamlSystemProjectionRuntimeTest {
     }
 
     @Test
+    fun xaml_projection_borrows_arguments_and_consumes_owned_results_on_managed_hits() {
+        val notifier = TestPropertyChangedNotifier()
+        val expected = INotifyPropertyChanged::class
+        val type = WinRTTypeHandle(TypeNameSupport.getNameForType(expected), IID.MUX_INotifyPropertyChanged)
+        assertNull(WinRTSystemProjectionMarshalers.objectFromOwnedAbi(RawAddress.Null, type, expected))
+        ComWrappersSupport.createCCWForObject(notifier, type.interfaceId).use { owner ->
+            val pointer = owner.pointer.asRawAddress()
+            fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            val before = count()
+            assertTrue(WinRTSystemProjectionMarshalers.objectFromAbi(pointer, type, expected) === notifier)
+            assertEquals(before, count())
+            val owned = owner.acquireOwnedPointer().asRawAddress()
+            assertEquals(before + 1u, count())
+            assertTrue(WinRTSystemProjectionMarshalers.objectFromOwnedAbi(owned, type, expected) === notifier)
+            assertEquals(before, count())
+        }
+    }
+
+    @Test
     fun property_changed_notifier_round_trips_projected_event_args() {
         val notifier = TestPropertyChangedNotifier()
 
