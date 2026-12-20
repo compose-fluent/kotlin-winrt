@@ -1923,26 +1923,9 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         )
     }
 
-    private fun collectRequiredInterfaceClosure(type: WinRTTypeDefinition): List<String> {
-        val required = linkedSetOf<String>()
-        fun visit(interfaceRef: WinRTTypeRef, currentNamespace: String) {
-            val resolved = resolveTypeReference(interfaceRef, currentNamespace, typesByQualifiedName)
-            if (!required.add(resolved.displayName)) {
-                return
-            }
-            val definition = resolved.definitionQualifiedName?.let(typesByQualifiedName::get) ?: return
-            val genericArguments = resolved.type.typeArguments
-            definition.implementedInterfaces.forEach { implemented ->
-                visit(
-                    implemented.interfaceType.substituteTypeParameters(genericArguments).normalized(),
-                    definition.namespace,
-                )
-            }
-        }
-        type.implementedInterfaces.forEach { implemented ->
-            visit(implemented.interfaceType, type.namespace)
-        }
-        return required.sorted()
+    private fun collectRequiredInterfaceClosure(type: WinRTTypeDefinition): List<String> = buildList {
+        type.visitImplementedInterfaces(typesByQualifiedName) { base, _ -> add(base.displayName) }
+        sort()
     }
 
     private fun requiredMappedHelperPlan(interfaceName: String): WinRTRequiredMappedHelperPlanDescriptor? {

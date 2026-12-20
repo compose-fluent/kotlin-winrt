@@ -4186,6 +4186,24 @@ class WinRTMetadataModelTest {
     }
 
     @Test
+    fun closed_interfaces_keep_distinct_arguments_and_stop_recursive_generic_bases() {
+        fun contract(name: String, vararg bases: String) = WinRTTypeDefinition(
+            "App", name, WinRTTypeKind.Interface,
+            implementedInterfaces = bases.map { WinRTInterfaceImplementationDefinition(it) },
+        )
+        val box = contract("IBox", "App.IBox<App.Wrap<T0>>", "App.IValue<T0>").copy(genericParameterCount = 1)
+        val root = contract("IRoot", "App.IBox<String>", "App.IAlias", "App.IBox<Boolean>")
+        val alias = contract("IAlias", "App.IBox<String>")
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(box, alias, root))))
+        val bases = WinRTMetadataClosureResolver.create(model).resolveInterface(root).baseInterfaces
+        // Normalization visits IAlias first. Its IBox<String> keeps the depth of that first path.
+        val names = listOf("App.IAlias", "App.IBox<String>", "App.IValue<String>", "App.IBox<Boolean>", "App.IValue<Boolean>")
+        assertEquals(names, bases.map { it.interfaceName })
+        assertEquals(listOf(1, 2, 3, 1, 2), bases.map { it.depth })
+        assertEquals(names.sorted(), model.semanticHelpers().requiredInterfaceAugmentationDescriptor(root).requiredInterfaceNames)
+    }
+
+    @Test
     fun required_interface_mapped_helpers_carry_reference_call_mode_and_removal_rules() {
         val iterable = WinRTTypeDefinition(
             namespace = "Windows.Foundation.Collections",
