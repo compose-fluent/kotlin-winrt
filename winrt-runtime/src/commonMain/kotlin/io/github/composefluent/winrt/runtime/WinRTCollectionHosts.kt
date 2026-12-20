@@ -12,20 +12,17 @@ internal class CollectionHostLayouts<T>(private val element: WinRTReferenceValue
     private val iterable by lazy {
         managedIterableInterfaceDefinition(element) { (it as Iterable<*>).iterator() }
     }
-    val iterableType by lazy { iterableTypeHandle(element, iterable.interfaceId) }
-    val viewType by lazy { vectorViewTypeHandle(element) }
-    val vectorDescriptor by lazy { WinRTListProjection.descriptor(element) }
     val iterableLayout by lazy { WinRTCcwDefinition(listOf(iterable), iterable.interfaceId) }
     val iteratorLayout by lazy {
-        iteratorLayout(WinRTCollectionInterfaceIds.iterator(element.typeSignature), element)
+        iteratorLayout(element.collections.iteratorType.interfaceId, element)
     }
     private val slots by lazy { TypedVectorSlots(element) }
     val viewLayout by lazy {
-        val view = slots.view(viewType.interfaceId)
+        val view = slots.view(element.collections.viewType.interfaceId)
         WinRTCcwDefinition(listOf(iterable, view), view.interfaceId)
     }
     val vectorLayout by lazy {
-        val vector = slots.vector(vectorDescriptor.interfaceId)
+        val vector = slots.vector(element.collections.vectorDescriptor.interfaceId)
         WinRTCcwDefinition(listOf(iterable, vector), vector.interfaceId)
     }
 }
@@ -207,7 +204,7 @@ private class TypedVectorSlots<T>(private val adapter: WinRTReferenceValueAdapte
     override fun read(word: Long): T = adapter.readElementWord(word)
     override fun write(destination: RawAddress, value: T) = adapter.writeElement(value, destination)
     override fun createView(source: List<T>): RawAddress =
-        adapter.collectionHosts.viewLayout.detachCollection(source.toList())
+        adapter.collections.hosts.viewLayout.detachCollection(source.toList())
 
     override val getMany = managedCollectionMethod(
         ComMethodSignatures.HResult_Int32_Int32_Ptr_Ptr,

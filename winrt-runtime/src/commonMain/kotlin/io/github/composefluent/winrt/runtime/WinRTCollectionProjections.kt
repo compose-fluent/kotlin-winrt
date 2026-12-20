@@ -27,11 +27,11 @@ open class WinRTReferenceValueAdapter<T>(
     internal open val projectionMapping: Any? = Any()
 
     @kotlin.concurrent.Volatile
-    private var cachedCollectionHosts: CollectionHostLayouts<T>? = null
+    private var cachedCollections: CollectionLayouts<T>? = null
 
-    internal val collectionHosts: CollectionHostLayouts<T>
-        get() = cachedCollectionHosts ?: withObjectReferenceLock(this) {
-            cachedCollectionHosts ?: CollectionHostLayouts(this).also { cachedCollectionHosts = it }
+    internal val collections: CollectionLayouts<T>
+        get() = cachedCollections ?: withObjectReferenceLock(this) {
+            cachedCollections ?: CollectionLayouts(this).also { cachedCollections = it }
         }
 
     // Keys can be process-wide singletons. A weak last hit lets sequential callers
@@ -658,15 +658,48 @@ private open class OwnedInterfaceAdapter<T>(
     }
 }
 
+// Keep closed metadata off adapters used only for scalar values. Concurrent readers
+// can publish equivalent immutable handles. Only marshaling a Kotlin collection
+// requires method tables and their callbacks.
+internal class CollectionLayouts<T>(private val element: WinRTReferenceValueAdapter<T>) {
+    @kotlin.concurrent.Volatile
+    private var cachedIterableType: WinRTTypeHandle? = null
+    val iterableType: WinRTTypeHandle
+        get() = cachedIterableType ?: iterableTypeHandle(element).also { cachedIterableType = it }
+
+    @kotlin.concurrent.Volatile
+    private var cachedIteratorType: WinRTTypeHandle? = null
+    val iteratorType: WinRTTypeHandle
+        get() = cachedIteratorType ?: iteratorTypeHandle(element).also { cachedIteratorType = it }
+
+    @kotlin.concurrent.Volatile
+    private var cachedViewType: WinRTTypeHandle? = null
+    val viewType: WinRTTypeHandle
+        get() = cachedViewType ?: vectorViewTypeHandle(element).also { cachedViewType = it }
+
+    @kotlin.concurrent.Volatile
+    private var cachedVectorDescriptor: WinRTListProjection.Descriptor<T>? = null
+    val vectorDescriptor: WinRTListProjection.Descriptor<T>
+        get() = cachedVectorDescriptor ?: WinRTListProjection.Descriptor(element).also { cachedVectorDescriptor = it }
+
+    @kotlin.concurrent.Volatile
+    private var cachedHosts: CollectionHostLayouts<T>? = null
+
+    val hosts: CollectionHostLayouts<T>
+        get() = cachedHosts ?: withObjectReferenceLock(this) {
+            cachedHosts ?: CollectionHostLayouts(element).also { cachedHosts = it }
+        }
+}
+
 object WinRTIterableProjection {
     fun <T> referenceAdapter(name: String, element: WinRTReferenceValueAdapter<T>): WinRTReferenceValueAdapter<Iterable<T>> {
         val signature = WinRTCollectionInterfaceIds.iterableSignature(element.typeSignature)
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = iterableTypeHandle(element, iid)
         return OwnedInterfaceAdapter(name, signature, type, ClosedProjectionShape(iid, element.projectionMapping),
-            { read(it, element, iid) { type } ?: emptyList() },
+            { read(it, element, type) ?: emptyList() },
             { value ->
-                acquireProjectedAbiOr(value, type) { element.collectionHosts.iterableLayout.detachCollection(value) }
+                acquireProjectedAbiOr(value, type) { element.collections.hosts.iterableLayout.detachCollection(value) }
             })
     }
 
@@ -678,12 +711,10 @@ object WinRTIterableProjection {
         override val nativeObject: ComObjectReference
             get() = iterable
 
-        override fun iterator(): Iterator<T> =
-            WinRTIteratorProjection.FromAbiHelper(
-                iterable = iterable.first(iteratorInterfaceId(elementAdapter)),
-                elementAdapter = elementAdapter,
-                primaryTypeHandle = iteratorTypeHandle(elementAdapter),
-            )
+        override fun iterator(): Iterator<T> {
+            val type = elementAdapter.collections.iteratorType
+            return WinRTIteratorProjection.FromAbiHelper(iterable.first(type.interfaceId), elementAdapter, type)
+        }
 
         override fun close() {
             iterable.close()
@@ -697,8 +728,8 @@ object WinRTIterableProjection {
         if (value == null) {
             return null
         }
-        val hosts = elementAdapter.collectionHosts
-        return borrowedProjectionMarshaler(value, hosts.iterableType) ?: hosts.iterableLayout.marshalCollection(value)
+        val layouts = elementAdapter.collections
+        return borrowedProjectionMarshaler(value, layouts.iterableType) ?: layouts.hosts.iterableLayout.marshalCollection(value)
     }
 
     fun <T> fromManaged(
@@ -708,8 +739,8 @@ object WinRTIterableProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            val hosts = elementAdapter.collectionHosts
-            acquireProjectedAbiOr(value, hosts.iterableType) { hosts.iterableLayout.detachCollection(value) }
+            val layouts = elementAdapter.collections
+            acquireProjectedAbiOr(value, layouts.iterableType) { layouts.hosts.iterableLayout.detachCollection(value) }
         }
 
     fun <T> fromBorrowedAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
@@ -723,22 +754,21 @@ object WinRTIterableProjection {
         elementAdapter: WinRTReferenceValueAdapter<T>,
         borrowed: Boolean,
     ): FromAbiHelper<T>? {
-        val iid = iterableInterfaceId(elementAdapter)
-        return read(pointer, elementAdapter, iid, borrowed) { iterableTypeHandle(elementAdapter, iid) }
+        if (PlatformAbi.isNull(pointer)) return null
+        return read(pointer, elementAdapter, elementAdapter.collections.iterableType, borrowed)
     }
 
-    private inline fun <T> read(
+    private fun <T> read(
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-        interfaceId: Guid,
+        type: WinRTTypeHandle,
         borrowed: Boolean = false,
-        crossinline typeHandleFactory: () -> WinRTTypeHandle,
     ): FromAbiHelper<T>? {
         return ComWrappersSupport.createRcwForInterfaceProjection(
             pointer = pointer,
             borrowed = borrowed,
-            shape = ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping),
-            typeHandleFactory = typeHandleFactory,
+            shape = ClosedProjectionShape(type.interfaceId, elementAdapter.projectionMapping),
+            typeHandleFactory = { type },
         ) { owner, typeHandle ->
             FromAbiHelper(
                 iterable = WinRTIterableReference(owner),
@@ -826,26 +856,23 @@ object WinRTIteratorProjection {
     fun <T> detachReference(
         managed: Iterator<T>,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-    ): RawAddress = elementAdapter.collectionHosts.iteratorLayout.detachCollection(ManagedCollectionIterator(managed))
+    ): RawAddress =
+        elementAdapter.collections.hosts.iteratorLayout.detachCollection(ManagedCollectionIterator(managed))
 
     fun <T> fromReference(
         reference: IUnknownReference,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-    ): FromAbiHelper<T> =
-        FromAbiHelper(
-            iterable = WinRTIteratorReference(
-                reference.acquireOwnedPointer().asRawAddress(),
-                iteratorInterfaceId(elementAdapter),
-            ),
-            elementAdapter = elementAdapter,
-            primaryTypeHandle = iteratorTypeHandle(elementAdapter),
-        )
+    ): FromAbiHelper<T> {
+        val type = elementAdapter.collections.iteratorType
+        val iterator = WinRTIteratorReference(reference.acquireOwnedPointer().asRawAddress(), type.interfaceId)
+        return FromAbiHelper(iterator, elementAdapter, type)
+    }
 
     fun <T> createReference(
         managed: Iterator<T>,
         elementAdapter: WinRTReferenceValueAdapter<T>,
     ): IUnknownReference {
-        val layout = elementAdapter.collectionHosts.iteratorLayout
+        val layout = elementAdapter.collections.hosts.iteratorLayout
         val pointer = layout.detachCollection(ManagedCollectionIterator(managed))
         return IUnknownReference(pointer.asRawComPtr(), layout.defaultInterfaceId)
     }
@@ -859,7 +886,7 @@ object WinRTReadOnlyListProjection {
         return OwnedInterfaceAdapter(name, signature, type, ClosedProjectionShape(iid, element.projectionMapping),
             { read(it, element, iid) { type } ?: emptyList() },
             { value ->
-                acquireProjectedAbiOr(value, type) { element.collectionHosts.viewLayout.detachCollection(value) }
+                acquireProjectedAbiOr(value, type) { element.collections.hosts.viewLayout.detachCollection(value) }
             })
     }
 
@@ -894,8 +921,8 @@ object WinRTReadOnlyListProjection {
         if (value == null) {
             return null
         }
-        val hosts = elementAdapter.collectionHosts
-        return borrowedProjectionMarshaler(value, hosts.viewType) ?: hosts.viewLayout.marshalCollection(value)
+        val layouts = elementAdapter.collections
+        return borrowedProjectionMarshaler(value, layouts.viewType) ?: layouts.hosts.viewLayout.marshalCollection(value)
     }
 
     fun <T> fromManaged(
@@ -905,31 +932,32 @@ object WinRTReadOnlyListProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            val hosts = elementAdapter.collectionHosts
-            acquireProjectedAbiOr(value, hosts.viewType) { hosts.viewLayout.detachCollection(value) }
+            val layouts = elementAdapter.collections
+            acquireProjectedAbiOr(value, layouts.viewType) { layouts.hosts.viewLayout.detachCollection(value) }
         }
 
     fun <T> fromAbi(
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-    ): FromAbiHelper<T>? = fromAbi(pointer, elementAdapter, vectorViewInterfaceId(elementAdapter))
+    ): FromAbiHelper<T>? = readAbi(pointer, elementAdapter, borrowed = false)
 
     fun <T> fromBorrowedAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
-        readAbi(pointer, elementAdapter, vectorViewInterfaceId(elementAdapter), borrowed = true)
+        readAbi(pointer, elementAdapter, borrowed = true)
 
     fun <T> fromAbi(
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
         interfaceId: Guid,
-    ): FromAbiHelper<T>? = readAbi(pointer, elementAdapter, interfaceId, borrowed = false)
+    ): FromAbiHelper<T>? = read(pointer, elementAdapter, interfaceId) { vectorViewTypeHandle(elementAdapter, interfaceId) }
 
     private fun <T> readAbi(
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-        interfaceId: Guid,
         borrowed: Boolean,
-    ): FromAbiHelper<T>? = read(pointer, elementAdapter, interfaceId, borrowed = borrowed) {
-        vectorViewTypeHandle(elementAdapter, interfaceId)
+    ): FromAbiHelper<T>? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val type = elementAdapter.collections.viewType
+        return read(pointer, elementAdapter, type.interfaceId, borrowed = borrowed) { type }
     }
 
     fun <T> ownedReader(
@@ -1003,7 +1031,7 @@ object WinRTListProjection {
     }
 
     fun <T> descriptor(elementAdapter: WinRTReferenceValueAdapter<T>): Descriptor<T> =
-        Descriptor(elementAdapter)
+        elementAdapter.collections.vectorDescriptor
 
     class FromAbiHelper<T> internal constructor(
         vector: WinRTVectorReference,
@@ -1049,7 +1077,7 @@ object WinRTListProjection {
         value: MutableList<T>?,
         elementAdapter: WinRTReferenceValueAdapter<T>,
     ): WinRTCollectionProjectionMarshaler? =
-        value?.let { createMarshaler(it, elementAdapter.collectionHosts.vectorDescriptor) }
+        value?.let { createMarshaler(it, elementAdapter.collections.vectorDescriptor) }
 
     fun <T> createMarshaler(
         value: MutableList<T>?,
@@ -1059,14 +1087,14 @@ object WinRTListProjection {
             return null
         }
         borrowedProjectionMarshaler(value, descriptor.typeHandle)?.let { return it }
-        return descriptor.elementAdapter.collectionHosts.vectorLayout.marshalCollection(value)
+        return descriptor.elementAdapter.collections.hosts.vectorLayout.marshalCollection(value)
     }
 
     fun <T> fromManaged(
         value: MutableList<T>?,
         elementAdapter: WinRTReferenceValueAdapter<T>,
     ): RawAddress =
-        if (value == null) RawAddress.Null else fromManaged(value, elementAdapter.collectionHosts.vectorDescriptor)
+        if (value == null) RawAddress.Null else fromManaged(value, elementAdapter.collections.vectorDescriptor)
 
     fun <T> fromManaged(
         value: MutableList<T>?,
@@ -1076,15 +1104,17 @@ object WinRTListProjection {
             PlatformAbi.nullPointer
         } else {
             acquireProjectedAbiOr(value, descriptor.typeHandle) {
-                descriptor.elementAdapter.collectionHosts.vectorLayout.detachCollection(value)
+                descriptor.elementAdapter.collections.hosts.vectorLayout.detachCollection(value)
             }
         }
 
     fun <T> fromBorrowedAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
-        readAbi(pointer, elementAdapter.collectionHosts.vectorDescriptor, borrowed = true)
+        if (PlatformAbi.isNull(pointer)) null
+        else readAbi(pointer, elementAdapter.collections.vectorDescriptor, borrowed = true)
 
     fun <T> fromAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
-        fromAbi(pointer, elementAdapter.collectionHosts.vectorDescriptor)
+        if (PlatformAbi.isNull(pointer)) null
+        else fromAbi(pointer, elementAdapter.collections.vectorDescriptor)
 
     fun <T> fromAbi(pointer: RawAddress, descriptor: Descriptor<T>): FromAbiHelper<T>? =
         readAbi(pointer, descriptor, borrowed = false)
@@ -1481,15 +1511,6 @@ object WinRTDictionaryProjection {
     }
 }
 
-private fun <T> iterableInterfaceId(adapter: WinRTReferenceValueAdapter<T>): Guid =
-    WinRTCollectionInterfaceIds.iterable(adapter.typeSignature)
-
-private fun <T> iteratorInterfaceId(adapter: WinRTReferenceValueAdapter<T>): Guid =
-    WinRTCollectionInterfaceIds.iterator(adapter.typeSignature)
-
-private fun <T> vectorViewInterfaceId(adapter: WinRTReferenceValueAdapter<T>): Guid =
-    WinRTCollectionInterfaceIds.vectorView(adapter.typeSignature)
-
 private fun <K, V> mapViewInterfaceId(
     keyAdapter: WinRTReferenceValueAdapter<K>,
     valueAdapter: WinRTReferenceValueAdapter<V>,
@@ -1500,20 +1521,20 @@ private fun <K, V> mapInterfaceId(
     valueAdapter: WinRTReferenceValueAdapter<V>,
 ): Guid = WinRTCollectionInterfaceIds.map(keyAdapter.typeSignature, valueAdapter.typeSignature)
 
-internal fun <T> iterableTypeHandle(
-    adapter: WinRTReferenceValueAdapter<T>,
-    interfaceId: Guid = iterableInterfaceId(adapter),
+private fun iterableTypeHandle(
+    adapter: WinRTReferenceValueAdapter<*>,
+    interfaceId: Guid = WinRTCollectionInterfaceIds.iterable(adapter.typeSignature),
 ): WinRTTypeHandle =
     WinRTTypeHandle("kotlin.collections.Iterable<${adapter.projectedTypeName}>", interfaceId)
 
-private fun <T> iteratorTypeHandle(
-    adapter: WinRTReferenceValueAdapter<T>,
-    interfaceId: Guid = iteratorInterfaceId(adapter),
+private fun iteratorTypeHandle(
+    adapter: WinRTReferenceValueAdapter<*>,
+    interfaceId: Guid = WinRTCollectionInterfaceIds.iterator(adapter.typeSignature),
 ): WinRTTypeHandle = WinRTTypeHandle("kotlin.collections.Iterator<${adapter.projectedTypeName}>", interfaceId)
 
-internal fun <T> vectorViewTypeHandle(
-    adapter: WinRTReferenceValueAdapter<T>,
-    interfaceId: Guid = vectorViewInterfaceId(adapter),
+private fun vectorViewTypeHandle(
+    adapter: WinRTReferenceValueAdapter<*>,
+    interfaceId: Guid = WinRTCollectionInterfaceIds.vectorView(adapter.typeSignature),
 ): WinRTTypeHandle = WinRTTypeHandle("kotlin.collections.List<${adapter.projectedTypeName}>", interfaceId)
 
 // A projected object may already supply the requested interface. Plain Kotlin maps
@@ -1660,7 +1681,7 @@ internal fun managedIterableInterfaceDefinition(
     iteratorFactory: (Any?) -> Iterator<*>,
 ): WinRTInspectableInterfaceDefinition =
     WinRTInspectableInterfaceDefinition(
-        interfaceId = iterableInterfaceId(elementAdapter),
+        interfaceId = elementAdapter.collections.iterableType.interfaceId,
         methods = listOf(
             managedCollectionMethod(ComMethodSignatures.HResult_Ptr) { value, resultOutWord, _, _, _, _, _ ->
                 val resultOut = RawAddress(resultOutWord)
