@@ -333,8 +333,8 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                     val receiver = requireNotNull(connect.dispatchReceiverParameter)
                                     +xamlEventSubscription(pluginContext, irGetField(irGet(receiver), connectionState),
                                         connection.id, target, irGet(receiver), connection.isTemplateChild, false, add, remove
-                                    ) { body, edge ->
-                                        xamlReloadableEvent(pluginContext, body, klass, receiver, target, delegateType,
+                                    ) { body, publisher, component, edge ->
+                                        xamlReloadableEvent(pluginContext, body, klass, component, publisher, delegateType,
                                             handler, page.className, page.resourcePath, page.sourceHash,
                                             connection.elementName.takeUnless { connection.isTemplateChild }, event.name, edge)
                                     }

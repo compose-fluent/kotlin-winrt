@@ -94,7 +94,7 @@ class WinUIXamlConnectionState : AutoCloseable {
         template: Boolean,
         weak: Boolean,
         remove: (Source, Registration) -> Unit,
-        add: (WinUIXamlEventTarget) -> Registration,
+        add: (Source, Any, WinUIXamlEventTarget) -> Registration,
     ) {
         if (closed || owner?.closed == true) return
         checkHealthy()
@@ -103,7 +103,9 @@ class WinUIXamlConnectionState : AutoCloseable {
         val entry = XamlSubscription(connectionId, subscriptions, publisher, target)
         subscriptions = entry
         val registration = try {
-            add(target)
+            // Supply ephemeral inputs explicitly so the compiler can share an
+            // unbound add operation across component instances.
+            add(source, receiver, target)
         } catch (error: Throwable) {
             target.detach()
             subscriptions = subscriptions?.unlink(entry)

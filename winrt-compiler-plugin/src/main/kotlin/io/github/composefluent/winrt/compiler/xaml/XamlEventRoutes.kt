@@ -13,13 +13,13 @@ import org.jetbrains.kotlin.ir.types.*
 import org.jetbrains.kotlin.ir.util.*
 import org.jetbrains.kotlin.name.*
 
-/** Only the transient add operation may capture a component or publisher. The
- * escaping delegate receives an independently revocable target from the runtime. */
+/** The shared add operation receives the publisher and component as arguments.
+ * Only a revocable target may escape into the delegate. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun IrBuilderWithScope.xamlEventSubscription(
     context: IrPluginContext, state: IrExpression, connectionId: Int, source: IrVariable,
     receiver: IrExpression, template: Boolean, weak: Boolean, add: IrSimpleFunction, remove: IrSimpleFunction,
-    delegate: (IrBuilderWithScope, IrValueParameter) -> IrExpression,
+    delegate: (IrBuilderWithScope, IrValueParameter, IrValueParameter, IrValueParameter) -> IrExpression,
 ): IrExpression {
     val subscribe = requireNotNull(context.referenceClass(xamlConnectionStateId)).owner.functions.single {
         it.name.asString() == "subscribeEvent"
@@ -33,18 +33,21 @@ internal fun IrBuilderWithScope.xamlEventSubscription(
         returnType = registrationType
         origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
     }.apply { parent = scope.getLocalDeclarationParent() }
+    val sourceType = requireNotNull(remove.dispatchReceiverParameter).type
+    val publisher = register.addValueParameter("publisher", sourceType)
+    val component = register.addValueParameter("component", context.irBuiltIns.anyType)
     val target = register.addValueParameter("target", targetType)
     register.body = DeclarationIrBuilder(context, register.symbol).irBlockBody {
-        val callback = irTemporary(delegate(this, target))
+        val callback = irTemporary(delegate(this, publisher, component, target))
         val call = irCall(add.symbol).apply {
-            dispatchReceiver = irGet(source)
+            dispatchReceiver = irGet(publisher)
             arguments[1] = irGet(callback)
         }
         +irReturn(xamlEventRegistration(this, call, irGet(callback), registrationType))
     }
     return irCall(subscribe.symbol).apply {
         dispatchReceiver = state
-        typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
+        typeArguments[0] = sourceType
         typeArguments[1] = registrationType
         arguments[1] = irInt(connectionId)
         arguments[2] = irGet(source)
@@ -53,7 +56,8 @@ internal fun IrBuilderWithScope.xamlEventSubscription(
         arguments[5] = irBoolean(weak)
         arguments[6] = xamlFunctionReference(context, remove)
         arguments[7] = IrFunctionExpressionImpl(startOffset, endOffset,
-            context.irBuiltIns.functionN(1).symbol.typeWith(targetType, registrationType), register, IrStatementOrigin.LAMBDA)
+            context.irBuiltIns.functionN(3).symbol.typeWith(sourceType, context.irBuiltIns.anyType, targetType, registrationType),
+            register, IrStatementOrigin.LAMBDA)
     }
 }
 
@@ -90,7 +94,7 @@ internal fun IrBuilderWithScope.xamlEventDelegate(
 /** Development routes can switch compiled handlers without adding a second subscription. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun xamlReloadableEvent(context: IrPluginContext, builder: IrBuilderWithScope,
-    klass: IrClass, receiver: IrValueParameter, target: IrVariable, delegateType: IrType,
+    klass: IrClass, receiver: IrValueParameter, target: IrValueParameter, delegateType: IrType,
     handler: IrSimpleFunction, className: String, path: String, hash: String, element: String?, event: String,
     edge: IrValueParameter): IrExpression = with(builder) {
     fun runtime(name: String) = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier(name))).single()

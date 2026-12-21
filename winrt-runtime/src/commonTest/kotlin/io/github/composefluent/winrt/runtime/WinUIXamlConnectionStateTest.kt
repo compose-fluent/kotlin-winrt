@@ -12,7 +12,7 @@ class WinUIXamlConnectionStateTest {
         val source = Any()
         val receiver = Any()
         lateinit var independent: WinUIXamlEventTarget
-        state.subscribeEvent(2, source, receiver, false, false, { _, _: Int -> }) { independent = it; 0 }
+        state.subscribeEvent(2, source, receiver, false, false, { _, _: Int -> }) { _, _, target -> independent = target; 0 }
         for (token in 1..2) {
             state.subscribeEvent(1, source, receiver, false, token == 2, { publisher, id: Int ->
                 assertSame(source, publisher)
@@ -20,14 +20,14 @@ class WinUIXamlConnectionStateTest {
                 assertSame(receiver, independent.current())
                 removed += id
                 if (id == 2) error("failed")
-            }) { selected += it; token }
+            }) { _, _, target -> selected += target; token }
         }
         assertTrue(selected.all { it.current() === receiver })
         assertEquals("failed", assertFailsWith<IllegalStateException> { state.disconnect(1) }.message)
         assertEquals(listOf(2, 1), removed)
         assertTrue(selected.all { it.current() == null })
         assertFailsWith<IllegalStateException> {
-            state.subscribeEvent(1, source, receiver, false, false, { _, _: Int -> }) { fail("add after failure") }
+            state.subscribeEvent(1, source, receiver, false, false, { _, _: Int -> }) { _, _, _ -> fail("add after failure") }
         }
         state.close()
         assertTrue(independent.detached)
@@ -40,10 +40,12 @@ class WinUIXamlConnectionStateTest {
             val source = Any()
             val receiver = Any()
             val removed = mutableListOf<Int>()
-            state.subscribeEvent(1, source, receiver, false, false, { _, id: Int -> removed += id }) {
-                assertSame(receiver, it.current())
+            state.subscribeEvent(1, source, receiver, false, false, { _, id: Int -> removed += id }) { sender, page, target ->
+                assertSame(source, sender)
+                assertSame(receiver, page)
+                assertSame(receiver, target.current())
                 if (permanent) state.close() else state.disconnect(1)
-                assertNull(it.current())
+                assertNull(target.current())
                 47
             }
             state.close()
@@ -61,9 +63,9 @@ class WinUIXamlConnectionStateTest {
         val remove = { _: Any, token: Int -> removed.add(token); Unit }
         val cause = IllegalStateException("add")
         assertSame(cause, assertFailsWith<IllegalStateException> {
-            state.subscribeEvent(1, Any(), receiver, false, false, remove) {
-                stale = it
-                state.subscribeEvent(1, Any(), receiver, false, false, remove) { next -> live = next; 9 }
+            state.subscribeEvent(1, Any(), receiver, false, false, remove) { _, _, target ->
+                stale = target
+                state.subscribeEvent(1, Any(), receiver, false, false, remove) { _, _, next -> live = next; 9 }
                 throw cause
             }
         })
@@ -85,8 +87,8 @@ class WinUIXamlConnectionStateTest {
         val targets = mutableListOf<WinUIXamlEventTarget>()
         val removed = mutableListOf<Source>()
         for (publisher in listOf(first, second)) {
-            state.subscribeEvent(3, publisher, this, true, false, { source, _: Int -> removed += source }) {
-                targets += it
+            state.subscribeEvent(3, publisher, this, true, false, { source, _: Int -> removed += source }) { _, _, target ->
+                targets += target
                 1
             }
         }

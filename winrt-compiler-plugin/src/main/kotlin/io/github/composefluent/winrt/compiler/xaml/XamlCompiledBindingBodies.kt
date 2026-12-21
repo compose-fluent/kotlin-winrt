@@ -637,7 +637,7 @@ internal class XamlCompiledBindingBodies(
             val eventSource = irTemporary(target)
             +xamlEventSubscription(pluginContext, eventConnections(this, bindingState), connectionId, eventSource,
                 scope ?: receiver, false, true, add, remove
-            ) { registration, edge ->
+            ) { registration, _, _, edge ->
                 registration.xamlEventDelegate(pluginContext, edge, delegateType, callbackClass.defaultType) { body, active, parameters ->
                     require(parameters.size == 2) { "Compiled event binding ${binding.name} requires a two-parameter WinRT delegate" }
                     val path = binding.expression
