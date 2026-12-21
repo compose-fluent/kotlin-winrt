@@ -336,6 +336,7 @@ internal fun interface ApartmentRelease {
 internal object DeferredContextActions {
     internal const val BATCH_SIZE = 64
     internal const val TURN_MILLIS = 2L
+    internal const val DISPATCH_GRACE_MILLIS = 64L
     private val lock = PlatformLock()
     private val actionsByContext = mutableMapOf<Long, Queue>()
     private val pending = atomic(false)
@@ -360,6 +361,11 @@ internal object DeferredContextActions {
     private class Turn(val key: Long, var dispatch: ((() -> Unit) -> Boolean)?) : () -> Unit {
         private var posting = true
         private var ranInline = false
+        private var acceptedAt = 0L
+
+        // Called under the queue lock. A slow or reentrant post still owns its turn.
+        fun overdue(): Boolean =
+            !posting && apartmentTimeNanos() - acceptedAt >= DISPATCH_GRACE_MILLIS * 1_000_000L
 
         fun post() {
             val enqueue = lock.withLock { dispatch } ?: return
@@ -367,6 +373,7 @@ internal object DeferredContextActions {
             var failure = null.attemptRelease { accepted = enqueue(this) }
             val flush = lock.withLock {
                 posting = false
+                if (accepted && !ranInline) acceptedAt = apartmentTimeNanos()
                 dispatch != null && (!accepted || ranInline)
             }
             // Shutdown, synchronous dispatch and failed dispatch cannot supply a later turn.
@@ -423,9 +430,14 @@ internal object DeferredContextActions {
         val flush = reportFailure && dispatch == null
         val queue = lock.withLock {
             val queue = lookup(key) ?: return
-            // A normal capture or retirement cannot steal a pending dispatch or recurse
-            // through a Release. Host flush and apartment exit must finish even reentrantly.
-            if (!flush && (queue.draining || queue.scheduled != null)) return
+            // An accepted callback may be dropped when a dispatcher shuts down.
+            // Only another retirement on this apartment can replace an overdue
+            // turn. Captures never steal a callback, and teardown always flushes.
+            if (!flush) {
+                if (queue.draining) return
+                val scheduled = queue.scheduled
+                if (scheduled != null && (dispatch == null || !scheduled.overdue())) return
+            }
             queue.scheduled?.dispatch = null
             queue.scheduled = null
             queue.draining = true

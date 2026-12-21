@@ -1329,6 +1329,33 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun a_new_retirement_can_replace_a_dropped_turn_without_releasing_the_same_owner_twice() {
+        RuntimeScope.initializeSingleThreaded().use {
+            val current = Context.getContextToken()
+            val key = PlatformAbi.pointerKey(current)
+            val queue = ArrayDeque<() -> Unit>()
+            val released = mutableListOf<Int>()
+            val count = DeferredContextActions.BATCH_SIZE * 2 + 1
+            repeat(count) { i -> DeferredContextActions.enqueue(key) { released += i } }
+            DeferredContextActions.drainCurrentContext { queue.addLast(it); true }
+            val dropped = queue.removeFirst()
+            val first = released.size
+            assertTrue(first in 1..DeferredContextActions.BATCH_SIZE)
+            kotlinx.coroutines.runBlocking { kotlinx.coroutines.delay(DeferredContextActions.DISPATCH_GRACE_MILLIS + 5) }
+            DeferredContextActions.drainReady(current, reportFailure = false)
+            assertEquals(first, released.size)
+            DeferredContextActions.drainCurrentContext { queue.addLast(it); true }
+            val second = released.size
+            assertTrue(second - first in 1..DeferredContextActions.BATCH_SIZE)
+            assertEquals(1, queue.size)
+            dropped()
+            assertEquals(second, released.size)
+            while (queue.isNotEmpty()) queue.removeFirst()()
+            assertEquals((0 until count).toList(), released)
+        }
+    }
+
+    @Test
     fun rejected_and_inline_continuations_flush_the_remaining_owners_even_on_release_failure() {
         RuntimeScope.initializeSingleThreaded().use {
             val key = PlatformAbi.pointerKey(Context.getContextToken())
