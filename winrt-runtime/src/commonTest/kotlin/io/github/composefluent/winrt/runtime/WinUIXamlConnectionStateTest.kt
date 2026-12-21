@@ -5,6 +5,21 @@ import kotlin.test.*
 @OptIn(InternalWinRTApi::class)
 class WinUIXamlConnectionStateTest {
     @Test
+    fun pending_add_and_completed_null_tokens_are_distinct_on_disconnect() {
+        val state = WinUIXamlConnectionState()
+        val calls = mutableListOf<String>()
+        val remove: (String, Int?) -> Unit = { source, token -> calls += "$source/$token" }
+        state.trackEvent(1, "first", null, remove)
+        state.subscribeEvent(2, "second", Any(), false, false, remove) { _, _, _ ->
+            state.disconnectAll()
+            calls += "return"
+            null
+        }
+        state.close()
+        assertEquals(listOf("first/null", "return", "second/null"), calls)
+    }
+
+    @Test
     fun disconnect_revokes_all_selected_receivers_before_any_remover_even_on_failure() {
         val state = WinUIXamlConnectionState()
         val selected = mutableListOf<WinUIXamlEventTarget>()

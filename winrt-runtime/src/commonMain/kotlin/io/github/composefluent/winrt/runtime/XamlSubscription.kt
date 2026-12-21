@@ -3,16 +3,56 @@
 package io.github.composefluent.winrt.runtime
 
 /**
- * One allocation per typed removal. The scope owns the head of the list. Newest entries come
- * first, so a complete disconnect needs no filtering, reversal or temporary collections.
+ * The scope owns one node per typed removal. Store the arguments on that node instead
+ * of allocating a second, bound removal closure. Only the revocable receiver can be
+ * shared with the native callback. It must never reference this list.
  */
-internal class XamlSubscription(
+internal sealed class XamlSubscription(
     private val key: Int,
     private var next: XamlSubscription?,
-    private val publisher: ManagedWeakTarget<out Any>? = null,
-    private val receiver: WinUIXamlEventTarget? = null,
-    var remove: (() -> Unit)? = null,
 ) {
+    protected open val receiver: WinUIXamlEventTarget? get() = null
+    protected open val publisher: ManagedWeakTarget<out Any>? get() = null
+    protected abstract fun remove()
+
+    class Event<Source : Any, Registration>(
+        key: Int,
+        next: XamlSubscription?,
+        source: Source,
+        template: Boolean = false,
+        override val receiver: WinUIXamlEventTarget? = null,
+    ) : XamlSubscription(key, next) {
+        override val publisher = if (template) ManagedWeakTarget.of(source) else null
+        private val strongSource = if (template) null else source
+        private var registration: Registration? = null
+        private var remover: ((Source, Registration) -> Unit)? = null
+
+        fun attach(token: Registration, remove: (Source, Registration) -> Unit) {
+            registration = token
+            remover = remove
+        }
+
+        override fun remove() {
+            // A synchronous disconnect can retire the reserved node during add.
+            // The presence of the remover distinguishes this from a valid null token.
+            val release = remover ?: return
+            val source = strongSource ?: publisher?.get() ?: return
+            @Suppress("UNCHECKED_CAST")
+            release(source, registration as Registration)
+        }
+    }
+
+    class Property<Source : Any, Key : Any>(
+        phase: Int,
+        next: XamlSubscription?,
+        private val source: Source,
+        private val property: Key,
+        private val token: Long,
+        private val remover: (Source, Key, Long) -> Unit,
+    ) : XamlSubscription(phase, next) {
+        override fun remove() = remover(source, property, token)
+    }
+
     /** An add that throws has no token. It can have reentered and pushed other slots. */
     fun unlink(failed: XamlSubscription): XamlSubscription? {
         if (this === failed) return next
@@ -63,7 +103,7 @@ internal class XamlSubscription(
             val item = pending
             pending = item.next
             item.next = null
-            failure = failure.attemptRelease { item.remove?.invoke() }
+            failure = failure.attemptRelease { item.remove() }
         }
         return failure
     }

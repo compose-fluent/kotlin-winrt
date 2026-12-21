@@ -99,8 +99,7 @@ class WinUIXamlConnectionState : AutoCloseable {
         if (closed || owner?.closed == true) return
         checkHealthy()
         val target = WinUIXamlEventTarget(receiver, weak, owner)
-        val publisher = if (template) ManagedWeakTarget.of(source) else null
-        val entry = XamlSubscription(connectionId, subscriptions, publisher, target)
+        val entry = XamlSubscription.Event<Source, Registration>(connectionId, subscriptions, source, template, target)
         subscriptions = entry
         val registration = try {
             // Supply ephemeral inputs explicitly so the compiler can share an
@@ -116,11 +115,7 @@ class WinUIXamlConnectionState : AutoCloseable {
             subscriptions = subscriptions?.unlink(entry)
             return removeLate(source, registration, remove)
         }
-        entry.remove = if (publisher == null) {
-            { remove(source, registration) }
-        } else {
-            { publisher.get()?.let { remove(it, registration) } }
-        }
+        entry.attach(registration, remove)
     }
 
     fun <Source : Any, Registration> trackEvent(
@@ -131,7 +126,8 @@ class WinUIXamlConnectionState : AutoCloseable {
     ) {
         // A source can synchronously retire its owner while add is still returning the token.
         if (closed || failure != null) return removeLate(source, registration, remove)
-        subscriptions = XamlSubscription(connectionId, subscriptions) { remove(source, registration) }
+        subscriptions = XamlSubscription.Event<Source, Registration>(connectionId, subscriptions, source)
+            .also { it.attach(registration, remove) }
     }
 
     private fun <Source : Any, Registration> removeLate(
@@ -164,8 +160,8 @@ class WinUIXamlConnectionState : AutoCloseable {
     ) {
         if (closed || failure != null) return trackEvent(connectionId, source, registration, remove)
         if (!managed) return
-        val publisher = ManagedWeakTarget.of(source)
-        subscriptions = XamlSubscription(connectionId, subscriptions, publisher) { publisher.get()?.let { remove(it, registration) } }
+        subscriptions = XamlSubscription.Event<Source, Registration>(connectionId, subscriptions, source, template = true)
+            .also { it.attach(registration, remove) }
     }
 
     /** Detach before reconnecting a slot; a failed removal must never add another handler. */

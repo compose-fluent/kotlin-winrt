@@ -152,23 +152,25 @@ class WinUIXamlBindingState : AutoCloseable {
         subscriptions?.drain(phase) { subscriptions = it }?.let { throw it }
     }
 
-    private fun track(remove: () -> Unit) {
-        if (!active) return remove()
-        subscriptions = XamlSubscription(trackingPhase, subscriptions, remove = remove)
-    }
-
     fun <Source : Any, Property : Any> trackProperty(
         source: Source,
         property: Property,
         token: Long,
         remove: (Source, Property, Long) -> Unit,
-    ) = track { remove(source, property, token) }
+    ) {
+        if (!active) return remove(source, property, token)
+        subscriptions = XamlSubscription.Property(trackingPhase, subscriptions, source, property, token, remove)
+    }
 
     fun <Source : Any, Handler : Any> trackEvent(
         source: Source,
         handler: Handler,
         remove: (Source, Handler) -> Unit,
-    ) = track { remove(source, handler) }
+    ) {
+        if (!active) return remove(source, handler)
+        subscriptions = XamlSubscription.Event<Source, Handler>(trackingPhase, subscriptions, source)
+            .also { it.attach(handler, remove) }
+    }
 }
 
 /** Mirrors the weak binding receiver used by XamlCompiler's generated tracking callbacks. */
