@@ -129,10 +129,13 @@ class XamlSemanticExportTest {
             val event = WinUIXamlEventDeclaration("Changed", "onChanged", control, "Microsoft.UI.Xaml.Handler", location)
             val binding = WinUIXamlBindingDeclaration("Text", control, "String", "OneTime",
                 WinUIXamlBindingExpression("member", "title", receiver = WinUIXamlBindingExpression("root")), location)
+            val boundEvent = WinUIXamlBindingDeclaration("Activated", control, "Microsoft.UI.Xaml.Handler", "OneTime",
+                WinUIXamlBindingExpression("member", "onActivated", receiver = WinUIXamlBindingExpression("root")),
+                location, isEvent = true)
             val page = WinUIXamlPageDeclaration("probe.MainPage", "MainPage.xaml", control, false,
                 listOf("events", "named-elements", "compiled-bindings"), listOf(
                     WinUIXamlConnectionDeclaration(1, control, "child", location, listOf(event), elementName = "child",
-                        scopeId = 1, bindings = listOf(binding))))
+                        scopeId = 1, bindings = listOf(binding, boundEvent))))
             val schema = WinUIXamlDeclarations.SCHEMA_VERSION
             val declarations = WinUIXamlDeclarations.canonicalText(WinUIXamlDeclarationIndex(schema, listOf(page), emptyList()))
             val input = File(root, "declarations.json").apply { writeText(declarations) }
@@ -181,6 +184,9 @@ class XamlSemanticExportTest {
                     var callback: Handler? = null
                     fun addChanged(value: Handler): Long { check(callback == null); callback = value; return 42L }
                     fun removeChanged(token: Long) { check(token == 42L && callback != null); callback = null }
+                    var activated: Handler? = null
+                    fun addActivated(value: Handler) { check(activated == null); activated = value }
+                    fun removeActivated(value: Handler) { check(activated === value); activated = null }
                 }
             """.trimIndent())
             File(root, "MainPage.kt").writeText("""
@@ -191,8 +197,10 @@ class XamlSemanticExportTest {
                     var title = "normal"
                     var starts = 0
                     var calls = 0
+                    var activations = 0
                     override fun initializeComponent() { starts++; super.initializeComponent(); super.initializeComponent() }
                     private fun onChanged(sender: Any?, args: Any?) { check(sender === child); calls++ }
+                    private fun onActivated() { activations++ }
                 }
                 fun exercise() {
                     val lifetime = io.github.composefluent.winrt.runtime.WinRTLifetime()
@@ -200,11 +208,20 @@ class XamlSemanticExportTest {
                     page._kotlinXamlCompleteConstruction()
                     check(page.starts == 1)
                     val original = page.child
+                    val bindings = page as io.github.composefluent.winrt.runtime.WinUIXamlPageBindingOwner
+                    bindings._kotlinXamlConnectBindings(1, original)
+                    val staleBinding = original.activated!!
+                    staleBinding.invoke(original, null)
+                    check(page.activations == 1)
                     page.updateBindings()
                     check(original.text == "normal")
                     val stale = original.callback!!
                     stale.invoke(original, null)
                     page.connect(1, Page())
+                    bindings._kotlinXamlConnectBindings(1, page.child)
+                    check(original.activated == null)
+                    staleBinding.invoke(original, null)
+                    check(page.activations == 1)
                     check(original.callback == null)
                     stale.invoke(original, null)
                     page.child.callback!!.invoke(page.child, null)
@@ -221,11 +238,16 @@ class XamlSemanticExportTest {
                     page.updateBindings()
                     check(page.child.text == if (dev) "" else "changed")
                     page.stopDesignBindings()
+                    bindings._kotlinXamlConnectBindings(1, page.child)
+                    val lateBinding = page.child.activated!!
+                    lateBinding.invoke(page.child, null)
+                    check(page.activations == 2)
                     val late = page.child.callback!!
                     lifetime.close()
-                    check(page.child.callback == null)
+                    check(page.child.callback == null && page.child.activated == null)
                     late.invoke(page.child, null)
-                    check(page.calls == 2)
+                    lateBinding.invoke(page.child, null)
+                    check(page.calls == 2 && page.activations == 2)
                 }
             """.trimIndent())
             val output = File(root, "classes")
