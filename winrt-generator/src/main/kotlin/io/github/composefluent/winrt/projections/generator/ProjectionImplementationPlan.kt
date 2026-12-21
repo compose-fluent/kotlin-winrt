@@ -1,6 +1,8 @@
 package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.compiler.ProjectionUsage
+import io.github.composefluent.winrt.compiler.ProjectionMemberId
+import io.github.composefluent.winrt.metadata.projectionDependencyParents
 import io.github.composefluent.winrt.metadata.projectionClosureForUsage
 import java.nio.file.Path
 
@@ -48,6 +50,28 @@ class ProjectionImplementationPlan(
     private val names = NativeProjectionRecipe.implementationTypeNames(contracts, usage.types, demand, abiOnly)
 
     fun selectedTypes(recipe: NativeProjectionRecipe.Recipe): Set<String> = recipe.ownedTypes.intersect(names)
+
+    /** Explain only on request, using the same pruned shapes as the implementation walk. */
+    fun retentionReasons(): Map<String, Set<String>> {
+        val reasons = sortedMapOf<String, MutableSet<String>>()
+        fun mark(type: String, reason: String) {
+            if (type in names) reasons.getOrPut(type) { sortedSetOf() } += reason
+        }
+        usage.types.forEach { mark(it, "type") }
+        usage.constructionTypes.forEach { mark(it, "construction") }
+        usage.exposedTypes.forEach { mark(it, "exposed") }
+        fun members(kind: String, members: Set<String>) = members.forEach { id ->
+            val member = ProjectionMemberId.decode(id)
+            mark(member.owner, "$kind:${member.name}")
+        }
+        members("instance", usage.instanceMembers)
+        members("static", usage.staticMembers)
+        val parents = demand.dependencies(contracts, abiOnly).projectionDependencyParents(
+            usage.types, ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
+        )
+        parents.forEach { (child, parent) -> mark(child, "dependency:$parent") }
+        return reasons
+    }
 
     fun generate(recipe: NativeProjectionRecipe.Recipe, output: Path): KotlinProjectionWriteSummary =
         recipe.implementationGenerator(contractNames, usage.staticMembers, abiOnly, demand).generateTo(

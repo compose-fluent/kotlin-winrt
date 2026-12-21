@@ -55,6 +55,8 @@ class NativeProjectionRecipeTest {
         val plan = ProjectionImplementationPlan(listOf(recipe), listOf(usage))
         val root = Files.createTempDirectory("winrt-native-pack")
         try {
+            assertEquals(setOf("type", "instance:read"), plan.retentionReasons()["App.IReader"])
+            assertEquals(plan.selectedTypes(recipe), plan.retentionReasons().keys)
             plan.generate(recipe, root)
             val body = root.resolve("app").toFile().listFiles()!!.single { it.extension == "kt" }.readText()
             assertTrue(body, "class State" in body)

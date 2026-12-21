@@ -87,6 +87,18 @@ fun WinRTMetadataModel.projectionTypeNamesForUsage(
     WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
 )
 
+/** Diagnostic counterpart of [projectionTypeNamesForUsage]. The first edge
+ * found by the same breadth-first walk gives a shortest path back to a root.
+ * Normal builds need neither a second walk nor a parent map. */
+fun WinRTMetadataModel.projectionDependencyParents(
+    roots: Set<String>,
+    additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
+): Map<String, String> = buildMap {
+    if (roots.isNotEmpty()) projectionTypeNames(
+        WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
+    ) { child, owner -> put(child, owner) }
+}
+
 private fun WinRTMetadataModel.selectProjectionSurface(
     filter: WinRTProjectionSurfaceFilter,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
@@ -109,6 +121,7 @@ private fun WinRTMetadataModel.projectionTypeNames(
     normalizedFilter: WinRTProjectionSurfaceFilter,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
     uses: StaticFactoryUses?,
+    onDependency: ((child: String, owner: String) -> Unit)? = null,
 ): Set<String> {
     val byName = typesByQualifiedName
     val includedNames = linkedSetOf<String>()
@@ -125,7 +138,10 @@ private fun WinRTMetadataModel.projectionTypeNames(
         val type = byName[pending.removeFirst()] ?: continue
         for (referenced in type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses)) {
             if (referenced in byName && !normalizedFilter.isProjectionDependencyExcluded(referenced) &&
-                includedNames.add(referenced)) pending += referenced
+                includedNames.add(referenced)) {
+                onDependency?.invoke(referenced, type.qualifiedName)
+                pending += referenced
+            }
         }
     }
 
