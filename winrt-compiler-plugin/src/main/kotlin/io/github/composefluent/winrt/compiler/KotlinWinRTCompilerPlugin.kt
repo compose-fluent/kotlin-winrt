@@ -415,7 +415,8 @@ class KotlinWinRTIrGenerationExtension(
             it.isKotlinWinRTGeneratedFile() && collector.isProjectionFile(it)
         }.toSet()
         val files = userFiles ?: moduleFragment.files
-        val nameBasedTypes = if (usagePath != null) files.associateWith { collector.collectNameBasedTypes(it) }
+        val evidence = if (nativeTarget && usagePath != null) NativeProjectionEvidenceCollector(projectionRegistrarEntries) else null
+        val nameBasedTypes = if (usagePath != null) files.associateWith { collector.collectNameBasedTypes(it, evidence) }
             else emptyMap()
         lowerWinRTProjectionCallSites(
             moduleFragment = moduleFragment,
@@ -432,7 +433,15 @@ class KotlinWinRTIrGenerationExtension(
             val uses = sourceState.combine("uses", moduleFragment.files.associate { file ->
                 file.fileEntry.name to (discoveries[file]?.usage ?: empty)
             }, { it.encode(nativeTarget) }, { ProjectionUsage.decode(it.lines(), nativeTarget) })
-            ProjectionUsage.merge(uses).also { writeStringIfChanged(usagePath, it.encode(nativeTarget)) }
+            ProjectionUsage.merge(uses).also { merged ->
+                writeStringIfChanged(usagePath, merged.encode(nativeTarget))
+                // Only a complete IR compilation can prove absence. Partial
+                // compilations still publish their merged v4 roots as before.
+                if (evidence != null) {
+                    val facts = evidence.finish(sourceState != null || authoredCandidates.isNotEmpty())
+                    writeStringIfChanged(usagePath.resolveSibling(NativeProjectionEvidence.FILE_NAME), facts.encode(merged))
+                }
+            }
         } else null
         if (sourceState != null && usage != null && usage.types.isNotEmpty()) {
             val missing = usage.types - projectionRegistrarEntries.mapTo(hashSetOf()) { it.projectedTypeName }

@@ -371,8 +371,14 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "Interface", "", "", "")
                 }
                 val collector = ProjectionUseCollector(entries)
-                val nameBasedTypes = collector.collectNameBasedTypes(moduleFragment)
+                val evidence = NativeProjectionEvidenceCollector(entries)
+                val nameBasedTypes = collector.collectNameBasedTypes(moduleFragment, evidence)
                 val initial = collector.discover(moduleFragment, nameBasedTypes).usage
+                val facts = evidence.finish(incomplete = false)
+                check(!facts.provesIdentityOnly(initial))
+                check("Demand.Generated" in facts.classLiterals && "Demand.Used" in facts.projectedValues) { facts }
+                check(facts.calls.any { it.startsWith("Demand.Instance#read") }) { facts.calls }
+                check(facts.calls.any { it.startsWith("Demand.StaticOnly#static.") }) { facts.calls }
                 check("Demand.StaticOnly\tunused" in initial.staticMembers)
                 val demand = initial.types
                 check(demand.containsAll(listOf("Demand.SignatureOnly", "Demand.StaticOnly", "Demand.GenericOnly", "Demand.Base"))) {

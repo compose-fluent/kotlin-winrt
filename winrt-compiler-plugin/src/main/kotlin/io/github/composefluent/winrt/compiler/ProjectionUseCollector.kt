@@ -67,11 +67,16 @@ internal class ProjectionUseCollector(
     /** Discover user name-based uses before call-site lowering adds ABI identity strings.
      * Like CsWinRT Discover's business-assembly scan, bookkeeping introduced by Emit must
      * not widen member demand. Callbacks and nonliteral arguments still have real uses. */
-    fun collectNameBasedTypes(element: IrElement, includeFile: (IrFile) -> Boolean = { true }): Set<String> = buildSet {
+    fun collectNameBasedTypes(
+        element: IrElement,
+        evidence: NativeProjectionEvidenceCollector? = null,
+        includeFile: (IrFile) -> Boolean = { true },
+    ): Set<String> = buildSet {
         if (byName.isEmpty()) return@buildSet
         element.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitFile(declaration: IrFile) { if (includeFile(declaration)) declaration.acceptChildrenVoid(this) }
             override fun visitElement(element: IrElement) {
+                evidence?.visit(element)
                 if (element is IrConst) (element.value as? String)?.let { name ->
                     byName[name]?.forEach { add(it.projectedTypeName) }
                 }
