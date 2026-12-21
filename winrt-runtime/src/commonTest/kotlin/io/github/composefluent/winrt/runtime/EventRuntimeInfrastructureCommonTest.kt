@@ -26,6 +26,47 @@ private fun invokeStaticEventSourceHandler(
 
 class EventRuntimeInfrastructureCommonTest {
     @Test
+    fun xaml_manual_removal_releases_the_publisher_before_lifetime_close() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true).use { host ->
+                host.createReference().use { owner ->
+                    val source = EventHandlerEventSource<Int>(
+                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
+                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
+                    )
+                    val event = WinRTEvent.fromXamlEventSource(source)
+                    val order = mutableListOf<Int>()
+                    val lifetime = WinRTLifetime()
+                    val handler = windows.foundation.EventHandler<Int> { _, _ -> order += 0 }
+                    lifetime.use {
+                        lifetime.capture {
+                            onClose { order += 1 }
+                            event.add(handler)
+                            repeat(256) { i ->
+                                val token = event.add(handler)
+                                if (i % 2 == 0) event.remove(token) else assertTrue(event.remove(handler))
+                                if (i == 127) onClose { order += 2 }
+                            }
+                            assertEquals(3, retainedResourceCount)
+                            host.invokeStatic(5)
+                            assertEquals(listOf(0), order)
+                            assertTrue(event.remove(handler))
+                            assertEquals(2, retainedResourceCount)
+                            assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                            event.add(handler)
+                        }
+                    }
+                    assertEquals(0, lifetime.retainedResourceCount)
+                    assertEquals(listOf(0, 2, 1), order)
+                    assertEquals(2, host.registrations)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                }
+            }
+        }
+    }
+
+    @Test
     fun xaml_lifetime_removes_only_its_own_tokens_from_a_shared_native_callback() {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {

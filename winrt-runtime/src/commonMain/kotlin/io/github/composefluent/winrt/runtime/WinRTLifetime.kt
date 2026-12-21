@@ -11,6 +11,15 @@ package io.github.composefluent.winrt.runtime
 class WinRTLifetime : AutoCloseable {
     private val thread = platformCurrentThreadToken()
     private var resources: MutableList<AutoCloseable>? = null
+    private var compactAt = 16
+    internal val retainedResourceCount: Int
+        get() = resources?.count { it !is Revocable || !it.revoked } ?: 0
+
+    // A foreign thread can revoke an individual ticket, never the owner's stack.
+    // Revocation must drop all captured resources before advertising an empty ticket.
+    internal interface Revocable : AutoCloseable {
+        val revoked: Boolean
+    }
     private var sharedHandle: Handle? = null
     var isClosed: Boolean = false
         private set
@@ -57,6 +66,12 @@ class WinRTLifetime : AutoCloseable {
             withoutCapture { resource.close() }
         } else {
             val pending = resources ?: mutableListOf<AutoCloseable>().also { resources = it }
+            if (resource is Revocable && pending.size >= compactAt) {
+                // Preserve relative order. Scale the next sweep with the live set,
+                // so a long-lived component can add and remove handlers in a loop.
+                pending.removeAll { it is Revocable && it.revoked }
+                compactAt = maxOf(16, pending.size * 2)
+            }
             pending.add(resource)
         }
         return resource

@@ -62,12 +62,23 @@ open class WinRTEvent<T : Any> private constructor(
     fun add(handler: T?): EventRegistrationToken {
         // CsWinRT EventRegistrationTokenTable<T>.AddEventHandler(null) is a no-op.
         if (handler == null) return EventRegistrationToken()
-        return subscribeHandler(handler)
+        if (this !is XamlSourceEvent) return subscribeHandler(handler)
+        val owner = currentWinRTLifetime ?: return subscribeHandler(handler)
+        val token = subscribeHandler(handler)
+        val release = lockForRegistrations().withLock {
+            // Publishing may call handler equality outside the lock. An occurrence
+            // removed during that call must never acquire a pending release.
+            if (!stillRegistered(handler, token)) return token
+            track(token)
+        }
+        // Native add may already have closed the owner. Never remove under this lock.
+        owner.own(release)
+        return token
     }
 
     /** Use when the caller already pairs this token with a typed remove, e.g. a XAML connector. */
     fun addUnscoped(handler: T?): EventRegistrationToken =
-        if (this is XamlSourceEvent && handler != null) subscribeExplicit(handler) else add(handler)
+        if (handler != null) subscribeHandler(handler) else EventRegistrationToken()
 
     internal fun publish(handler: T, token: EventRegistrationToken): EventRegistrationToken {
         // Subscribe can reenter add/remove, so read the current state afterwards.
@@ -119,7 +130,7 @@ open class WinRTEvent<T : Any> private constructor(
             is MultipleRegistrations -> current.remove(token).also {
                 if (current.isEmpty && registrations.value === current) registrations.value = null
             }
-        }
+        }.also { if (it != null && this is XamlSourceEvent) forget(token) }
 
     fun remove(handler: T?): Boolean {
         if (handler == null) return false
@@ -352,15 +363,38 @@ open class WinRTEvent<T : Any> private constructor(
         }
     }
 
-    private class XamlSourceEvent<T : Any>(source: EventSource<T>) : SourceEvent<T>(source) {
-        fun subscribeExplicit(handler: T): EventRegistrationToken = super.subscribeHandler(handler)
+    // Kept on the facade, never on the native callback's EventSourceState. The
+    // lifetime can thus hold an active source, but the source cannot root its owner.
+    private class Release(
+        @kotlin.concurrent.Volatile var event: WinRTEvent<*>?,
+        val token: EventRegistrationToken,
+        var next: Release?,
+    ) : WinRTLifetime.Revocable {
+        override val revoked: Boolean get() = event == null
+        override fun close() { event?.remove(token) }
+    }
 
-        override fun subscribeHandler(handler: T): EventRegistrationToken {
-            val owner = currentWinRTLifetime
-            val token = super.subscribeHandler(handler)
-            // Publish before attaching the release. add can synchronously close the lifetime.
-            owner?.onClose { remove(token) }
-            return token
+    private class XamlSourceEvent<T : Any>(source: EventSource<T>) : SourceEvent<T>(source) {
+        // Protected by this facade's registration lock. Tokens are unique within
+        // the facade. The last matching handler and explicit token use the same path.
+        private var releases: Release? = null
+
+        fun track(token: EventRegistrationToken): Release =
+            Release(this, token, releases).also { releases = it }
+
+        fun forget(token: EventRegistrationToken) {
+            var previous: Release? = null
+            var current = releases
+            while (current != null) {
+                if (current.token == token) {
+                    if (previous == null) releases = current.next else previous.next = current.next
+                    current.next = null
+                    current.event = null
+                    return
+                }
+                previous = current
+                current = current.next
+            }
         }
     }
 
