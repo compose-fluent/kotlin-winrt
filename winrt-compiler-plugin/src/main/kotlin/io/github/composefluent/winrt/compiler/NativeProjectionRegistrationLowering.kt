@@ -106,7 +106,7 @@ private fun initializeNativeProjectionMetadata(
     module: IrModuleFragment,
     context: IrPluginContext,
     entries: List<KotlinWinRTProjectionRegistrarEntry>,
-    identities: Map<KotlinWinRTProjectionRegistrarEntry, IrClass>,
+    split: NativeProjectionIdentities,
 ) {
     val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
     if (byMetadata.isEmpty()) return
@@ -120,7 +120,9 @@ private fun initializeNativeProjectionMetadata(
             declaration.acceptChildrenVoid(this)
             val registrations = byMetadata[declaration.fqNameWhenAvailable?.asString()] ?: return
             val projectedClass = declaration.parent as IrClass
-            val identity = registrations.singleOrNull()?.let { identities[it] }
+            val registration = registrations.singleOrNull()
+            if (registration in split.descriptorOwners) return
+            val identity = registration?.let { split.holders[it] }
             // The typed runtime-class registration already publishes the complete descriptor.
             if (identity != null && registrations.single().kind == "RuntimeClass") return
             (identity ?: declaration).declarations.filterIsInstance<IrConstructor>().forEach { constructor ->
@@ -425,7 +427,7 @@ internal fun lowerNativeProjectionRegistrations(
     pending.forEach { it() }
     initializeReceiverInterfaces.forEach { it() }
     split.redirectReads(module, context)
-    initializeNativeProjectionMetadata(module, context, entries, identities)
+    initializeNativeProjectionMetadata(module, context, entries, split)
 }
 
 /** Every super-constructor must receive a value read directly from Metadata.

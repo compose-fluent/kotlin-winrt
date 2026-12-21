@@ -71,7 +71,17 @@ internal fun splitNativeProjectionIdentities(
             it.name.asString() == "interfaceId" && !it.isVar
         }?.getter?.takeIf { it.returnType == guid.type } ?: continue
         val initializer = metadata.declarations.filterIsInstance<IrAnonymousInitializer>().singleOrNull() ?: continue
-        if (!initializer.isGeneratedProjectionRegistration(entry)) continue
+        when (initializer.registrationKind(entry, fields[1])) {
+            null -> continue
+            ProjectionRegistration.Descriptor -> {
+                // A closed identity-only implementation already registers the
+                // complete descriptor in its public companion. Keep that entry
+                // for external KLIBs without creating a second singleton.
+                split.descriptorOwners += entry
+                continue
+            }
+            ProjectionRegistration.Factory -> Unit
+        }
 
         val name = Name.identifier("WinRTId\$" + owner.name.asString())
         if (file.declarations.any { it is IrClass && it.name == name }) continue
@@ -201,6 +211,7 @@ internal class NativeProjectionIdentities {
     }
 
     val holders = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, IrClass>()
+    val descriptorOwners = mutableSetOf<KotlinWinRTProjectionRegistrarEntry>()
     val reads = mutableMapOf<IrSimpleFunctionSymbol, Read>()
     val forwarders = mutableMapOf<IrSimpleFunctionSymbol, IrSimpleFunctionSymbol>()
 
@@ -227,8 +238,13 @@ internal class NativeProjectionIdentities {
     }
 }
 
+private enum class ProjectionRegistration { Factory, Descriptor }
+
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrAnonymousInitializer.isGeneratedProjectionRegistration(entry: KotlinWinRTProjectionRegistrarEntry): Boolean {
+private fun IrAnonymousInitializer.registrationKind(
+    entry: KotlinWinRTProjectionRegistrarEntry,
+    handle: IrField,
+): ProjectionRegistration? {
     val calls = mutableListOf<IrCall>()
     fun IrCall.callee() = symbol.owner.fqNameWhenAvailable?.asString().orEmpty()
     fun collect(statement: org.jetbrains.kotlin.ir.IrStatement): Boolean = when (statement) {
@@ -242,21 +258,44 @@ private fun IrAnonymousInitializer.isGeneratedProjectionRegistration(entry: Kotl
         }
         else -> false
     }
-    if (!body.statements.all(::collect)) return false
+    if (!body.statements.all(::collect)) return null
     val support = "io.github.composefluent.winrt.runtime.ComWrappersSupport."
-    if (entry.kind == "Interface") return calls.singleOrNull()?.callee() == support + "registerInterfaceProjectionFactory"
+    if (entry.kind == "Interface") return ProjectionRegistration.Factory.takeIf {
+        calls.singleOrNull()?.callee() == support + "registerInterfaceProjectionFactory"
+    }
     val operations = calls.filterNot {
         it.callee() == "io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic.ensureInitialized"
     }
-    if (operations.size != 2) return false
-    val factory = operations[0].callee()
-    if (factory != support + "registerRuntimeClassFactory" && factory != support + "registerSealedRuntimeClassFactory") return false
-    val registration = operations[1]
-    if (!registration.callee().startsWith("io.github.composefluent.winrt.projections.support.registerRuntimeClass_")) return false
+    if (operations.size !in 1..2) return null
+    val registration = operations.last()
+    if (!registration.callee().startsWith("io.github.composefluent.winrt.projections.support.registerRuntimeClass_")) return null
     // This call replaces the manifest registration only if the same owner and
     // base are published by the generated typed descriptor.
     val arguments = registration.arguments
-    return arguments.size == 6 &&
-        (arguments[0] as? IrClassReference)?.classType?.classFqName?.asString() == entry.kotlinClassName &&
-        (arguments[2] as? IrConst)?.value == entry.baseTypeName
+    if (arguments.size != 6 ||
+        (arguments[0] as? IrClassReference)?.classType?.classFqName?.asString() != entry.kotlinClassName ||
+        (arguments[2] as? IrConst)?.value != entry.baseTypeName) return null
+    if (operations.size == 2) {
+        val factory = operations.first().callee()
+        return ProjectionRegistration.Factory.takeIf {
+            factory == support + "registerRuntimeClassFactory" || factory == support + "registerSealedRuntimeClassFactory"
+        }
+    }
+    if (entry.interfaceIid.isNotEmpty() ||
+        (arguments[1] as? IrCall)?.symbol != handle.correspondingPropertySymbol?.owner?.getter?.symbol) return null
+    val name = (handle.initializer?.expression as? IrConstructorCall)?.arguments?.getOrNull(0)
+    val constant = (name as? IrCall)?.symbol?.owner?.correspondingPropertySymbol?.owner
+        ?.takeIf { it.isConst }?.backingField?.initializer?.expression ?: name
+    if ((constant as? IrConst)?.value != entry.projectedTypeName) return null
+
+    // Older runtimes select a compatibility extension with the same simple
+    // name. It does not register the owner, so the index is still required.
+    val bridge = registration.symbol.owner
+    val call = (bridge.body as? IrBlockBody)?.statements?.singleOrNull() as? IrCall ?: return null
+    if (call.callee() != "io.github.composefluent.winrt.runtime.Projections.registerGeneratedRuntimeClass" ||
+        call.dispatchReceiver !is IrGetObjectValue || call.arguments.size != 7 ||
+        bridge.parameters.size != 6 || bridge.parameters.indices.any {
+            (call.arguments[it + 1] as? IrGetValue)?.symbol != bridge.parameters[it].symbol
+        }) return null
+    return ProjectionRegistration.Descriptor
 }

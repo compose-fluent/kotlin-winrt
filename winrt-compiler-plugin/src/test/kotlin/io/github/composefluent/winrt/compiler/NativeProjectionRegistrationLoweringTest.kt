@@ -204,7 +204,7 @@ class NativeProjectionRegistrationLoweringTest {
             val runtime = File(root, "Registry.kt").apply { writeText("""
                 package io.github.composefluent.winrt.runtime
                 annotation class WinRTMetadataType(val name: String, val kind: Kind) {
-                    enum class Kind { Interface }
+                    enum class Kind { Interface, RuntimeClass }
                 }
                 class Guid(val text: String)
                 class WinRTTypeHandle(val name: String, val interfaceId: Guid)
@@ -222,6 +222,12 @@ class NativeProjectionRegistrationLoweringTest {
                     val baseName: String, val members: List<WinUIXamlMemberDefinition>)
                 class WinUIXamlMemberDefinition(val name: String, val typeName: String, val get: () -> Any?)
                 object Projections {
+                    fun registerGeneratedRuntimeClass(type: kotlin.reflect.KClass<*>, handle: WinRTTypeHandle, base: String,
+                        defaultType: kotlin.reflect.KClass<*>, name: String, signature: String) {
+                        check(handle.name == "Demand.Descriptor" && defaultType == String::class && base.isEmpty())
+                        demand.mark(type.simpleName!!)
+                        demand.mark("typed")
+                    }
                     fun tryGetDefaultInterfaceTypeForRuntimeClassType(type: kotlin.reflect.KClass<*>): kotlin.reflect.KClass<*>? {
                         check(type.simpleName == "Widget")
                         return sdk.Published.defaultType
@@ -235,10 +241,43 @@ class NativeProjectionRegistrationLoweringTest {
                     demand.typeNames[name] = type
                 }
             """.trimIndent()) }
+            val support = File(root, "Bridge.kt").apply { writeText("""
+                package io.github.composefluent.winrt.projections.support
+                import io.github.composefluent.winrt.runtime.*
+                import kotlin.reflect.KClass
+                fun registerRuntimeClass_current(type: KClass<*>, handle: WinRTTypeHandle, base: String,
+                    defaultType: KClass<*>, name: String, signature: String) {
+                    Projections.registerGeneratedRuntimeClass(type, handle, base, defaultType, name, signature)
+                }
+                private fun Projections.registerGeneratedRuntimeClass(type: KClass<*>) = demand.mark("legacy")
+                fun registerRuntimeClass_legacy(type: KClass<*>, handle: WinRTTypeHandle, base: String,
+                    defaultType: KClass<*>, name: String, signature: String) {
+                    Projections.registerGeneratedRuntimeClass(type)
+                }
+            """.trimIndent()) }
             val identities = File(root, "Identities.kt").apply { writeText("""
                 @file:Suppress("KOTLIN_WINRT_GENERATED")
                 package demand
                 import io.github.composefluent.winrt.runtime.*
+                import io.github.composefluent.winrt.projections.support.*
+                @WinRTMetadataType("Demand.Descriptor", WinRTMetadataType.Kind.RuntimeClass)
+                class Descriptor {
+                    companion object Metadata {
+                        const val TYPE_NAME = "Demand.Descriptor"
+                        val DEFAULT_INTERFACE_IID = Guid("iid")
+                        val TYPE_HANDLE = WinRTTypeHandle(TYPE_NAME, DEFAULT_INTERFACE_IID)
+                        init { registerRuntimeClass_current(Descriptor::class, TYPE_HANDLE, "", String::class, "I", "{iid}") }
+                    }
+                }
+                @WinRTMetadataType("Demand.Legacy", WinRTMetadataType.Kind.RuntimeClass)
+                class Legacy {
+                    companion object Metadata {
+                        val DEFAULT_INTERFACE_IID = Guid("iid")
+                        val TYPE_HANDLE = WinRTTypeHandle("Demand.Legacy", DEFAULT_INTERFACE_IID)
+                        init { registerRuntimeClass_legacy(Legacy::class, TYPE_HANDLE, "", String::class, "I", "{iid}") }
+                    }
+                }
+                fun descriptorTypes() = listOf(Descriptor::class, Legacy::class)
                 @WinRTMetadataType("Demand.Generated", WinRTMetadataType.Kind.Interface)
                 interface Generated {
                     companion object Metadata {
@@ -284,7 +323,7 @@ class NativeProjectionRegistrationLoweringTest {
             val exit = PrintStream(messages).use { K2JVMCompiler().exec(it,
                 "-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", listOf(stdlib, sdk).joinToString(File.pathSeparator),
                 "-Xplugin=${plugins.joinToString(",")}", "-d", output.absolutePath,
-                input.absolutePath, calls.absolutePath, runtime.absolutePath, identities.absolutePath) }
+                input.absolutePath, calls.absolutePath, runtime.absolutePath, support.absolutePath, identities.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, exit)
             // Isolate the generated registry from the real runtime on the test classpath.
             fun isolated() = URLClassLoader(arrayOf(output.toURI().toURL(), sdk.toURI().toURL(), stdlib.toURI().toURL()),
@@ -306,6 +345,12 @@ class NativeProjectionRegistrationLoweringTest {
                 assertEquals(mapOf("Generated" to 1, "full" to 1, "computed" to 1), counts.invoke(null))
                 repeat(2) { fixture.getMethod("external").invoke(null) }
                 assertEquals(1, (counts.invoke(null) as Map<*, *>)["Hidden"])
+            }
+            isolated().use { loader ->
+                val types = loader.loadClass("demand.IdentitiesKt").getMethod("descriptorTypes")
+                repeat(2) { types.invoke(null) }
+                val counts = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts").invoke(null)
+                assertEquals(mapOf("Descriptor" to 1, "typed" to 1, "Legacy" to 1, "legacy" to 1), counts)
             }
             isolated().use { loader ->
                 assertEquals("Demand.Unused", loader.loadClass("demand.UseKt").getField("UNUSED_NAME").get(null))
@@ -367,7 +412,7 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 val entries = listOf("Base", "Used", "GenericOnly", "NamedOnly", "Unused", "Choice", "SignatureOnly", "StaticOnly", "Instance", "InstanceBase", "XamlOnly", "MetadataOnly", "ConcurrentOnly", "Late", "NameReader", "GetterOnly").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", if (it == "Choice") "Enum" else "RuntimeClass", "",
                         if (it in listOf("Used", "Choice", "XamlOnly", "Late", "GetterOnly")) "demand.$it.Metadata" else "", "")
-                } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver").map {
+                } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver", "Descriptor", "Legacy").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "RuntimeClass", "", "demand.$it.Metadata", "")
                 } + KotlinWinRTProjectionRegistrarEntry("demand.LayeredReceiver", "Demand.LayeredReceiver", "RuntimeClass", "", "", "") +
                     KotlinWinRTProjectionRegistrarEntry("demand.Generated", "Demand.Generated", "Interface", "", "demand.Generated.Metadata", "iid") +
