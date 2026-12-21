@@ -1286,11 +1286,12 @@ class ReferenceTrackerInteropTest {
                 }
             }
             ReferenceTrackerManager.afterContentRetired { queue.addLast(it); true }
-            assertEquals(batch, released.size)
+            val firstTurn = released.size
+            assertTrue(firstTurn in 1..batch)
             DeferredContextActions.drainReady(current, reportFailure = false)
-            assertEquals(batch, released.size)
+            assertEquals(firstTurn, released.size)
             queue.removeFirst()()
-            assertEquals(batch * 2, released.size)
+            assertTrue(released.size - firstTurn in 1..batch)
             val stale = queue.removeFirst()
             drainDeferredComReleasesForCurrentContext()
             assertEquals((0..batch * 2).toList(), released)
@@ -1300,6 +1301,30 @@ class ReferenceTrackerInteropTest {
             drainDeferredComReleasesForCurrentContext()
             assertEquals(-1, released.last())
             assertTrue(queue.isEmpty())
+        }
+    }
+
+    @Test
+    fun retirement_yields_after_a_slow_release_and_flush_still_finishes_the_fifo() {
+        RuntimeScope.initializeSingleThreaded().use {
+            val key = PlatformAbi.pointerKey(Context.getContextToken())
+            val queue = ArrayDeque<() -> Unit>()
+            val released = mutableListOf<Int>()
+            DeferredContextActions.enqueue(key) {
+                released += 1
+                val start = kotlin.time.TimeSource.Monotonic.markNow()
+                while (start.elapsedNow().inWholeMilliseconds <= DeferredContextActions.TURN_MILLIS) {
+                    // Model a slow synchronous COM call on this apartment.
+                }
+            }
+            DeferredContextActions.enqueue(key) { released += 2 }
+            DeferredContextActions.enqueue(key) { released += 3 }
+            DeferredContextActions.drainCurrentContext { queue.addLast(it); true }
+            assertEquals(listOf(1), released)
+            val pending = queue.single()
+            drainDeferredComReleasesForCurrentContext()
+            pending()
+            assertEquals(listOf(1, 2, 3), released)
         }
     }
 

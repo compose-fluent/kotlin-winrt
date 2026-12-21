@@ -2,6 +2,8 @@ package io.github.composefluent.winrt.runtime
 
 private const val contextCallbackSlot = 3
 
+internal actual fun apartmentTimeNanos(): Long = System.nanoTime()
+
 internal actual fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int =
     JvmContextCallbacks.dispatch(reference, action)
 

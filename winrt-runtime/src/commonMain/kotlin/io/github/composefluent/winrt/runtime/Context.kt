@@ -21,6 +21,9 @@ internal open class ContextCallbackReference(
 
 internal expect fun dispatchForeignContextCallbackResult(reference: ContextCallbackReference, action: () -> Unit): Int
 
+/** Monotonic clock for a single dispatch turn. Only differences are meaningful. */
+internal expect fun apartmentTimeNanos(): Long
+
 internal fun dispatchForeignContextCallback(reference: ContextCallbackReference, action: () -> Unit): Boolean =
     dispatchForeignContextCallbackResult(reference, action) >= 0
 
@@ -332,6 +335,7 @@ internal fun interface ApartmentRelease {
 
 internal object DeferredContextActions {
     internal const val BATCH_SIZE = 64
+    internal const val TURN_MILLIS = 2L
     private val lock = PlatformLock()
     private val actionsByContext = mutableMapOf<Long, Queue>()
     private val pending = atomic(false)
@@ -428,6 +432,11 @@ internal object DeferredContextActions {
             queue
         }
         var budget = BATCH_SIZE
+        // A single COM Release can synchronously run arbitrary work. Bound
+        // voluntary UI turns by elapsed time as well as count. Always finish
+        // the claimed action before yielding, so even a slow FIFO makes progress.
+        // No clock is needed for synchronous teardown or an ordinary capture.
+        val started = if (dispatch != null) apartmentTimeNanos() else 0L
         var next: Turn? = null
         var failure: Throwable? = null
         while (true) {
@@ -454,6 +463,7 @@ internal object DeferredContextActions {
             } ?: break
             if (reportFailure) failure = failure.attemptRelease { action.releaseInApartment() }
             else runCatching { action.releaseInApartment() }
+            if (dispatch != null && apartmentTimeNanos() - started >= TURN_MILLIS * 1_000_000L) budget = 0
         }
         failure.attemptRelease { next?.post() }?.let { throw it }
     }
