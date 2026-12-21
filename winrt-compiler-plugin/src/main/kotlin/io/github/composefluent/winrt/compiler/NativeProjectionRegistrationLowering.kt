@@ -7,6 +7,8 @@ import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.builders.IrBuilderWithScope
+import org.jetbrains.kotlin.ir.builders.irAs
 import org.jetbrains.kotlin.ir.builders.declarations.addConstructor
 import org.jetbrains.kotlin.ir.builders.declarations.buildClass
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
@@ -40,6 +42,62 @@ import org.jetbrains.kotlin.name.Name
 internal fun IrPluginContext.projectionClassLiteral(symbol: IrClassSymbol): IrClassReference {
     val classType = symbol.starProjectedType
     return IrClassReferenceImpl(0, 0, irBuiltIns.kClassClass.typeWith(classType), symbol, classType)
+}
+
+/**
+ * A projected class can expose an internal default interface as a supertype.
+ * Only its producer KLIB may materialize that interface's class literal. For
+ * legacy entries without a public metadata root, obtain the exact KClass from
+ * the owning runtime class and still run the caller's normal identity checks.
+ */
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private class NativeProjectionClassLiterals(
+    private val plugin: IrPluginContext,
+    private val file: IrFile,
+    entries: List<KotlinWinRTProjectionRegistrarEntry>,
+) {
+    private val defaults by lazy {
+        entries.filter { it.kind == "RuntimeClass" && it.metadataClassName.isNotEmpty() &&
+            it.guidSignature.startsWith("rc(${it.projectedTypeName};{") && it.guidSignature.endsWith("})") }
+            .groupBy { it.guidSignature.substringAfter(";{").dropLast(2).lowercase() }
+    }
+
+    private val projections by lazy {
+        requireNotNull(plugin.findClassSymbol(ClassId.topLevel(
+            FqName("io.github.composefluent.winrt.runtime.Projections")), file))
+    }
+    private val lookup by lazy {
+        projections.owner.declarations.filterIsInstance<IrSimpleFunction>().single {
+            it.name.asString() == "tryGetDefaultInterfaceTypeForRuntimeClassType" && it.parameters.size == 2
+        }
+    }
+
+    fun literal(
+        builder: IrBuilderWithScope,
+        entry: KotlinWinRTProjectionRegistrarEntry,
+        type: IrClassSymbol,
+    ): IrExpression {
+        if (entry.kind != "Interface" || entry.interfaceIid.isEmpty() ||
+            type.owner.visibility != DescriptorVisibilities.INTERNAL || type.owner.parent is IrFile
+        ) return plugin.projectionClassLiteral(type)
+        for (owner in defaults[entry.interfaceIid.lowercase()].orEmpty()) {
+            val klass = plugin.findClassSymbol(ClassId.topLevel(FqName(owner.kotlinClassName)), file) ?: continue
+            if (klass.owner.visibility != DescriptorVisibilities.PUBLIC ||
+                klass.owner.superTypes.none { it.classOrNull == type }) continue
+            val metadata = klass.owner.declarations.filterIsInstance<IrClass>().singleOrNull {
+                it.kind == ClassKind.OBJECT && it.fqNameWhenAvailable?.asString() == owner.metadataClassName
+            } ?: continue
+            val result = lookup.returnType.makeNotNull()
+            return builder.irBlock(resultType = result) {
+                +irGetObject(metadata.symbol)
+                +irAs(irCall(lookup.symbol).apply {
+                    dispatchReceiver = irGetObject(projections)
+                    arguments[1] = plugin.projectionClassLiteral(klass)
+                }, result)
+            }
+        }
+        return plugin.projectionClassLiteral(type)
+    }
 }
 
 /** Native counterpart of Runtime2 TypeMapInfo's per-type metadata provider initialization. */
@@ -132,6 +190,16 @@ internal fun lowerNativeProjectionRegistrations(
         lookupFile,
     ).singleOrNull { symbol -> symbol.owner.parameters.count { it.kind == IrParameterKind.Regular } == 5 })
 
+    val external = NativeProjectionClassLiterals(context, lookupFile, entries)
+    fun IrBuilderWithScope.registerIndex(entry: KotlinWinRTProjectionRegistrarEntry, projectedClass: IrClassSymbol) =
+        irCall(register).apply {
+            arguments[0] = external.literal(this@registerIndex, entry, projectedClass)
+            arguments[1] = irString(entry.projectedTypeName)
+            arguments[2] = irString(entry.kind)
+            arguments[3] = irString(entry.baseTypeName)
+            arguments[4] = irString(entry.interfaceIid)
+        }
+
     fun needsTypeNameIndex(body: IrBody): Boolean {
         var found = false
         body.acceptChildrenVoid(object : IrVisitorVoid() {
@@ -173,13 +241,7 @@ internal fun lowerNativeProjectionRegistrations(
                 +IrInstanceInitializerCallImpl(0, 0, holder.symbol, context.irBuiltIns.unitType)
                 indexEntries.forEach { entry ->
                     val projectedClass = requireNotNull(context.findClassSymbol(ClassId.topLevel(FqName(entry.kotlinClassName)), lookupFile))
-                    +irCall(register).apply {
-                        arguments[0] = context.projectionClassLiteral(projectedClass)
-                        arguments[1] = irString(entry.projectedTypeName)
-                        arguments[2] = irString(entry.kind)
-                        arguments[3] = irString(entry.baseTypeName)
-                        arguments[4] = irString(entry.interfaceIid)
-                    }
+                    +registerIndex(entry, projectedClass)
                 }
             }
             lookupFile.declarations += holder
@@ -226,13 +288,7 @@ internal fun lowerNativeProjectionRegistrations(
             constructor.body = DeclarationIrBuilder(context, constructor.symbol).irBlockBody {
                 +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
                 +IrInstanceInitializerCallImpl(0, 0, holder.symbol, context.irBuiltIns.unitType)
-                +irCall(register).apply {
-                    arguments[0] = context.projectionClassLiteral(projectedClass)
-                    arguments[1] = irString(entry.projectedTypeName)
-                    arguments[2] = irString(entry.kind)
-                    arguments[3] = irString(entry.baseTypeName)
-                    arguments[4] = irString(entry.interfaceIid)
-                }
+                +registerIndex(entry, projectedClass)
             }
             lookupFile.declarations += holder
             holder.symbol
