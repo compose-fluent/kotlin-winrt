@@ -100,8 +100,17 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
         val text = module.records[block]
         val start = table.offset(row)
         val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
-        val fields = text.substring(start, end).split('\t')
-        val created = ProjectionSlot(this, block, index, fields[1], fields[2], fields[3], fields[4])
+        // The class key was matched in place. Keep only the four remaining
+        // fields, without a full row, binary name, or split list per first hit.
+        val name = text.indexOf('\t', start) + 1
+        val kind = text.indexOf('\t', name) + 1
+        val base = text.indexOf('\t', kind) + 1
+        val iid = text.indexOf('\t', base) + 1
+        require(name > start + 1 && kind > name + 1 && base > kind && iid > base && iid <= end) {
+            "Invalid WinRT projection block $block at slot $index"
+        }
+        val created = ProjectionSlot(this, block, index, text.substring(name, kind - 1),
+            text.substring(kind, base - 1), text.substring(base, iid - 1), text.substring(iid, end))
         return slots.putIfAbsent(key, created) ?: created
     }
 
@@ -165,9 +174,12 @@ private class ProjectionSlot(
     iidText: String,
 ) {
     val iid = iidText.takeIf(String::isNotEmpty)?.let(::Guid)
+    @Volatile private var resolvedClass: KClass<*>? = null
     @Volatile private var published = false
 
-    fun literal(): KClass<*> = module.resolve(block, index, false)
+    // Resolve in the producer's loader. Keep this separate from publication:
+    // metadata may re-enter or fail after the literal has already been checked.
+    fun literal(): KClass<*> = resolvedClass ?: module.resolve(block, index, false).also { resolvedClass = it }
 
     fun checkOwner(type: KClass<*>, kind: String, base: String, iid: Guid?) {
         require(this.kind == kind && this.base == base &&
@@ -236,6 +248,7 @@ private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: I
 
     private fun aliases(binaryName: String): List<ProjectionSlot> {
         classes[binaryName]?.let { return it }
+        var first: ProjectionSlot? = null
         var found: MutableList<ProjectionSlot>? = null
         for (module in modules) {
             val table = module.tables.classes
@@ -243,12 +256,16 @@ private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: I
                 if (module.matches(table, row, binaryName)) {
                     val slot = module.slot(table, row)
                     val owner = if (modules.size == 1) slot else requireNotNull(named(slot.name))
-                    val matches = found ?: mutableListOf<ProjectionSlot>().also { found = it }
-                    if (owner !in matches) matches.add(owner)
+                    val previous = first
+                    if (previous == null) first = owner
+                    else if (owner !== previous) {
+                        val matches = found ?: arrayListOf(previous).also { found = it }
+                        if (owner !in matches) matches.add(owner)
+                    }
                 }
             }
         }
-        val result = found ?: return emptyList()
+        val result = found ?: listOf(first ?: return emptyList())
         classes[binaryName] = result
         return result
     }

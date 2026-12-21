@@ -55,13 +55,32 @@ class GeneratedProjectionModuleTest {
         assertEquals(listOf(1, 0, 0), initialized)
     }
 
+    @Test fun one_binary_class_keeps_all_aliases_in_producer_order_and_checks_the_full_key() {
+        val names = listOf("Alias.Aa", "Alias.BB", "Alias.Third")
+        val initialized = mutableListOf<Int>()
+        val module = indexed(names.joinToString("\n") { "${First::class.java.name}\t$it\tInterface\t\t$iid" }) {
+            generatedProjectionBlock("") { slot, initialize ->
+                if (initialize) initialized.add(slot)
+                First::class
+            }
+        }
+        registerGeneratedProjectionTypeIndexModule(module)
+        assertEquals(First::class, WinRTTypeRegistry.findByClass(First::class)?.kClass)
+        assertEquals(listOf(0, 1, 2), initialized)
+        names.forEach { assertEquals(First::class, WinRTTypeRegistry.findByName(it)?.kClass) }
+        assertEquals(listOf(0, 1, 2), initialized)
+    }
+
     @Test fun failed_or_recursive_initialization_does_not_publish_a_partial_slot() {
         var attempts = 0
+        var literals = 0
         val module = indexed("${First::class.java.name}\tRetry.First\tInterface\t\t$iid") {
             generatedProjectionBlock("") { _, initialize ->
                 if (initialize) {
                     assertNull(WinRTTypeRegistry.findByName("Retry.First"))
                     if (++attempts == 1) error("retry")
+                } else {
+                    literals++
                 }
                 First::class
             }
@@ -70,6 +89,12 @@ class GeneratedProjectionModuleTest {
         assertFailsWith<IllegalStateException> { WinRTTypeRegistry.findByClass(First::class) }
         assertEquals(First::class, WinRTTypeRegistry.findByName("Retry.First")?.kClass)
         assertEquals(2, attempts)
+        assertEquals(1, literals)
+        WinRTTypeRegistry.clearForTests()
+        registerGeneratedProjectionTypeIndexModule(module)
+        assertEquals(First::class, WinRTTypeRegistry.findByClass(First::class)?.kClass)
+        assertEquals(2, literals)
+        assertEquals(3, attempts)
     }
 
     @Test fun racing_first_lookups_reuse_the_descriptor_published_by_metadata() {
