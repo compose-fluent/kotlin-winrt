@@ -9,6 +9,10 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.coroutines.startCoroutine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -395,6 +399,55 @@ class WinRTAsyncInteropTest {
 
     // CsWinRT Windows.Foundation.cs AsTask checks Completed before constructing the bridge.
     // Kotlin retains a cancellable continuation so this path must still honor cancellation.
+    @Test
+    fun completed_await_resolves_the_job_once_and_checks_it_on_both_sides_of_get_results() {
+        PlatformAbi.confinedScope().use { scope ->
+            val completed = WinRTAsyncStatus.Completed
+            fun checkAwait(hasJob: Boolean = true, block: suspend (Job) -> Unit): Result<Unit> {
+                val parent = Job()
+                var reads = 0
+                var checks = 0
+                val observed = object : Job by parent {
+                    override val isActive: Boolean get() {
+                        checks++
+                        return parent.isActive
+                    }
+                }
+                val observedContext = object : CoroutineContext by EmptyCoroutineContext {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <E : CoroutineContext.Element> get(key: CoroutineContext.Key<E>): E? {
+                        if (key != Job) return null
+                        reads++
+                        return if (hasJob) observed as E else null
+                    }
+                }
+                var outcome: Result<Unit>? = null
+                block.startCoroutine(parent, object : Continuation<Unit> {
+                    override val context: CoroutineContext = observedContext
+                    override fun resumeWith(result: Result<Unit>) { outcome = result }
+                })
+                parent.cancel()
+                assertEquals(1, reads)
+                assertEquals(if (hasJob) 2 else 0, checks)
+                return checkNotNull(outcome)
+            }
+            checkAwait { FakeAsyncActionReference(scope, completed).await() }.getOrThrow()
+            checkAwait { assertEquals("value", FakeAsyncOperationReference(scope, completed, "value").await()) }.getOrThrow()
+            checkAwait { FakeAsyncActionWithProgressReference(scope, completed).await() }.getOrThrow()
+            checkAwait {
+                assertEquals("progress", FakeAsyncOperationWithProgressReference(scope, completed, "progress").await())
+            }.getOrThrow()
+            checkAwait(hasJob = false) { FakeAsyncActionReference(scope, completed).await() }.getOrThrow()
+            val failure = checkAwait { job ->
+                val operation = FakeAsyncOperationReference(scope, completed, "unused",
+                    resultsFailure = IllegalStateException("GetResults failed"))
+                operation.onResults = { job.cancel() }
+                operation.await()
+            }
+            assertFailsWith<CancellationException> { failure.getOrThrow() }
+        }
+    }
+
     @Test
     fun already_completed_await_preserves_cancellation_during_get_results() {
         PlatformAbi.confinedScope().use { scope ->

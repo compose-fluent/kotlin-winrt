@@ -3,12 +3,11 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.atomicfu.atomic
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.concurrent.Volatile
-import kotlin.coroutines.CoroutineContext
 
 open class WinRTAsyncReferenceBase internal constructor(
     comPtr: ComPtr,
@@ -745,10 +744,10 @@ open class WinRTAsyncOperationWithProgressReference<T, TProgress> internal const
     }
 }
 
-private fun WinRTAsyncInfoReference.initialAwaitStatus(context: CoroutineContext): WinRTAsyncStatus {
-    if (!context.isActive) {
+private fun WinRTAsyncInfoReference.initialAwaitStatus(job: Job?): WinRTAsyncStatus {
+    if (job?.isActive == false) {
         runCatching { cancel() }
-        context.ensureActive()
+        job.ensureActive()
     }
     return status()
 }
@@ -766,47 +765,49 @@ internal inline fun <T> consumeCompletedAsync(checkCancellation: () -> Unit, get
 
 @WinRTImmediateActionAwait
 suspend fun WinRTAsyncActionReference.await() {
-    val context = currentCoroutineContext()
-    return awaitActionStatus(context, initialAwaitStatus(context))
+    val job = currentCoroutineContext()[Job]
+    return awaitActionStatus(job, initialAwaitStatus(job))
 }
 
-internal suspend fun WinRTAsyncActionReference.awaitActionStatus(awaitContext: CoroutineContext, initialStatus: WinRTAsyncStatus) {
+// Keep only the status branch inline, so synchronous callers never enter a
+// suspend tail call. The pending path owns all registration and resumption.
+internal suspend inline fun WinRTAsyncActionReference.awaitActionStatus(job: Job?, initialStatus: WinRTAsyncStatus) {
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        return consumeCompletedAsync({ awaitContext.ensureActive() }) { getResults() }
+        return consumeCompletedAsync({ job?.ensureActive() }) { getResults() }
     }
     return awaitPending(initialStatus, "action", { it.getResults() }) { action, callback -> action.whenCompleted(callback) }
 }
 
 suspend fun <TProgress> WinRTAsyncActionWithProgressReference<TProgress>.await() {
-    val context = currentCoroutineContext()
-    val initialStatus = initialAwaitStatus(context)
+    val job = currentCoroutineContext()[Job]
+    val initialStatus = initialAwaitStatus(job)
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        return consumeCompletedAsync({ context.ensureActive() }) { getResults() }
+        return consumeCompletedAsync({ job?.ensureActive() }) { getResults() }
     }
     return awaitPending(initialStatus, "action", { it.getResults() }) { action, callback -> action.whenCompleted(callback) }
 }
 
 @WinRTImmediateOperationAwait
 suspend fun <T> WinRTAsyncOperationReference<T>.await(): T {
-    val context = currentCoroutineContext()
-    return awaitOperationStatus(context, initialAwaitStatus(context))
+    val job = currentCoroutineContext()[Job]
+    return awaitOperationStatus(job, initialAwaitStatus(job))
 }
 
-internal suspend fun <T> WinRTAsyncOperationReference<T>.awaitOperationStatus(
-    awaitContext: CoroutineContext,
+internal suspend inline fun <T> WinRTAsyncOperationReference<T>.awaitOperationStatus(
+    job: Job?,
     initialStatus: WinRTAsyncStatus,
 ): T {
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        return consumeCompletedAsync({ awaitContext.ensureActive() }) { getResults() }
+        return consumeCompletedAsync({ job?.ensureActive() }) { getResults() }
     }
     return awaitPending(initialStatus, "operation", { it.getResults() }) { operation, callback -> operation.whenCompleted(callback) }
 }
 
 suspend fun <T, TProgress> WinRTAsyncOperationWithProgressReference<T, TProgress>.await(): T {
-    val context = currentCoroutineContext()
-    val initialStatus = initialAwaitStatus(context)
+    val job = currentCoroutineContext()[Job]
+    val initialStatus = initialAwaitStatus(job)
     if (initialStatus == WinRTAsyncStatus.Completed) {
-        return consumeCompletedAsync({ context.ensureActive() }) { getResults() }
+        return consumeCompletedAsync({ job?.ensureActive() }) { getResults() }
     }
     return awaitPending(initialStatus, "operation", { it.getResults() }) { operation, callback -> operation.whenCompleted(callback) }
 }

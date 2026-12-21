@@ -3,7 +3,6 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlin.coroutines.CoroutineContext
 
 /** Only the vtable call borrows the receiver. A successful call transfers its own reference. */
 private fun readOwnedAsyncResult(receiver: IWinRTObject, slot: Int, argument: UInt): RawAddress =
@@ -53,19 +52,19 @@ private suspend inline fun <T : Any> consumeTemporaryAsync(
     pointer: RawAddress,
     status: (RawComPtr, Job?) -> WinRTAsyncStatus?,
     completed: (RawComPtr, Job?) -> T,
-    adopt: (RawComPtr, CoroutineContext?, Boolean, WinRTAsyncStatus?) -> T,
+    adoptStandard: (RawComPtr) -> T,
+    adoptAgile: (RawComPtr, Job?, Boolean, WinRTAsyncStatus?) -> T,
 ): T {
     require(!PlatformAbi.isNull(pointer)) { "Required value was null." }
     val raw = pointer.asRawComPtr()
     val agile = ComWrappersSupport.withProjectionFailureCleanup(pointer) { ComThreadingSupport.isFreeThreaded(raw) }
-    if (!agile) return adopt(raw, null, false, null)
-    val context: CoroutineContext
+    if (!agile) return adoptStandard(raw)
+    val job: Job?
     val active: Boolean
     val seen: WinRTAsyncStatus?
     val result: T?
     try {
-        context = currentCoroutineContext()
-        val job = context[Job]
+        job = currentCoroutineContext()[Job]
         active = job?.isActive ?: true
         seen = if (active) status(raw, job) else null
         result = if (seen == WinRTAsyncStatus.Completed) completed(raw, job) else null
@@ -77,17 +76,15 @@ private suspend inline fun <T : Any> consumeTemporaryAsync(
         releaseOwnedAsyncAfterTracking(pointer)
         return result
     }
-    return adopt(raw, context, active, seen)
+    return adoptAgile(raw, job, active, seen)
 }
 
 private suspend fun awaitOwnedAction(pointer: RawAddress) = consumeTemporaryAsync(
     pointer,
     status = { raw, job -> consumeAgileActionIfCompleted(raw) { job?.ensureActive() } },
     completed = { _, _ -> Unit }, // The fused action status call already consumed GetResults.
-    adopt = { raw, context, active, seen ->
-        if (context == null) adoptAction(raw, WinRTObjectReferenceMarshalingType.Standard).await()
-        else awaitAdoptedAgileAction(raw, context, active, seen)
-    },
+    adoptStandard = { raw -> adoptAction(raw, WinRTObjectReferenceMarshalingType.Standard).await() },
+    adoptAgile = { raw, job, active, seen -> awaitAdoptedAgileAction(raw, job, active, seen) },
 )
 
 private suspend fun <T : Any> awaitOwnedOperation(pointer: RawAddress, reader: TemporaryOperationReader<T>): T =
@@ -95,28 +92,27 @@ private suspend fun <T : Any> awaitOwnedOperation(pointer: RawAddress, reader: T
         pointer,
         status = { raw, _ -> readTemporaryOperationStatus(raw) },
         completed = { raw, job -> consumeCompletedAsync({ job?.ensureActive() }) { reader.read(raw) } },
-        adopt = { raw, context, active, seen -> awaitAdoptedOperation(raw, reader, context, active, seen) },
+        adoptStandard = { raw -> reader.adopt(raw, WinRTObjectReferenceMarshalingType.Standard).await() },
+        adoptAgile = { raw, job, active, seen -> awaitAdoptedAgileOperation(raw, reader, job, active, seen) },
     )
 
-private suspend fun <T : Any> awaitAdoptedOperation(
+private suspend fun <T : Any> awaitAdoptedAgileOperation(
     raw: RawComPtr,
     reader: TemporaryOperationReader<T>,
-    context: CoroutineContext?,
+    job: Job?,
     active: Boolean,
     seen: WinRTAsyncStatus?,
 ): T {
-    val mode = if (context == null) WinRTObjectReferenceMarshalingType.Standard else WinRTObjectReferenceMarshalingType.Agile
-    val operation = reader.adopt(raw, mode)
-    if (context == null) return operation.await()
-    return operation.awaitOperationStatus(context, operation.adoptedStatus(context, active, seen))
+    val operation = reader.adopt(raw, WinRTObjectReferenceMarshalingType.Agile)
+    return operation.awaitOperationStatus(job, operation.adoptedStatus(job, active, seen))
 }
 
 private fun WinRTAsyncInfoReference.adoptedStatus(
-    context: CoroutineContext, active: Boolean, seen: WinRTAsyncStatus?,
+    job: Job?, active: Boolean, seen: WinRTAsyncStatus?,
 ): WinRTAsyncStatus {
     if (!active) {
         runCatching { cancel() }
-        context.ensureActive()
+        checkNotNull(job).ensureActive()
         return status()
     }
     // Mirror readAsyncStatus: acquire the persistent IAsyncInfo only on a miss or Started.
@@ -129,12 +125,12 @@ private fun WinRTAsyncInfoReference.adoptedStatus(
 // synchronous completion frame. Adoption consumes the original reference.
 private suspend fun awaitAdoptedAgileAction(
     raw: RawComPtr,
-    context: CoroutineContext,
+    job: Job?,
     active: Boolean,
     seen: WinRTAsyncStatus?,
 ) {
     val action = adoptAction(raw, WinRTObjectReferenceMarshalingType.Agile)
-    return action.awaitActionStatus(context, action.adoptedStatus(context, active, seen))
+    return action.awaitActionStatus(job, action.adoptedStatus(job, active, seen))
 }
 
 private fun adoptAction(raw: RawComPtr, marshalingType: WinRTObjectReferenceMarshalingType): WinRTAsyncActionReference {
