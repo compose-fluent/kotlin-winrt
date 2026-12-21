@@ -67,12 +67,15 @@ internal fun splitNativeProjectionIdentities(
         val typeName = handle.arguments.getOrNull(0)
         if (typeName !is IrConst && (typeName as? IrCall)?.symbol?.owner?.correspondingPropertySymbol?.owner?.isConst != true) continue
         if ((handle.arguments.getOrNull(1) as? IrCall)?.symbol != fields[0].correspondingPropertySymbol?.owner?.getter?.symbol) continue
+        val interfaceId = handle.type.classOrNull?.owner?.properties?.singleOrNull {
+            it.name.asString() == "interfaceId" && !it.isVar
+        }?.getter?.takeIf { it.returnType == guid.type } ?: continue
         val initializer = metadata.declarations.filterIsInstance<IrAnonymousInitializer>().singleOrNull() ?: continue
         if (!initializer.isGeneratedProjectionRegistration(entry)) continue
 
         val name = Name.identifier("WinRTId\$" + owner.name.asString())
         if (file.declarations.any { it is IrClass && it.name == name }) continue
-        split.extract(context, file, name, entry, metadata, fields, initializer)
+        split.extract(context, file, name, entry, metadata, fields, initializer, interfaceId)
     }
     return split
 }
@@ -86,6 +89,7 @@ private fun NativeProjectionIdentities.extract(
     metadata: IrClass,
     fields: List<IrField>,
     initializer: IrAnonymousInitializer,
+    interfaceId: IrSimpleFunction,
 ) {
     val identity = context.irFactory.buildClass {
         name = identityName
@@ -102,7 +106,12 @@ private fun NativeProjectionIdentities.extract(
         visibility = DescriptorVisibilities.PRIVATE
     }
     val builder = DeclarationIrBuilder(context, ctor.symbol)
-    val moved = fields.associateWith { original ->
+    // The handle already owns the exact Guid object. Keep it as the single source
+    // for both public properties, including reads from a different generated file.
+    val (iid, handle) = fields
+    val newHandle = requireNotNull(handle.initializer).expression as IrConstructorCall
+    newHandle.arguments[1] = requireNotNull(iid.initializer).expression
+    val moved = fields.drop(1).associateWith { original ->
         val property = identity.addProperty {
             name = original.name
             visibility = DescriptorVisibilities.INTERNAL
@@ -114,15 +123,22 @@ private fun NativeProjectionIdentities.extract(
         }
         property.addDefaultGetter(identity, context.irBuiltIns)
         val source = requireNotNull(original.correspondingPropertySymbol?.owner?.getter)
-        reads[source.symbol] = requireNotNull(property.getter)
+        reads[source.symbol] = NativeProjectionIdentities.Read(requireNotNull(property.getter))
         field
     }
+    val handleGetter = requireNotNull(moved.getValue(handle).correspondingPropertySymbol?.owner?.getter)
+    val iidRead = NativeProjectionIdentities.Read(handleGetter, interfaceId)
+    reads[requireNotNull(iid.correspondingPropertySymbol?.owner?.getter).symbol] = iidRead
+    iid.initializer = DeclarationIrBuilder(context, iid.symbol).run { irExprBody(iidRead.build(this)) }
     val constants = metadata.declarations.filterIsInstance<IrProperty>().filter { it.isConst }
         .associate { it.getter?.symbol to it.backingField?.initializer?.expression }
     val getters = fields.associateBy { it.correspondingPropertySymbol?.owner?.getter?.symbol }
     val redirect = object : IrElementTransformerVoid() {
         override fun visitCall(expression: IrCall): IrExpression {
             getters[expression.symbol]?.let { field ->
+                if (field === iid) return builder.irCall(interfaceId.symbol).apply {
+                    dispatchReceiver = builder.irGetField(builder.irGet(identity.thisReceiver!!), moved.getValue(handle))
+                }
                 return builder.irGetField(builder.irGet(identity.thisReceiver!!), moved.getValue(field))
             }
             val constant = (constants[expression.symbol] as? IrConst)?.value as? String
@@ -176,8 +192,16 @@ private fun IrSimpleFunction.interfaceForwarder(): IrSimpleFunctionSymbol? {
 }
 
 internal class NativeProjectionIdentities {
+    @OptIn(UnsafeDuringIrConstructionAPI::class)
+    class Read(val getter: IrSimpleFunction, private val member: IrSimpleFunction? = null) {
+        fun build(builder: IrBuilderWithScope): IrExpression = with(builder) {
+            val value = irCall(getter.symbol).apply { dispatchReceiver = irGetObject((getter.parent as IrClass).symbol) }
+            if (member == null) value else irCall(member.symbol).apply { dispatchReceiver = value }
+        }
+    }
+
     val holders = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, IrClass>()
-    val reads = mutableMapOf<IrSimpleFunctionSymbol, IrSimpleFunction>()
+    val reads = mutableMapOf<IrSimpleFunctionSymbol, Read>()
     val forwarders = mutableMapOf<IrSimpleFunctionSymbol, IrSimpleFunctionSymbol>()
 
     // Only rewrite literal receivers. A computed Metadata expression can have
@@ -188,12 +212,8 @@ internal class NativeProjectionIdentities {
         module.transformChildrenVoid(object : IrElementTransformerVoid() {
             override fun visitCall(expression: IrCall): IrExpression {
                 if (expression.dispatchReceiver !is IrGetObjectValue) return super.visitCall(expression)
-                val getter = reads[expression.symbol]
-                if (getter != null) {
-                    val builder = DeclarationIrBuilder(context, getter.symbol, expression.startOffset, expression.endOffset)
-                    return builder.irCall(getter.symbol).apply {
-                        dispatchReceiver = builder.irGetObject((getter.parent as IrClass).symbol)
-                    }
+                reads[expression.symbol]?.let { read ->
+                    return read.build(DeclarationIrBuilder(context, read.getter.symbol, expression.startOffset, expression.endOffset))
                 }
                 val target = forwarders[expression.symbol] ?: return super.visitCall(expression)
                 expression.transformChildrenVoid(this)

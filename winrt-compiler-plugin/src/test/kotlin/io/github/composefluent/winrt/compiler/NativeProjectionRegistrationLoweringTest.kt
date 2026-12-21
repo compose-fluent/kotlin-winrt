@@ -251,6 +251,8 @@ class NativeProjectionRegistrationLoweringTest {
                 }
                 fun identityOnly() = Generated::class
                 fun directHandle() = Generated.TYPE_HANDLE
+                fun directIid() = Generated.IID
+                fun storedIid() = Generated.TYPE_HANDLE.interfaceId
                 fun query() = Generated.acquireInterface("query:", Generated.IID)
                 fun computedHandle() = run { mark("computed"); Generated.Metadata }.TYPE_HANDLE
                 fun dynamicWrap(): String = ComWrappersSupport.factory!!("wrapped:") as String
@@ -291,11 +293,14 @@ class NativeProjectionRegistrationLoweringTest {
                 repeat(2) { fixture.getMethod("identityOnly").invoke(null) }
                 val handle = fixture.getMethod("directHandle").invoke(null)
                 assertSame(handle, fixture.getMethod("directHandle").invoke(null))
+                val iid = fixture.getMethod("storedIid").invoke(null)
+                assertSame(iid, fixture.getMethod("directIid").invoke(null))
                 assertEquals("query:iid", fixture.getMethod("query").invoke(null))
                 assertEquals(mapOf("Generated" to 1), counts.invoke(null))
                 assertEquals("wrapped:iid", fixture.getMethod("dynamicWrap").invoke(null))
                 assertEquals(mapOf("Generated" to 1, "full" to 1), counts.invoke(null))
                 assertSame(handle, fixture.getMethod("computedHandle").invoke(null))
+                assertSame(iid, fixture.getMethod("directIid").invoke(null))
                 assertEquals(mapOf("Generated" to 1, "full" to 1, "computed" to 1), counts.invoke(null))
                 repeat(2) { fixture.getMethod("external").invoke(null) }
                 assertEquals(1, (counts.invoke(null) as Map<*, *>)["Hidden"])
