@@ -44,10 +44,11 @@ internal fun IrPluginContext.projectionClassLiteral(symbol: IrClassSymbol): IrCl
 
 /** Native counterpart of Runtime2 TypeMapInfo's per-type metadata provider initialization. */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-internal fun initializeNativeProjectionMetadata(
+private fun initializeNativeProjectionMetadata(
     module: IrModuleFragment,
     context: IrPluginContext,
     entries: List<KotlinWinRTProjectionRegistrarEntry>,
+    identities: Map<KotlinWinRTProjectionRegistrarEntry, IrClass>,
 ) {
     val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
     if (byMetadata.isEmpty()) return
@@ -61,7 +62,10 @@ internal fun initializeNativeProjectionMetadata(
             declaration.acceptChildrenVoid(this)
             val registrations = byMetadata[declaration.fqNameWhenAvailable?.asString()] ?: return
             val projectedClass = declaration.parent as IrClass
-            declaration.declarations.filterIsInstance<IrConstructor>().forEach { constructor ->
+            val identity = registrations.singleOrNull()?.let { identities[it] }
+            // The typed runtime-class registration already publishes the complete descriptor.
+            if (identity != null && registrations.single().kind == "RuntimeClass") return
+            (identity ?: declaration).declarations.filterIsInstance<IrConstructor>().forEach { constructor ->
                 val body = constructor.body as? IrBlockBody ?: return@forEach
                 val builder = DeclarationIrBuilder(context, constructor.symbol)
                 val calls = registrations.map { entry ->
@@ -88,7 +92,7 @@ internal fun initializeNativeProjectionMetadata(
  * using body rather than a module-wide table of every SDK KClass. Unreachable bodies and their
  * registrations can then be eliminated together by the Native linker.
  *
- * Each use touches the type's metadata singleton. Runtime-owned/mapped declarations without
+ * Each use touches the type's identity or metadata singleton. Runtime-owned/mapped declarations without
  * Metadata get a generated singleton with a private constructor instead. Its initialization
  * performs registration once; repeating it in a using body would parse IIDs and rebuild the
  * runtime type maps on every call. Like Metadata, the singleton is lazy and only reachable
@@ -108,6 +112,9 @@ internal fun lowerNativeProjectionRegistrations(
     val lookupFile = module.files.firstOrNull() ?: return
     val byClass = entries.groupBy { it.kotlinClassName }
     val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
+    val split = splitNativeProjectionIdentities(module, context, byClass)
+    val identities = split.holders
+    val byIdentity = identities.entries.associate { (entry, identity) -> identity to entry }
     val resolved = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, Pair<IrClassSymbol, IrClassSymbol?>>()
     val registrationObjects = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, IrClassSymbol>()
     val pending = mutableListOf<() -> Unit>()
@@ -182,6 +189,7 @@ internal fun lowerNativeProjectionRegistrations(
     }
 
     fun registration(entry: KotlinWinRTProjectionRegistrarEntry, builder: DeclarationIrBuilder): IrExpression {
+        identities[entry]?.let { return builder.irGetObject(it.symbol) }
         val (projectedClass, metadataClass) = resolved.getOrPut(entry) {
             val projectedClass = requireNotNull(context.findClassSymbol(
                 ClassId.topLevel(FqName(entry.kotlinClassName)), lookupFile,
@@ -253,10 +261,8 @@ internal fun lowerNativeProjectionRegistrations(
     }
     val sequences = mutableMapOf<IrFile, MutableMap<List<KotlinWinRTProjectionRegistrarEntry>, RegistrationSequence>>()
 
-    // C++/WinRT's generated shim already knows the interfaces of its receiver.
-    // A local Native implementation can publish their identities once when its
-    // required Metadata object is initialized. Other modules still validate
-    // their own registrar entries, including any incompatible declarations.
+    // A local generated receiver can establish its own interface registrations
+    // at construction. Other modules still validate their registrar entries.
     val receiverInterfaces = mutableMapOf<IrClass, Set<KotlinWinRTProjectionRegistrarEntry>>()
     val metadataInterfaces = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, Set<KotlinWinRTProjectionRegistrarEntry>>()
     val initializeReceiverInterfaces = mutableListOf<() -> Unit>()
@@ -269,7 +275,7 @@ internal fun lowerNativeProjectionRegistrations(
         val metadata = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
             it.kind == ClassKind.OBJECT && it.fqNameWhenAvailable?.asString() == entry.metadataClassName
         } ?: continue
-        val constructor = metadata.constructors.singleOrNull() ?: continue
+        val constructor = (identities[entry] ?: metadata).constructors.singleOrNull() ?: continue
         val body = constructor.body as? IrBlockBody ?: continue
         val delegation = body.statements.firstOrNull() as? IrDelegatingConstructorCall ?: continue
         if (delegation.symbol.owner.parent != context.irBuiltIns.anyClass.owner ||
@@ -302,6 +308,7 @@ internal fun lowerNativeProjectionRegistrations(
             while (enclosing is IrDeclaration) {
                 if (enclosing is IrFunction && enclosing.isInline) inlineScope = true
                 if (enclosing is IrClass) {
+                    byIdentity[enclosing]?.let(enclosingEntries::add)
                     val name = enclosing.fqNameWhenAvailable?.asString()
                     byClass[name]?.let(enclosingEntries::addAll)
                     byMetadata[name]?.let(enclosingEntries::addAll)
@@ -378,6 +385,8 @@ internal fun lowerNativeProjectionRegistrations(
     callerInitializedGetters += callerInitializedPrivateGetters(module, registrationsByBody, privateGetters)
     pending.forEach { it() }
     initializeReceiverInterfaces.forEach { it() }
+    split.redirectReads(module, context)
+    initializeNativeProjectionMetadata(module, context, entries, identities)
 }
 
 /** Every super-constructor must receive a value read directly from Metadata.

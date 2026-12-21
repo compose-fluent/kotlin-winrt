@@ -488,7 +488,6 @@ class KotlinWinRTIrGenerationExtension(
             lowerNativeProjectionRegistrations(moduleFragment, pluginContext, projectionRegistrarEntries,
                 collector, if (usagePath == null) null else discoveries.values.flatMap { it.entries }
                     .distinct().sortedBy { it.kotlinClassName })
-            initializeNativeProjectionMetadata(moduleFragment, pluginContext, projectionRegistrarEntries)
         } else {
             val projectionSupportInitialize = if (emitProjectionSupport) {
                 jvmInitializer ?: addProjectionSupportInitializerFunction(
@@ -579,16 +578,6 @@ class KotlinWinRTIrGenerationExtension(
             else -> runtimeClassNames.firstOrNull { runtimeClassName ->
                 runtimeClassName.equals(projectionPackageToMetadataName(targetName), ignoreCase = true)
             }
-        }
-
-    @OptIn(UnsafeDuringIrConstructionAPI::class)
-    private fun IrFile.isKotlinWinRTGeneratedFile(): Boolean =
-        annotations.any { annotation ->
-            annotation.symbol.owner.parentClassOrNull?.fqNameWhenAvailable?.asString() == "kotlin.Suppress" &&
-                annotation.arguments.any { argument ->
-                    argument.stringConstantValue() == KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER ||
-                        KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER in argument.stringArrayConstantValue()
-                }
         }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)
@@ -885,14 +874,6 @@ class KotlinWinRTIrGenerationExtension(
             val Empty = ResolvedAuthoredRuntimeClassAnnotation(emptyList(), emptyList(), null, emptyList())
         }
     }
-
-    private fun IrExpression?.stringArrayConstantValue(): List<String> {
-        val vararg = this as? IrVararg ?: return emptyList()
-        return vararg.elements.mapNotNull { element -> (element as? IrConst)?.value as? String }
-    }
-
-    private fun IrExpression?.stringConstantValue(): String =
-        (this as? IrConst)?.value as? String ?: ""
 
     private fun validateAuthoredType(
         klass: IrClass,
@@ -1615,6 +1596,24 @@ class KotlinWinRTIrGenerationExtension(
             "io.github.composefluent.winrt.runtime.WinRTAuthoringSupportIntrinsic"
     }
 }
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+internal fun IrFile.isKotlinWinRTGeneratedFile(): Boolean =
+    annotations.any { annotation ->
+        annotation.symbol.owner.parentClassOrNull?.fqNameWhenAvailable?.asString() == "kotlin.Suppress" &&
+            annotation.arguments.any { argument ->
+                argument.stringConstantValue() == KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER ||
+                    KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER in argument.stringArrayConstantValue()
+            }
+    }
+
+private fun IrExpression?.stringArrayConstantValue(): List<String> {
+    val vararg = this as? IrVararg ?: return emptyList()
+    return vararg.elements.mapNotNull { element -> (element as? IrConst)?.value as? String }
+}
+
+private fun IrExpression?.stringConstantValue(): String =
+    (this as? IrConst)?.value as? String ?: ""
 
 private const val KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER = "KOTLIN_WINRT_GENERATED"
 

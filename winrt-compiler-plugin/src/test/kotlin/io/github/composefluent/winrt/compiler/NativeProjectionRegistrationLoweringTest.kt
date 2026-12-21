@@ -19,6 +19,7 @@ import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 import org.jetbrains.kotlin.ir.expressions.IrGetObjectValue
 import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.junit.Assert.*
@@ -202,6 +203,21 @@ class NativeProjectionRegistrationLoweringTest {
             """.trimIndent()) }
             val runtime = File(root, "Registry.kt").apply { writeText("""
                 package io.github.composefluent.winrt.runtime
+                annotation class WinRTMetadataType(val name: String, val kind: Kind) {
+                    enum class Kind { Interface }
+                }
+                class Guid(val text: String)
+                class WinRTTypeHandle(val name: String, val interfaceId: Guid)
+                fun acquireInterfaceReference(value: String, iid: Guid) = value + iid.text
+                object ComWrappersSupport {
+                    var factory: ((String) -> Any)? = null
+                    fun registerInterfaceProjectionFactory(handle: WinRTTypeHandle, wrap: (String) -> Any): Boolean {
+                        check(handle.name == "demand.Generated" && handle.interfaceId.text == "iid")
+                        check(factory == null)
+                        factory = wrap
+                        return true
+                    }
+                }
                 class WinUIXamlTypeDefinition(val type: kotlin.reflect.KClass<*>, val name: String,
                     val baseName: String, val members: List<WinUIXamlMemberDefinition>)
                 class WinUIXamlMemberDefinition(val name: String, val typeName: String, val get: () -> Any?)
@@ -215,6 +231,26 @@ class NativeProjectionRegistrationLoweringTest {
                     demand.typeNames[name] = type
                 }
             """.trimIndent()) }
+            val identities = File(root, "Identities.kt").apply { writeText("""
+                @file:Suppress("KOTLIN_WINRT_GENERATED")
+                package demand
+                import io.github.composefluent.winrt.runtime.*
+                @WinRTMetadataType("Demand.Generated", WinRTMetadataType.Kind.Interface)
+                interface Generated {
+                    companion object Metadata {
+                        val IID = Guid("iid")
+                        val TYPE_HANDLE = WinRTTypeHandle("demand.Generated", IID)
+                        init { ComWrappersSupport.registerInterfaceProjectionFactory(TYPE_HANDLE) { wrap(it) } }
+                        internal fun acquireInterface(value: String, iid: Guid) = acquireInterfaceReference(value, iid)
+                        fun wrap(value: String) = value + IID.text
+                    }
+                }
+                fun identityOnly() = Generated::class
+                fun directHandle() = Generated.TYPE_HANDLE
+                fun query() = Generated.acquireInterface("query:", Generated.IID)
+                fun computedHandle() = run { mark("computed"); Generated.Metadata }.TYPE_HANDLE
+                fun dynamicWrap(): String = ComWrappersSupport.factory!!("wrapped:") as String
+            """.trimIndent()) }
             val output = File(root, "classes")
             val messages = ByteArrayOutputStream()
             val stdlib = File(Unit::class.java.protectionDomain.codeSource.location.toURI())
@@ -222,8 +258,22 @@ class NativeProjectionRegistrationLoweringTest {
             val exit = PrintStream(messages).use { K2JVMCompiler().exec(it,
                 "-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", stdlib.absolutePath,
                 "-Xplugin=${plugins.joinToString(",")}", "-d", output.absolutePath,
-                input.absolutePath, calls.absolutePath, runtime.absolutePath) }
+                input.absolutePath, calls.absolutePath, runtime.absolutePath, identities.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, exit)
+            // Isolate the generated registry from the real runtime on the test classpath.
+            URLClassLoader(arrayOf(output.toURI().toURL(), stdlib.toURI().toURL()), ClassLoader.getPlatformClassLoader()).use { loader ->
+                val fixture = loader.loadClass("demand.IdentitiesKt")
+                val counts = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts")
+                repeat(2) { fixture.getMethod("identityOnly").invoke(null) }
+                val handle = fixture.getMethod("directHandle").invoke(null)
+                assertSame(handle, fixture.getMethod("directHandle").invoke(null))
+                assertEquals("query:iid", fixture.getMethod("query").invoke(null))
+                assertEquals(mapOf("Generated" to 1), counts.invoke(null))
+                assertEquals("wrapped:iid", fixture.getMethod("dynamicWrap").invoke(null))
+                assertEquals(mapOf("Generated" to 1, "full" to 1), counts.invoke(null))
+                assertSame(handle, fixture.getMethod("computedHandle").invoke(null))
+                assertEquals(mapOf("Generated" to 1, "full" to 1, "computed" to 1), counts.invoke(null))
+            }
             URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use { loader ->
                 assertEquals("Demand.Unused", loader.loadClass("demand.UseKt").getField("UNUSED_NAME").get(null))
                 val names = loader.loadClass("demand.CallsKt").getMethod("run").invoke(null) as Set<*>
@@ -286,6 +336,7 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "RuntimeClass", "", "demand.$it.Metadata", "")
                 } + KotlinWinRTProjectionRegistrarEntry("demand.LayeredReceiver", "Demand.LayeredReceiver", "RuntimeClass", "", "", "") +
+                    KotlinWinRTProjectionRegistrarEntry("demand.Generated", "Demand.Generated", "Interface", "", "demand.Generated.Metadata", "iid") +
                     listOf("ReceiverContract", "ParameterContract", "ChildContract", "RootContract").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "Interface", "", "", "")
                 }
@@ -393,7 +444,14 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 check((read.body as IrBlockBody).statements.first() is IrGetObjectValue) {
                     "The dominating caller must retain the metadata dependency"
                 }
-                initializeNativeProjectionMetadata(moduleFragment, pluginContext, entries)
+                val full = classes.getValue("Generated").declarations.filterIsInstance<IrClass>().single()
+                    .declarations.filterIsInstance<IrConstructor>().single()
+                val mark = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrSimpleFunction>()
+                    .single { it.name.asString() == "mark" }
+                val builder = DeclarationIrBuilder(pluginContext, full.symbol)
+                (full.body as IrBlockBody).statements.add(1, builder.irCall(mark.symbol).apply {
+                    arguments[0] = builder.irString("full")
+                })
             }
         })
     }
