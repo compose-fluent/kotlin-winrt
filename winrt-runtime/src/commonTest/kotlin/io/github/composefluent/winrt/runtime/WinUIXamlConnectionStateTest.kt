@@ -2,8 +2,104 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.*
 
+@OptIn(InternalWinRTApi::class)
 class WinUIXamlConnectionStateTest {
-    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun disconnect_revokes_all_selected_receivers_before_any_remover_even_on_failure() {
+        val state = WinUIXamlConnectionState()
+        val selected = mutableListOf<WinUIXamlEventTarget>()
+        val removed = mutableListOf<Int>()
+        val source = Any()
+        val receiver = Any()
+        lateinit var independent: WinUIXamlEventTarget
+        state.subscribeEvent(2, source, receiver, false, false, { _, _: Int -> }) { independent = it; 0 }
+        for (token in 1..2) {
+            state.subscribeEvent(1, source, receiver, false, token == 2, { publisher, id: Int ->
+                assertSame(source, publisher)
+                assertTrue(selected.all { it.detached })
+                assertSame(receiver, independent.current())
+                removed += id
+                if (id == 2) error("failed")
+            }) { selected += it; token }
+        }
+        assertTrue(selected.all { it.current() === receiver })
+        assertEquals("failed", assertFailsWith<IllegalStateException> { state.disconnect(1) }.message)
+        assertEquals(listOf(2, 1), removed)
+        assertTrue(selected.all { it.current() == null })
+        assertFailsWith<IllegalStateException> {
+            state.subscribeEvent(1, source, receiver, false, false, { _, _: Int -> }) { fail("add after failure") }
+        }
+        state.close()
+        assertTrue(independent.detached)
+    }
+
+    @Test
+    fun add_may_disconnect_or_close_before_returning_its_token() {
+        for (permanent in listOf(false, true)) {
+            val state = WinUIXamlConnectionState()
+            val source = Any()
+            val receiver = Any()
+            val removed = mutableListOf<Int>()
+            state.subscribeEvent(1, source, receiver, false, false, { _, id: Int -> removed += id }) {
+                assertSame(receiver, it.current())
+                if (permanent) state.close() else state.disconnect(1)
+                assertNull(it.current())
+                47
+            }
+            state.close()
+            assertEquals(listOf(47), removed)
+        }
+    }
+
+    @Test
+    fun failing_add_revokes_copied_callback_and_preserves_reentrant_replacement() {
+        val state = WinUIXamlConnectionState()
+        val receiver = Any()
+        lateinit var stale: WinUIXamlEventTarget
+        lateinit var live: WinUIXamlEventTarget
+        val removed = mutableListOf<Int>()
+        val remove = { _: Any, token: Int -> removed.add(token); Unit }
+        val cause = IllegalStateException("add")
+        assertSame(cause, assertFailsWith<IllegalStateException> {
+            state.subscribeEvent(1, Any(), receiver, false, false, remove) {
+                stale = it
+                state.subscribeEvent(1, Any(), receiver, false, false, remove) { next -> live = next; 9 }
+                throw cause
+            }
+        })
+        assertNull(stale.current())
+        assertSame(receiver, live.current())
+        state.disconnectAll()
+        assertNull(live.current())
+        assertEquals(listOf(9), removed)
+    }
+
+    @Test
+    fun lifetime_seals_sibling_callbacks_before_releasing_resources_and_templates_match_identity() {
+        data class Source(val id: Int)
+        val first = Source(1)
+        val second = Source(1)
+        val state = WinUIXamlConnectionState()
+        val lifetime = WinRTLifetime()
+        lifetime.capture { registerWinUIXamlComponent(state, null) }
+        val targets = mutableListOf<WinUIXamlEventTarget>()
+        val removed = mutableListOf<Source>()
+        for (publisher in listOf(first, second)) {
+            state.subscribeEvent(3, publisher, this, true, false, { source, _: Int -> removed += source }) {
+                targets += it
+                1
+            }
+        }
+        state.disconnectTemplate(3, first)
+        assertSame(first, removed.single())
+        assertNull(targets.first().current())
+        assertSame(this, targets.last().current())
+        lifetime.onClose { assertNull(targets.last().current()) }
+        lifetime.close()
+        assertSame(second, removed.last())
+        assertTrue(targets.all { it.detached })
+    }
+
     @Test
     fun repeated_template_ids_reconnect_by_publisher_identity_and_retire_together() {
         data class Publisher(val id: Int)

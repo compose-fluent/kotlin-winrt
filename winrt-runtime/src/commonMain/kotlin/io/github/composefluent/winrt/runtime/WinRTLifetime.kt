@@ -11,16 +11,22 @@ package io.github.composefluent.winrt.runtime
 class WinRTLifetime : AutoCloseable {
     private val thread = platformCurrentThreadToken()
     private var resources: MutableList<AutoCloseable>? = null
-    private var sharedHandle = ManagedWeakTarget.of<WinRTLifetime>(null)
+    private var sharedHandle: Handle? = null
     var isClosed: Boolean = false
         private set
 
     // One handle per generation, shared by the connectors of this mount. A delayed
     // listener must not make the enclosing lifetime and all its siblings a GC root.
-    internal fun handle(): ManagedWeakTarget<WinRTLifetime> {
-        if (sharedHandle.handle == null) sharedHandle = ManagedWeakTarget.of(this)
-        return sharedHandle
+    internal class Handle(lifetime: WinRTLifetime) {
+        private val owner = ManagedWeakTarget.of(lifetime)
+        @kotlin.concurrent.Volatile
+        var closed = lifetime.isClosed
+            internal set
+
+        fun get(): WinRTLifetime? = owner.get()
     }
+
+    internal fun handle(): Handle = sharedHandle ?: Handle(this).also { sharedHandle = it }
 
     internal fun checkThread() {
         check(thread == platformCurrentThreadToken()) { "WinRT lifetime accessed from a different thread" }
@@ -68,6 +74,8 @@ class WinRTLifetime : AutoCloseable {
         checkThread()
         if (isClosed) return
         isClosed = true
+        // Removers may synchronously invoke a callback from a different resource.
+        sharedHandle?.closed = true
         val pending = resources ?: return
         resources = null
         withoutCapture {

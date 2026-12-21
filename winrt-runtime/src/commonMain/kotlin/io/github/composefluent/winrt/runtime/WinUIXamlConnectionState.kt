@@ -1,4 +1,33 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.runtime
+
+/**
+ * The only receiver captured by a generated event delegate. Native code can keep a
+ * copy after removal, so this must never link back to the subscription or its source.
+ * Ordinary handlers keep the component alive while connected. x:Bind stays weak.
+ */
+@InternalWinRTApi
+class WinUIXamlEventTarget internal constructor(
+    receiver: Any,
+    private val weak: Boolean,
+    private val owner: WinRTLifetime.Handle?,
+) {
+    @kotlin.concurrent.Volatile
+    private var value: Any? = if (weak) WeakReference(receiver) else receiver
+
+    fun current(): Any? {
+        val target = value ?: return null
+        if (owner?.closed == true) return null
+        if (!weak) return target
+        // Resolving a native weak reference can itself re-enter disconnect.
+        val resolved = (target as WeakReference<*>).tryGetTarget()
+        return if (value === target && owner?.closed != true) resolved else null
+    }
+
+    internal val detached: Boolean get() = value == null
+    internal fun detach() { value = null }
+}
 
 /**
  * Compiler-owned ordinary XAML event subscriptions, separate from binding tracking.
@@ -14,15 +43,15 @@ class WinUIXamlConnectionState : AutoCloseable {
     private var failure: Throwable? = null
     private var closed = false
     private var templates: MutableList<ManagedWeakTarget<WinUIXamlBindingScope>>? = null
-    internal var owner = ManagedWeakTarget.of<WinRTLifetime>(null)
-    private val managed: Boolean get() = owner.handle != null
+    internal var owner: WinRTLifetime.Handle? = null
+    private val managed: Boolean get() = owner != null
 
     /** Re-enter only this component's owner when XAML calls back after construction. */
     internal inline fun runConnected(block: () -> Unit) {
         if (closed) return
         if (!managed) return block()
         // Losing a weak owner is not a permanent exit. Only close seals a component.
-        val lifetime = owner.get() ?: return block()
+        val lifetime = owner?.get() ?: return block()
         lifetime.checkThread()
         if (!lifetime.isClosed) lifetime.withOwner(block)
     }
@@ -33,7 +62,7 @@ class WinUIXamlConnectionState : AutoCloseable {
     fun acceptConnection(target: Any?): Boolean {
         if (closed) return false
         if (!managed) return true
-        val lifetime = owner.get()
+        val lifetime = owner?.get()
         if (lifetime?.isClosed == true) return false
         lifetime?.checkThread()
         (target as? WinRTObjectBase<*>)?.tryGetInitializedNativeObject()?.joinXamlTracker()
@@ -44,13 +73,52 @@ class WinUIXamlConnectionState : AutoCloseable {
     internal fun trackTemplate(scope: WinUIXamlBindingScope) {
         if (closed) return scope.close()
         if (!managed) return
-        if (owner.get()?.isClosed == true) return scope.close()
+        if (owner?.closed == true) return scope.close()
         scope.bindToOwner()
         val children = templates ?: mutableListOf<ManagedWeakTarget<WinUIXamlBindingScope>>().also { templates = it }
         // Prune dead slots on geometric growth, without a scan for each realized item.
         val count = children.size
         if (count >= 16 && count and (count - 1) == 0) children.removeAll { it.get() == null }
         children.add(ManagedWeakTarget.of(scope))
+    }
+
+    /**
+     * Reserve the slot before entering foreign code. A synchronous disconnect can
+     * then revoke a copied callback even before add returns its removal token.
+     */
+    @InternalWinRTApi
+    fun <Source : Any, Registration> subscribeEvent(
+        connectionId: Int,
+        source: Source,
+        receiver: Any,
+        template: Boolean,
+        weak: Boolean,
+        remove: (Source, Registration) -> Unit,
+        add: (WinUIXamlEventTarget) -> Registration,
+    ) {
+        if (closed || owner?.closed == true) return
+        checkHealthy()
+        val target = WinUIXamlEventTarget(receiver, weak, owner)
+        val publisher = if (template) ManagedWeakTarget.of(source) else null
+        val entry = XamlSubscription(connectionId, subscriptions, publisher, target)
+        subscriptions = entry
+        val registration = try {
+            add(target)
+        } catch (error: Throwable) {
+            target.detach()
+            subscriptions = subscriptions?.unlink(entry)
+            throw error
+        }
+        if (target.detached || closed || owner?.closed == true || failure != null) {
+            target.detach()
+            subscriptions = subscriptions?.unlink(entry)
+            return removeLate(source, registration, remove)
+        }
+        entry.remove = if (publisher == null) {
+            { remove(source, registration) }
+        } else {
+            { publisher.get()?.let { remove(it, registration) } }
+        }
     }
 
     fun <Source : Any, Registration> trackEvent(
@@ -60,6 +128,15 @@ class WinUIXamlConnectionState : AutoCloseable {
         remove: (Source, Registration) -> Unit,
     ) {
         // A source can synchronously retire its owner while add is still returning the token.
+        if (closed || failure != null) return removeLate(source, registration, remove)
+        subscriptions = XamlSubscription(connectionId, subscriptions) { remove(source, registration) }
+    }
+
+    private fun <Source : Any, Registration> removeLate(
+        source: Source,
+        registration: Registration,
+        remove: (Source, Registration) -> Unit,
+    ) {
         if (closed) return remove(source, registration)
         failure?.let { error ->
             try { remove(source, registration) } catch (cleanup: Throwable) {
@@ -67,7 +144,12 @@ class WinUIXamlConnectionState : AutoCloseable {
             }
             throw IllegalStateException("XAML event cleanup failed; restart the component", error)
         }
-        subscriptions = XamlSubscription(connectionId, subscriptions) { remove(source, registration) }
+        try {
+            remove(source, registration)
+        } catch (error: Throwable) {
+            failure = error
+            throw error
+        }
     }
 
     /** A template can realize a connection ID many times. Keep each original publisher weak. */
@@ -96,6 +178,7 @@ class WinUIXamlConnectionState : AutoCloseable {
     override fun close() {
         if (closed) return
         closed = true
+        subscriptions?.detachReceivers()
         hotReloadBaseline = null
         val children = templates
         templates = null
@@ -103,11 +186,20 @@ class WinUIXamlConnectionState : AutoCloseable {
         if (children != null) for (index in children.lastIndex downTo 0) {
             error = error.attemptRelease { children[index].get()?.close() }
         }
-        error.attemptRelease { release(null) }?.let { throw it }
+        error.attemptRelease { drain(null) }?.let { throw it }
+    }
+
+    private fun checkHealthy() {
+        if (!closed) failure?.let { throw IllegalStateException("XAML event cleanup failed; restart the component", it) }
     }
 
     private fun release(connectionId: Int?, source: Any? = null) {
-        if (!closed) failure?.let { throw IllegalStateException("XAML event cleanup failed; restart the component", it) }
+        checkHealthy()
+        if (connectionId == null) subscriptions?.detachReceivers()
+        drain(connectionId, source)
+    }
+
+    private fun drain(connectionId: Int?, source: Any? = null) {
         subscriptions?.drain(connectionId, source) { subscriptions = it }?.let {
             failure = it
             throw it

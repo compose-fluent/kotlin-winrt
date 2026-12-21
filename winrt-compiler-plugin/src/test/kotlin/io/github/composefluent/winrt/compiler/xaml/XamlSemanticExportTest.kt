@@ -195,15 +195,18 @@ class XamlSemanticExportTest {
                     private fun onChanged(sender: Any?, args: Any?) { check(sender === child); calls++ }
                 }
                 fun exercise() {
-                    val page = MainPage()
+                    val lifetime = io.github.composefluent.winrt.runtime.WinRTLifetime()
+                    val page = lifetime.capture { MainPage() }
                     page._kotlinXamlCompleteConstruction()
                     check(page.starts == 1)
                     val original = page.child
                     page.updateBindings()
                     check(original.text == "normal")
-                    original.callback!!.invoke(original, null)
+                    val stale = original.callback!!
+                    stale.invoke(original, null)
                     page.connect(1, Page())
                     check(original.callback == null)
+                    stale.invoke(original, null)
                     page.child.callback!!.invoke(page.child, null)
                     check(page.calls == 2)
                     val dev = io.github.composefluent.winrt.runtime.isWinUIXamlDevelopmentBuild()
@@ -218,6 +221,11 @@ class XamlSemanticExportTest {
                     page.updateBindings()
                     check(page.child.text == if (dev) "" else "changed")
                     page.stopDesignBindings()
+                    val late = page.child.callback!!
+                    lifetime.close()
+                    check(page.child.callback == null)
+                    late.invoke(page.child, null)
+                    check(page.calls == 2)
                 }
             """.trimIndent())
             val output = File(root, "classes")

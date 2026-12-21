@@ -327,31 +327,16 @@ internal class XamlPageBodies(private val index: WinUIXamlDeclarationIndex, priv
                                         "${page.resourcePath}:${event.location.line}:${event.location.column}: " +
                                             "handler ${event.handlerName} no longer matches ${event.delegateTypeName}; rebuild XAML semantic symbols"
                                     }
-                                    val addCall = irCall(add.symbol).apply {
-                                        dispatchReceiver = irGet(target)
-                                        arguments[1] = if (!connection.isTemplateChild && connection.elementName != null)
-                                            xamlReloadableEvent(pluginContext, this@irBlock, klass, requireNotNull(connect.dispatchReceiverParameter),
-                                                target, delegateType, handler, page.className, page.resourcePath, page.sourceHash,
-                                                requireNotNull(connection.elementName), event.name)
-                                        else irSamConversion(xamlFunctionReference(pluginContext, handler,
-                                            irGet(requireNotNull(connect.dispatchReceiverParameter))), delegateType)
-                                    }
                                     val remove = (classes[event.declaringTypeName] ?: projection(event.declaringTypeName)).functions.single {
                                         it.name.asString() == "remove${event.name}" && it.parameters.count { p -> p.kind == IrParameterKind.Regular } == 1
                                     }
-                                    val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
-                                    val callback = irTemporary(requireNotNull(addCall.arguments[1]))
-                                    addCall.arguments[1] = irGet(callback)
-                                    val registration = irGet(irTemporary(xamlEventRegistration(this, addCall, irGet(callback), registrationType)))
-                                    val track = if (connection.isTemplateChild) "trackTemplateEvent" else "trackEvent"
-                                    +irCall(connectionStateClass.functions.single { it.name.asString() == track }).apply {
-                                        dispatchReceiver = irGetField(irGet(requireNotNull(connect.dispatchReceiverParameter)), connectionState)
-                                        typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
-                                        typeArguments[1] = registrationType
-                                        arguments[1] = irInt(connection.id)
-                                        arguments[2] = irGet(target)
-                                        arguments[3] = registration
-                                        arguments[4] = xamlFunctionReference(pluginContext, remove)
+                                    val receiver = requireNotNull(connect.dispatchReceiverParameter)
+                                    +xamlEventSubscription(pluginContext, irGetField(irGet(receiver), connectionState),
+                                        connection.id, target, irGet(receiver), connection.isTemplateChild, false, add, remove
+                                    ) { body, edge ->
+                                        xamlReloadableEvent(pluginContext, body, klass, receiver, target, delegateType,
+                                            handler, page.className, page.resourcePath, page.sourceHash,
+                                            connection.elementName.takeUnless { connection.isTemplateChild }, event.name, edge)
                                     }
                                 }
                                 if (bindingOnly && connection.bindings.any { it.isEvent }) {

@@ -632,53 +632,32 @@ internal class XamlCompiledBindingBodies(
         val add = projection(binding.declaringTypeName).functions.single { it.name.asString() == "add${binding.name}" }
         val remove = projection(binding.declaringTypeName).functions.single { it.name.asString() == "remove${binding.name}" }
         val delegateType = add.parameters.single { it.kind == IrParameterKind.Regular }.type
-        val delegateClass = requireNotNull(delegateType.classOrNull).owner
-        val invoke = delegateClass.functions.single { it.name.asString() == "invoke" }
-        val types = invoke.parameters.filter { it.kind == IrParameterKind.Regular }.map { parameter ->
-            xamlIrMemberType(delegateType, delegateClass, parameter.type)
-        }
-        require(types.size == 2) { "Compiled event binding ${binding.name} requires a two-parameter WinRT delegate" }
         val callbackClass = if (scope == null) klass else requireNotNull(pluginContext.referenceClass(xamlBindingScopeId)).owner
-        val dispatch = lambda(builder, listOf(callbackClass.defaultType) + types) { body, parameters ->
-            val path = binding.expression
-            require(path.kind == "member") { "Compiled event ${binding.name} requires a method path" }
-            val source = evaluate(requireNotNull(path.receiver), body, klass, {
-                if (scope == null) body.irGet(parameters[0]) else convert(body.irCall(requireNotNull(property(callbackClass, "dataRoot")?.getter).symbol).apply {
-                    dispatchReceiver = body.irGet(parameters[0])
-                }, requireNotNull(dataType).makeNullable(), body, binding.name)
-            })
-            val functions = functions(requireNotNull(source.type.classOrNull).owner, requireNotNull(path.name))
-            val handler = functions.singleOrNull { it.parameters.count { p -> p.kind == IrParameterKind.Regular } == types.size }
-                ?: functions.singleOrNull { it.parameters.none { p -> p.kind == IrParameterKind.Regular } }
-                ?: error("Compiled event ${binding.name}: missing or ambiguous method ${path.name}")
-            nullableCall(source, pluginContext.irBuiltIns.unitType, body) { objectValue -> body.irCall(handler.symbol).apply {
-                dispatchReceiver = objectValue
-                handler.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
-                    arguments[index + 1] = convert(body.irGet(parameters[index + 1]), parameter.type, body, binding.name)
-                }
-            } }
-        }
-        val handler = irSamConversion(irCall(runtime("weakXamlBindingCallback")).apply {
-            typeArguments[0] = callbackClass.defaultType; typeArguments[1] = types[0]; typeArguments[2] = types[1]
-            type = pluginContext.irBuiltIns.functionN(2).symbol.typeWith(types + pluginContext.irBuiltIns.unitType)
-            arguments[0] = scope ?: receiver; arguments[1] = dispatch
-        }, delegateType)
         irBlock {
             val eventSource = irTemporary(target)
-            val callback = irTemporary(handler)
-            val registrationType = remove.parameters.single { it.kind == IrParameterKind.Regular }.type
-            val addCall = irCall(add.symbol).apply { dispatchReceiver = irGet(eventSource); arguments[1] = irGet(callback) }
-            val registration = irTemporary(xamlEventRegistration(this, addCall, irGet(callback), registrationType))
-            +irCall(requireNotNull(pluginContext.referenceClass(xamlConnectionStateId)).owner.functions.single {
-                it.name.asString() == "trackEvent"
-            }).apply {
-                dispatchReceiver = eventConnections(this@irBlock, bindingState)
-                typeArguments[0] = requireNotNull(remove.dispatchReceiverParameter).type
-                typeArguments[1] = registrationType
-                arguments[1] = irInt(connectionId)
-                arguments[2] = irGet(eventSource)
-                arguments[3] = irGet(registration)
-                arguments[4] = xamlFunctionReference(pluginContext, remove)
+            +xamlEventSubscription(pluginContext, eventConnections(this, bindingState), connectionId, eventSource,
+                scope ?: receiver, false, true, add, remove
+            ) { registration, edge ->
+                registration.xamlEventDelegate(pluginContext, edge, delegateType, callbackClass.defaultType) { body, active, parameters ->
+                    require(parameters.size == 2) { "Compiled event binding ${binding.name} requires a two-parameter WinRT delegate" }
+                    val path = binding.expression
+                    require(path.kind == "member") { "Compiled event ${binding.name} requires a method path" }
+                    val source = evaluate(requireNotNull(path.receiver), body, klass, {
+                        if (scope == null) body.irGet(active) else convert(body.irCall(requireNotNull(property(callbackClass, "dataRoot")?.getter).symbol).apply {
+                            dispatchReceiver = body.irGet(active)
+                        }, requireNotNull(dataType).makeNullable(), body, binding.name)
+                    })
+                    val functions = functions(requireNotNull(source.type.classOrNull).owner, requireNotNull(path.name))
+                    val handler = functions.singleOrNull { it.parameters.count { p -> p.kind == IrParameterKind.Regular } == parameters.size }
+                        ?: functions.singleOrNull { it.parameters.none { p -> p.kind == IrParameterKind.Regular } }
+                        ?: error("Compiled event ${binding.name}: missing or ambiguous method ${path.name}")
+                    nullableCall(source, pluginContext.irBuiltIns.unitType, body) { objectValue -> body.irCall(handler.symbol).apply {
+                        dispatchReceiver = objectValue
+                        handler.parameters.filter { it.kind == IrParameterKind.Regular }.forEachIndexed { index, parameter ->
+                            arguments[index + 1] = convert(body.irGet(parameters[index]), parameter.type, body, binding.name)
+                        }
+                    } }
+                }
             }
         }
     }

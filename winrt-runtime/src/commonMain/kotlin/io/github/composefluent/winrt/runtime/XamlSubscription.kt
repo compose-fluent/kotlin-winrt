@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.runtime
 
 /**
@@ -8,8 +10,26 @@ internal class XamlSubscription(
     private val key: Int,
     private var next: XamlSubscription?,
     private val publisher: ManagedWeakTarget<out Any>? = null,
-    private val remove: () -> Unit,
+    private val receiver: WinUIXamlEventTarget? = null,
+    var remove: (() -> Unit)? = null,
 ) {
+    /** An add that throws has no token. It can have reentered and pushed other slots. */
+    fun unlink(failed: XamlSubscription): XamlSubscription? {
+        if (this === failed) return next
+        var item: XamlSubscription? = this
+        while (item != null && item.next !== failed) item = item.next
+        item?.next = failed.next
+        return this
+    }
+
+    fun detachReceivers() {
+        var item: XamlSubscription? = this
+        while (item != null) {
+            item.receiver?.detach()
+            item = item.next
+        }
+    }
+
     /** Unlink a whole selection before any user code runs. Reentrant additions belong to the new head. */
     inline fun drain(key: Int?, source: Any? = null, publish: (XamlSubscription?) -> Unit): Throwable? {
         var pending: XamlSubscription? = this
@@ -26,6 +46,7 @@ internal class XamlSubscription(
                 val target = item.publisher?.get()
                 val expired = item.publisher != null && target == null
                 if (expired || item.key == key && target === source) {
+                    item.receiver?.detach()
                     if (previous == null) head = rest else previous.next = rest
                     item.next = null
                     if (!expired) {
@@ -42,7 +63,7 @@ internal class XamlSubscription(
             val item = pending
             pending = item.next
             item.next = null
-            failure = failure.attemptRelease { item.remove() }
+            failure = failure.attemptRelease { item.remove?.invoke() }
         }
         return failure
     }
