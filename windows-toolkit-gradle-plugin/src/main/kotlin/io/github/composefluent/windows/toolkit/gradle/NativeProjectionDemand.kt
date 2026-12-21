@@ -263,6 +263,11 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
     @get:Inject protected abstract val execOperations: ExecOperations
 
+    init {
+        // Standalone and legacy task registrations do not identify a final link.
+        finalExecutable.convention(false)
+    }
+
     @TaskAction fun build() {
         val artifacts = demandArtifacts.files
         val recipes = artifacts.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }
