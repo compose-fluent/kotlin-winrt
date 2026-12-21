@@ -12,6 +12,9 @@ internal class ReferenceTrackerGraph {
     // snapshots until that membership changes. Entries contain only weak source links.
     private var sourceSnapshot: List<Entry>? = null
     private var hostSnapshot: List<ManagedComHostState>? = null
+    // Never retain a source here. Its reachability during collection determines
+    // whether any of its dependent targets survive. Reuse capacity across walks.
+    private val published = ArrayList<Entry>()
     private var connected = 0
         set(value) {
             field = value
@@ -52,11 +55,22 @@ internal class ReferenceTrackerGraph {
             first?.let(action)
             aliases?.forEach(action)
         }
+    }
 
-        /** Refer back to current registrations after FindTrackerTargets, which can reenter and detach. */
-        fun publish(edges: ReferenceTrackerSource) {
-            forEachRegistration { it.source.get()?.adopt(edges) }
+    /** FindTrackerTargets can reenter, detach aliases or replace this generation. */
+    fun publish(entry: Entry, edges: ReferenceTrackerSource) {
+        if (edges.firstTarget == null || !isConnected(entry)) return
+        published.add(entry)
+        entry.forEachRegistration { it.source.get()?.adopt(edges) }
+    }
+
+    /** Global pins protect native owners again. A live RCW must not retain a stale
+     * snapshot when XAML subsequently removes a target without another walk. */
+    fun releaseWalkEdges() {
+        for (index in published.indices) {
+            published[index].forEachRegistration { it.source.get()?.finishWalk() }
         }
+        published.clear()
     }
 
     fun register(target: ManagedComHostState) {
@@ -141,6 +155,7 @@ internal class ReferenceTrackerGraph {
     }
 
     fun clearForTests() {
+        releaseWalkEdges()
         identities.values.forEach { it.connected = false }
         identities.clear()
         hostSnapshot = null

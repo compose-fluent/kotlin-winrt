@@ -10,7 +10,8 @@ import kotlinx.coroutines.runBlocking
  * collectors do not expose CLR dependent handles or GC callouts. During a XAML-requested walk,
  * each RCW therefore owns ordinary managed references to its discovered targets. Global tracker
  * pins are removed only after these edges are published, while XAML still locks its native graph.
- * Pins are restored before unlocking; ordinary collections outside this protocol stay conservative.
+ * After restoring the pins we discard the temporary edges before unlocking. Ordinary
+ * collections outside this protocol stay conservative.
  * Native collection waits for cleaners, so COM releases are deferred until the XAML lock is gone.
  */
 internal object ReferenceTrackerManager {
@@ -271,6 +272,9 @@ internal object ReferenceTrackerManager {
                 try {
                     // Restore the current membership, including any racing peg changes.
                     if (!isGlobalPeggingEnabled) setGlobalPegging(true)
+                    // Includes partial publication on a failed or declined target walk.
+                    // Never drop the only edge if restoring the native pins itself fails.
+                    lock.withLock { graph.releaseWalkEdges() }
                 } finally {
                     checkSucceeded(
                         ComVtableInvoker.invoke(manager, ReferenceTrackerManagerVftblSlots.ReferenceTrackingCompleted),
@@ -344,9 +348,7 @@ internal object ReferenceTrackerManager {
                         callback,
                     ) < 0
                 ) return false
-                if (currentSource != null) lock.withLock {
-                    if (graph.isConnected(entry)) entry.publish(scratch)
-                }
+                if (scratch.firstTarget != null) lock.withLock { graph.publish(entry, scratch) }
             } finally {
                 currentSource = null
                 scratch.reset()
@@ -530,6 +532,13 @@ internal open class ReferenceTrackerSource {
     fun adopt(edges: ReferenceTrackerSource) {
         firstTarget = edges.firstTarget
         otherTargets = edges.otherTargets?.takeUnless { it.isEmpty() }
+    }
+
+    // Alias removal uses reset() and must leave the other aliases untouched.
+    // Only the end of a whole walk can clear shared overflow storage in place.
+    fun finishWalk() {
+        firstTarget = null
+        otherTargets?.clear()
     }
 
     fun add(target: Any) {

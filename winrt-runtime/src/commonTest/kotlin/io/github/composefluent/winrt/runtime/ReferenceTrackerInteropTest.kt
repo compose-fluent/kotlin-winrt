@@ -392,7 +392,12 @@ class ReferenceTrackerInteropTest {
         assertSame(target, second.firstTarget)
         assertSame(other, second.otherTargets?.single())
 
+        val spare = second.otherTargets
+        second.finishWalk()
+        assertNull(second.firstTarget)
+        assertTrue(checkNotNull(spare).isEmpty())
         scratch.reset(second)
+        assertSame(spare, scratch.otherTargets)
         scratch.add(other)
         second.adopt(scratch)
         assertSame(other, second.firstTarget)
@@ -404,7 +409,7 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
-    fun tracker_aliases_share_edges_until_each_source_is_disconnected_independently() {
+    fun tracker_aliases_share_edges_only_during_the_walk_and_disconnect_independently() {
         FakeReferenceTrackerHost.create().use { host ->
             val first = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
             assertTrue(first.tryInitializeReferenceTracker())
@@ -416,22 +421,28 @@ class ReferenceTrackerInteropTest {
             try {
                 ComWrappersSupport.createCCWForObject(value, IID.IUnknown).use { ccw ->
                     host.foundTarget = ccw.pointer.asRawAddress()
+                    val observations = mutableListOf<Pair<Any?, Any?>>()
+                    host.onFindTargetsCompleted = { observations += a.firstTarget to b.firstTarget }
                     ReferenceTrackerManager.collect()
                     assertEquals(1, host.trackerFindTargetsCalls)
-                    assertSame(value, a.firstTarget)
-                    assertSame(a.firstTarget, b.firstTarget)
+                    assertSame(value, observations.single().first)
+                    assertSame(value, observations.single().second)
+                    assertNull(a.firstTarget)
+                    assertNull(b.firstTarget)
                     assertNull(a.otherTargets)
                     first.close()
                     assertNull(a.firstTarget)
-                    assertSame(value, b.firstTarget)
                     assertEquals(0, host.trackerDisconnectCalls)
                     assertFalse(PlatformAbi.isNull(second.pointer))
                     host.foundTarget = null
                     ReferenceTrackerManager.collect()
+                    assertNull(observations.last().second)
                     assertNull(b.firstTarget)
                     host.foundTarget = ccw.pointer.asRawAddress()
                     ReferenceTrackerManager.collect()
-                    assertSame(value, b.firstTarget)
+                    assertNull(observations.last().first)
+                    assertSame(value, observations.last().second)
+                    assertNull(b.firstTarget)
                     second.close()
                     assertNull(b.firstTarget)
                     assertEquals(1, host.trackerDisconnectCalls)
@@ -1606,13 +1617,23 @@ class ReferenceTrackerInteropTest {
             assertTrue(reference.tryInitializeReferenceTracker())
             host.failFindTrackerTargetsCompleted = true
 
-            assertTrue(
-                ComVtableInvoker.invokeArgs(
-                    host.referenceTrackerHostPointer.asRawComPtr(),
-                    ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
-                    0,
-                ) < 0,
-            )
+            val source = checkNotNull(reference.comPtr.getOrCreateTrackerSourceReference().get())
+            val target = Any()
+            ComWrappersSupport.createCCWForObject(target, IID.IUnknown).use { ccw ->
+                host.foundTarget = ccw.pointer.asRawAddress()
+                var published = false
+                host.onFindTargetsCompleted = { published = source.firstTarget === target }
+                assertTrue(
+                    ComVtableInvoker.invokeArgs(
+                        host.referenceTrackerHostPointer.asRawComPtr(),
+                        ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
+                        0,
+                    ) < 0,
+                )
+                assertTrue(published)
+                assertNull(source.firstTarget)
+                host.foundTarget = null
+            }
             assertEquals(1, host.managerFindTargetsCompletedCalls)
             assertEquals(1, host.managerTrackingCompletedCalls)
 
