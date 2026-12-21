@@ -1101,7 +1101,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
         if (plan.type.genericParameterCount == 0) {
             builder.addInitializerBlock(
                 CodeBlock.of(
-                    "%T.registerInterfaceProjectionFactory(TYPE_HANDLE) { instance -> wrap(instance) }\n",
+                    "%T.registerInterfaceProjectionFactory(TYPE_HANDLE) { instance -> NativeProjection(instance) }\n",
                     COM_WRAPPERS_SUPPORT_CLASS_NAME,
                 ),
             )

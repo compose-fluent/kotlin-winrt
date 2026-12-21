@@ -7161,6 +7161,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(contents.contains("WinRTObjectBase<IUnknownReference>(nativeObject, Metadata.TYPE_HANDLE)"))
         assertFalse(contents.contains("override val primaryTypeHandle"))
         assertTrue(contents.contains("fun wrap(instance: IUnknownReference): ICalculator = NativeProjection(instance)"))
+        assertTrue(contents.replace(Regex("\\s+"), " ").contains(
+            "registerInterfaceProjectionFactory(TYPE_HANDLE) { instance -> NativeProjection(instance) }",
+        ))
         assertFalse(contents.contains("return object : ICalculator, IWinRTObject"))
     }
 
