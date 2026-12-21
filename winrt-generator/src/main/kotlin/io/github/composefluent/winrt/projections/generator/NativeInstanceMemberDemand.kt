@@ -15,6 +15,7 @@ class NativeInstanceMemberDemand private constructor(
     private val omittedSurfaces: Set<String>,
     internal val ccwInputTypes: Set<String>,
     private val constructionTypes: Set<String>?,
+    internal val identityOnly: Boolean,
 ) {
     internal fun retainsFactories(owner: String): Boolean = constructionTypes?.contains(owner) != false
     internal fun retain(owner: String, name: String): Boolean = name !in omittedMembers[owner].orEmpty()
@@ -75,6 +76,7 @@ class NativeInstanceMemberDemand private constructor(
             constructionTypes: Set<String>?,
             staticMembers: Set<String>?,
             abiOnlyInterfaces: Set<String>,
+            identityOnly: Boolean = false,
             producerForType: ProjectionProducerLookup? = null,
         ): NativeInstanceMemberDemand {
             val memberIds = members.map(Member::decode)
@@ -241,7 +243,7 @@ class NativeInstanceMemberDemand private constructor(
             }.toSortedMap()
             return NativeInstanceMemberDemand(omitted, surfaces.filter { (owner, names) ->
                 names.isNotEmpty() && omitted.getValue(owner).containsAll(names)
-            }.keys, ccwInputTypes, factoryTypes)
+            }.keys, ccwInputTypes, factoryTypes, identityOnly)
         }
     }
 }

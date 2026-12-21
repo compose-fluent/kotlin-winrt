@@ -1016,6 +1016,9 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     WINRT_PROJECTION_SUPPORT_INTRINSIC_CLASS_NAME,
                 )
                 .apply {
+                    // The typed descriptor below publishes the default interface,
+                    // base and IID independently of dynamic object construction.
+                    if (nativeInstanceMemberDemand?.identityOnly == true) return@apply
                     if (sealedFactory) {
                         add(
                             "%T.registerSealedRuntimeClassFactory(TYPE_HANDLE, %L) { instance, registerIdentity -> %T(%L, registerIdentity) }\n",
@@ -1098,7 +1101,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
         // can be projected from an untyped object callback through the same factory used by
         // Metadata.wrap(). This keeps CastExtensions.asWinRT aligned with the generated wrapper
         // surface instead of falling back to SingleInterfaceOptimizedObject.
-        if (plan.type.genericParameterCount == 0) {
+        if (plan.type.genericParameterCount == 0 && nativeInstanceMemberDemand?.identityOnly != true) {
             builder.addInitializerBlock(
                 CodeBlock.of(
                     "%T.registerInterfaceProjectionFactory(TYPE_HANDLE) { instance -> NativeProjection(instance) }\n",

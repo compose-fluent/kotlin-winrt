@@ -3573,8 +3573,14 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                         it.extension == "winrt-recipe" || it.name.endsWith(".winrt-uses")
                     })
                     if (hasProjection) task.demandArtifacts.from(project.tasks.named("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java).flatMap { it.outputFile })
+                    task.finalExecutable.set(binary is Executable)
                     localBusinessCompilations.forEach { compilation ->
                         task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider))
+                        val compile = compilation.compileTaskProvider
+                        val outputs = nativeAuthoringOutputDirectory(project, compile.name)
+                        task.localEvidence.from(project.files(outputs).asFileTree.matching {
+                            it.include("kotlin-winrt/${io.github.composefluent.winrt.compiler.NativeProjectionEvidence.FILE_NAME}")
+                        })
                     }
                     task.referenceLibraries.from(binary.compilation.compileDependencyFiles)
                     if (hasProjection) task.referenceLibraries.from(project.files(localReference).builtBy(projectionReference.compileTaskProvider))

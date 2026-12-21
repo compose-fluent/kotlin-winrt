@@ -104,6 +104,7 @@ private val projectionImplementationPrefixes = listOf(
     "io/github/composefluent/winrt/compiler/KotlinWinRTProjectionRegistrarEntry",
     "io/github/composefluent/winrt/compiler/ProjectionMemberId",
     "io/github/composefluent/winrt/compiler/ProjectionUsage",
+    "io/github/composefluent/winrt/compiler/NativeProjectionEvidence",
     "com/squareup/kotlinpoet/",
 )
 

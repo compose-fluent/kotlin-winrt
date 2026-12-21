@@ -1,12 +1,39 @@
 package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.*
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
+import io.github.composefluent.winrt.compiler.ProjectionUsage
 import io.github.composefluent.winrt.runtime.Guid
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
 
 class NativeProjectionRecipeTest {
+    @Test fun only_proven_identity_links_drop_dynamic_factory_references() {
+        val contract = WinRTTypeDefinition("App", "IReader", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555571"))
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(contract)))).normalized()
+        val recipe = NativeProjectionRecipe.Recipe(model, WinRTMetadataProjectionContext(emptyList()),
+            emptySet(), emptySet(), emptySet(), "app", 1)
+        val usage = ProjectionUsage(setOf("App.IReader"), emptySet(), emptySet(), emptySet(), emptySet())
+        val evidence = NativeProjectionEvidence(classLiterals = usage.types)
+        val root = Files.createTempDirectory("winrt-native-identity")
+        try {
+            fun render(facts: NativeProjectionEvidence?, uses: ProjectionUsage = usage): String {
+                val plan = ProjectionImplementationPlan(listOf(recipe), listOf(uses), facts)
+                plan.generate(recipe, root)
+                return root.resolve("app").toFile().walkTopDown().filter { it.extension == "kt" }.joinToString { it.readText() }
+            }
+            val full = render(null)
+            val slim = render(evidence)
+            assertTrue("registerInterfaceProjectionFactory" in full)
+            assertFalse("registerInterfaceProjectionFactory" in slim)
+            assertTrue("TYPE_HANDLE" in slim && "fun wrap(" in slim)
+            assertEquals(full, render(evidence.copy(openBoundaries = setOf("external-call"))))
+            assertTrue("registerInterfaceProjectionFactory" in render(evidence, usage.copy(exposedTypes = usage.types)))
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun reference_and_recipe_share_the_same_effective_declaration_context() {
         val root = Files.createTempDirectory("native-recipe-shared-plan")
         try {

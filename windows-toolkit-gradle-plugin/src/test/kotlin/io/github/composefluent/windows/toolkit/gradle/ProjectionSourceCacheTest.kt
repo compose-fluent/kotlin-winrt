@@ -4,12 +4,36 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
+import io.github.composefluent.winrt.compiler.ProjectionUsage
 import java.nio.file.Files
 import org.gradle.testfixtures.ProjectBuilder
 import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectionSourceCacheTest {
+    @Test fun only_complete_local_executable_evidence_can_change_the_native_source_key() {
+        val root = Files.createTempDirectory("native-projection-evidence").toFile()
+        try {
+            val input = root.resolve("native-projection-uses.tsv")
+            val proof = root.resolve(NativeProjectionEvidence.FILE_NAME)
+            val uses = ProjectionUsage(setOf("App.Widget"), emptySet(), emptySet(), emptySet(), emptySet())
+            val manifests = mapOf(input to uses)
+            val facts = NativeProjectionEvidence(classLiterals = uses.types)
+            input.writeText(uses.encode(true))
+            proof.writeText(facts.encode(uses))
+            assertNull(nativeLinkEvidence(false, manifests, setOf(proof)))
+            assertNull(nativeLinkEvidence(true, manifests, emptySet()))
+            assertNull(nativeLinkEvidence(true, manifests + (root.resolve("legacy.winrt-uses") to uses), setOf(proof)))
+            assertEquals(facts, nativeLinkEvidence(true, manifests, setOf(proof)))
+            fun key(extra: NativeProjectionEvidence?) = nativeDemandSourceKey(emptyList(), listOf(uses), "v1", extra)
+            assertNotEquals(key(null), key(facts))
+            assertEquals(key(null), key(facts.copy(openBoundaries = setOf("runtime-call"))))
+            proof.writeText(facts.encode(uses.copy(exposedTypes = uses.types)))
+            assertThrows(IllegalArgumentException::class.java) { nativeLinkEvidence(true, manifests, setOf(proof)) }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun registrarCodecAndNativeSourceInventoryParticipateInReuse() {
         val root = Files.createTempDirectory("native-source-snapshot")
         try {

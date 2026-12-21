@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.compiler.ProjectionUsage
 import io.github.composefluent.winrt.compiler.ProjectionMemberId
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
 import io.github.composefluent.winrt.metadata.projectionDependencyParents
 import io.github.composefluent.winrt.metadata.projectionClosureForUsage
 import java.nio.file.Path
@@ -11,11 +12,13 @@ import java.nio.file.Path
  * overlay in a dependent SDK cannot alter the ABI of its dependencies. Build tools supply the
  * producer order and storage only. All decisions about ABI and reachability live here.
  */
-class ProjectionImplementationPlan(
+class ProjectionImplementationPlan @JvmOverloads constructor(
     recipes: List<NativeProjectionRecipe.Recipe>,
     inputs: List<ProjectionUsage>,
+    evidence: NativeProjectionEvidence? = null,
 ) {
     private val usage = ProjectionUsage.merge(inputs)
+    private val identityOnly = evidence?.provesIdentityOnly(usage) == true && recipes.none { it.context.component }
     private val closure = NativeProjectionRecipe.combinedModel(recipes, usage.types).projectionClosureForUsage(
         usage.types, ::redirectedWinUIXamlProjectionSurfaceTypeReferences,
     )
@@ -42,7 +45,7 @@ class ProjectionImplementationPlan(
             }
         }
     }.values.toList(), usage.instanceMembers,
-        usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly) { owner ->
+        usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly, identityOnly) { owner ->
         // Use the same winning producer as the member graph above. Dependency overlays
         // must never rename protected methods in the owner they reference.
         declarations.lastOrNull { owner in it.first.ownedTypes }?.first?.model
@@ -86,6 +89,7 @@ class ProjectionImplementationPlan(
         "abi-only-static-interfaces" to abiOnly.size,
         "instance-member-roots" to usage.instanceMembers.size,
         "exposed-type-roots" to usage.exposedTypes.size,
+        "identity-only-link" to if (identityOnly) 1 else 0,
         "omitted-instance-owner-members" to demand.omittedMembers.values.sumOf { it.size },
     )
 }

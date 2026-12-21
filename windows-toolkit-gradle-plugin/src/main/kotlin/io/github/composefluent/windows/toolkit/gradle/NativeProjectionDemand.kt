@@ -2,6 +2,7 @@ package io.github.composefluent.windows.toolkit.gradle
 
 import io.github.composefluent.winrt.projections.generator.NativeProjectionRecipe
 import io.github.composefluent.winrt.compiler.ProjectionUsage
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
 import io.github.composefluent.winrt.projections.generator.ProjectionImplementationPlan
 import kotlinx.serialization.json.*
 import org.gradle.api.DefaultTask
@@ -30,14 +31,34 @@ internal fun compileUsesSdkOverlaySources(project: Project, taskName: String): B
 
 internal fun readNativeSemanticDemand(lines: List<String>): ProjectionUsage = ProjectionUsage.decode(lines, native = true)
 
+/** Only a final executable with evidence from every consumer is a closed world.
+ * Published v4 libraries and DLL exports remain open, including empty v4 inputs:
+ * an erased object result need not mention any projected class directly. */
+internal fun nativeLinkEvidence(
+    executable: Boolean, manifests: Map<File, ProjectionUsage>, proofs: Set<File>,
+): NativeProjectionEvidence? {
+    if (!executable || manifests.isEmpty() || manifests.size != proofs.size) return null
+    val inputs = manifests.map { (manifest, usage) ->
+        if (manifest.name != "native-projection-uses.tsv") return null
+        val proof = manifest.resolveSibling(NativeProjectionEvidence.FILE_NAME)
+        if (proof !in proofs || !proof.isFile) return null
+        NativeProjectionEvidence.decode(proof.readText(), usage)
+    }
+    return NativeProjectionEvidence.merge(inputs)
+}
+
 /** A source snapshot belongs to the entire demand graph. A new root may change an inherited
  * member in another owner. KLIB reuse separately checks the actual tool and dependency bytes. */
-internal fun nativeDemandSourceKey(recipes: List<File>, uses: List<ProjectionUsage>, generator: String): String =
+internal fun nativeDemandSourceKey(recipes: List<File>, uses: List<ProjectionUsage>, generator: String,
+    evidence: NativeProjectionEvidence? = null): String =
     projectionContractDigest(buildString {
-        appendLine("native-demand-sources-v1")
+        appendLine("native-demand-sources-v2")
         appendLine(generator)
         recipes.map(::nativeCompilationFileDigest).sorted().forEach { appendLine(it) }
-        append(ProjectionUsage.merge(uses).encode(native = true))
+        val usage = ProjectionUsage.merge(uses)
+        // Changes to diagnostic-only signatures must not force projection regeneration.
+        appendLine(evidence?.provesIdentityOnly(usage) == true)
+        append(usage.encode(native = true))
     })
 
 internal data class NativeDemandSourceSnapshot(val sizes: List<Pair<Int, Int>>, val statistics: List<String>) {
@@ -184,6 +205,7 @@ internal data class NativeDemandModule(val index: Int, val artifactName: String,
 internal fun prepareNativeDemandSources(
     recipes: List<File>, uses: List<ProjectionUsage>, sourceRoot: Path,
     dependencies: Map<String, List<String>>, cached: NativeDemandSourceSnapshot?,
+    evidence: NativeProjectionEvidence? = null,
 ): Pair<NativeDemandSourceSnapshot, Map<String, NativeDemandModule>> {
     val owners = sortedMapOf<String, String>()
     val models = mutableMapOf<String, NativeProjectionRecipe.Recipe>()
@@ -206,7 +228,7 @@ internal fun prepareNativeDemandSources(
     }
     if (cached != null) return cached to modules
     val ordered = owners.keys.map(models::getValue)
-    val plan = ProjectionImplementationPlan(ordered, uses)
+    val plan = ProjectionImplementationPlan(ordered, uses, evidence)
     val sizes = ordered.map { plan.selectedTypes(it).size to it.ownedTypes.size }
     for ((index) in modules.values) if (sizes[index].first != 0) {
         plan.generate(ordered[index], sourceRoot.resolve(index.toString()))
@@ -227,6 +249,9 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val localUses: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
+    abstract val localEvidence: ConfigurableFileCollection
+    @get:Input abstract val finalExecutable: Property<Boolean>
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val referenceLibraries: ConfigurableFileCollection
     @get:Classpath abstract val compilerClasspath: ConfigurableFileCollection
     @get:Classpath abstract val pluginClasspath: ConfigurableFileCollection
@@ -241,16 +266,18 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
     @TaskAction fun build() {
         val artifacts = demandArtifacts.files
         val recipes = artifacts.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }
-        val manifestsWithUses = (localUses.files + artifacts.filter { it.name.endsWith(".winrt-uses") }).map { file ->
+        val manifests = (localUses.files + artifacts.filter { it.name.endsWith(".winrt-uses") }).associateWith { file ->
             check(file.isFile) { "Missing semantic Native usage manifest: $file. Rebuild its producer with the current compiler plugin." }
             try { readNativeSemanticDemand(file.readLines()) }
             catch (error: IllegalArgumentException) { throw IllegalArgumentException("$file: ${error.message}", error) }
         }
+        val manifestsWithUses = manifests.values.toList()
+        val evidence = nativeLinkEvidence(finalExecutable.get(), manifests, localEvidence.files)
         val output = outputDirectory.get().asFile.apply { mkdirs() }
         val sourceRoot = output.resolve("sources").toPath()
         Files.createDirectories(sourceRoot)
         val snapshotFile = output.resolve("source-snapshot.tsv")
-        val sourceKey = nativeDemandSourceKey(recipes, manifestsWithUses, projectionGeneratorFingerprint())
+        val sourceKey = nativeDemandSourceKey(recipes, manifestsWithUses, projectionGeneratorFingerprint(), evidence)
         val previous = NativeCompilationInputs()
         val cached = if (executionStartParameter.isRerunTasks) null else
             NativeDemandSourceSnapshot.load(snapshotFile, sourceKey, sourceRoot.toFile(), recipes.size, previous)
@@ -268,7 +295,7 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
             references[name] = file
             dependencies[name] = manifest.getProperty("depends").orEmpty().split(' ').filter(String::isNotBlank)
         }
-        val (snapshot, modules) = prepareNativeDemandSources(recipes, manifestsWithUses, sourceRoot, dependencies, cached)
+        val (snapshot, modules) = prepareNativeDemandSources(recipes, manifestsWithUses, sourceRoot, dependencies, cached, evidence)
         val compiledOwners = mutableMapOf<String, File>()
         val report = snapshot.statistics.toMutableList()
         modules.forEach { (module, owner) ->
