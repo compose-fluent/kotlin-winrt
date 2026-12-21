@@ -62,6 +62,8 @@ import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.makeNotNull
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.types.typeOrNull
+import org.jetbrains.kotlin.ir.types.starProjectedType
+import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.ir.util.defaultType
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.classId
@@ -836,7 +838,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         val owned = resolver.topLevelCall(builder, read, parameters.map { builder.irGet(it) })
         return decodeDirectResult(
             builder, function.returnType, slot.recipe,
-            OutputStorage(emptyList(), emptyList(), null, directScalarValue = owned), slot, pluginContext,
+            OutputStorage(emptyList(), emptyList(), null, directScalarValue = { owned }), slot, pluginContext,
         )
     }
 
@@ -879,7 +881,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 addresses = emptyList(),
                 scalarFrames = emptyList(),
                 structFrame = null,
-                directScalarValue = decodedAbi,
+                directScalarValue = { decodedAbi },
             ),
             slot = slot,
             pluginContext = pluginContext,
@@ -1200,7 +1202,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 addresses = emptyList(),
                                 scalarFrames = emptyList(),
                                 structFrame = null,
-                                directScalarValue = builder.irGet(directValue),
+                                directScalarValue = { builder.irGet(directValue) },
                             ),
                         )
                         if (descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK) {
@@ -1256,7 +1258,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 addresses = emptyList(),
                                 scalarFrames = emptyList(),
                                 structFrame = null,
-                                directScalarValue = builder.irGet(directValue),
+                                directScalarValue = { builder.irGet(directValue) },
                             ),
                         )
                     } else {
@@ -1544,9 +1546,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 )
                 +if (nativeHStringInput != NativeHStringInput.ReferenceFrame) {
                     val pin = if (nativeHStringInput == NativeHStringInput.SingleSpan) winRTPinStringSpan else winRTPinRecipeString
-                    emitDirectHStringInput(builder, function, builder.irGet(input), pin, continuation)
+                    emitDirectHStringInput(builder, function, input, pin, continuation)
                 } else {
-                    emitHStringInput(builder, function, recipe, builder.irGet(input), pluginContext, continuation)
+                    emitHStringInput(builder, function, recipe, input, pluginContext, continuation)
                 }
             }
             WinRTProjectionCallSiteRecipeKind.GUID ->
@@ -1599,10 +1601,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 builder.irBlock(resultType = function.returnType) {
                     +builder.irCall(writeGuid).apply {
                         arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                        arguments[1] = pointer
+                        arguments[1] = pointer()
                         arguments[2] = value
                     }
-                    +(continuation(pointer, null, emptyList()) ?: abortCallSiteLowering())
+                    +(continuation(pointer(), null, emptyList()) ?: abortCallSiteLowering())
                 }
             }
         }
@@ -1614,10 +1616,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     builder,
                     callables.ownerFqName,
                     callables.copyToAbi, callables.copyToAbiSymbol,
-                    listOf(value, pointer),
+                    listOf(value, pointer()),
                 ) ?: return@emitStructFrame null
                 builder.irBlock(resultType = function.returnType) {
-                    val downstream = continuation(pointer, null, emptyList()) ?: abortCallSiteLowering()
+                    val downstream = continuation(pointer(), null, emptyList()) ?: abortCallSiteLowering()
                     if (callables.disposeAbi.isBlank()) {
                         +copy
                         +downstream
@@ -1633,7 +1635,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 builder,
                                 callables.ownerFqName,
                                 callables.disposeAbi, callables.disposeAbiSymbol,
-                                listOf(pointer),
+                                listOf(pointer()),
                             ) ?: abortCallSiteLowering(),
                         )
                     }
@@ -1931,19 +1933,19 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     private fun emitDirectHStringInput(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
-        value: IrExpression,
+        value: IrVariable,
         pin: IrSimpleFunctionSymbol,
         continuation: (PreparedInput) -> IrExpression?,
     ): IrExpression = builder.irBlock(resultType = function.returnType) {
         val length = irTemporary(
-            builder.irCall(winRTStringLength).apply { arguments[0] = value },
+            builder.irCall(winRTStringLength).apply { arguments[0] = builder.irGet(value) },
             nameHint = "hstringLength",
             isMutable = false,
             origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
         )
         val pinned = irTemporary(
             builder.irCall(pin).apply {
-                arguments[0] = value
+                arguments[0] = builder.irGet(value)
                 arguments[1] = builder.irGet(length)
             },
             nameHint = "pinnedHString",
@@ -1976,7 +1978,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
         recipe: WinRTProjectionCallSiteRecipe,
-        value: IrExpression,
+        value: IrVariable,
         pluginContext: IrPluginContext,
         continuation: (PreparedInput) -> IrExpression?,
     ): IrExpression = builder.irBlock(resultType = function.returnType) {
@@ -1987,9 +1989,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             builder.irIfThenElse(
                 type = frameType,
                 condition = intLessThan(builder,
-                    builder.irCall(winRTStringLength).apply { arguments[0] = value }, builder.irInt(1)),
+                    builder.irCall(winRTStringLength).apply { arguments[0] = builder.irGet(value) }, builder.irInt(1)),
                 thenPart = builder.irNull(frameType),
-                elsePart = builder.irCall(acquireHStringReferenceFrame).apply { arguments[0] = value },
+                elsePart = builder.irCall(acquireHStringReferenceFrame).apply { arguments[0] = builder.irGet(value) },
             ),
             nameHint = "hstringFrame",
             isMutable = false,
@@ -2033,10 +2035,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         builder.irBlock(resultType = function.returnType) {
             +builder.irCall(writeGuid).apply {
                 arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                arguments[1] = pointer
+                arguments[1] = pointer()
                 arguments[2] = value
             }
-            +(continuation(PreparedInput(listOf(pointer))) ?: abortCallSiteLowering())
+            +(continuation(PreparedInput(listOf(pointer()))) ?: abortCallSiteLowering())
         }
     }
 
@@ -2200,9 +2202,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 builder,
                 callables.ownerFqName,
                 callables.copyToAbi, callables.copyToAbiSymbol,
-                listOf(value, pointer),
+                listOf(value, pointer()),
             ) ?: return@emitStructFrame null
-            val carrier = structCarrier(builder, frame, pointer, recipe.abiCarriers.singleOrNull() ?: return@emitStructFrame null)
+            val carrier = structCarrier(builder, frame, pointer(), recipe.abiCarriers.singleOrNull() ?: return@emitStructFrame null)
                 ?: return@emitStructFrame null
             builder.irBlock(resultType = function.returnType) {
                 val downstream = continuation(PreparedInput(listOf(carrier))) ?: abortCallSiteLowering()
@@ -2221,7 +2223,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             builder,
                             callables.ownerFqName,
                             callables.disposeAbi, callables.disposeAbiSymbol,
-                            listOf(pointer),
+                            listOf(pointer()),
                         ) ?: abortCallSiteLowering(),
                     )
                 }
@@ -2614,7 +2616,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             // Preserve value-initialized GUID out storage when a pooled frame is reused.
             emitStructFrame(builder, function, storageRecipe,
                 clear || storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.GUID, pluginContext) { frame, pointer ->
-                continuation(OutputStorage(listOf(pointer), emptyList(), frame))
+                continuation(OutputStorage(listOf(pointer()), emptyList(), frame))
             }
         } else {
             emitScalarOutputFrames(
@@ -2676,7 +2678,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         recipe: WinRTProjectionCallSiteRecipe,
         clear: Boolean,
         pluginContext: IrPluginContext,
-        continuation: (IrVariable, IrExpression) -> IrExpression?,
+        continuation: (IrVariable, () -> IrExpression) -> IrExpression?,
     ): IrExpression? {
         val acquire = acquireStructScratchFrame ?: return null
         val pointerGetter = structScratchFramePointerGetter ?: return null
@@ -2692,10 +2694,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 isMutable = false,
                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
             )
-            val pointer = builder.irCall(pointerGetter).apply { arguments[0] = builder.irGet(frame) }
+            fun pointer() = builder.irCall(pointerGetter).apply { arguments[0] = builder.irGet(frame) }
             +builder.irTry(
                 type = function.returnType,
-                tryResult = continuation(frame, pointer) ?: abortCallSiteLowering(),
+                tryResult = continuation(frame, ::pointer) ?: abortCallSiteLowering(),
                 catches = emptyList(),
                 finallyExpression = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
                     +builder.irCall(close).apply { arguments[0] = builder.irGet(frame) }
@@ -3176,20 +3178,25 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 }
             }
             WinRTProjectionCallSiteRecipeKind.COM_REFERENCE -> {
-                val pointer = scalarRead(builder, recipe, storage) ?: return null
+                val read = scalarRead(builder, recipe, storage) ?: return null
                 val isNull = platformAbiIsNullPointer ?: return null
-                builder.irIfThenElse(
-                    type = pluginContext.irBuiltIns.unitType,
-                    condition = builder.irCall(isNull).apply {
-                        arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
-                        arguments[1] = pointer
-                    },
-                    thenPart = builder.irUnit(),
-                    elsePart = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
-                        +objectCall(builder, winRTPlatformApiReleaseRaw, listOf(pointer))
-                        +builder.irUnit()
-                    },
-                )
+                // The null check and Release must observe the same ABI result. Each
+                // use gets a distinct IR node, including on the failure cleanup path.
+                builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
+                    val pointer = irTemporary(read, nameHint = "ownedResult")
+                    +builder.irIfThenElse(
+                        type = pluginContext.irBuiltIns.unitType,
+                        condition = builder.irCall(isNull).apply {
+                            arguments[0] = builder.irGetObject(requireNotNull(platformAbi))
+                            arguments[1] = builder.irGet(pointer)
+                        },
+                        thenPart = builder.irUnit(),
+                        elsePart = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
+                            +objectCall(builder, winRTPlatformApiReleaseRaw, listOf(builder.irGet(pointer)))
+                            +builder.irUnit()
+                        },
+                    )
+                }
             }
             WinRTProjectionCallSiteRecipeKind.PROJECTION -> {
                 val callables = recipe.callables ?: return null
@@ -3616,9 +3623,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 IrClassReferenceImpl(
                                     startOffset = 0,
                                     endOffset = 0,
-                                    type = pluginContext.irBuiltIns.kClassClass.owner.defaultType,
+                                    type = pluginContext.irBuiltIns.kClassClass.typeWith(expectedClass.starProjectedType),
                                     symbol = expectedClass,
-                                    classType = expectedClass.owner.defaultType,
+                                    classType = expectedClass.starProjectedType,
                                 ),
                             ),
                         ),
@@ -3826,7 +3833,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         recipe: WinRTProjectionCallSiteRecipe,
         storage: OutputStorage,
     ): IrExpression? {
-        storage.directScalarValue?.let { return it }
+        storage.directScalarValue?.let { return it() }
         val carrier = recipe.valueCarrier ?: return null
         val frame = storage.scalarFrames.singleOrNull()
         if (frame != null) {
@@ -4308,7 +4315,7 @@ private class OutputStorage(
     val addresses: List<IrExpression>,
     val scalarFrames: List<IrVariable>,
     val structFrame: IrVariable?,
-    val directScalarValue: IrExpression? = null,
+    val directScalarValue: (() -> IrExpression)? = null,
 )
 
 private fun standardDirectInputs(
