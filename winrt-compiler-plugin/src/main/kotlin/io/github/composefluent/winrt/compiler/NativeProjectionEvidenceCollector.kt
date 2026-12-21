@@ -14,13 +14,29 @@ import org.jetbrains.kotlin.ir.util.isNullable
  * code are deliberately more conservative than ordinary member selection.
  */
 @OptIn(UnsafeDuringIrConstructionAPI::class)
-internal class NativeProjectionEvidenceCollector(entries: List<KotlinWinRTProjectionRegistrarEntry>) {
-    private val projections = entries.groupBy { it.kotlinClassName }
+internal class NativeProjectionEvidenceCollector(
+    private val projections: Map<String, List<KotlinWinRTProjectionRegistrarEntry>>,
+    private val localFiles: Set<IrFile>,
+) {
+    private val classes = mutableMapOf<IrClass, List<KotlinWinRTProjectionRegistrarEntry>>()
     private val literals = sortedSetOf<String>()
     private val values = sortedSetOf<String>()
     private val signatures = sortedSetOf<String>()
     private val boundaries = sortedSetOf<String>()
     private val inspected = mutableSetOf<IrFunction>()
+
+    private fun rows(owner: IrClass?): List<KotlinWinRTProjectionRegistrarEntry> =
+        if (owner == null) emptyList() else classes.getOrPut(owner) {
+            projections[owner.fqNameWhenAvailable?.asString()].orEmpty()
+        }
+
+    // An object or field can initialize foreign code without an IrCall at the use
+    // site. Only declarations in the same fully inspected module are local.
+    private fun IrDeclaration.isLocal(): Boolean {
+        var container = parent
+        while (container is IrDeclaration) container = container.parent
+        return container is IrFile && container in localFiles
+    }
 
     fun finish(incomplete: Boolean): NativeProjectionEvidence {
         if (incomplete || projections.isEmpty()) boundaries += "incomplete"
@@ -29,19 +45,32 @@ internal class NativeProjectionEvidenceCollector(entries: List<KotlinWinRTProjec
 
     fun visit(element: IrElement) {
         when (element) {
-            is IrClassReference -> projections[element.classType.classFqName?.asString()]?.forEach {
+            is IrClassReference -> rows(element.classType.classOrNull?.owner).forEach {
                 literals += it.projectedTypeName
             }
             is IrFunction -> if (element.isExternal) boundaries += "external"
-            is IrExpression -> projections[element.type.classFqName?.asString()]?.forEach {
+            is IrExpression -> rows(element.type.classOrNull?.owner).forEach {
                 values += it.projectedTypeName
             }
         }
-        val target = element.referencedDeclaration() as? IrFunction ?: return
+        when (element) {
+            is IrGetObjectValue -> {
+                val owner = element.symbol.owner
+                val name = owner.fqNameWhenAvailable?.asString()
+                if (name !in identityObjects && name?.startsWith("kotlin.") != true && !owner.isLocal()) {
+                    boundaries += "external-object"
+                }
+            }
+            is IrGetEnumValue -> if (!element.symbol.owner.isLocal()) boundaries += "external-enum"
+            is IrFieldAccessExpression -> if (!element.symbol.owner.isLocal()) boundaries += "external-field"
+        }
+        val target = element.referencedDeclaration()
+        if (target is IrProperty && !target.isLocal()) boundaries += "external-property"
+        if (target !is IrFunction) return
         val owner = target.parent as? IrClass
         val type = if (owner?.isCompanion == true) owner.parent as? IrClass else owner
-        val rows = projections[type?.fqNameWhenAvailable?.asString()]
-        if (rows != null) {
+        val rows = rows(type)
+        if (rows.isNotEmpty()) {
             val call = element as? IrMemberAccessExpression<*>
             // The declared parameter tuple disambiguates overloads even when
             // argument values are implicit upcasts. Keep closed type arguments too.
@@ -60,6 +89,9 @@ internal class NativeProjectionEvidenceCollector(entries: List<KotlinWinRTProjec
         } else if (inspected.add(target)) {
             val name = target.fqNameWhenAvailable?.asString()
             when {
+                // Top-level functions cannot be overridden. All their bodies
+                // contribute to the proof, including helpers in another file.
+                target.parent is IrFile && target.isLocal() && target.body != null && !target.isExternal -> Unit
                 name == null -> boundaries += "unresolved"
                 name.startsWith("kotlin.") && !name.startsWith("kotlin.native.") -> Unit
                 name in identityQueries -> Unit
@@ -85,6 +117,7 @@ internal class NativeProjectionEvidenceCollector(entries: List<KotlinWinRTProjec
 
     private companion object {
         const val RUNTIME = "io.github.composefluent.winrt.runtime"
+        val identityObjects = setOf("$RUNTIME.WinRTTypeRegistry", "$RUNTIME.RuntimeScope.Companion")
         val identityQueries = setOf(
             "$RUNTIME.WinRTTypeRegistry.findByClass",
             "$RUNTIME.WinRTTypeRegistry.findByName",

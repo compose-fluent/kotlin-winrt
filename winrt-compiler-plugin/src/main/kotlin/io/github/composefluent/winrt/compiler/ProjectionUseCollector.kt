@@ -43,6 +43,8 @@ internal class ProjectionUseCollector(
     private val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
     private val byName = entries.groupBy { it.projectedTypeName }
 
+    fun nativeEvidence(module: IrModuleFragment) = NativeProjectionEvidenceCollector(byClass, module.files.toSet())
+
     /** These runtime definitions carry type identity beside KClass and typed callbacks.
      * Their literal labels do not perform name-based activation/member lookup. CsWinRT
      * discovery follows those typed references too, rather than treating metadata labels

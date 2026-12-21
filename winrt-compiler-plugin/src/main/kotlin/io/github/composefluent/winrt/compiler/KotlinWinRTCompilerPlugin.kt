@@ -415,7 +415,7 @@ class KotlinWinRTIrGenerationExtension(
             it.isKotlinWinRTGeneratedFile() && collector.isProjectionFile(it)
         }.toSet()
         val files = userFiles ?: moduleFragment.files
-        val evidence = if (nativeTarget && usagePath != null) NativeProjectionEvidenceCollector(projectionRegistrarEntries) else null
+        val evidence = if (nativeTarget && usagePath != null) collector.nativeEvidence(moduleFragment) else null
         val nameBasedTypes = if (usagePath != null) files.associateWith { collector.collectNameBasedTypes(it, evidence) }
             else emptyMap()
         lowerWinRTProjectionCallSites(

@@ -250,6 +250,8 @@ class NativeProjectionRegistrationLoweringTest {
                     }
                 }
                 fun identityOnly() = Generated::class
+                fun localIdentity() = identityOnly()
+                fun loadForeignObject() = sdk.Published
                 fun directHandle() = Generated.TYPE_HANDLE
                 fun directIid() = Generated.IID
                 fun storedIid() = Generated.TYPE_HANDLE.interfaceId
@@ -376,11 +378,19 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "Interface", "", "", "")
                 }
                 val collector = ProjectionUseCollector(entries)
-                val evidence = NativeProjectionEvidenceCollector(entries)
+                val evidence = collector.nativeEvidence(moduleFragment)
                 val nameBasedTypes = collector.collectNameBasedTypes(moduleFragment, evidence)
                 val initial = collector.discover(moduleFragment, nameBasedTypes).usage
                 val facts = evidence.finish(incomplete = false)
                 check(!facts.provesIdentityOnly(initial))
+                check("external-object" in facts.openBoundaries) { facts }
+                val local = collector.nativeEvidence(moduleFragment)
+                val identityUses = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrSimpleFunction>()
+                    .filter { it.name.asString() in setOf("identityOnly", "localIdentity") }
+                    .map { collector.discover(it, collector.collectNameBasedTypes(it, local)).usage }
+                check(identityUses.size == 2 && local.finish(false).provesIdentityOnly(ProjectionUsage.merge(identityUses))) {
+                    local.finish(false)
+                }
                 check("Demand.Generated" in facts.classLiterals && "Demand.Used" in facts.projectedValues) { facts }
                 check(facts.calls.any { it.startsWith("Demand.Instance#read") }) { facts.calls }
                 check(facts.calls.any { it.startsWith("Demand.StaticOnly#static.") }) { facts.calls }
