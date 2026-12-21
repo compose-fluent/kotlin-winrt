@@ -97,6 +97,32 @@ class GeneratedProjectionModuleTest {
         assertEquals(3, attempts)
     }
 
+    @Test fun nested_failure_unwinds_both_slots_and_allows_retry_by_name() {
+        val attempts = mutableListOf<Int>()
+        val module = indexed(
+            "${First::class.java.name}\tNested.A\tInterface\t\t$iid",
+            "${Second::class.java.name}\tNested.B\tInterface\t\t",
+        ) { block ->
+            generatedProjectionBlock("") { _, initialize ->
+                if (initialize) {
+                    attempts.add(block)
+                    if (block == 0) {
+                        assertEquals(Second::class, WinRTTypeRegistry.findByClass(Second::class)?.kClass)
+                    } else {
+                        assertNull(WinRTTypeRegistry.findByName("Nested.A"))
+                        if (attempts.size == 2) error("retry nested lookup")
+                    }
+                }
+                if (block == 0) First::class else Second::class
+            }
+        }
+        registerGeneratedProjectionTypeIndexModule(module)
+        assertFailsWith<IllegalStateException> { WinRTTypeRegistry.findByClass(First::class) }
+        assertEquals(First::class, WinRTTypeRegistry.findByName("Nested.A")?.kClass)
+        assertEquals(Second::class, WinRTTypeRegistry.findByName("Nested.B")?.kClass)
+        assertEquals(listOf(0, 1, 0, 1), attempts)
+    }
+
     @Test fun racing_first_lookups_reuse_the_descriptor_published_by_metadata() {
         val handle = WinRTTypeHandle("Index.Typed", iid)
         val initializing = CountDownLatch(2)

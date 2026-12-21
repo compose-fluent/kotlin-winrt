@@ -110,8 +110,15 @@ private class InstalledModule(val module: GeneratedProjectionModule) {
             "Invalid WinRT projection block $block at slot $index"
         }
         val created = ProjectionSlot(this, block, index, text.substring(name, kind - 1),
-            text.substring(kind, base - 1), text.substring(base, iid - 1), text.substring(iid, end))
+            kindName(text, kind, base - 1), text.substring(base, iid - 1), text.substring(iid, end))
         return slots.putIfAbsent(key, created) ?: created
+    }
+
+    private fun kindName(text: String, start: Int, end: Int): String {
+        val length = end - start
+        if (length == "Interface".length && text.regionMatches(start, "Interface", 0, length)) return "Interface"
+        if (length == "RuntimeClass".length && text.regionMatches(start, "RuntimeClass", 0, length)) return "RuntimeClass"
+        return text.substring(start, end)
     }
 
     fun resolve(block: Int, index: Int, initialize: Boolean): KClass<*> {
@@ -194,7 +201,8 @@ private class ProjectionSlot(
         // Metadata can ask for itself, directly or via another projected class. Never hold a
         // registry or slot lock across a JVM class initializer. The JVM serializes <clinit>.
         val active = initializing.get()
-        if (!active.add(this)) return
+        if (this in active) return
+        active.add(this)
         try {
             val type = module.resolve(block, index, true)
             Projections.mappingRegistrationLock.withLock {
@@ -204,19 +212,21 @@ private class ProjectionSlot(
                 }
             }
         } finally {
-            active.remove(this)
+            active.removeAt(active.lastIndex)
         }
     }
 
     companion object {
-        private val initializing = ThreadLocal.withInitial { mutableSetOf<ProjectionSlot>() }
+        // Class initialization is nested on this thread. Retain just the
+        // reusable stack storage, never an entry for an already resolved slot.
+        private val initializing = ThreadLocal.withInitial { ArrayList<ProjectionSlot>(4) }
     }
 }
 
 /** Immutable module order. Adding a module shares prior resolvers and publication state. */
 private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: InstalledModule) :
     ProjectionTypeDirectory {
-    private val modules: List<InstalledModule> = previous?.modules.orEmpty() + added
+    private val modules: Array<InstalledModule> = previous?.modules?.plus(added) ?: arrayOf(added)
     private val names = ConcurrentHashMap<String, ProjectionSlot>()
     private val classes = ConcurrentHashMap<String, List<ProjectionSlot>>()
     private val interfaces = ConcurrentHashMap<Guid, List<ProjectionSlot>>()
@@ -255,7 +265,13 @@ private class JvmProjectionDirectory(previous: JvmProjectionDirectory?, added: I
             table.candidates(binaryName.hashCode()) { row ->
                 if (module.matches(table, row, binaryName)) {
                     val slot = module.slot(table, row)
-                    val owner = if (modules.size == 1) slot else requireNotNull(named(slot.name))
+                    // Publishing the descriptor checks this exact name. A single
+                    // module already established its unique slot from the class
+                    // index. Multiple modules must still resolve IID enrichment.
+                    val owner = if (modules.size == 1) {
+                        names.putIfAbsent(slot.name, slot)
+                        slot
+                    } else requireNotNull(named(slot.name))
                     val previous = first
                     if (previous == null) first = owner
                     else if (owner !== previous) {
