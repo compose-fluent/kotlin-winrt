@@ -183,7 +183,7 @@ internal fun lowerNativeProjectionRegistrations(
     // map, including types whose constructors have not run. Native needs the same
     // identity surface for a dynamic TypeName result. Keep it bounded to semantic
     // uses in this compilation, and keep full Metadata/ABI initialization lazy.
-    val indexEntries by lazy { typeNameEntries ?: uses.collect(module, includeDeclarations = true) }
+    val indexEntries by lazy { typeNameEntries ?: uses.indexEntries(module) }
     var typeNameIndex: IrClassSymbol? = null
     val register = requireNotNull(context.findFunctionSymbols(
         CallableId(FqName("io.github.composefluent.winrt.runtime"), Name.identifier("registerGeneratedProjectionTypeIndex")),
@@ -199,24 +199,6 @@ internal fun lowerNativeProjectionRegistrations(
             arguments[3] = irString(entry.baseTypeName)
             arguments[4] = irString(entry.interfaceIid)
         }
-
-    fun needsTypeNameIndex(body: IrBody): Boolean {
-        var found = false
-        body.acceptChildrenVoid(object : IrVisitorVoid() {
-            override fun visitElement(element: IrElement) {
-                if (found) return
-                if (element is IrCall && element.type.classOrNull?.owner?.fqNameWhenAvailable?.asString() == "kotlin.reflect.KClass") {
-                    val owner = element.symbol.owner.parent as? IrClass
-                    found = owner?.fqNameWhenAvailable?.asString() in byClass
-                }
-                if (!found) element.acceptChildrenVoid(this)
-            }
-            // A declaration only creates a lookup edge when its own body executes.
-            override fun visitFunction(declaration: IrFunction) = Unit
-            override fun visitClass(declaration: IrClass) = Unit
-        })
-        return found
-    }
 
     fun typeNameIndex(builder: DeclarationIrBuilder): IrExpression {
         val holder = typeNameIndex ?: run {
@@ -372,13 +354,14 @@ internal fun lowerNativeProjectionRegistrations(
                 enclosing = enclosing.parent
             }
             val receiver = function?.takeIf { it.dispatchReceiverParameter != null }?.parent as? IrClass
-            val dependencies = uses.collect(result).filterNot { it in enclosingEntries }
+            val bodyUses = uses.registrations(result)
+            val dependencies = bodyUses.entries.filterNot { it in enclosingEntries }
             val covered = buildSet<KotlinWinRTProjectionRegistrarEntry> {
                 receiverInterfaces[receiver]?.let(::addAll)
                 dependencies.forEach { metadataInterfaces[it]?.let(::addAll) }
             }
             val selected = dependencies.filterNot { it in covered }
-            val initializeTypeNames = indexEntries.isNotEmpty() && needsTypeNameIndex(result)
+            val initializeTypeNames = bodyUses.needsTypeNameIndex && indexEntries.isNotEmpty()
             registrationsByBody[result] = dependencies
             val returned = (result as? IrBlockBody)?.statements?.singleOrNull() as? IrReturn
             val fieldRead = returned?.value as? IrGetField
