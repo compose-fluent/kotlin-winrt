@@ -78,33 +78,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun plugin_does_not_project_default_sdk_when_no_projection_inputs_are_declared() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-empty-input-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-empty-input-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-empty-input-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -199,24 +173,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun generation_worker_uses_isolated_kotlinpoet_when_buildscript_classpath_contains_older_kotlinpoet() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-generator-isolation-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-generator-isolation-test"
-            """.trimIndent(),
-        )
+        writeFixtureSettings(projectDir, "kotlin-winrt-generator-isolation-test")
         writeGradleFile(
             projectDir.resolve("gradle.properties"),
             """
@@ -2267,15 +2224,7 @@ class WindowsToolkitPluginTest {
             rootProject.name = "consumer"
             """.trimIndent(),
         )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeFixtureProperties(projectDir)
         writeGradleFile(
             projectDir.resolve("build.gradle.kts"),
             """
@@ -4324,33 +4273,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun application_plugin_passes_runtime_assets_root_to_java_exec() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-javaexec-assets-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-javaexec-assets-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-javaexec-assets-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -4421,24 +4344,7 @@ class WindowsToolkitPluginTest {
             packageId = "Microsoft.WindowsAppSDK",
             version = "1.8.260416003",
         )
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-packaging-only-test"
-            """.trimIndent(),
-        )
+        writeFixtureSettings(projectDir, "kotlin-winrt-packaging-only-test")
         writeGradleFile(
             projectDir.resolve("gradle.properties"),
             """
@@ -5092,6 +4998,23 @@ class WindowsToolkitPluginTest {
         assertTrue(Files.isRegularFile(outputRoot.resolve("DependencyComponent.jar")))
         assertTrue(Files.readString(outputRoot.resolve("DependencyComponent.runtimeconfig.json")).contains("\"sample.DependencyComponent\": \"DependencyComponent.jar\""))
     }
+
+    private fun Project.packageStageTask(
+        name: String,
+        runtimeAssets: Path,
+        configure: StageWinAppPackageTask.() -> Unit,
+    ) = tasks.register(name, StageWinAppPackageTask::class.java) { task ->
+        task.runtimeAssetsDirectory.set(runtimeAssets.toFile())
+        task.projectPriIndexName.set("Contoso.App")
+        task.projectPriFallbackIndexName.set("ContosoFallback")
+        task.projectPriDefaultLanguage.set("en-US")
+        task.projectPriDefaultQualifiers.set(listOf("scale-100"))
+        task.enableDefaultProjectPriResources.set(false)
+        task.defaultProjectPriResourceRoot.set(layout.projectDirectory)
+        task.windowsSdkVersion.set("")
+        task.runtimeIdentifier.set("win-x64")
+        configure(task)
+    }.get()
 
     private fun Project.runtimeAssetsTask(name: String, outputName: String = "runtime-assets") =
         tasks.register(name, StageWindowsPackageRuntimeAssetsTask::class.java) { task ->
@@ -6837,30 +6760,18 @@ class WindowsToolkitPluginTest {
         Files.write(image, byteArrayOf(0x50, 0x4e, 0x47))
         val makePriLog = project.layout.buildDirectory.file("makepri-target-path.log").get().asFile.toPath()
         val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-target-path.cmd").get().asFile.toPath(), makePriLog)
-        val task = project.tasks.register(
-            "stageTargetPathApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-target-path"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(resource)
-            registeredTask.projectPriLayoutFiles.from(page)
-            registeredTask.projectPriContentFiles.from(image)
-            registeredTask.projectPriTargetPaths.put(resource.toAbsolutePath().normalize().toString(), "Strings/en-US/Resources.resw")
-            registeredTask.projectPriTargetPaths.put(page.toAbsolutePath().normalize().toString(), "Xaml/MainPage.xaml")
-            registeredTask.projectPriTargetPaths.put(image.toAbsolutePath().normalize().toString(), "Assets/Logo.png")
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageTargetPathApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-target-path"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            projectPriResourceFiles.from(resource)
+            projectPriLayoutFiles.from(page)
+            projectPriContentFiles.from(image)
+            projectPriTargetPaths.put(resource.toAbsolutePath().normalize().toString(), "Strings/en-US/Resources.resw")
+            projectPriTargetPaths.put(page.toAbsolutePath().normalize().toString(), "Xaml/MainPage.xaml")
+            projectPriTargetPaths.put(image.toAbsolutePath().normalize().toString(), "Assets/Logo.png")
+            makePriExecutable.set(makePri.toString())
+        }
 
         task.stage()
 
@@ -6898,32 +6809,20 @@ class WindowsToolkitPluginTest {
             project.layout.buildDirectory.file("fake-makepri-directory-target-path.cmd").get().asFile.toPath(),
             makePriLog,
         )
-        val task = project.tasks.register(
-            "stageDirectoryTargetPathApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-directory-target-path"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(resource.parent.parent)
-            registeredTask.projectPriLayoutFiles.from(page.parent)
-            registeredTask.projectPriContentFiles.from(image.parent)
-            registeredTask.projectPriEmbedFiles.from(embed.parent)
-            registeredTask.projectPriTargetPaths.put(resource.parent.parent.toAbsolutePath().normalize().toString(), "Strings")
-            registeredTask.projectPriTargetPaths.put(page.parent.toAbsolutePath().normalize().toString(), "Xaml")
-            registeredTask.projectPriTargetPaths.put(image.parent.toAbsolutePath().normalize().toString(), "Assets")
-            registeredTask.projectPriTargetPaths.put(embed.parent.toAbsolutePath().normalize().toString(), "Embedded")
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageDirectoryTargetPathApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-directory-target-path"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            projectPriResourceFiles.from(resource.parent.parent)
+            projectPriLayoutFiles.from(page.parent)
+            projectPriContentFiles.from(image.parent)
+            projectPriEmbedFiles.from(embed.parent)
+            projectPriTargetPaths.put(resource.parent.parent.toAbsolutePath().normalize().toString(), "Strings")
+            projectPriTargetPaths.put(page.parent.toAbsolutePath().normalize().toString(), "Xaml")
+            projectPriTargetPaths.put(image.parent.toAbsolutePath().normalize().toString(), "Assets")
+            projectPriTargetPaths.put(embed.parent.toAbsolutePath().normalize().toString(), "Embedded")
+            makePriExecutable.set(makePri.toString())
+        }
 
         task.stage()
 
@@ -6952,25 +6851,13 @@ class WindowsToolkitPluginTest {
         val resource = project.projectDir.toPath().resolve("Resources/AppResources.resw")
         Files.createDirectories(resource.parent)
         Files.writeString(resource, "resw")
-        val task = project.tasks.register(
-            "stageAbsoluteProjectPriInitialPathApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-pri-initial-path"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("/Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(resource)
-            registeredTask.makePriExecutable.set(project.projectDir.toPath().resolve("fake-makepri.cmd").toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageAbsoluteProjectPriInitialPathApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-pri-initial-path"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("/Appx")
+            projectPriResourceFiles.from(resource)
+            makePriExecutable.set(project.projectDir.toPath().resolve("fake-makepri.cmd").toString())
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -6989,26 +6876,14 @@ class WindowsToolkitPluginTest {
         val resource = project.projectDir.toPath().resolve("Resources/AppResources.resw")
         Files.createDirectories(resource.parent)
         Files.writeString(resource, "resw")
-        val task = project.tasks.register(
-            "stageAbsoluteProjectPriTargetPathApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-pri-target-path"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(resource)
-            registeredTask.projectPriTargetPaths.put(resource.toAbsolutePath().normalize().toString(), "/Strings/en-US/Resources.resw")
-            registeredTask.makePriExecutable.set(project.projectDir.toPath().resolve("fake-makepri.cmd").toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageAbsoluteProjectPriTargetPathApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-pri-target-path"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            projectPriResourceFiles.from(resource)
+            projectPriTargetPaths.put(resource.toAbsolutePath().normalize().toString(), "/Strings/en-US/Resources.resw")
+            makePriExecutable.set(project.projectDir.toPath().resolve("fake-makepri.cmd").toString())
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7095,27 +6970,15 @@ class WindowsToolkitPluginTest {
             project.layout.buildDirectory.file("fake-makepri-embed-files.cmd").get().asFile.toPath(),
             makePriLog,
         )
-        val task = project.tasks.register(
-            "stageEmbedFileApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-embed-files"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriEmbedFiles.from(embed, excludedEmbed)
-            registeredTask.projectPriTargetPaths.put(embed.toAbsolutePath().normalize().toString(), "Embedded/Payload.bin")
-            registeredTask.projectPriExcludedFromBuildPaths.add(excludedEmbed.toAbsolutePath().normalize().toString())
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageEmbedFileApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-embed-files"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            projectPriEmbedFiles.from(embed, excludedEmbed)
+            projectPriTargetPaths.put(embed.toAbsolutePath().normalize().toString(), "Embedded/Payload.bin")
+            projectPriExcludedFromBuildPaths.add(excludedEmbed.toAbsolutePath().normalize().toString())
+            makePriExecutable.set(makePri.toString())
+        }
 
         task.stage()
 
@@ -7148,29 +7011,17 @@ class WindowsToolkitPluginTest {
             manifest,
             appxManifestXml(),
         )
-        val task = project.tasks.register(
-            "stagePayloadWithoutMakePriApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-makepri"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.projectPriLayoutFiles.from(page)
-            registeredTask.projectPriContentFiles.from(image)
-            registeredTask.makePriExecutable.set(project.projectDir.toPath().resolve("missing-makepri.exe").toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stagePayloadWithoutMakePriApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-makepri"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            projectPriLayoutFiles.from(page)
+            projectPriContentFiles.from(image)
+            makePriExecutable.set(project.projectDir.toPath().resolve("missing-makepri.exe").toString())
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7201,29 +7052,17 @@ class WindowsToolkitPluginTest {
         val makePri = project.layout.buildDirectory.file("fake-bad-makepri.exe").get().asFile.toPath()
         Files.createDirectories(makePri.parent)
         Files.writeString(makePri, "not an executable")
-        val task = project.tasks.register(
-            "stagePayloadWithBadMakePriApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-bad-makepri"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.projectPriLayoutFiles.from(page)
-            registeredTask.projectPriContentFiles.from(image)
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stagePayloadWithBadMakePriApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-bad-makepri"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            projectPriLayoutFiles.from(page)
+            projectPriContentFiles.from(image)
+            makePriExecutable.set(makePri.toString())
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7246,27 +7085,15 @@ class WindowsToolkitPluginTest {
             </Package>
             """.trimIndent(),
         )
-        val task = project.tasks.register(
-            "stageInvalidManifestApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-invalid-manifest"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageInvalidManifestApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-invalid-manifest"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7308,27 +7135,15 @@ class WindowsToolkitPluginTest {
             </Package>
             """.trimIndent(),
         )
-        val task = project.tasks.register(
-            "stageIncompletePropertiesManifestPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-incomplete-properties-manifest"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageIncompletePropertiesManifestPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-incomplete-properties-manifest"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7364,27 +7179,15 @@ class WindowsToolkitPluginTest {
             </Package>
             """.trimIndent(),
         )
-        val task = project.tasks.register(
-            "stageIncompleteApplicationManifestPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-incomplete-application-manifest"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageIncompleteApplicationManifestPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-incomplete-application-manifest"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7419,27 +7222,15 @@ class WindowsToolkitPluginTest {
             </Package>
             """.trimIndent(),
         )
-        val task = project.tasks.register(
-            "stageNoVisualElementsApplicationManifestPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-no-visual-elements-manifest"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageNoVisualElementsApplicationManifestPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-no-visual-elements-manifest"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7464,30 +7255,18 @@ class WindowsToolkitPluginTest {
         Files.createDirectories(nativePayload.parent)
         Files.writeString(appJar, "jar")
         Files.writeString(nativePayload, "dll")
-        val task = project.tasks.register(
-            "stageExplicitPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-explicit-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.packagePayloadFiles.from(appJar, nativePayload.parent)
-            registeredTask.projectPriTargetPaths.put(appJar.toAbsolutePath().normalize().toString(), "App/app.jar")
-            registeredTask.projectPriTargetPaths.put(nativePayload.parent.toAbsolutePath().normalize().toString(), "App/native")
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageExplicitPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-explicit-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            packagePayloadFiles.from(appJar, nativePayload.parent)
+            projectPriTargetPaths.put(appJar.toAbsolutePath().normalize().toString(), "App/app.jar")
+            projectPriTargetPaths.put(nativePayload.parent.toAbsolutePath().normalize().toString(), "App/native")
+            makePriExecutable.set("")
+        }
 
         task.stage()
 
@@ -7550,37 +7329,25 @@ class WindowsToolkitPluginTest {
             project.layout.buildDirectory.file("fake-makepri-pri-overlap.cmd").get().asFile.toPath(),
             makePriLog,
         )
-        val task = project.tasks.register(
-            "stagePriOverlapApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-pri-overlap"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.packagePayloadFiles.from(packagePayload)
-            registeredTask.projectPriContentFiles.from(priContent)
-            registeredTask.projectPriTargetPaths.put(
+        val task = project.packageStageTask("stagePriOverlapApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-pri-overlap"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            packagePayloadFiles.from(packagePayload)
+            projectPriContentFiles.from(priContent)
+            projectPriTargetPaths.put(
                 packagePayload.toAbsolutePath().normalize().toString(),
                 "Assets/Logo.png",
             )
-            registeredTask.projectPriTargetPaths.put(
+            projectPriTargetPaths.put(
                 priContent.toAbsolutePath().normalize().toString(),
                 "Assets/Logo.png",
             )
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+            makePriExecutable.set(makePri.toString())
+        }
 
         task.stage()
 
@@ -7612,33 +7379,21 @@ class WindowsToolkitPluginTest {
         Files.createDirectories(explicitExecutable.parent)
         Files.writeString(explicitExecutable, "explicit")
 
-        val task = project.tasks.register(
-            "stageDefaultAppxResourcesApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-default-appx-resources"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.defaultAppxResourceRoots.set(listOf(appxResources.toString()))
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.defaultAppxResourceFiles.from(project.fileTree(appxResources))
-            registeredTask.packagePayloadFiles.from(explicitExecutable)
-            registeredTask.projectPriTargetPaths.put(
+        val task = project.packageStageTask("stageDefaultAppxResourcesApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-default-appx-resources"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            defaultAppxResourceRoots.set(listOf(appxResources.toString()))
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            defaultAppxResourceFiles.from(project.fileTree(appxResources))
+            packagePayloadFiles.from(explicitExecutable)
+            projectPriTargetPaths.put(
                 explicitExecutable.toAbsolutePath().normalize().toString(),
                 "App/Contoso.exe",
             )
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+            makePriExecutable.set("")
+        }
 
         task.stage()
 
@@ -7660,27 +7415,15 @@ class WindowsToolkitPluginTest {
             manifest,
             appxManifestXml(),
         )
-        val task = project.tasks.register(
-            "stageMissingManifestPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-manifest-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageMissingManifestPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-manifest-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7702,28 +7445,16 @@ class WindowsToolkitPluginTest {
         Files.delete(runtimeAssets.resolve("App/Contoso.exe"))
         val manifest = project.projectDir.toPath().resolve("DeferredPayloadPackage.appxmanifest")
         Files.writeString(manifest, appxManifestXml())
-        val task = project.tasks.register(
-            "stageDeferredManifestPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-deferred-manifest-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.deferredManifestPayloadPaths.set(listOf("App/Contoso.exe"))
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageDeferredManifestPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-deferred-manifest-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            deferredManifestPayloadPaths.set(listOf("App/Contoso.exe"))
+            makePriExecutable.set("")
+        }
 
         task.stage()
 
@@ -7743,27 +7474,15 @@ class WindowsToolkitPluginTest {
             manifest,
             appxManifestXml(executable = "../Contoso.exe"),
         )
-        val task = project.tasks.register(
-            "stageEscapedManifestPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-escaped-manifest-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageEscapedManifestPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-escaped-manifest-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7784,27 +7503,15 @@ class WindowsToolkitPluginTest {
             manifest,
             appxManifestXml(propertiesLogo = "/Assets/StoreLogo.png"),
         )
-        val task = project.tasks.register(
-            "stageAbsoluteManifestPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-manifest-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageAbsoluteManifestPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-manifest-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7829,27 +7536,15 @@ class WindowsToolkitPluginTest {
             manifest,
             appxManifestXml(),
         )
-        val task = project.tasks.register(
-            "stageQualifiedVisualAssetsApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-qualified-visual-assets"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageQualifiedVisualAssetsApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-qualified-visual-assets"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set("")
+        }
 
         task.stage()
 
@@ -7873,28 +7568,16 @@ class WindowsToolkitPluginTest {
         val payload = project.projectDir.toPath().resolve("src/package/App/app.jar")
         Files.createDirectories(payload.parent)
         Files.writeString(payload, "jar")
-        val rootedTask = project.tasks.register(
-            "stageRootedPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-rooted-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.packagePayloadFiles.from(payload)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val rootedTask = project.packageStageTask("stageRootedPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-rooted-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            packagePayloadFiles.from(payload)
+            makePriExecutable.set("")
+        }
         val fallbackTask = project.tasks.register(
             "stageFallbackPayloadApplicationPackage",
             StageWinAppPackageTask::class.java,
@@ -7940,29 +7623,17 @@ class WindowsToolkitPluginTest {
             appxManifestXml(),
         )
         val missingPayload = project.layout.buildDirectory.file("libs/missing-app.jar").get().asFile.toPath()
-        val task = project.tasks.register(
-            "stageMissingPayloadApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-payload"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.packagePayloadFiles.from(missingPayload)
-            registeredTask.projectPriTargetPaths.put(missingPayload.toAbsolutePath().normalize().toString(), "App/missing-app.jar")
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageMissingPayloadApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-payload"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            packagePayloadFiles.from(missingPayload)
+            projectPriTargetPaths.put(missingPayload.toAbsolutePath().normalize().toString(), "App/missing-app.jar")
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -7984,29 +7655,17 @@ class WindowsToolkitPluginTest {
         val payload = project.layout.buildDirectory.file("libs/app.jar").get().asFile.toPath()
         Files.createDirectories(payload.parent)
         Files.writeString(payload, "jar")
-        val task = project.tasks.register(
-            "stageInvalidPackagePayloadTargetApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-invalid-payload-target"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.packagePayloadFiles.from(payload)
-            registeredTask.projectPriTargetPaths.put(payload.toAbsolutePath().normalize().toString(), "../escape.jar")
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageInvalidPackagePayloadTargetApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-invalid-payload-target"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            packagePayloadFiles.from(payload)
+            projectPriTargetPaths.put(payload.toAbsolutePath().normalize().toString(), "../escape.jar")
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -8029,29 +7688,17 @@ class WindowsToolkitPluginTest {
         val payload = project.layout.buildDirectory.file("libs/app.jar").get().asFile.toPath()
         Files.createDirectories(payload.parent)
         Files.writeString(payload, "jar")
-        val task = project.tasks.register(
-            "stageAbsolutePackagePayloadTargetApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-payload-target"))
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.packagePayloadFiles.from(payload)
-            registeredTask.projectPriTargetPaths.put(payload.toAbsolutePath().normalize().toString(), "/App/app.jar")
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageAbsolutePackagePayloadTargetApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-absolute-payload-target"))
+            generateProjectPri.set(false)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            packagePayloadFiles.from(payload)
+            projectPriTargetPaths.put(payload.toAbsolutePath().normalize().toString(), "/App/app.jar")
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -8071,28 +7718,16 @@ class WindowsToolkitPluginTest {
             appxManifestXml(),
         )
         val missingResource = project.layout.buildDirectory.file("missing/Strings/en-US/Resources.resw").get().asFile.toPath()
-        val task = project.tasks.register(
-            "stageMissingProjectPriInputApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-pri-input"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.minWindowsVersion.set("10.0.19041.0")
-            registeredTask.maxVersionTested.set("10.0.26100.0")
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.projectPriResourceFiles.from(missingResource)
-            registeredTask.makePriExecutable.set("")
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageMissingProjectPriInputApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-missing-pri-input"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("")
+            minWindowsVersion.set("10.0.19041.0")
+            maxVersionTested.set("10.0.26100.0")
+            appxManifestFiles.from(manifest)
+            projectPriResourceFiles.from(missingResource)
+            makePriExecutable.set("")
+        }
 
         val failure = runCatching { task.stage() }.exceptionOrNull()
 
@@ -9552,28 +9187,16 @@ class WindowsToolkitPluginTest {
             project.layout.buildDirectory.file("fake-makepri-config-inputs.cmd").get().asFile.toPath(),
             makePriLog,
         )
-        val task = project.tasks.register(
-            "stageConfigurationInputApplicationPackage",
-            StageWinAppPackageTask::class.java,
-        ) { registeredTask ->
-            registeredTask.runtimeAssetsDirectory.set(project.layout.dir(project.provider { runtimeAssets.toFile() }))
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-package-config-inputs"))
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriFallbackIndexName.set("ContosoFallback")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(resource)
-            registeredTask.projectPriLayoutFiles.from(page, compiledXaml, compiledXbf)
-            registeredTask.projectPriContentFiles.from(image)
-            registeredTask.projectPriEmbedFiles.from(embed)
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.runtimeIdentifier.set("win-x64")
-        }.get()
+        val task = project.packageStageTask("stageConfigurationInputApplicationPackage", runtimeAssets) {
+            outputDirectory.set(project.layout.buildDirectory.dir("application-package-config-inputs"))
+            generateProjectPri.set(true)
+            projectPriInitialPath.set("Appx")
+            projectPriResourceFiles.from(resource)
+            projectPriLayoutFiles.from(page, compiledXaml, compiledXbf)
+            projectPriContentFiles.from(image)
+            projectPriEmbedFiles.from(embed)
+            makePriExecutable.set(makePri.toString())
+        }
 
         task.stage()
 
@@ -9976,33 +9599,7 @@ class WindowsToolkitPluginTest {
     fun plugin_generates_sources_into_real_gradle_library_artifact() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-plugin-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-plugin-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-plugin-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -10093,33 +9690,7 @@ class WindowsToolkitPluginTest {
     fun plugin_adds_kmp_generated_sources_to_winui_main_when_non_winui_targets_exist() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-generated-common-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-generated-common-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-generated-common-test")
         Files.createDirectories(projectDir.resolve("src/winuiMain/kotlin/sample"))
         writeGradleFile(
             projectDir.resolve("build.gradle"),
@@ -10268,33 +9839,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun plugin_exposes_winui_main_kotlin_dsl_source_set_accessor() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui-source-set-accessor-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-winui-source-set-accessor-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui-source-set-accessor-test")
         writeGradleFile(
             projectDir.resolve("build.gradle.kts"),
             """
@@ -10347,33 +9892,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun plugin_exposes_winui_test_kotlin_dsl_source_set_accessor() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui-test-source-set-accessor-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-winui-test-source-set-accessor-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui-test-source-set-accessor-test")
         writeGradleFile(
             projectDir.resolve("build.gradle.kts"),
             """
@@ -10426,33 +9945,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun plugin_preserves_user_hierarchy_when_exposing_winui_main_accessor() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-user-hierarchy-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-user-hierarchy-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-user-hierarchy-test")
         writeGradleFile(
             projectDir.resolve("build.gradle.kts"),
             """
@@ -10535,33 +10028,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun winui_hierarchy_template_extension_groups_jvm_and_mingw_targets() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui-hierarchy-extension-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-winui-hierarchy-extension-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui-hierarchy-extension-test")
         writeGradleFile(
             projectDir.resolve("build.gradle.kts"),
             """
@@ -10644,15 +10111,7 @@ class WindowsToolkitPluginTest {
             include(":runtimeStub")
             """.trimIndent(),
         )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeFixtureProperties(projectDir)
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -10767,33 +10226,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun mingw_application_entry_isolated_between_two_named_executables() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-two-mingw-targets-entry-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-two-mingw-targets-entry-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-two-mingw-targets-entry-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -10890,33 +10323,7 @@ class WindowsToolkitPluginTest {
     fun plugin_injects_compiler_plugin_options_into_multiplatform_jvm_compilation() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-plugin-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-plugin-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-plugin-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -11134,24 +10541,7 @@ class WindowsToolkitPluginTest {
         val contractsJar = Path.of(io.github.composefluent.winrt.runtime.Guid::class.java.protectionDomain.codeSource.location.toURI())
             .toString().replace("\\", "/")
         val authoringJar = authoringJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-authoring-only-plugin-test"
-            """.trimIndent(),
-        )
+        writeFixtureSettings(projectDir, "kotlin-winrt-authoring-only-plugin-test")
         writeGradleFile(
             projectDir.resolve("gradle.properties"),
             """
@@ -11440,33 +10830,7 @@ class WindowsToolkitPluginTest {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-identity-artifact-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
         val authoringJar = authoringJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-identity-artifact-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-identity-artifact-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -12136,33 +11500,7 @@ class WindowsToolkitPluginTest {
     fun validates_scanner_and_compiler_authored_candidates_after_jvm_compile() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-authored-candidate-validation-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-authored-candidate-validation-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-authored-candidate-validation-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -12472,33 +11810,7 @@ class WindowsToolkitPluginTest {
     fun authored_candidate_validation_allows_generated_authored_candidates_without_interfaces() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-authored-candidate-mismatch-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-authored-candidate-mismatch-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-authored-candidate-mismatch-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -12567,33 +11879,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun authored_candidate_validation_allows_no_source_jvm_compile() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-authored-candidate-no-source-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-authored-candidate-no-source-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-authored-candidate-no-source-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -12981,33 +12267,7 @@ class WindowsToolkitPluginTest {
     fun compiler_plugin_warns_on_authored_runtime_class_casts() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-runtime-class-cast-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-runtime-class-cast-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-runtime-class-cast-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -13154,33 +12414,7 @@ class WindowsToolkitPluginTest {
         } else {
             ""
         }
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-nested-authoring-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-nested-authoring-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -13239,33 +12473,7 @@ class WindowsToolkitPluginTest {
     fun plugin_lowers_projection_intrinsics_in_multiplatform_jvm_common_sources() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-intrinsic-lowering-test-")
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-intrinsic-lowering-test"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-intrinsic-lowering-test")
         writeGradleFile(
             projectDir.resolve("build.gradle"),
             """
@@ -13942,24 +13150,7 @@ class WindowsToolkitPluginTest {
         )
         val makePriLog = projectDir.resolve("makepri.log")
         val makePri = writeFakeMakePri(projectDir.resolve("fake-makepri.cmd"), makePriLog)
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-application-test"
-            """.trimIndent(),
-        )
+        writeFixtureSettings(projectDir, "kotlin-winrt-application-test")
         writeGradleFile(
             projectDir.resolve("gradle.properties"),
             """
@@ -14081,24 +13272,7 @@ class WindowsToolkitPluginTest {
 
     private fun verifyMingwApplicationPackageLayout(projectDir: Path) {
         val runtimeClasspath = requireNotNull(System.getProperty("winrt.test.mingwRuntime"))
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-mingw-package-test"
-            """.trimIndent(),
-        )
+        writeFixtureSettings(projectDir, "kotlin-winrt-mingw-package-test")
         writeGradleFile(
             projectDir.resolve("gradle.properties"),
             """
@@ -14284,6 +13458,11 @@ private fun writeIdentityFromSourceAdditionManifest(manifest: Path?): java.io.Fi
 }
 
 private fun writeMinimalGradleFixture(projectDir: Path, projectName: String) {
+    writeFixtureSettings(projectDir, projectName)
+    writeFixtureProperties(projectDir)
+}
+
+private fun writeFixtureSettings(projectDir: Path, projectName: String) {
     writeGradleFile(
         projectDir.resolve("settings.gradle.kts"),
         """
@@ -14302,6 +13481,9 @@ private fun writeMinimalGradleFixture(projectDir: Path, projectName: String) {
         rootProject.name = "$projectName"
         """.trimIndent(),
     )
+}
+
+private fun writeFixtureProperties(projectDir: Path) {
     writeGradleFile(
         projectDir.resolve("gradle.properties"),
         """
