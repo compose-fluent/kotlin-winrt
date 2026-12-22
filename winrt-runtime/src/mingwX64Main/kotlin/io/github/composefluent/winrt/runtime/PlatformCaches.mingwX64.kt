@@ -6,6 +6,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import androidx.collection.MutableLongObjectMap
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.native.ref.createCleaner
@@ -21,7 +22,7 @@ private const val BACKLOG_COLLECTION = 2
 
 internal actual class EventPublisherTable actual constructor() {
     // The surrounding event cache serializes reads, writes and shutdown drains.
-    private val entries = mutableMapOf<Long, EventSourceCache.CacheEntry>()
+    private val entries = MutableLongObjectMap<EventSourceCache.CacheEntry>()
 
     actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
 
@@ -60,7 +61,7 @@ internal actual class EventPublisherTable actual constructor() {
     actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
 
     actual fun drain(): List<EventSourceCache.CacheEntry> {
-        val snapshot = entries.values.toList()
+        val snapshot = buildList(entries.size) { entries.forEachValue { add(it) } }
         entries.clear()
         publications = 0
         collectionPending.store(NO_COLLECTION)

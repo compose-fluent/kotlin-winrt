@@ -188,9 +188,6 @@ kotlin {
             api(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.io.core)
             implementation(libs.kotlinx.serialization.json)
-        }
-
-        jvmMain.dependencies {
             implementation(libs.androidx.collection)
         }
 
