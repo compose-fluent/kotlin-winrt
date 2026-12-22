@@ -307,16 +307,25 @@ class CanonicalDelegateOwnershipTest {
             host.createPrimaryReference().use { source ->
                 val initial = host.currentReferenceCount()
                 lateinit var winner: WinRTGeneratedDelegateReference
-                val result = ComWrappersSupport.createRcwForOwnedDelegateResult<WinRTGeneratedDelegateReference>(
-                    source.acquireOwnedPointer().asRawAddress(), type,
-                ) { owner ->
+                fun compete(owner: WinRTObjectReferenceOwner?): WinRTGeneratedDelegateReference {
                     winner = CanonicalNumber.own(source.acquireOwnedPointer().asRawAddress())
-                    object : WinRTGeneratedDelegateReference(owner) { override val primaryTypeHandle get() = type }
+                    return object : WinRTGeneratedDelegateReference(owner) { override val primaryTypeHandle get() = type }
                 }
-                assertSame(winner, result)
-                assertEquals(initial + 1, host.currentReferenceCount())
-                winner.close()
-                assertEquals(initial, host.currentReferenceCount())
+
+                fun checkWinner(result: Any?) {
+                    assertSame(winner, result)
+                    assertEquals(initial + 1, host.currentReferenceCount())
+                    winner.close()
+                    assertEquals(initial, host.currentReferenceCount())
+                }
+
+                checkWinner(ComWrappersSupport.createRcwForOwnedDelegateResult<WinRTGeneratedDelegateReference>(
+                    source.acquireOwnedPointer().asRawAddress(), type, ::compete,
+                ))
+                // A reentrant publication also wins during an immediate invocation.
+                val invocation = object : WinRTTemporaryDelegateInvocation(type, ::compete, reusable = true) {}
+                val pointer = source.acquireOwnedPointer().value
+                invocation.consumeAfterLookup(pointer, invocation.cachedCandidate(pointer), ::checkWinner)
             }
         }
     }

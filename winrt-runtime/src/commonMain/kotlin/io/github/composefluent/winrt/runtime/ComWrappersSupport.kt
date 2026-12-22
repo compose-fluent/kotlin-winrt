@@ -587,13 +587,19 @@ object ComWrappersSupport {
             if (canonical && rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
             else {
                 if (canonical) candidate.persistUnpublishedOwnership()
-                val winner = publishCacheableRcw(candidate, key, directKey, staticallyDeterminedType)
-                // This factory creates an exclusive wrapper. A competing live identity
-                // consumes the result without retaining the losing ABI reference until GC.
-                if (winner !== candidate) candidate.close()
-                winner as T
+                publishGeneratedDelegate(candidate, key, directKey, staticallyDeterminedType) as T
             }
         }
+    }
+
+    // Generated factories transfer an exclusive wrapper. When another identity
+    // wins publication, release the incoming reference before invoking the winner.
+    private fun publishGeneratedDelegate(
+        candidate: WinRTGeneratedDelegateReference, key: Long, directKey: Long, type: WinRTTypeHandle,
+    ): Any {
+        val winner = publishCacheableRcw(candidate, key, directKey, type)
+        if (winner !== candidate) candidate.close()
+        return winner
     }
 
     internal fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
@@ -636,7 +642,7 @@ object ComWrappersSupport {
             if (rcwCache.tryPublishScoped(key, candidate)) return@withProjectionFailureCleanup null
             candidate.persistUnpublishedOwnership()
         }
-        publishCacheableRcw(candidate, key, directKey, type)
+        publishGeneratedDelegate(candidate, key, directKey, type)
     }
 
     @PublishedApi
