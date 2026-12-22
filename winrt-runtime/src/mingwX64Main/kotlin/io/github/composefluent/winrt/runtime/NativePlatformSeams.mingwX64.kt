@@ -170,9 +170,31 @@ internal actual fun tryConsumeQueriedScalarArray(
     val data = RawAddress(result.getLongAt(0))
     if (PlatformAbi.isNull(data)) return null
     try {
-        return adapter.readOwnedArray(result.getIntAt(3), data)
+        val length = result.getIntAt(3)
+        if (adapter.queriedScalarReader === WinRTScalarReaders.int32 && adapter.abiLayout.byteSize == 4L) {
+            return readPackedInt32Array(data, length) { value ->
+                if (value in Byte.MIN_VALUE..Byte.MAX_VALUE) value else ArrayInt32Box.get(value)
+            }
+        }
+        return adapter.readOwnedArray(length, data)
     } finally {
         kotlin_winrt_release_scalar_array_result(data.value.toULong(), pointer.value.toULong())
+    }
+}
+
+// Kotlin/Native already interns signed byte-sized Ints. Across repeated reads
+// remember one additional immutable box per thread, never a caller's mutable
+// array, an ABI address or a COM identity. Keep the box erased on a hit.
+@ThreadLocal
+private object ArrayInt32Box {
+    private var last: Any = 0
+
+    fun get(value: Int): Any {
+        val previous = last
+        if (previous as Int == value) return previous
+        val boxed: Any = value
+        last = boxed
+        return boxed
     }
 }
 

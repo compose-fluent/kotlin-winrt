@@ -299,13 +299,21 @@ class QueriedReferenceValueTest {
         var pointer = RawAddress.Null
         var nested = false
         var fail = false
-        fun read() = ValueBoxingInterop.readReferenceArrayValue(iid, pointer)?.toList()
+        val plan = checkNotNull(WinRTValueBoxing.resolveRuntimeClassProjectionPlan("Windows.Foundation.IReferenceArray`1<Int32>"))
+        var owned = false
+        var length = 3
+        fun read(): List<*>? {
+            if (!owned) return ValueBoxingInterop.readReferenceArrayValue(iid, pointer)?.toList()
+            WinRTPlatformApi.addRefRaw(pointer)
+            return (plan.projectOwnedOrReturnOnMiss(pointer) as Array<*>).toList()
+        }
         val getter = WinRTInspectableMethodDefinition(
             signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
         ) { args ->
             if (fail) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
-            val count = if (nested) 1 else 3
-            val data = WinRTPlatformApi.coTaskMemAllocRaw(4L * count)
+            val count = if (nested) 1 else length
+            // A non-null, empty array is a successful projection, unlike a null buffer.
+            val data = WinRTPlatformApi.coTaskMemAllocRaw(4L * count.coerceAtLeast(1))
             for (index in 0 until count) PlatformAbi.writeInt32(PlatformAbi.slice(data, index * 4L, 4L), count + index)
             PlatformAbi.writeInt32(args[0] as RawAddress, count)
             PlatformAbi.writePointer(args[1] as RawAddress, data)
@@ -329,6 +337,17 @@ class QueriedReferenceValueTest {
                 assertEquals(listOf(3, 4, 5), read())
                 fail = true
                 assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+                owned = true
+                fail = false
+                val base = host.currentReferenceCount()
+                for (size in listOf(0, 4, 16, 17, 257)) {
+                    length = size
+                    assertEquals(List<Any?>(size) { size + it }, read())
+                    assertEquals(base, host.currentReferenceCount())
+                }
+                fail = true
+                assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+                assertEquals(base, host.currentReferenceCount())
             }
         }
     }
@@ -343,6 +362,7 @@ class QueriedReferenceValueTest {
         val iid = IID.IReferenceArrayOfInt32
         var hr = KnownHResults.S_OK
         var returnNullArray = false
+        var value = 1729
         val getter = WinRTInspectableMethodDefinition(
             ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
         ) { args ->
@@ -351,7 +371,7 @@ class QueriedReferenceValueTest {
                 PlatformAbi.writePointer(args[1] as RawAddress, PlatformAbi.nullPointer)
             } else if (hr == KnownHResults.S_OK) {
                 val data = WinRTPlatformApi.coTaskMemAllocRaw(4)
-                PlatformAbi.writeInt32(data, 1729)
+                PlatformAbi.writeInt32(data, value)
                 PlatformAbi.writeInt32(args[0] as RawAddress, 1)
                 PlatformAbi.writePointer(args[1] as RawAddress, data)
             }
@@ -366,6 +386,23 @@ class QueriedReferenceValueTest {
                 WinRTPlatformApi.addRefRaw(raw)
                 assertEquals(listOf(1729), (plan.projectOwnedOrReturnOnMiss(raw) as Array<*>).toList())
                 assertEquals(count, host.currentReferenceCount())
+                @Suppress("UNCHECKED_CAST")
+                fun readOwned(): Array<Any?> {
+                    WinRTPlatformApi.addRefRaw(raw)
+                    return plan.projectOwnedOrReturnOnMiss(raw) as Array<Any?>
+                }
+                // Only an immutable integer may be shared. Neither a consumer's
+                // mutation nor a later producer write can alter another result.
+                val first = readOwned()
+                first[0] = null
+                for (next in listOf(1729, Int.MIN_VALUE, -129, -128, 0, 127, 128, Int.MAX_VALUE, 1729)) {
+                    value = next
+                    val previous = readOwned()
+                    assertEquals(next, previous.single())
+                    assertEquals(next, readOwned().single())
+                    assertNull(first.single())
+                    assertEquals(count, host.currentReferenceCount())
+                }
                 hr = KnownHResults.E_NOINTERFACE
                 assertEquals(hr, assertFailsWith<WinRTRuntimeException> { plan.project(raw) }.hResult)
                 assertEquals(count, host.currentReferenceCount())
