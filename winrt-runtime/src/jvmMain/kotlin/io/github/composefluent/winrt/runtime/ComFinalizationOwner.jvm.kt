@@ -43,6 +43,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     }
 }
 
+@PublishedApi
 internal actual fun createProjectedResultOwner(
     raw: RawComPtr,
     interfaceId: Guid,

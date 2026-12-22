@@ -88,6 +88,11 @@ expect class WeakValueCache<K, V : Any>() {
     @OptIn(ExperimentalAtomicApi::class)
     internal fun readValue(key: K, publication: AtomicReference<WeakValueCacheReference<K, V>?>): V?
 
+    /** Installs a candidate for an immutable identity key, or returns the
+     * current live value for validation after the cache lock has been released. */
+    @OptIn(ExperimentalAtomicApi::class)
+    internal fun publishIfAbsent(key: K, candidate: V, publication: AtomicReference<WeakValueCacheReference<K, V>?>): V?
+
     internal fun removeIfSame(key: K, expected: V): Boolean
 
     internal fun reference(key: K): WeakValueCacheReference<K, V>?

@@ -228,17 +228,34 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
     ): WeakValueCacheReference<K, V> =
         lock.withLock {
             if (!gcReclamationEnabled) sweepOneEntry()
-            WeakValueCacheEntry(key, value).also { entry ->
-                // LinkedHashMap.put retains the first equal key. Release that
-                // key when a different projection publishes a replacement.
-                val existing = delegate[key]
-                if (existing != null && existing.key !== key) removeCurrent(existing)
-                val previous = delegate.put(key, entry)
-                entry.index = previous?.index ?: entries.size
-                if (previous == null) entries.add(entry) else entries[entry.index] = entry
-                if (gcReclamationEnabled) armGcCleanup()
-            }
+            install(WeakValueCacheEntry(key, value), delegate[key])
         }
+
+    internal actual fun publishIfAbsent(
+        key: K, candidate: V, publication: AtomicReference<WeakValueCacheReference<K, V>?>,
+    ): V? = lock.withLock {
+        if (!gcReclamationEnabled) sweepOneEntry()
+        val existing = delegate[key]
+        existing?.get()?.let {
+            publication.store(existing)
+            return@withLock it
+        }
+        publication.store(install(WeakValueCacheEntry(key, candidate), existing))
+        null
+    }
+
+    private fun install(
+        entry: WeakValueCacheEntry<K, V>, existing: WeakValueCacheEntry<K, V>?,
+    ): WeakValueCacheEntry<K, V> {
+        // LinkedHashMap.put retains the first equal key. Release that
+        // key when a different projection publishes a replacement.
+        if (existing != null && existing.key !== entry.key) removeCurrent(existing)
+        val previous = delegate.put(entry.key, entry)
+        entry.index = previous?.index ?: entries.size
+        if (previous == null) entries.add(entry) else entries[entry.index] = entry
+        if (gcReclamationEnabled) armGcCleanup()
+        return entry
+    }
 
     internal actual fun removeIfSame(key: K, expected: V): Boolean = lock.withLock {
         val entry = delegate[key] ?: return@withLock false

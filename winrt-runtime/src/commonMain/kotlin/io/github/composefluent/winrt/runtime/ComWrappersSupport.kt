@@ -900,7 +900,11 @@ object ComWrappersSupport {
         // From here on, both paths transfer one owned reference. A failed constructor
         // or publication closes the same owner as the cleaner.
         if (borrowed) WinRTPlatformApi.addRefRaw(pointer)
-        val owner = ComPtr.createForOwnedAbi(pointer.asRawComPtr(), shape.interfaceId)
+        // A closed interface fixes the IID, not the object's apartment. Use the
+        // same agility probe and deferred support as other projected results.
+        val owner = createProjectedResultOwner(
+            pointer.asRawComPtr(), shape.interfaceId, WinRTObjectReferenceMarshalingType.Unknown,
+        )
         return withProjectionFailureCleanup(owner) {
             val candidate = factory(owner, typeHandleFactory())
             val published = publishClosedInterfaceRcw(candidate, key, directKey, shape)
@@ -1095,7 +1099,7 @@ object ComWrappersSupport {
         restoringAlias: Boolean,
     ): IWinRTObject = rcwPublicationLock.withLock {
         while (true) {
-            val observed = closedInterfaceRcwCache[pointerKey, shape] ?: break
+            val observed = closedInterfaceRcwCache.publishIfAbsent(pointerKey, shape, candidate) ?: break
             // Validation can reenter and publish a replacement. Removing the stale
             // entry by identity preserves that replacement, so check again before writing.
             val cached = validateClosedInterfaceRcw(pointerKey, shape, observed) ?: continue
@@ -1104,7 +1108,6 @@ object ComWrappersSupport {
             }
             return@withLock cached
         }
-        cacheClosedInterfaceRcw(pointerKey, shape, candidate)
         if (directPointerKey != pointerKey &&
             (!restoringAlias || closedInterfaceRcwCache[directPointerKey, shape] !== candidate)
         ) {
@@ -1175,9 +1178,14 @@ object ComWrappersSupport {
     internal fun findHotCachedRcwForComObject(pointer: RawAddress): Any? =
         findHotCachedRcw(PlatformAbi.pointerKey(pointer))
 
+    // Both the direct and canonical probes run before unboxing. Keep the
+    // wrapper validation roots out of their caller on Native.
+    private fun findCachedRcw(pointerKey: Long): Any? =
+        validateCachedRcw(pointerKey, rcwCache[pointerKey], null)
+
     private inline fun findCachedRcw(
         pointerKey: Long,
-        staticallyDeterminedType: WinRTTypeHandle? = null,
+        staticallyDeterminedType: WinRTTypeHandle?,
     ): Any? = validateCachedRcw(pointerKey, rcwCache[pointerKey], staticallyDeterminedType)
 
     // CsWinRT BoxedValueReferenceCache retains IInspectable while a boxed value
@@ -2665,7 +2673,13 @@ internal data class ClosedProjectionShape(
     val interfaceId: Guid,
     val firstMapping: Any? = null,
     val secondMapping: Any? = null,
-)
+) {
+    // Descriptors share immutable mapping keys across instances. A miss,
+    // publication and the later GC sweep all hash the same shape.
+    private val hash = 31 * (31 * interfaceId.hashCode() + firstMapping.hashCode()) + secondMapping.hashCode()
+
+    override fun hashCode(): Int = hash
+}
 
 @OptIn(ExperimentalAtomicApi::class)
 private class ClosedInterfaceRcwIdentityCache {
@@ -2687,6 +2701,9 @@ private class ClosedInterfaceRcwIdentityCache {
 
     fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
         entries.readValue(closedInterfaceRcwLookupKey(pointerKey, shape), hotEntry)
+
+    fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject? =
+        entries.publishIfAbsent(ClosedInterfaceRcwIdentityKey(pointerKey, shape), candidate, hotEntry)
 
     operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject) {
         val key = ClosedInterfaceRcwIdentityKey(pointerKey, shape)

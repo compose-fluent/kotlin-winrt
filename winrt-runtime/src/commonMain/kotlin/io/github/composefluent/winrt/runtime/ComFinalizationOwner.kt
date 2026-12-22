@@ -21,6 +21,7 @@ internal expect abstract class ComPtrRegistrationOwner(support: RawComObjectRefe
 }
 
 /** Consumes one reference, including construction failure, in the receiving apartment. */
+@PublishedApi
 internal expect fun createProjectedResultOwner(
     raw: RawComPtr,
     interfaceId: Guid,

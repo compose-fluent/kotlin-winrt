@@ -25,6 +25,35 @@ import platform.windows.GetCurrentThreadId
 // adaptation must preserve that ownership through explicit close and GC.
 class NativePointerFinalizationTest {
     @Test
+    fun closed_vector_keeps_one_compact_owner_until_the_last_read_finishes() {
+        val strings = WinRTReferenceValueAdapters.string
+        val pointer = WinRTListProjection.fromManaged(mutableListOf(""), strings)
+        val releases = AtomicInt(0)
+        checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction {
+            releases.fetchAndAdd(1)
+        }
+        checkNotNull(WinRTListProjection.fromAbi(pointer, strings)).use { list ->
+            val reference = list.nativeObject
+            kotlin.test.assertNull(reference.comPtr.installedSupport)
+            kotlin.test.assertSame(list, WinRTListProjection.fromBorrowedAbi(pointer, strings))
+            list.add("second\u0000\uD83D\uDE03")
+            assertEquals("", list[0])
+            assertEquals("second\u0000\uD83D\uDE03", list[1])
+            kotlin.test.assertNull(reference.comPtr.installedSupport)
+            assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+            val lease = reference.beginCallWithState()
+            try {
+                list.close()
+                assertEquals(0, releases.load())
+                assertEquals(pointer.asRawComPtr(), reference.pointerForCallState(lease))
+            } finally {
+                reference.endCallWithState(lease)
+            }
+        }
+        assertEquals(1, releases.load())
+    }
+
+    @Test
     fun typed_factory_result_keeps_its_pointer_through_close_and_releases_a_failed_wrapper_once() = withPointer { pointer ->
         // C++/WinRT factory CreateInstance returns take_ownership_from_abi.
         // An active Kotlin call borrows that reference until its last lease ends.

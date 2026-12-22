@@ -322,6 +322,9 @@ object WinRTReferenceValueAdapters {
             override fun projectAbi(pointer: RawAddress): String =
                 NativeStringMarshaller.fromAbi(pointer)
 
+            override fun projectOwnedAbi(pointer: RawAddress): String =
+                consumeOwnedHString(pointer)
+
             override fun disposeAbi(pointer: RawAddress) {
                 NativeStringMarshaller.disposeAbi(pointer)
             }

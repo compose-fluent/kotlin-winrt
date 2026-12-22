@@ -279,6 +279,7 @@ internal fun endEmbeddedDelegateCall(reference: WinRTGeneratedDelegateReference)
     }
 }
 
+@PublishedApi
 internal actual fun createProjectedResultOwner(
     raw: RawComPtr,
     interfaceId: Guid,

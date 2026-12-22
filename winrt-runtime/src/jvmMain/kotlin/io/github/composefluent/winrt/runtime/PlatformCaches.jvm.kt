@@ -166,6 +166,26 @@ actual class WeakValueCache<K, V : Any> actual constructor() {
         }
     }
 
+    @OptIn(ExperimentalAtomicApi::class)
+    internal actual fun publishIfAbsent(
+        key: K, candidate: V, publication: AtomicReference<WeakValueCacheReference<K, V>?>,
+    ): V? {
+        drainClearedValues()
+        val entry = WeakValueCacheEntry(key, candidate, referenceQueue)
+        while (true) {
+            val existing = delegate.putIfAbsent(key, entry)
+            if (existing == null) {
+                publication.store(entry)
+                return null
+            }
+            existing.get()?.let {
+                publication.store(existing)
+                return it
+            }
+            delegate.remove(key, existing)
+        }
+    }
+
     internal actual fun removeIfSame(key: K, expected: V): Boolean {
         drainClearedValues()
         val entry = delegate[key] ?: return false
