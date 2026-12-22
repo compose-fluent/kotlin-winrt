@@ -732,6 +732,14 @@ class EventRuntimeInfrastructureCommonTest {
                 other.remove(token)
                 assertRegistrationRetired(state)
                 assertEquals(1, host.registrations)
+                // The original facade can outlive the first native registration.
+                // A stale token must not remove the same handler on a new one.
+                val replacement = event.add(first)
+                event.remove(token)
+                val next = currentRegistration(host.retainedHandler)
+                assertTrue(next.hasHandlers())
+                event.remove(replacement)
+                assertRegistrationRetired(next)
             }
         }
     }

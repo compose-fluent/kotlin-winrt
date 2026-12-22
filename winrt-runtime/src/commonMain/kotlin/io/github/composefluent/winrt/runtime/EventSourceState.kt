@@ -3,14 +3,26 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.atomicfu.atomic
 import windows.foundation.EventRegistrationToken
 
-// A registration may outlive its Kotlin facade. The sequence has no reference to the source or publisher.
-internal class EventSourceTokenSequence {
-    private val next = atomic(Long.MIN_VALUE)
+// A registration may outlive its facade. A new source can use the sequence
+// itself as its first occurrence. It is always the tail, so a facade never
+// retains registrations from a different facade or a previous subscription.
+internal class EventSourceTokenSequence : EventSourceRegistration(null) {
+    private val nextToken = atomic(Long.MIN_VALUE)
+    private var claimed = false
 
-    fun reserve(): Long = next.getAndIncrement()
+    // Called under this facade's source lock, before a native add can reenter.
+    fun firstRegistration(): EventSourceRegistration {
+        if (claimed) return EventSourceRegistration(this)
+        claimed = true
+        return this
+    }
+
+    fun reserve(): Long = nextToken.getAndIncrement()
 }
 
-internal class EventSourceRegistration(val sequence: EventSourceTokenSequence) {
+internal open class EventSourceRegistration(private val owner: EventSourceTokenSequence?) {
+    fun belongsTo(sequence: EventSourceTokenSequence): Boolean = this === sequence || owner === sequence
+
     // Subscribe may reenter. Assign the facade token only after native subscription succeeds.
     @kotlin.concurrent.Volatile
     var token: EventRegistrationToken? = null
@@ -206,7 +218,7 @@ abstract class EventSourceState<T : Any> private constructor(
         if (retiring) return@withLock false
         var entry = registrations
         while (entry != null) {
-            if (entry.sequence === sequence && entry.token == token) {
+            if (entry.belongsTo(sequence) && entry.token == token) {
                 return@withLock removeAt(entry.position, retireLast = true, recordNested = nestedRemovals != null)
             }
             entry = entry.next

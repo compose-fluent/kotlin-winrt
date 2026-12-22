@@ -464,8 +464,7 @@ open class WinRTEvent<T : Any> private constructor(
 private fun <T : Any> subscribeSource(
     source: EventSource<T>, sequence: EventSourceTokenSequence, handler: T, discardToken: Boolean = false,
 ): EventRegistrationToken {
-    val registration = EventSourceRegistration(sequence)
-    source.subscribe(handler, registration)
+    val registration = checkNotNull(source.subscribe(handler, sequence))
     val value = sequence.reserve()
     val token = if (discardToken && value == Long.MIN_VALUE) firstSourceToken else EventRegistrationToken(value)
     registration.token = token

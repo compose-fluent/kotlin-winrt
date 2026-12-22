@@ -46,9 +46,11 @@ abstract class EventSource<T : Any> private constructor(
 
     protected abstract fun createEventSourceState(): EventSourceState<T>
 
-    fun subscribe(handler: T) = subscribe(handler, null)
+    fun subscribe(handler: T) {
+        subscribe(handler, null)
+    }
 
-    internal fun subscribe(handler: T, registration: EventSourceRegistration?) {
+    internal fun subscribe(handler: T, sequence: EventSourceTokenSequence?): EventSourceRegistration? =
         lock.withLock {
             var knownPublisher: EventSourceCache.CacheEntry? = null
             while (true) {
@@ -59,11 +61,13 @@ abstract class EventSource<T : Any> private constructor(
                     if (!existing.retiring) existing.close()
                     break
                 }
-                if (existing.addHandler(handler, registration)) return@withLock
+                val registration = sequence?.let(::EventSourceRegistration)
+                if (existing.addHandler(handler, registration)) return@withLock registration
                 // Last removal won the state lock. Look up its replacement.
                 knownPublisher = null
             }
             val state = createEventSourceState()
+            val registration = if (state.hasHandlers()) sequence?.let(::EventSourceRegistration) else sequence?.firstRegistration()
             state.addHandler(handler, registration)
             val stateReference = state.getWeakReferenceForCache()
             val invoke = state.eventInvoke
@@ -91,8 +95,8 @@ abstract class EventSource<T : Any> private constructor(
                 if (this.state === stateReference) this.state = null
                 throw error
             }
+            registration
         }
-    }
 
     private fun subscribeWithHandle(state: EventSourceState<T>, invoke: T) {
         val eventInvokeHandle = createMarshaler(invoke)
