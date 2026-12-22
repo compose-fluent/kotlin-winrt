@@ -62,9 +62,9 @@ class ActivationFactoryTest {
                   "assemblyName": "runtime-test-authoring-host",
                   "hostExportsClass": "io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_runtime_test",
                   "targetArtifact": "runtime_test_authoring_host.dll",
-                  "activatableClasses": ["test.RuntimeDefaultTargetThing"],
+                  "activatableClasses": ["test.Runtime\u0044efaultTargetThing", "test.RuntimeExplicitTargetThing", "test.RuntimeJvmOnlyThing"],
                   "activatableClassTargets": {
-                    "test.RuntimeExplicitTargetThing": "runtime_test_authoring_host.dll",
+                    "test.Runtime\u0045xplicitTargetThing": "mapped\u002edll",
                     "test.RuntimeJvmOnlyThing": "runtime-test-authoring-host.jar"
                   }
                 }
@@ -77,11 +77,15 @@ class ActivationFactoryTest {
                 AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeDefaultTargetThing"),
             )
             assertEquals(
-                listOf("runtime_test_authoring_host.dll"),
+                listOf("mapped.dll"),
                 AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeExplicitTargetThing"),
             )
             assertEquals(emptyList(), AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeJvmOnlyThing"))
             assertEquals(emptyList(), AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeMissingThing"))
+            SystemFileSystem.sink(manifest).buffered().use {
+                it.writeString("""{"activatableClassTargets":{"test.RuntimeExplicitTargetThing":"bad.dll"}""")
+            }
+            assertEquals(emptyList(), AuthoringHostManifestActivation.targetDllNamesFor("test.RuntimeExplicitTargetThing"))
         } finally {
             runCatching { SystemFileSystem.delete(manifest) }
         }

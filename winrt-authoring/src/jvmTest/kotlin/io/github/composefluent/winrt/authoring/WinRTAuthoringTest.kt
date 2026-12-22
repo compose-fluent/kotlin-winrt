@@ -28,10 +28,10 @@ class WinRTAuthoringTest {
               "schemaVersion": 1,
               "model": "jvm-authoring-host",
               "assemblyName": "MappedComponent",
-              "hostExportsClass": "sample.MappedHostExports",
+              "hostExportsClass": "sample.\u004dappedHostExports",
               "targetArtifact": "MappedComponent.jar",
               "activatableClassTargets": {
-                "Sample.Authoring.MappedComponent": "MappedComponent.jar"
+                "Sample.\u0041uthoring.MappedComponent": "MappedComponent\u002ejar"
               }
             }
             """.trimIndent(),

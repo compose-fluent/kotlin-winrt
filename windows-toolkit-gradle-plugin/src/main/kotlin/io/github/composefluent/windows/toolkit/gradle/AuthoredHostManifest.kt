@@ -1,29 +1,12 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.windows.toolkit.gradle
 
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
-internal data class AuthoredHostManifestRecord(
-    val assemblyName: String,
-    val hostExportsClass: String?,
-    val targetArtifact: String,
-    val activatableClasses: List<String>,
-    val activatableClassTargets: Map<String, String>,
-) {
-    val hasClasses: Boolean get() = activatableClasses.isNotEmpty() || activatableClassTargets.isNotEmpty()
-
-    val classNames: Set<String> get() = buildSet {
-        addAll(activatableClasses)
-        addAll(activatableClassTargets.keys)
-    }
-
-    // A per-class entry replaces the default even when the two targets have different host kinds.
-    fun declaredTargets(): Map<String, String> = buildMap {
-        if (targetArtifact.isNotBlank()) activatableClasses.forEach { put(it, targetArtifact) }
-        putAll(activatableClassTargets)
-    }
-}
+internal typealias AuthoredHostManifestRecord = io.github.composefluent.winrt.runtime.AuthoredHostManifestRecord
 
 internal fun File.readManifestJson(): JsonObject = parseManifestJson(takeIf(File::isFile)?.readText().orEmpty())
 
@@ -47,13 +30,13 @@ internal fun JsonObject.identityStringMap(name: String): Map<String, String> {
 }
 
 // Keep absent and blank export names distinct until the consuming task has validated them.
-internal fun JsonObject.hostManifest(): AuthoredHostManifestRecord = AuthoredHostManifestRecord(
-    assemblyName = identityString("assemblyName").orEmpty(),
-    hostExportsClass = identityString("hostExportsClass"),
-    targetArtifact = identityString("targetArtifact").orEmpty(),
-    activatableClasses = identityStrings("activatableClasses").filter(String::isNotBlank).distinct().sorted(),
-    activatableClassTargets = identityStringMap("activatableClassTargets").toSortedMap(),
-)
+internal fun JsonObject.hostManifest(): AuthoredHostManifestRecord {
+    val host = AuthoredHostManifestRecord.fromJson(this)
+    return host.copy(
+        activatableClasses = host.activatableClasses.distinct().sorted(),
+        activatableClassTargets = host.activatableClassTargets.toSortedMap(),
+    )
+}
 
 internal fun File.requiredHostManifest(): AuthoredHostManifestRecord {
     val json = readManifestJson()

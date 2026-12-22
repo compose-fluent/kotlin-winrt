@@ -187,6 +187,7 @@ kotlin {
             api(project(":winrt-runtime:contracts"))
             api(libs.kotlinx.coroutines.core)
             implementation(libs.kotlinx.io.core)
+            implementation(libs.kotlinx.serialization.json)
         }
 
         jvmMain.dependencies {

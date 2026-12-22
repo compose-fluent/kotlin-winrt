@@ -32,19 +32,17 @@ internal object AuthoringHostManifestActivation {
         return failure()
     }
 
+    @OptIn(InternalWinRTApi::class)
     internal fun targetDllNamesFor(runtimeClassName: String): List<String> =
         hostManifestFiles()
             .asSequence()
-            .mapNotNull { path -> runCatching { path.readText() }.getOrNull() }
-            .mapNotNull { content -> targetArtifactFor(content, runtimeClassName) }
+            .mapNotNull { path ->
+                runCatching { AuthoredHostManifestRecord.parse(path.readText()) }.getOrNull()
+                    ?.declaredTargets()?.get(runtimeClassName)
+            }
             .filter { target -> target.endsWith(".dll", ignoreCase = true) }
             .distinct()
             .toList()
-
-    private fun targetArtifactFor(content: String, runtimeClassName: String): String? =
-        readJsonStringMap(content, "activatableClassTargets")[runtimeClassName]
-            ?: readJsonString(content, "targetArtifact")
-                ?.takeIf { runtimeClassName in readJsonStringArray(content, "activatableClasses") }
 
     private fun hostManifestFiles(): List<Path> =
         runtimeAssetsRootCandidates()
@@ -57,41 +55,6 @@ internal object AuthoringHostManifestActivation {
             runtimeAssetsDirectoryName,
             "build/$runtimeAssetsDirectoryName",
         )
-
-    private fun readJsonString(content: String, name: String): String? =
-        Regex(""""${Regex.escape(name)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
-            .find(content)
-            ?.groupValues
-            ?.get(1)
-            ?.decodeJsonString()
-
-    private fun readJsonStringArray(content: String, name: String): List<String> {
-        val match = Regex(""""${Regex.escape(name)}"\s*:\s*\[((?s:.*?))\]""")
-            .find(content) ?: return emptyList()
-        val (arrayContent) = match.destructured
-        return Regex(""""((?:\\.|[^"\\])*)"""")
-            .findAll(arrayContent)
-            .map { result ->
-                val (value) = result.destructured
-                value.decodeJsonString()
-            }
-            .toList()
-    }
-
-    private fun readJsonStringMap(content: String, name: String): Map<String, String> {
-        val match = Regex(""""${Regex.escape(name)}"\s*:\s*\{((?s:.*?))\}""")
-            .find(content) ?: return emptyMap()
-        val (mapContent) = match.destructured
-        return Regex(""""((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"""")
-            .findAll(mapContent)
-            .associate { result ->
-                val (key, value) = result.destructured
-                key.decodeJsonString() to value.decodeJsonString()
-            }
-    }
-
-    private fun String.decodeJsonString(): String =
-        replace("\\\"", "\"").replace("\\\\", "\\")
 
     private fun failure(): ActivationResult =
         ActivationResult(KnownHResults.REGDB_E_CLASSNOTREG, PlatformAbi.nullPointer)
