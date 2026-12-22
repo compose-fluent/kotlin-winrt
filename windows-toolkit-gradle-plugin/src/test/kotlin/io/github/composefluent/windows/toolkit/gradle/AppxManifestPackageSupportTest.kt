@@ -488,8 +488,9 @@ class AppxManifestPackageSupportTest {
             </Package>
         """.trimIndent())
         Files.writeString(root.resolve("background_task.dll"), "native host")
+        Files.writeString(root.resolve("fallback.dll"), "default host")
         Files.writeString(root.resolve("background-task.host.json"), """
-            {"assemblyName":"background-task","targetArtifact":"background_task.dll",
+            {"assemblyName":"background-task","targetArtifact":"fallback.dll",
              "activatableClasses":["Sample.BackgroundTask"],
              "activatableClassTargets":{"Sample.BackgroundTask":"background_task.dll","Sample.Missing":"missing.dll"}}
         """.trimIndent())
@@ -503,6 +504,7 @@ class AppxManifestPackageSupportTest {
         }
         val output = Files.readString(manifest)
         assertTrue(output.contains("<Path>background_task.dll</Path>"))
+        assertTrue(!output.contains("<Path>fallback.dll</Path>"))
         assertTrue(output.contains("<Path>managed-host.dll</Path>"))
         assertEquals(1, Regex("ActivatableClassId=\"Sample\\.BackgroundTask\"").findAll(output).count())
         assertEquals(1, Regex("ActivatableClassId=\"Sample\\.JvmTask\"").findAll(output).count())

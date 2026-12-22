@@ -731,7 +731,7 @@ internal class ProjectionDependencyInputs(
         val packages = document.identityStrings("nugetPackages")
         val metadata = document.identityRecords("authoredMetadataRecords").mapNotNull(::readDependencyAuthoredMetadataRecord)
         val hostTypes = document.identityRecords("authoredHostManifestRecords").mapNotNull(::readAuthoredHostManifestRecord)
-            .flatMap { it.activatableClasses + it.activatableClassTargets.keys }
+            .flatMap { it.classNames }
     }
 
     private val entries = files.distinct().map { Dependency(it, read(it)) }

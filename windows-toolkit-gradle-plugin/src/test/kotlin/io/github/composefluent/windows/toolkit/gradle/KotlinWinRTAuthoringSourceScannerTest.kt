@@ -279,6 +279,18 @@ class KotlinWinRTAuthoringSourceScannerTest {
     }
 
     @Test
+    fun host_handoff_compares_class_names_across_target_formats() {
+        val scanner = Files.createTempFile("scanner-host", ".json")
+        val compiler = Files.createTempFile("compiler-host", ".json")
+        scanner.writeText("""{"assemblyName":"Lib","targetArtifact":"Lib.jar","activatableClasses":["Sample.App"]}""")
+        compiler.writeText("""{"assemblyName":"Lib","activatableClassTargets":{"Sample.\u0041pp":"Lib.dll"}}""")
+        validateAuthoredHostManifestHandoff(scanner.toFile(), compiler.toFile())
+        compiler.writeText("""{"assemblyName":"Lib","activatableClassTargets":{"Sample.Other":"Lib.dll"}}""")
+        val failure = runCatching { validateAuthoredHostManifestHandoff(scanner.toFile(), compiler.toFile()) }.exceptionOrNull()
+        assertTrue(failure is GradleException)
+    }
+
+    @Test
     fun validates_type_details_handoff_when_only_formatting_differs() {
         val scanner = Files.createTempDirectory("kotlin-winrt-scanner-typedetails-")
         val compiler = Files.createTempDirectory("kotlin-winrt-compiler-typedetails-")

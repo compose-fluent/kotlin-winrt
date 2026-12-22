@@ -6,8 +6,6 @@ import io.github.composefluent.winrt.compiler.authoring.renderAuthoringMetadataI
 import io.github.composefluent.winrt.metadata.WinRTMetadataSource
 import io.github.composefluent.winrt.metadata.WinRTMetadataLoader
 import io.github.composefluent.winrt.runtime.Guid
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
 import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
 import org.gradle.api.file.ConfigurableFileCollection
@@ -565,52 +563,16 @@ private fun CompilerSupportFileRecord.toJsonObject(): String =
         append("}")
     }
 
-internal data class AuthoredHostManifestRecord(
-    val assemblyName: String,
-    val hostExportsClass: String?,
-    val targetArtifact: String,
-    val activatableClasses: List<String>,
-    val activatableClassTargets: Map<String, String>,
-)
-
 internal fun readAuthoredHostManifestRecords(files: Iterable<File>): List<AuthoredHostManifestRecord> =
     files
         .filter(File::isFile)
-        .mapNotNull { file -> readAuthoredHostManifestRecord(file.readText()) }
+        .mapNotNull { file -> readAuthoredHostManifestRecord(file.readManifestJson()) }
         .distinctBy(AuthoredHostManifestRecord::recordIdentity)
         .sortedWith(
             compareBy<AuthoredHostManifestRecord> { it.assemblyName.lowercase() }
                 .thenBy { it.targetArtifact.lowercase() }
                 .thenBy { it.hostExportsClass.orEmpty() },
         )
-
-internal fun readAuthoredHostManifestRecord(content: String): AuthoredHostManifestRecord? {
-    val record = Json.parseToJsonElement(content) as? JsonObject ?: return null
-    return readAuthoredHostManifestRecord(record)
-}
-
-internal fun readAuthoredHostManifestRecord(record: JsonObject): AuthoredHostManifestRecord? {
-    val assemblyName = record.identityString("assemblyName")?.takeIf(String::isNotBlank)
-        ?: return null
-    val activatableClasses = record.identityStrings("activatableClasses")
-        .filter(String::isNotBlank)
-        .distinct()
-        .sorted()
-    val targets = record["activatableClassTargets"] as? JsonObject
-    val activatableClassTargets = targets?.keys.orEmpty().filter(String::isNotBlank).mapNotNull { name ->
-        targets?.identityString(name)?.let { name to it }
-    }.toMap().toSortedMap()
-    if (activatableClasses.isEmpty() && activatableClassTargets.isEmpty()) {
-        return null
-    }
-    return AuthoredHostManifestRecord(
-        assemblyName = assemblyName,
-        hostExportsClass = record.identityString("hostExportsClass")?.takeIf(String::isNotBlank),
-        targetArtifact = record.identityString("targetArtifact").orEmpty(),
-        activatableClasses = activatableClasses,
-        activatableClassTargets = activatableClassTargets,
-    )
-}
 
 private fun AuthoredHostManifestRecord.toJsonObject(): String =
     buildString {

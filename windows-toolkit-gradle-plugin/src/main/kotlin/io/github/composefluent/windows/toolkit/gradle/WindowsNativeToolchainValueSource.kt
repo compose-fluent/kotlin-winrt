@@ -33,5 +33,4 @@ abstract class WindowsNativeToolchainValueSource : ValueSource<WindowsNativeTool
 }
 
 internal fun AuthoredHostManifestRecord.requiresJvmAuthoringHost(): Boolean =
-    !hostExportsClass.isNullOrBlank() && targetArtifact.endsWith(".jar", ignoreCase = true) &&
-        (activatableClasses + activatableClassTargets.keys).any(String::isNotBlank)
+    !hostExportsClass.isNullOrBlank() && targetArtifact.endsWith(".jar", ignoreCase = true) && hasClasses

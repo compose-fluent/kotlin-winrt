@@ -447,7 +447,7 @@ internal object AppxManifestPackageSupport {
         return resolvedPackageManifestFiles
             .filter { it.isRegularFile() }
             .flatMap { file ->
-                readJsonStringArrayField(Files.readString(file), "packageRoots")
+                file.toFile().readManifestJson().identityStrings("packageRoots")
                     .map(Path::of)
             }
             .plus(restoredPackageRoots)
