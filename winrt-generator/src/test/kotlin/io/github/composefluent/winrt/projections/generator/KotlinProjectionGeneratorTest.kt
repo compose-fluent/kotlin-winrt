@@ -2606,49 +2606,30 @@ class KotlinProjectionGeneratorTest {
         assertFalse(widget, widget.contains("PlatformAbi.confinedScope"))
     }
 
+    private fun inheritedWidgetModel(redeclareBase: Boolean): WinRTMetadataModel {
+        val base = sampleWidgetInterface().copy(
+            name = "IWidgetBase",
+            methods = listOf(WinRTMethodDefinition(name = "Reset", returnTypeName = "Unit")),
+            properties = listOf(WinRTPropertyDefinition(name = "Count", typeName = "Int", getterMethodName = "get_Count")),
+        )
+        val widget = sampleWidgetInterface("22222222-2222-3333-4444-555555555555").copy(
+            implementedInterfaces = listOf(WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetBase")),
+        )
+        val derived = if (redeclareBase) {
+            widget.copy(methods = base.methods, properties = base.properties)
+        } else {
+            widget.copy(methods = listOf(WinRTMethodDefinition(
+                name = "Rename",
+                returnTypeName = "String",
+                parameters = listOf(WinRTParameterDefinition("value", "String")),
+            )))
+        }
+        return WinRTMetadataModel(namespaces = listOf(WinRTNamespace("Sample.Foundation", types = listOf(base, derived))))
+    }
+
     @Test
     fun expect_actual_interface_native_projection_implements_inherited_interface_members() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidgetBase",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555555"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Reset", returnTypeName = "Unit"),
-                            ),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Count",
-                                    typeName = "Int",
-                                    getterMethodName = "get_Count",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("22222222-2222-3333-4444-555555555555"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetBase"),
-                            ),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "Rename",
-                                    returnTypeName = "String",
-                                    parameters = listOf(WinRTParameterDefinition("value", "String")),
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
+        val model = inheritedWidgetModel(redeclareBase = false)
 
         val filesByPath = KotlinProjectionGenerator(
             generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm,
@@ -2674,50 +2655,7 @@ class KotlinProjectionGeneratorTest {
 
     @Test
     fun expect_actual_interface_native_projection_deduplicates_redeclared_inherited_members() {
-        val model = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidgetBase",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("11111111-2222-3333-4444-555555555555"),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Reset", returnTypeName = "Unit"),
-                            ),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Count",
-                                    typeName = "Int",
-                                    getterMethodName = "get_Count",
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Foundation",
-                            name = "IWidget",
-                            kind = WinRTTypeKind.Interface,
-                            iid = Guid("22222222-2222-3333-4444-555555555555"),
-                            implementedInterfaces = listOf(
-                                WinRTInterfaceImplementationDefinition("Sample.Foundation.IWidgetBase"),
-                            ),
-                            methods = listOf(
-                                WinRTMethodDefinition(name = "Reset", returnTypeName = "Unit"),
-                            ),
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "Count",
-                                    typeName = "Int",
-                                    getterMethodName = "get_Count",
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
+        val model = inheritedWidgetModel(redeclareBase = true)
 
         val jvm = KotlinProjectionGenerator(
             generationLayout = KotlinProjectionGenerationLayout.ExpectActualJvm,

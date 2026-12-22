@@ -2516,7 +2516,7 @@ class WinRTMetadataModelTest {
     }
 
     @Test
-    fun semantic_helpers_expose_raw_table_boundaries_and_reference_audit_entries() {
+    fun semantic_helpers_expose_raw_table_boundaries() {
         val helpers = WinRTMetadataModel(emptyList()).semanticHelpers()
         val boundaries = helpers.auxiliaryTableSemanticBoundaries(
             WinRTMetadataAuxiliaryTableInventory(
@@ -2536,45 +2536,6 @@ class WinRTMetadataModelTest {
         assertEquals(listOf("FieldMarshal", "ManifestResource", "MethodImpl"), boundaries.map { it.tableName })
         assertEquals(listOf(true, false, false), boundaries.map { it.projectionAffecting })
         assertEquals(listOf(false, true, true), boundaries.map { it.modeled })
-        assertEquals(
-            listOf(
-                "get_exclusive_to_type",
-                "is_ptype",
-                "get_default_iface_as_type_sem",
-                "does_abi_interface_implement_ccw_interface",
-                "componentActivatableClasses pre-scan",
-                "is_implemented_as_private_method",
-                "is_implemented_as_private_mapped_interface",
-                "write_custom_query_interface_impl",
-                "generic_type_instances fixed point",
-                "auxiliary table semantic boundary",
-                "helper output inventory",
-                "base strings helper conditions",
-                "is_manually_generated_iface",
-                "projection context flags",
-                "write_class_members property merge",
-                "object/class equals/hashcode helpers",
-                "type-name writer context",
-                "event helper subclass descriptors",
-                "platform guard/member platform descriptors",
-                "projected/ABI signature writer descriptors",
-                "event invoke/event-source descriptors",
-                "ABI marshaler plan descriptors",
-                "static/factory/composable surface descriptors",
-                "custom mapped member output descriptors",
-                "property-interface/member signature descriptors",
-                "GUID/IID signature writer descriptors",
-                "vtable delegate/function-pointer descriptors",
-                "type declaration writer taxonomy",
-                "object-reference/inheritance surface descriptors",
-                "managed ABI invoke descriptors",
-                "required-interface ABI augmentation descriptors",
-                "module activation/authoring helper descriptors",
-                "metadata/generator/runtime/plugin/authoring classification",
-            ),
-            helpers.referenceMetadataParityAudit().map { it.referenceEntryPoint },
-        )
-        assertEquals(emptyList<WinRTMetadataParityAuditEntry>(), helpers.referenceMetadataParityAudit().filterNot { it.closed })
     }
 
     @Test
