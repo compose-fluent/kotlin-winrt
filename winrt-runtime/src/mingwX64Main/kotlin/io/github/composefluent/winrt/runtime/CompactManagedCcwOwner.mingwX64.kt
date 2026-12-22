@@ -58,7 +58,7 @@ private external fun enableRegisteredWeakSource(address: Long)
 private external fun allocateManagedOwner(type: Long, target: Long, initialCount: Long): Long
 
 @GCUnsafeCall("kotlin_winrt_allocate_transferred_managed_owner")
-private external fun allocateTransferredManagedOwner(type: Long, retainedTarget: Long): Long
+private external fun allocateTransferredManagedOwner(type: Long, retainedTarget: Long, event: Int): Long
 
 @GCUnsafeCall("kotlin_winrt_try_retain_managed_owner")
 private external fun tryRetainManagedOwner(address: Long): Int
@@ -148,11 +148,17 @@ private class CompactManagedOwnerTemplate(val address: Long, val descriptor: Com
         return WinRTDelegateReference.adoptPrimary(RawAddress(primary), handle.descriptor, descriptor.marshalingType)
     }
 
-    override fun createTransferredReference(target: Any, type: WinRTDelegateDescriptor): WinRTDelegateReference {
+    private fun transferredPointer(target: Any, event: Int): RawAddress {
         val pinned = createRetainedExternalRCRef(target)
-        val primary = finishAllocation(allocateTransferredManagedOwner(address, pinned.toLong()), pinned, retained = true)
-        return WinRTDelegateReference.adoptPrimary(RawAddress(primary), type, descriptor.marshalingType)
+        val primary = allocateTransferredManagedOwner(address, pinned.toLong(), event)
+        return RawAddress(finishAllocation(primary, pinned, retained = true))
     }
+
+    override fun createTransferredReference(target: Any, type: WinRTDelegateDescriptor): WinRTDelegateReference =
+        WinRTDelegateReference.adoptPrimary(transferredPointer(target, event = 0), type, descriptor.marshalingType)
+
+    override fun createEventReference(state: EventSourceState.Callback<*>): RawAddress =
+        transferredPointer(state, event = 1)
 
     override fun tryAcquireMarshalingReference(handle: WinRTDelegateHandle, target: Any, inspectable: Boolean): RawAddress {
         if (inspectable && descriptor.shape.inspectableInterfaceIndex < 0) return RawAddress.Null
@@ -241,6 +247,7 @@ private fun prepareCompactManagedOwner(definition: WinRTCcwDefinition): CompactM
                 staticCFunction(::disposeCompactManagedOwnerDescriptor).rawValue.toLong(),
                 weakSourceIndex, if (weakSourceIndex >= 0) WeakObjectAbi.vtable else 0L,
                 staticCFunction(::createCompactOwnerWeakReference).rawValue.toLong(),
+                staticCFunction(::retireCompactEvent).rawValue.toLong(),
             )
             if (address == 0L) throw OutOfMemoryError("Cannot allocate managed WinRT owner type.")
             CompactManagedOwnerTemplate(address, descriptor).also { definition.preparedCompactOwner = it }
@@ -394,11 +401,23 @@ private fun existingCompactManagedOwnerBinding(address: Long): ManagedComInbound
         .asStableRef<NativeManagedComHostMemory>().get().binding
 }
 
+// The last unadopted reference pins its callback through retirement. Adopted
+// owners instead run the same cleanup from the full host on COM/tracker release.
+private fun retireCompactEvent(targetHandle: Long) {
+    try {
+        val state = dereferenceExternalRCRefOrNull(nativeAddressBits(targetHandle)) as EventSourceState.Callback<*>
+        state.close()
+    } catch (_: Throwable) {
+        // IUnknown.Release has no failure result. Never unwind through native code.
+    }
+}
+
 private fun promoteCompactManagedOwnerCallback(address: Long): Int = try {
     val descriptor = kotlin_winrt_capture_descriptor(address).toCPointer<COpaque>()!!
         .asStableRef<CompactManagedOwnerDescriptor>().get()
-    descriptor.lock.withLock {
-        if (existingCompactManagedOwnerBinding(address) != null) return@withLock
+    var event: EventSourceState.Callback<*>? = null
+    val installed = descriptor.lock.withLock {
+        if (existingCompactManagedOwnerBinding(address) != null) return@withLock null
         // The native promoter owns an extra reference until after publication.
         val targetHandle = nativeAddressBits(kotlin_winrt_managed_owner_target(address))
         val target = checkNotNull(dereferenceExternalRCRefOrNull(targetHandle))
@@ -409,8 +428,14 @@ private fun promoteCompactManagedOwnerCallback(address: Long): Int = try {
                 PlatformManagedComInboundWeakReference.borrowCompactTarget(targetHandle),
                 kotlin_winrt_managed_owner_baseline_released(address) != 0, allocation,
             )
+            if (kotlin_winrt_managed_owner_is_event(address) != 0) {
+                val state = target as EventSourceState.Callback<*>
+                host.addCleanupAction(state.getWeakReferenceForCache())
+                event = state
+            }
             allocation.committed = true
             kotlin_winrt_managed_owner_publish(address, host.platformHandle.value)
+            host
         } catch (failure: Throwable) {
             // Before commit, only the new descriptor/root belongs to this attempt.
             // The native block and the existing target handle remain untouched.
@@ -418,6 +443,9 @@ private fun promoteCompactManagedOwnerCallback(address: Long): Int = try {
             throw failure
         }
     }
+    // Handler equality under the event lock can reenter this descriptor. Publish
+    // first and attach outside the descriptor lock, still under the native guard.
+    if (installed != null) event?.adoptEventHost(installed)
     KnownHResults.S_OK.value
 } catch (failure: Throwable) {
     winRTProjectionInboundFailure(failure)

@@ -41,9 +41,10 @@ abstract class EventSource<T : Any> private constructor(
 
     protected abstract fun createMarshaler(handler: T): WinRTDelegateHandle
 
-    // A prepared static delegate already has a dispatch host and an owned first
-    // reference. Custom marshalers continue to supply and own their handle.
+    // Static entries can use the callback itself as the COM target. Custom
+    // marshalers continue to supply and own their handle.
     internal open fun createRegistrationHost(handler: T): WinRTInspectableComObject? = null
+    internal open fun compactRegistrationLayout(): PreparedCompactDelegateLayout? = null
 
     protected abstract fun createEventSourceState(): EventSourceState<T>
 
@@ -71,18 +72,33 @@ abstract class EventSource<T : Any> private constructor(
             val registration = if (state.hasHandlers()) sequence?.let(::EventSourceRegistration) else sequence?.firstRegistration()
             state.addHandler(handler, registration)
             val stateReference = state.getWeakReferenceForCache()
-            val invoke = state.eventInvoke
-            val host = if (addHandler == null) createRegistrationHost(invoke) else null
             try {
+                val invoke = state.eventInvoke
+                // A transferred callback alone can remove the cache entry on
+                // final release without retaining another reference to the state.
+                if (useCompactManagedCcwOwner && addHandler == null && state === invoke &&
+                    state is EventSourceState.Callback<*>
+                ) {
+                    val layout = compactRegistrationLayout()
+                    if (layout != null) {
+                        val pointer = layout.createEventReference(state)
+                        try {
+                            state.initializeCompactEvent()
+                            registerPointer(state, pointer, knownPublisher)
+                        } finally {
+                            disposeComAbi(pointer)
+                        }
+                        return@withLock registration
+                    }
+                }
+
+                val host = if (addHandler == null) createRegistrationHost(invoke) else null
                 if (host != null) {
-                    // The local reference survives a close inside add, even if the
-                    // publisher drops the callback before returning its token.
                     try {
                         host.addCleanupAction(stateReference)
                         val pointer = host.initialPrimaryReference()
                         state.initializeReferenceTracking(pointer, host)
-                        state.abiToken = StandardDelegates.addEventHandlerAbi(objectReference, index, pointer)
-                        publishRegistration(state, knownPublisher)
+                        registerPointer(state, pointer, knownPublisher)
                     } finally {
                         host.releaseKnownLocalReference()
                     }
@@ -98,6 +114,13 @@ abstract class EventSource<T : Any> private constructor(
             }
             registration
         }
+
+    // Hold a local COM reference through publication. Add may release its
+    // handler or reenter close before it returns the token.
+    private fun registerPointer(state: EventSourceState<T>, pointer: RawAddress, publisher: EventSourceCache.CacheEntry?) {
+        state.abiToken = StandardDelegates.addEventHandlerAbi(objectReference, index, pointer)
+        publishRegistration(state, publisher)
+    }
 
     private fun subscribeWithHandle(state: EventSourceState<T>, invoke: T) {
         val eventInvokeHandle = createMarshaler(invoke)

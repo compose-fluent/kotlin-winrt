@@ -14,6 +14,7 @@ typedef struct kotlin_winrt_capture_type {
     const uint64_t *entries;
     int32_t (*promote)(int64_t);
     int32_t (*create_weak)(int64_t, int64_t);
+    void (*retire_event)(int64_t);
     const kotlin_winrt_weak_type *weak_type;
     void (*dispose_descriptor)(int64_t);
     uintptr_t query_fallback;
@@ -491,7 +492,8 @@ int32_t kotlin_winrt_native_owner_kind(int64_t address) {
 
 int64_t kotlin_winrt_managed_owner_type_create(int64_t descriptor, int32_t count, int32_t entry_count,
         int64_t config_address, int64_t entries_address, int64_t primary_offset,
-        int64_t promote, int64_t dispose_descriptor, int32_t weak_source_index, int64_t weak_type, int64_t create_weak) {
+        int64_t promote, int64_t dispose_descriptor, int32_t weak_source_index, int64_t weak_type, int64_t create_weak,
+        int64_t retire_event) {
     int64_t address = capture_type_create(descriptor, count, entry_count, config_address, entries_address,
         primary_offset, promote, dispose_descriptor, (uintptr_t)&managed_owner_query_interface,
         (uintptr_t)&managed_owner_add_ref, (uintptr_t)&managed_owner_release, true);
@@ -499,6 +501,7 @@ int64_t kotlin_winrt_managed_owner_type_create(int64_t descriptor, int32_t count
         kotlin_winrt_capture_type *type = (kotlin_winrt_capture_type *)(uintptr_t)address;
         type->inspectable_offset = managed_owner_table_offset(type, managed_inspectable_iid);
         type->weak_source_index = weak_source_index;
+        type->retire_event = (void (*)(int64_t))(uintptr_t)retire_event;
         if (weak_source_index >= 0) {
             type->weak_type = (const kotlin_winrt_weak_type *)(uintptr_t)weak_type;
             type->create_weak = (int32_t (*)(int64_t, int64_t))(uintptr_t)create_weak;
@@ -508,11 +511,12 @@ int64_t kotlin_winrt_managed_owner_type_create(int64_t descriptor, int32_t count
     return address;
 }
 
-/* Below the aligned weak-record pointer are the baseline retirement bit and
- * permission to resolve against this registered, unadopted source. */
+/* Low bits of the aligned weak-record pointer. A transferred event has no
+ * managed baseline or cached weak record. Its last COM owner retires the state. */
 #define MANAGED_OWNER_RETIRED UINT64_C(1)
 #define MANAGED_OWNER_REGISTERED UINT64_C(2)
-#define MANAGED_OWNER_FLAGS (MANAGED_OWNER_RETIRED | MANAGED_OWNER_REGISTERED)
+#define MANAGED_OWNER_EVENT UINT64_C(4)
+#define MANAGED_OWNER_FLAGS (MANAGED_OWNER_RETIRED | MANAGED_OWNER_REGISTERED | MANAGED_OWNER_EVENT)
 
 typedef struct {
     kotlin_winrt_weak_object weak;
@@ -564,9 +568,10 @@ int64_t kotlin_winrt_allocate_managed_owner(int64_t type_address, int64_t target
 /* The typed owner takes the first and only native reference. Before
  * publication there is no baseline, weak observer or competing owner. */
 __attribute__((used))
-int64_t kotlin_winrt_allocate_transferred_managed_owner(int64_t type_address, int64_t retained_target_handle) {
+int64_t kotlin_winrt_allocate_transferred_managed_owner(int64_t type_address, int64_t retained_target_handle, int32_t event) {
     int64_t address = kotlin_winrt_allocate_managed_owner(type_address, retained_target_handle, 2);
-    if (address) *managed_owner_state((uintptr_t *)(uintptr_t)address) = MANAGED_OWNER_RETIRED;
+    if (address) *managed_owner_state((uintptr_t *)(uintptr_t)address) =
+        MANAGED_OWNER_RETIRED | (event ? MANAGED_OWNER_EVENT : 0);
     return address;
 }
 
@@ -587,6 +592,10 @@ int64_t kotlin_winrt_managed_owner_target(int64_t address) {
 int64_t kotlin_winrt_try_managed_owner_target(int64_t address) {
     if (!kotlin_winrt_managed_owner_is_instance(address)) return 0;
     return kotlin_winrt_managed_owner_target(address);
+}
+
+int32_t kotlin_winrt_managed_owner_is_event(int64_t address) {
+    return (__atomic_load_n(managed_owner_state((uintptr_t *)(uintptr_t)address), __ATOMIC_RELAXED) & MANAGED_OWNER_EVENT) != 0;
 }
 
 int32_t kotlin_winrt_managed_owner_baseline_released(int64_t address) {
@@ -758,8 +767,15 @@ static uint32_t managed_owner_release(uintptr_t *self) {
         /* Promotion owns a temporary reference: it cannot commit with count 2
          * concurrently with this final native release. Baseline retirement can
          * run only before or after this short transition. */
+        uint64_t state = __atomic_load_n(managed_owner_state(self), __ATOMIC_RELAXED);
+        if (state & MANAGED_OWNER_EVENT) {
+            /* No adopted host or tracker can own this final transition. Publish
+             * zero before cleanup can reenter COM, keeping the callback pinned. */
+            __atomic_store_n(counter, 0, __ATOMIC_RELEASE);
+            instance->type->retire_event((int64_t)counter[1]);
+        }
         Kotlin_native_internal_ref_releaseExternalRCRef((void *)counter[1]);
-        if (__atomic_load_n(managed_owner_state(self), __ATOMIC_RELAXED) & MANAGED_OWNER_RETIRED) {
+        if (state & MANAGED_OWNER_RETIRED) {
             managed_owner_destroy(self);
         } else {
             __atomic_store_n(counter, 1, __ATOMIC_RELEASE);

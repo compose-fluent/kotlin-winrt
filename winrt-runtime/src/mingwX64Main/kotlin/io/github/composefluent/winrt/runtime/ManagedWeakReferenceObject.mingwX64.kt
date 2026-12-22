@@ -3,6 +3,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_managed_owner_is_event
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_weak_cache_owner
 import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.staticCFunction
@@ -73,7 +74,12 @@ private fun newWeakObject(target: Any, cached: Boolean): RawAddress {
 // native code. Overlapping calls and retired sources need an independent weak handle.
 internal fun createCompactOwnerWeakReference(receiver: Long, out: Long): Int {
     return try {
-        val target = compactManagedOwnerTarget(receiver) ?: return KnownHResults.E_POINTER.value
+        // Weak resolution of a private event must return the registered ABI
+        // identity. Adopt this allocation before issuing a weak reference.
+        val target = if (kotlin_winrt_managed_owner_is_event(receiver) != 0) {
+            compactManagedOwnerInboundBinding(receiver)?.host
+        } else compactManagedOwnerTarget(receiver)
+        if (target == null) return KnownHResults.E_POINTER.value
         PlatformAbi.writePointer(RawAddress(out), newWeakObject(target, cached = false))
         KnownHResults.S_OK.value
     } catch (error: Throwable) {

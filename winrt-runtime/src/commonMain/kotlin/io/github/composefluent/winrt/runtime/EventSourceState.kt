@@ -125,6 +125,7 @@ abstract class EventSourceState<T : Any> private constructor(
 
     private var eventInvokeHost: ManagedComHostState? = null
     private var managedReferenceCount = 1u
+    private var compactEvent = false
     private var shutdownRegistration: AutoCloseable? = null
 
     // A vtable subscription only passes the token back to COM. Custom
@@ -306,6 +307,18 @@ abstract class EventSourceState<T : Any> private constructor(
         handle.addCleanupAction(cacheEntry)
     }
 
+    // A transferred callback has no managed baseline. Until adoption the last
+    // native Release closes this state, so no raw address is needed for liveness.
+    internal fun initializeCompactEvent() {
+        compactEvent = true
+    }
+
+    internal fun adoptEventHost(host: ManagedComHostState) {
+        lock.withLock {
+            if (!cacheEntry.disposed) eventInvokeHost = host
+        }
+    }
+
     internal fun initializeReferenceTracking(pointer: RawAddress, host: ManagedComHostState? = null) {
         lock.withLock {
             eventInvokeHost = host ?: eventInvokeHandle?.observedCompactHost
@@ -335,8 +348,8 @@ abstract class EventSourceState<T : Any> private constructor(
         var managedCount = 0u
         val host = lock.withLock {
             managedCount = managedReferenceCount
-            eventInvokeHost
-        } ?: return false
+            eventInvokeHost ?: return compactEvent
+        }
         // The registration already knows its host. Reading its two counts preserves
         // tracker-only subscriptions and remains valid after the ABI address is retired.
         return host.currentReferenceCount().toUInt() > managedCount || host.currentTrackerReferenceCount() > 0
@@ -350,6 +363,7 @@ abstract class EventSourceState<T : Any> private constructor(
             registrations = null
             handlerStorage = null
             eventInvokeHost = null
+            compactEvent = false
             handle = eventInvokeHandle
             eventInvokeHandle = null
             shutdownRegistration.also { shutdownRegistration = null }

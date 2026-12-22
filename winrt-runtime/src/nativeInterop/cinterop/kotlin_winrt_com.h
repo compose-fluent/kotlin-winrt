@@ -718,12 +718,13 @@ int64_t kotlin_winrt_full_ccw_pointer_entry(int32_t index, int32_t arity, int64_
  * before adoption; a method that needs a host obtains one on dispatch. */
 int64_t kotlin_winrt_managed_owner_type_create(int64_t descriptor, int32_t count, int32_t entry_count,
     int64_t config, int64_t entries, int64_t primary_offset, int64_t promote, int64_t dispose_descriptor,
-    int32_t weak_source_index, int64_t weak_type, int64_t create_weak);
+    int32_t weak_source_index, int64_t weak_type, int64_t create_weak, int64_t retire_event);
 int64_t kotlin_winrt_managed_owner_create(int64_t type_address, int64_t target_handle);
 int64_t kotlin_winrt_managed_owner_create_with_reference(int64_t type_address, int64_t retained_target_handle);
 int64_t kotlin_winrt_managed_owner_target(int64_t address);
 void kotlin_winrt_release_weak_cache_owner(int64_t address);
 int32_t kotlin_winrt_managed_owner_baseline_released(int64_t address);
+int32_t kotlin_winrt_managed_owner_is_event(int64_t address);
 int32_t kotlin_winrt_managed_owner_acquire(int64_t address);
 void kotlin_winrt_managed_owner_release(int64_t address);
 void kotlin_winrt_managed_owner_release_baseline(int64_t address);

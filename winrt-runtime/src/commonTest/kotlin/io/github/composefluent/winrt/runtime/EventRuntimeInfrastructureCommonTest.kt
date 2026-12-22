@@ -951,11 +951,21 @@ class EventRuntimeInfrastructureCommonTest {
                     repeat(8) {
                         val delegate = host.retainedHandler
                         val retired = currentRegistration(delegate)
-                        val binding = assertNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(delegate))
                         val agile = WinRTPlatformApi.queryInterfaceRaw(delegate, IID.IAgileObject)
                         assertTrue(agile.isSuccess)
-                        val weak = IUnknownReference(agile.pointer.asRawComPtr()).use { assertNotNull(it.tryGetWeakReference()) }
+                        // The first weak request and a foreign observer can both
+                        // need a host. Both must adopt the registered identity.
+                        val (binding, weak) = runBlocking {
+                            val observed = async(Dispatchers.Default) {
+                                RuntimeScope.initializeMultithreaded().use {
+                                    assertNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(delegate))
+                                }
+                            }
+                            val reference = IUnknownReference(agile.pointer.asRawComPtr()).use { assertNotNull(it.tryGetWeakReference()) }
+                            observed.await() to reference
+                        }
                         weak.use {
+                            assertSame(binding, WinRTInspectableComObject.findRegisteredInboundBinding(delegate))
                             assertTrue(weak.isTargetAlive())
                             runBlocking {
                                 val release = async(Dispatchers.Default) {
