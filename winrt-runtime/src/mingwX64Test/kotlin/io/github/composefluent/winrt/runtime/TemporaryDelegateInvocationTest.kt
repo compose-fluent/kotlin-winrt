@@ -19,7 +19,7 @@ private fun interface TemporaryNumber {
                 override val primaryTypeHandle get() = type
                 override fun invoke() = WinRTProjectionIntrinsic.getInt32(nativeObject, WinRTDelegateVftblSlots.Invoke)
             }
-        private object Invocation : WinRTTemporaryDelegateInvocation(type, ::createRcw, reusable = true)
+        object Invocation : WinRTTemporaryDelegateInvocation(type, ::createRcw, reusable = true)
         fun __winrtReadTemporaryDelegate(receiver: IWinRTObject, slot: Int) = Invocation.readOwnedPointer(receiver, slot)
         fun __winrtInvokeTemporary(pointer: Long): Int =
             Invocation.consumeScalarAfterLookup(pointer, Invocation.cachedCandidate(pointer), Long::toInt) {
@@ -122,6 +122,18 @@ class TemporaryDelegateInvocationTest {
                 result = KnownHResults.E_FAIL
                 assertEquals(result, assertFailsWith<WinRTRuntimeException> { call() }.hResult)
                 assertEquals(initial + 1, countAfterClose)
+                assertEquals(initial, host.currentReferenceCount())
+
+                // Force the narrower race between successful publication and
+                // entry. A reserved call must not override the observer's close.
+                val invocation = TemporaryNumber.Companion.Invocation
+                val pointer = source.acquireOwnedPointer().value
+                assertFailsWith<WinRTObjectDisposedException> {
+                    invocation.consumeWithScope(pointer, invocation.cachedCandidate(pointer), { error("Unexpected cached result") }) { key, candidate ->
+                        dispatch(observe)
+                        ComWrappersSupport.invokeTemporaryScalar(key, candidate, invocation)
+                    }
+                }
                 assertEquals(initial, host.currentReferenceCount())
             }
         }

@@ -63,8 +63,9 @@ internal expect fun constructGeneratedDelegate(
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 
-// The caller owns the returned delegate through its immediate Invoke. A Native
-// observer which can retain that RCW establishes persistent ownership before returning it.
+// With an invocation, an embedded Native result reserves one call before
+// publication. Finish it on scoped exit or drop the reservation on fallback.
+// Retained results omit the invocation and begin with no active calls.
 internal expect fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
@@ -72,8 +73,6 @@ internal expect fun constructUnpublishedGeneratedDelegate(
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 internal expect fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership()
-internal expect fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation)
-
 internal expect fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation? = null)
 
 internal inline fun constructDelegateWithOwner(

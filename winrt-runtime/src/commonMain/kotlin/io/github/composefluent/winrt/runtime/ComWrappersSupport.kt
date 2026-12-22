@@ -639,7 +639,14 @@ object ComWrappersSupport {
         key: Long, directKey: Long, type: WinRTTypeHandle, candidate: WinRTGeneratedDelegateReference,
     ): Any? = withProjectionFailureCleanup(candidate) {
         if (supportsConditionalRcwPublication && key == directKey) {
-            if (rcwCache.tryPublishScoped(key, candidate)) return@withProjectionFailureCleanup null
+            var scoped = false
+            try {
+                scoped = rcwCache.tryPublishScoped(key, candidate)
+            } finally {
+                // Only a scoped embedded result can transfer its initial call to Invoke.
+                if (!scoped && candidate.directOwner == null) candidate.endDelegateCall()
+            }
+            if (scoped) return@withProjectionFailureCleanup null
             candidate.persistUnpublishedOwnership()
         }
         publishGeneratedDelegate(candidate, key, directKey, type)
@@ -648,30 +655,24 @@ object ComWrappersSupport {
     @PublishedApi
     internal fun invokeTemporaryScalar(
         key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation,
-    ): Long {
-        // Acquire after publication. A reentrant or concurrent close can still win entry.
-        try {
-            candidate.beginDelegateCall()
-        } catch (failure: Throwable) {
-            finishTemporaryDelegate(key, candidate, invocation)
-            throw failure
-        }
-        try {
-            return readScalarGetterBits(candidate.leasedPointer.asRawAddress(), WinRTDelegateVftblSlots.Invoke)
-        } finally {
-            val removed = try {
-                rcwCache.retireUnobserved(key, candidate)
-            } catch (failure: Throwable) {
-                candidate.endDelegateCall()
-                throw failure
-            }
-            candidate.endScopedCall(removed, invocation)
-        }
+    ): Long = try {
+        // The call is protected before publication. Check for a close which won
+        // entry after publication, including promotion to a shared owner.
+        readScalarGetterBits(candidate.borrowPointer().asRawAddress(), WinRTDelegateVftblSlots.Invoke)
+    } finally {
+        finishTemporaryDelegate(key, candidate, invocation)
     }
 
     @PublishedApi
-    internal fun finishTemporaryDelegate(key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation) =
-        candidate.finishScopedOwnership(rcwCache.retireUnobserved(key, candidate), invocation)
+    internal fun finishTemporaryDelegate(key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation) {
+        val removed = try {
+            rcwCache.retireUnobserved(key, candidate)
+        } catch (failure: Throwable) {
+            if (candidate.directOwner == null) candidate.endDelegateCall()
+            throw failure
+        }
+        candidate.finishScopedOwnership(removed, invocation)
+    }
 
     @Suppress("UNCHECKED_CAST")
     private inline fun <T : Any> findOrCreateOwnedReference(

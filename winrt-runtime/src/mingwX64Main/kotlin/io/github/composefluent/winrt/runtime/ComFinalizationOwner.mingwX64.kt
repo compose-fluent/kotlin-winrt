@@ -377,25 +377,19 @@ internal actual fun constructUnpublishedGeneratedDelegate(
         if (previous != null) {
             previous.rebindUnpublishedShell(pointer)
             previous
-        } else factory(null).also { it.attachRegistration(UnpublishedDelegateBinding, pointer) }
+        } else factory(null).also { it.attachRegistration(UnpublishedDelegateBinding, pointer, reserveCall = invocation != null) }
     }
 }
 
 internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership() = persistUnpublishedBinding()
-internal actual fun WinRTGeneratedDelegateReference.endScopedCall(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation) {
-    // Removal excludes all observers. Only the scoped call may remain, and
-    // its lease protects the pointer until retirement releases it.
-    if (removed && invocation.reusesUnobservedShells && retireForReuse(invocation, 1)) return
-    try {
-        endDelegateCall()
-    } finally {
-        finishScopedOwnership(removed, invocation)
-    }
-}
-
 internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
-    if (removed && invocation != null && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
-    if (removed || hasUnpublishedBinding()) close()
+    val reserved = invocation != null && directOwner == null
+    if (removed && reserved && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
+    try {
+        if (reserved) endDelegateCall()
+    } finally {
+        if (removed || hasUnpublishedBinding()) close()
+    }
 }
 
 // Only an apartment-bound delegate needs the full owner and its constructor rollback.
@@ -423,13 +417,13 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     // reference. The lease word publishes the transfer to concurrent callers.
     private var raw = PlatformAbi.nullComPtr
 
-    internal fun attachRegistration(cleaner: Any, pointer: RawComPtr) {
+    internal fun attachRegistration(cleaner: Any, pointer: RawComPtr, reserveCall: Boolean = false) {
         // The callback does not have the address or registration before this point.
         // A failed constructor, a reused object, or close during construction
         // leaves the incoming reference with prepareProjectedResult's rollback.
         check(directOwner == null && changeDelegateBinding(null, cleaner)) { "Delegate already bound." }
         raw = pointer
-        check(leases.compareAndSet(UNBOUND_DELEGATE, 0)) { "Delegate closed during construction." }
+        check(leases.compareAndSet(UNBOUND_DELEGATE, if (reserveCall) 1 else 0)) { "Delegate closed during construction." }
     }
 
     internal fun hasIdentityBinding(): Boolean = delegateBinding === IdentityDelegateBinding
@@ -447,8 +441,8 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     // Removal held the identity map lock and established that no observer retained this shell.
     // The shell is private to this thread until the next identity publication.
-    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation, activeCalls: Int = 0): Boolean {
-        if (!hasUnpublishedBinding() || !leases.compareAndSet(activeCalls, UNBOUND_DELEGATE)) return false
+    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation): Boolean {
+        if (!hasUnpublishedBinding() || leases.value != 1) return false
         val previous = raw
         raw = PlatformAbi.nullComPtr
         TemporaryDelegateShell.keep(invocation, this)
@@ -456,11 +450,10 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         return true
     }
 
-    // Only an exclusively retired shell reaches this method. Its registration is
-    // still the scoped marker and its lease word still rejects calls while idle.
+    // The idle thread-local shell carries one private call reservation, never
+    // a pointer. Publishing it under the identity lock makes the new address visible.
     internal fun rebindUnpublishedShell(pointer: RawComPtr) {
         raw = pointer
-        leases.value = 0
     }
 
     internal fun hasUnpublishedBinding(): Boolean = delegateBinding === UnpublishedDelegateBinding
