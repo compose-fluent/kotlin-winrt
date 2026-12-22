@@ -30,7 +30,10 @@ internal object EventSourceCache {
             }
             if (reused) return
         }
-        val candidate = obj.tryGetWeakReference(::CacheEntry) ?: return
+        val weak = obj.readWeakReferencePointer()
+        if (PlatformAbi.isNull(weak)) return
+        val owner = createEventPublisherOwner(weak.asRawComPtr())
+        val candidate = ComWrappersSupport.withProjectionFailureCleanup(owner) { CacheEntry(owner) }
         val retired = ComWrappersSupport.withProjectionFailureCleanup<CacheEntry?>(candidate) {
             val key = PlatformAbi.pointerKey(obj.pointer)
             withPublisher(key) { entry, alive ->
@@ -141,7 +144,7 @@ internal object EventSourceCache {
 
     internal fun clearForTests() {
         val entries = lock.withLock { caches.drain() }
-        entries.forEach(CacheEntry::close)
+        closeAllAutoCloseables(entries)
     }
 
     // One weak interface per publisher. The entry itself owns the reference

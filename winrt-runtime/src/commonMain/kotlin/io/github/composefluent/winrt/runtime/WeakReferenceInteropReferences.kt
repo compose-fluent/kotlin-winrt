@@ -11,13 +11,10 @@ internal object WeakReferenceSourceVftblSlots {
  * Managed weak-reference storage and object re-projection stay behind platform seams; the
  * raw `IWeakReferenceSource` / `IWeakReference` call shapes themselves are target-agnostic.
  */
-internal fun ComObjectReference.tryGetWeakReference(): WeakReferenceReference? =
-    tryGetWeakReference(::WeakReferenceReference)
-
-internal inline fun <T : WeakReferenceReference> ComObjectReference.tryGetWeakReference(create: (ComPtr) -> T): T? {
+internal fun ComObjectReference.tryGetWeakReference(): WeakReferenceReference? {
     val pointer = readWeakReferencePointer()
     return if (PlatformAbi.isNull(pointer)) null else
-        createReferenceForOwnedInterfaceResult(pointer, IID.IWeakReference, createReference = create)
+        createReferenceForOwnedInterfaceResult(pointer, IID.IWeakReference, createReference = ::WeakReferenceReference)
 }
 
 // CsWinRT's IWeakReferenceSourceMethods.GetWeakReference projects the owned out pointer
@@ -35,7 +32,7 @@ internal fun ComObjectReference.tryGetProjectedWeakReference(): IWinRTObject? =
         factory = { reference, type -> SingleInterfaceOptimizedObject(type, reference) },
     )
 
-private fun ComObjectReference.readWeakReferencePointer(): RawAddress =
+internal fun ComObjectReference.readWeakReferencePointer(): RawAddress =
     readQueriedOwnedInterfaceGetter(IID.IWeakReferenceSource, WeakReferenceSourceVftblSlots.GetWeakReference,
         "IWeakReferenceSource.GetWeakReference") { RawAddress.Null }
 

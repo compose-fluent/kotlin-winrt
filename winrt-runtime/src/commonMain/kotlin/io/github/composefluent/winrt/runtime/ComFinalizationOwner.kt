@@ -28,6 +28,12 @@ internal expect fun createProjectedResultOwner(
     marshalingType: WinRTObjectReferenceMarshalingType,
 ): ComPtr
 
+/**
+ * Consumes the IWeakReference result. Only the publisher cache may own it.
+ * Close on failed admission, replacement, last removal and drain.
+ */
+internal expect fun createEventPublisherOwner(weak: RawComPtr): ComPtr
+
 /** Called under the graph lock. Transfer only confirmed finalizers, without running any COM work. */
 internal expect fun enqueueCollectedTrackerOwners(
     entry: ReferenceTrackerGraph.Entry,

@@ -50,6 +50,9 @@ internal actual fun createProjectedResultOwner(
     marshalingType: WinRTObjectReferenceMarshalingType,
 ): ComPtr = ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
 
+internal actual fun createEventPublisherOwner(weak: RawComPtr): ComPtr =
+    createProjectedResultOwner(weak, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Unknown)
+
 internal actual fun marshalBorrowedProjectionReference(reference: ComObjectReference): WinRTProjectionMarshaler =
     WinRTProjectionMarshaler.borrowed(reference)
 

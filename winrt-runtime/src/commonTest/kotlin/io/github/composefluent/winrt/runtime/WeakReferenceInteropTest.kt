@@ -51,6 +51,24 @@ class WeakReferenceInteropTest {
     }
 
     @Test
+    fun last_event_removed_during_resolve_releases_the_agile_weak_reference_on_return() {
+        FakeWeakReferenceHost.create().use { host ->
+            host.agileWeakReference = true
+            withPublishedEvent(host) { owner ->
+                val state = assertNotNull(EventSourceCache.getState(owner, 41)?.get())
+                var duringResolve = -1
+                host.beforeResolve = {
+                    state.close()
+                    duringResolve = host.weakReferenceOwnedBalance
+                }
+                assertNull(EventSourceCache.getState(owner, 42))
+                assertEquals(1, duringResolve)
+                assertEquals(0, host.weakReferenceOwnedBalance)
+            }
+        }
+    }
+
+    @Test
     fun get_weak_reference_checks_output_and_clears_it_for_a_missing_target() {
         if (!PlatformRuntime.isWindows) return
         val target = ManagedWeakReferenceTarget("weak source ABI")
@@ -610,6 +628,7 @@ class WeakReferenceInteropTest {
         private val weakReferenceQueries = AtomicInt(0)
         var targetAlive = true
         var supportsInspectable = true
+        var agileWeakReference = false
         var beforeResolve: (() -> Unit)? = null
         var beforeGetWeakReference: (() -> Unit)? = null
 
@@ -662,7 +681,8 @@ class WeakReferenceInteropTest {
                     PlatformAbi.samePointer(thisPointer, weakReferenceSourcePointer) &&
                         (interfaceId == IID.IUnknown || interfaceId == IID.IWeakReferenceSource) -> weakReferenceSourcePointer
                     PlatformAbi.samePointer(thisPointer, weakReferencePointer) &&
-                        (interfaceId == IID.IUnknown || interfaceId == IID.IWeakReference) -> weakReferencePointer
+                        (interfaceId == IID.IUnknown || interfaceId == IID.IWeakReference ||
+                            agileWeakReference && interfaceId == IID.IAgileObject) -> weakReferencePointer
                     else -> PlatformAbi.nullPointer
                 }
             if (!PlatformAbi.isNull(resolved)) {
