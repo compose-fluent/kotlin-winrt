@@ -23,6 +23,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     @PublishedApi internal actual val eagerSupport: RawComObjectReferenceSupport? get() = state
     @PublishedApi internal actual val installedSupport: RawComObjectReferenceSupport? get() = state
     @PublishedApi internal actual val ownerIsDisposed: Boolean get() = state.isDisposed
+    protected actual fun changeCompactLeases(expected: Int, updated: Int): Boolean = false
 
     // Explicit close unlinks this exact phantom registration on the JVM.
     private val registration = registration ?: createComPtrFinalizationRegistration(this, state)

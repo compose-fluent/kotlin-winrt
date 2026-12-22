@@ -31,7 +31,7 @@ internal sealed class ComPtr private constructor(
     }
 
     private fun attachTracker(tracker: RawComPtr, objectReference: TrackerObjectReference) {
-        checkNotNull(eagerSupport).attachReferenceTracker(
+        support.attachReferenceTracker(
             trackerPointer = tracker,
             trackerSource = getOrCreateTrackerSourceReference(),
             objectReference = objectReference,
@@ -60,6 +60,17 @@ internal sealed class ComPtr private constructor(
         @PublishedApi internal abstract fun beginPointerCall()
         @PublishedApi internal abstract fun endPointerCall()
         internal abstract fun establishCallSupport(): RawComObjectReferenceSupport
+    }
+
+    // Only called when eagerSupport is null. The counter lives on the registration,
+    // so the uncontended path needs no owner downcast. Nested calls, promotion and
+    // close use the full lease protocol on the agile owner.
+    @PublishedApi internal fun beginCompactCall() {
+        if (!changeCompactLeases(0, 1)) (this as AgilePointerOwner).beginPointerCall()
+    }
+
+    @PublishedApi internal fun endCompactCall() {
+        if (!changeCompactLeases(1, 0)) (this as AgilePointerOwner).endPointerCall()
     }
 
     private class Typed(
@@ -114,11 +125,11 @@ internal sealed class ComPtr private constructor(
     internal inline fun <T> withReservedCallPointer(block: (RawComPtr) -> T): T {
         val state = eagerSupport
         try {
-            if (state != null) state.beginCall() else (this as AgilePointerOwner).beginPointerCall()
+            if (state != null) state.beginCall() else beginCompactCall()
             try {
                 return block(pointerForActiveCall())
             } finally {
-                if (state != null) state.endCall() else (this as AgilePointerOwner).endPointerCall()
+                if (state != null) state.endCall() else endCompactCall()
             }
         } finally {
             winRTKeepAlive(this)
@@ -311,6 +322,24 @@ internal sealed class ComPtr private constructor(
         tryQueryOwnedInterface(activePointer.asRawAddress(), interfaceId).also {
             if (PlatformAbi.isNull(it)) throwNoInterface(interfaceId)
         }
+
+    // A newly activated agile owner is unpublished and not yet tracked. Its
+    // original pointer is valid throughout this query. Requesting support first
+    // would promote a compact owner even for a negative QueryInterface.
+    internal fun initializeAgileActivationTracker() {
+        try {
+            val pointer = eagerSupport?.pointer ?: (this as AgilePointerOwner).ownedPointer
+            val tracker = tryQueryComInterface(pointer.asRawAddress(), IID.IReferenceTracker)
+            if (PlatformAbi.isNull(tracker)) return
+            try {
+                attachTracker(tracker.asRawComPtr(), TrackerObjectReference.Register)
+            } finally {
+                WinRTPlatformApi.releaseRaw(tracker)
+            }
+        } finally {
+            winRTKeepAlive(this)
+        }
+    }
 
     fun tryInitializeReferenceTracker(addRefFromTrackerSource: Boolean = true): Boolean =
         try {

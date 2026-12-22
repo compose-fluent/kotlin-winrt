@@ -15,6 +15,7 @@ internal expect abstract class ComPtrRegistrationOwner(support: RawComObjectRefe
     @PublishedApi internal val eagerSupport: RawComObjectReferenceSupport?
     @PublishedApi internal val installedSupport: RawComObjectReferenceSupport?
     @PublishedApi internal val ownerIsDisposed: Boolean
+    protected fun changeCompactLeases(expected: Int, updated: Int): Boolean
     internal fun getOrCreateTrackerSourceReference(): PlatformManagedWeakReference<ReferenceTrackerSource>
     protected fun closeRegistration(support: RawComObjectReferenceSupport)
 }

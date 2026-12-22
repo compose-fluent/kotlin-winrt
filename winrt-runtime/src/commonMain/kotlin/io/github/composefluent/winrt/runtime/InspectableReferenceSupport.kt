@@ -40,21 +40,20 @@ internal object ActivationFactoryReferenceSupport {
         pointer: RawAddress,
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
-    ): IInspectableReference =
-        InspectableReference(
-            ComPtr.createForOwnedAbi(
-                pointer.asRawComPtr(),
-                interfaceId,
-                marshalingType,
-            ),
-        ).also { reference ->
-            try {
-                reference.tryInitializeReferenceTracker()
-            } catch (failure: Throwable) {
-                reference.close()
-                throw failure
-            }
+    ): IInspectableReference {
+        val raw = pointer.asRawComPtr()
+        val agile = marshalingType == WinRTObjectReferenceMarshalingType.Agile && !PlatformAbi.isNull(raw)
+        val owner = if (agile) {
+            createProjectedResultOwner(raw, interfaceId, marshalingType)
+        } else {
+            ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
         }
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) {
+            val reference = InspectableReference(owner)
+            if (agile) owner.initializeAgileActivationTracker() else owner.tryInitializeReferenceTracker()
+            reference
+        }
+    }
 }
 
 internal object InspectableReferenceSupport {

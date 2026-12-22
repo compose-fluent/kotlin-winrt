@@ -104,7 +104,7 @@ open class ComObjectReference internal constructor(
             return null
         }
         val state = owner.eagerSupport
-        if (state != null) beginComCall(state) else (owner as ComPtr.AgilePointerOwner).beginPointerCall()
+        if (state != null) beginComCall(state) else owner.beginCompactCall()
         return state
     }
 
@@ -120,7 +120,7 @@ open class ComObjectReference internal constructor(
     internal inline fun endCallWithState(state: RawComObjectReferenceSupport?) {
         try {
             if (state != null) state.endCall()
-            else if (directOwner != null) (directOwner as ComPtr.AgilePointerOwner).endPointerCall()
+            else if (directOwner != null) directOwner.endCompactCall()
             else (this as WinRTGeneratedDelegateReference).endDelegateCall()
         } finally {
             winRTKeepAlive(this)

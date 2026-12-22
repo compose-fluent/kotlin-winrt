@@ -182,14 +182,25 @@ class ReferenceTrackerInteropTest {
                 ).use { factoryHost ->
                     val raw = checkNotNull(factoryHost.tryCreateDetachedReference(IID.IActivationFactory))
                     ActivationFactoryReference(raw.asRawComPtr()).use { factory ->
+                        host.failConnect = true
+                        val failure = assertFailsWith<Exception> {
+                            factory.activateDefaultInstance(IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile)
+                        }
+                        assertEquals(KnownHResults.E_FAIL, WinRTExceptionTranslator.hResultFromException(failure))
+                        assertEquals(1, host.trackerQueries)
+                        assertEquals(1, host.trackerConnectCalls)
+                        assertEquals(2, host.objectReleaseCalls)
+                        assertEquals(0, host.trackerAddRefFromSourceCalls)
+
+                        host.failConnect = false
                         factory.activateDefaultInstance(IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile).use { instance ->
                             assertTrue(instance.comPtr.hasReferenceTracker)
-                            assertEquals(1, host.trackerQueries)
-                            assertEquals(1, host.trackerConnectCalls)
-                            assertEquals(1, host.objectReleaseCalls)
+                            assertEquals(2, host.trackerQueries)
+                            assertEquals(2, host.trackerConnectCalls)
+                            assertEquals(3, host.objectReleaseCalls)
                         }
                         host.releaseDisconnectedReferenceSources()
-                        assertEquals(2, host.objectReleaseCalls)
+                        assertEquals(4, host.objectReleaseCalls)
                         assertEquals(1, host.trackerDisconnectCalls)
                         assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
                     }

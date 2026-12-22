@@ -100,6 +100,41 @@ private class ActivationCall {
 
 class TemporaryActivationTest {
     @Test
+    fun agile_default_activation_keeps_a_compact_owner_until_an_explicit_promotion() {
+        var probes = 0
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(activationIid, emptyList())),
+            defaultInterfaceId = activationIid,
+            queryInterfaceFallback = { iid ->
+                if (iid == IID.IReferenceTracker) probes++
+                null
+            },
+        ).use { instance ->
+            val activate = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                PlatformAbi.writePointer(args.single() as RawAddress, checkNotNull(instance.tryCreateDetachedReference(activationIid)))
+                KnownHResults.S_OK.value
+            }
+            val definition = WinRTInspectableInterfaceDefinition(IID.IActivationFactory, listOf(activate))
+            WinRTInspectableComObject(listOf(definition), defaultInterfaceId = IID.IActivationFactory).use { host ->
+                val raw = checkNotNull(host.tryCreateDetachedReference(IID.IActivationFactory))
+                ActivationFactoryReference(raw.asRawComPtr()).use { factory ->
+                    val base = instance.currentReferenceCount()
+                    for (promote in listOf(false, true)) {
+                        probes = 0
+                        factory.activateDefaultInstance(activationIid, WinRTObjectReferenceMarshalingType.Agile).use {
+                            assertEquals(1, probes)
+                            assertEquals(base + 1, instance.currentReferenceCount())
+                            assertNull(it.comPtr.installedSupport)
+                            if (promote) assertTrue(it.comPtr.support.callsAreFreeThreaded)
+                        }
+                        assertEquals(base, instance.currentReferenceCount())
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun fresh_getter_retires_an_unobserved_entry_and_finalizes_the_real_owner() {
         val call = ActivationCall()
         call.withHost { _, address, _ ->

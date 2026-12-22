@@ -27,7 +27,7 @@ internal actual inline fun endComCall(reference: ComObjectReference) {
             return
         }
         val state = owner.eagerSupport
-        if (state != null) state.endCall() else (owner as ComPtr.AgilePointerOwner).endPointerCall()
+        if (state != null) state.endCall() else owner.endCompactCall()
     } finally {
         winRTKeepAlive(reference)
     }

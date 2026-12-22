@@ -21,11 +21,13 @@ class DefaultActivationTest {
             PlatformAbi.writePointer(defaultPointer, defaultVtable)
             var references = 1
             var defaultQueries = 0
+            var trackerQueries = 0
             var activationStatus = KnownHResults.S_OK
             var defaultQueryStatus = KnownHResults.S_OK
             val query = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) { _, iidWord, outWord, _, _, _, _ ->
                 val iid = PlatformAbi.readGuid(RawAddress(iidWord))
                 if (iid == defaultIid) defaultQueries++
+                if (iid == IID.IReferenceTracker) trackerQueries++
                 if (iid == defaultIid || iid == IID.IInspectable || iid == IID.IUnknown || iid == IID.IAgileObject) {
                     references++
                     PlatformAbi.writePointer(RawAddress(outWord), if (iid == defaultIid) defaultPointer else pointer)
@@ -70,6 +72,7 @@ class DefaultActivationTest {
                             instance.use {
                                 assertEquals(defaultIid, it.interfaceId)
                                 assertEquals(if (direct) 1 else 2, defaultQueries)
+                                assertEquals(defaultQueries, trackerQueries)
                                 assertEquals(defaultPointer.asRawComPtr(), it.pointer)
                                 assertEquals(2, references)
                                 acquireNativeScalarScratchFrame().use { result ->
@@ -87,9 +90,12 @@ class DefaultActivationTest {
 
                         activationStatus = KnownHResults.S_OK
                         defaultQueryStatus = KnownHResults.E_FAIL
-                        val failedQuery = assertFailsWith<WinRTRuntimeException> { factory.activateDefaultInstance(defaultIid) }
-                        assertEquals(KnownHResults.E_FAIL, failedQuery.hResult)
-                        assertEquals(1, references)
+                        for (type in listOf(WinRTObjectReferenceMarshalingType.Unknown, WinRTObjectReferenceMarshalingType.Agile)) {
+                            val failedQuery = assertFailsWith<WinRTRuntimeException> { factory.activateDefaultInstance(defaultIid, type) }
+                            assertEquals(KnownHResults.E_FAIL, failedQuery.hResult)
+                            assertEquals(2, trackerQueries)
+                            assertEquals(1, references)
+                        }
                     }
                 }
             } finally {

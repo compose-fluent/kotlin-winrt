@@ -190,7 +190,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
 
     protected fun compactLeaseCount(): Int = compactLeases.value
     protected fun initializeUnpublishedCompactLeases(count: Int) { compactLeases.value = count }
-    protected fun changeCompactLeases(expected: Int, updated: Int): Boolean =
+    protected actual fun changeCompactLeases(expected: Int, updated: Int): Boolean =
         compactLeases.compareAndSet(expected, updated)
 
     @PublishedApi internal actual val installedSupport: RawComObjectReferenceSupport?
@@ -528,11 +528,11 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     // close, overflow or promotion uses the full lease transition.
     @kotlin.native.NoInline
     private fun beginSharedCall() =
-        beginAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().beginPointerCall() })
+        beginAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().beginCompactCall() })
 
     @kotlin.native.NoInline
     private fun endSharedCall() =
-        endAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().endPointerCall() }, ::releaseLastLease)
+        endAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().endCompactCall() }, ::releaseLastLease)
 
     internal actual fun closeBinding() {
         if (leases.value == UNBOUND_DELEGATE && leases.compareAndSet(UNBOUND_DELEGATE, CANCELLED_DELEGATE)) return
@@ -650,24 +650,12 @@ private class NativeAgilePointerOwner(interfaceId: Guid, pointer: RawComPtr, reg
 
     fun inheritUnpublishedLeases(count: Int) = initializeUnpublishedCompactLeases(count)
 
-    override fun beginPointerCall() {
-        val active = compactLeaseCount()
-        if (active in 0 until RawComObjectReferenceSupport.CALL_COUNT_MASK && changeCompactLeases(active, active + 1)) return
-        beginSharedCall()
-    }
-
-    override fun endPointerCall() {
-        val active = compactLeaseCount()
-        if (active in 1..RawComObjectReferenceSupport.CALL_COUNT_MASK && changeCompactLeases(active, active - 1)) return
-        endSharedCall()
-    }
-
     @kotlin.native.NoInline
-    private fun beginSharedCall() =
+    override fun beginPointerCall() =
         beginAgileLease(::compactLeaseCount, ::changeCompactLeases, ::beginPromotedCall)
 
     @kotlin.native.NoInline
-    private fun endSharedCall() =
+    override fun endPointerCall() =
         endAgileLease(::compactLeaseCount, ::changeCompactLeases, ::endPromotedCall, ::releaseAfterLastCall)
 
     // A reference-valued return on the promotion branch gives ordinary leases a GC root slot.
