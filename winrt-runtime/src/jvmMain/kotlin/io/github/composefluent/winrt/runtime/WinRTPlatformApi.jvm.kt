@@ -1133,17 +1133,15 @@ internal actual fun queryComIdentityKey(pointer: RawAddress): Long =
         }
     }
 
-// Preserve the original JVM expansion; only Native needs the fixed ABI transport.
+// Preserve the alias short-circuit before the separate JVM class-name call.
 internal actual inline fun readInspectableClassNameAfterIdentity(pointer: RawAddress, onAlias: (Long) -> Unit): String? =
     readInspectableClassNameWithSeparateIdentity(pointer, onAlias)
 
-internal actual inline fun tryReadRuntimeClassName(pointer: RawAddress): String? =
-    InspectableReferenceSupport.getRuntimeClassName(
-        noThrow = true,
-        invokeGetRuntimeClassName = { output ->
-            ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), IInspectableVftblSlots.GetRuntimeClassName, output)
-        },
-    )
+internal actual fun tryReadRuntimeClassName(pointer: RawAddress): String? =
+    acquireNativeScalarScratchFrame().use { frame ->
+        val hr = ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), IInspectableVftblSlots.GetRuntimeClassName, frame.pointer)
+        if (hr < 0) null else frame.consumeOwnedRuntimeClassName()
+    }
 
 @PublishedApi
 internal actual fun readReferenceScalarBits(pointer: RawAddress): Long = readScalarGetterBits(pointer, 6)

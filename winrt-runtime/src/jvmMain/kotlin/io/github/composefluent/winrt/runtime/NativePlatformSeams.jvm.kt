@@ -100,13 +100,15 @@ internal actual class NativeScalarScratchFrame internal constructor(
         return this
     }
 
-    actual fun consumeOwnedHString(): String {
+    actual fun consumeOwnedHString(): String = consumeOwnedHStringOrNull(PlatformAbi::readHString).orEmpty()
+
+    internal fun consumeOwnedRuntimeClassName(): String? = consumeOwnedHStringOrNull(PlatformAbi::readRuntimeClassName)
+
+    private inline fun consumeOwnedHStringOrNull(decode: (MemorySegment) -> String): String? {
         val handle = segment.get(ValueLayout.ADDRESS, 0)
-        if (handle.address() == 0L) {
-            return ""
-        }
+        if (handle.address() == 0L) return null
         try {
-            return PlatformAbi.readHString(handle)
+            return decode(handle)
         } finally {
             try {
                 WinRTPlatformApi.windowsDeleteString(handle)
@@ -145,7 +147,29 @@ internal actual class NativeScalarScratchFrame internal constructor(
     }
 }
 
+private const val maxCachedClassNameLength = 256
+
+// One bounded UTF-16 buffer per thread that reads class names. Never retain an ABI handle or plan.
+private class JvmRuntimeClassName {
+    private val chars = CharArray(maxCachedClassNameLength)
+    private val buffer = MemorySegment.ofArray(chars)
+    private var text: String? = null
+
+    fun decode(source: MemorySegment, length: Int): String {
+        val bytes = source.byteSize()
+        val previous = text
+        if (previous != null && previous.length == length &&
+            MemorySegment.mismatch(source, 0, bytes, buffer, 0, bytes) == -1L
+        ) return previous
+        text = null
+        MemorySegment.copy(source, 0, buffer, 0, bytes)
+        return String(chars, 0, length).also { text = it }
+    }
+}
+
 private class JvmNativeScalarScratchFramePool : NativeScratchFrameStack<NativeScalarScratchFrame>("scalar scratch") {
+    var runtimeClassName: JvmRuntimeClassName? = null
+
     fun acquire(clear: Boolean): NativeScalarScratchFrame = acquireFrame { it.acquire(clear) }
 
     override fun createFrame(): NativeScalarScratchFrame =
@@ -569,7 +593,18 @@ actual object PlatformAbi {
 
     actual fun readHString(handle: RawAddress): String = readHString(handle.asMemorySegment())
 
-    internal fun readHString(handle: MemorySegment): String {
+    internal fun readHString(handle: MemorySegment): String =
+        readHString(handle) { utf16, _ -> String(utf16.toArray(char16Layout)) }
+
+    internal fun readRuntimeClassName(handle: MemorySegment): String = readHString(handle) { utf16, length ->
+        if (length > maxCachedClassNameLength) return String(utf16.toArray(char16Layout))
+        // A nested COM call may have changed the name. Read the current text only after the call.
+        val pool = nativeScalarScratchFrames.get()
+        val name = pool.runtimeClassName ?: JvmRuntimeClassName().also { pool.runtimeClassName = it }
+        name.decode(utf16, length)
+    }
+
+    private inline fun readHString(handle: MemorySegment, decode: (MemorySegment, Int) -> String): String {
         if (handle.address() == 0L) {
             return ""
         }
@@ -581,7 +616,7 @@ actual object PlatformAbi {
         }
         val utf16 = header.get(ValueLayout.ADDRESS, hStringBufferOffsetBytes)
             .reinterpret(length.toLong() * Char.SIZE_BYTES)
-        return String(utf16.toArray(char16Layout))
+        return decode(utf16, length)
     }
 
     actual fun readGuid(pointer: RawAddress): Guid =
