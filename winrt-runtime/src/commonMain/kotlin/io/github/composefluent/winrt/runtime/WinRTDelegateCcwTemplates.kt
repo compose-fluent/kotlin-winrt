@@ -22,36 +22,40 @@ internal object WinRTDelegateCcwTemplates {
     )
 
     fun compatibility(descriptor: WinRTDelegateDescriptor): WinRTCcwDefinition =
-        definition(descriptor, abiEntryPoint = null)
+        prepare(descriptor, null).definition
 
     fun rawWords(descriptor: WinRTDelegateDescriptor): WinRTCcwDefinition =
-        definition(descriptor, abiEntryPoint = null, rawWords = true)
+        prepare(descriptor, null, rawWords = true).definition
 
     fun static(
         descriptor: WinRTDelegateDescriptor,
         abiEntryPoint: RawAddress,
-    ): WinRTCcwDefinition = definition(descriptor, abiEntryPoint)
+    ): WinRTCcwDefinition {
+        // Keep the address unboxed on a static hit. A null entry denotes one of
+        // the two managed invoke paths, never a static vtable slot.
+        val cached = descriptor.cachedCcwDefinition
+        if (cached != null && cached.generation === generation &&
+            cached.abiEntryPoint != null && cached.abiEntryPoint.value == abiEntryPoint.value
+        ) return cached.definition
+        return prepare(descriptor, abiEntryPoint).definition
+    }
 
-    internal fun prepareStatic(descriptor: WinRTDelegateDescriptor, abiEntryPoint: RawAddress): CachedDefinition =
-        CachedDefinition(generation, abiEntryPoint, static(descriptor, abiEntryPoint))
-
-    private fun definition(
+    internal fun prepare(
         descriptor: WinRTDelegateDescriptor,
         abiEntryPoint: RawAddress?,
         rawWords: Boolean = false,
-    ): WinRTCcwDefinition {
+    ): CachedDefinition {
         val currentGeneration = generation
         val cached = descriptor.cachedCcwDefinition
         if (cached != null && cached.generation === currentGeneration &&
             cached.abiEntryPoint == abiEntryPoint && cached.rawWords == rawWords
-        ) {
-            return cached.definition
-        }
+        ) return cached
         val definition = definitions.computeIfAbsent(TemplateKey(descriptor, abiEntryPoint, rawWords)) { key ->
             createDefinition(key.descriptor, key.abiEntryPoint, key.rawWords)
         }
-        descriptor.cachedCcwDefinition = CachedDefinition(currentGeneration, abiEntryPoint, definition, rawWords)
-        return definition
+        return CachedDefinition(currentGeneration, abiEntryPoint, definition, rawWords).also {
+            descriptor.cachedCcwDefinition = it
+        }
     }
 
     internal fun clearForTests() {
