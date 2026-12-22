@@ -1155,6 +1155,8 @@ internal inline fun readGuidWord(address: Long): Long = readNativeWord(address)
 @GCUnsafeCall("kotlin_winrt_write_guid_words")
 private external fun writeGuidWords(address: Long, low: Long, high: Long)
 
+internal actual inline val preferDirectVectorSlots: Boolean get() = true
+
 internal actual inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,
 ): Array<Any?> {

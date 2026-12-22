@@ -9,25 +9,11 @@ class WinRTVectorViewListAdapter<T>(
     internal val vectorView: WinRTVectorViewReference,
     private val elementAdapter: WinRTReferenceValueAdapter<T>,
 ) : AbstractList<T>(), AutoCloseable {
-    override val size: Int
-        get() = vectorView.listSize()
-
-    override fun get(index: Int): T {
-        require(index >= 0) { "index must be non-negative." }
-        return vectorView.getElement(index.toUInt(), elementAdapter)
-    }
-
-    override fun indexOf(element: T): Int {
-        if (elementAdapter.valueAbi != null) return vectorView.indexOfElement(8, element, elementAdapter, "IVectorView.IndexOf")
-        val (found, index) = elementAdapter.withInputAbi(element, vectorView::indexOf)
-        return if (found) index.toIntChecked("IVectorView.IndexOf") else -1
-    }
-
+    override val size: Int get() = vectorView.listSize()
+    override fun get(index: Int): T = vectorView.listGet(index, elementAdapter)
+    override fun indexOf(element: T): Int = vectorView.listIndexOf(element, elementAdapter)
     override fun contains(element: T): Boolean = indexOf(element) >= 0
-
-    override fun close() {
-        vectorView.close()
-    }
+    override fun close() = vectorView.close()
 }
 
 class WinRTVectorListAdapter<T> private constructor(
@@ -44,62 +30,67 @@ class WinRTVectorListAdapter<T> private constructor(
     internal constructor(vector: WinRTVectorReference, elementAdapter: WinRTReferenceValueAdapter<T>) :
         this(vector, null, elementAdapter)
 
-    override val size: Int
-        get() = vector.listSize()
-
-    override fun get(index: Int): T {
-        require(index >= 0) { "index must be non-negative." }
-        return vector.getElement(index.toUInt(), elementAdapter)
-    }
-
-    // CsWinRT IListMethods<T> delegates membership to IVector.IndexOf. Comparing
-    // projected wrappers instead would make the result depend on RCW caching.
-    override fun indexOf(element: T): Int {
-        if (elementAdapter.valueAbi != null) return vector.indexOfElement(9, element, elementAdapter, "IVector.IndexOf")
-        val (found, index) = if (elementMarshaller != null) elementMarshaller(element).use { vector.indexOf(it.abi) }
-            else elementAdapter.withInputAbi(element, vector::indexOf)
-        return if (found) index.toIntChecked("IVector.IndexOf") else -1
-    }
-
+    override val size: Int get() = vector.listSize()
+    override fun get(index: Int): T = vector.listGet(index, elementAdapter)
+    override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter, elementMarshaller)
     override fun contains(element: T): Boolean = indexOf(element) >= 0
+    override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
+    override fun set(index: Int, element: T): T = vector.listSet(index, element, elementAdapter)
+    override fun add(element: T): Boolean = vector.listAdd(element, elementAdapter)
+    override fun add(index: Int, element: T) = vector.listAdd(index, element, elementAdapter)
+    override fun removeAt(index: Int): T = vector.listRemoveAt(index, elementAdapter)
+    override fun clear() = vector.clear()
+    override fun close() = vector.close()
+}
 
-    override fun remove(element: T): Boolean {
-        val index = indexOf(element)
-        if (index < 0) return false
-        vector.removeAt(index.toUInt())
-        return true
-    }
+// Both public adapters and projected lists operate directly on the same vector.
+// A projected list needs only its own wrapper and its existing COM owner.
+internal fun <T> WinRTVectorViewReference.listIndexOf(element: T, adapter: WinRTReferenceValueAdapter<T>): Int {
+    if (adapter.valueAbi != null) return indexOfElement(8, element, adapter, "IVectorView.IndexOf")
+    val (found, index) = adapter.withInputAbi(element, ::indexOf)
+    return if (found) index.toIntChecked("IVectorView.IndexOf") else -1
+}
 
-    override fun set(index: Int, element: T): T {
-        val previous = get(index)
-        vector.setElement(index.toUInt(), element, elementAdapter)
-        return previous
-    }
+// Use IVector.IndexOf even for references. Comparing projected wrappers would
+// make membership depend on RCW caching.
+internal fun <T> WinRTVectorReference.listIndexOf(
+    element: T,
+    adapter: WinRTReferenceValueAdapter<T>,
+    marshaller: ((T) -> WinRTObjectMarshaler)? = null,
+): Int {
+    if (adapter.valueAbi != null) return indexOfElement(9, element, adapter, "IVector.IndexOf")
+    val (found, index) = if (marshaller == null) adapter.withInputAbi(element, ::indexOf)
+        else marshaller(element).use { indexOf(it.abi) }
+    return if (found) index.toIntChecked("IVector.IndexOf") else -1
+}
 
-    override fun add(element: T): Boolean {
-        vector.appendElement(element, elementAdapter)
-        return true
-    }
+internal fun WinRTVectorReference.listRemove(index: Int): Boolean {
+    if (index < 0) return false
+    removeAt(index.toUInt())
+    return true
+}
 
-    override fun add(index: Int, element: T) {
-        require(index >= 0) { "index must be non-negative." }
-        if (index == size) vector.appendElement(element, elementAdapter)
-        else vector.setElement(index.toUInt(), element, elementAdapter, insert = true)
-    }
+internal fun <T> WinRTVectorReference.listSet(index: Int, element: T, adapter: WinRTReferenceValueAdapter<T>): T {
+    val previous = listGet(index, adapter)
+    setElement(index.toUInt(), element, adapter)
+    return previous
+}
 
-    override fun removeAt(index: Int): T {
-        val previous = get(index)
-        vector.removeAt(index.toUInt())
-        return previous
-    }
+internal fun <T> WinRTVectorReference.listAdd(element: T, adapter: WinRTReferenceValueAdapter<T>): Boolean {
+    appendElement(element, adapter)
+    return true
+}
 
-    override fun clear() {
-        vector.clear()
-    }
+internal fun <T> WinRTVectorReference.listAdd(index: Int, element: T, adapter: WinRTReferenceValueAdapter<T>) {
+    require(index >= 0) { "index must be non-negative." }
+    if (index == listSize()) appendElement(element, adapter)
+    else setElement(index.toUInt(), element, adapter, insert = true)
+}
 
-    override fun close() {
-        vector.close()
-    }
+internal fun <T> WinRTVectorReference.listRemoveAt(index: Int, adapter: WinRTReferenceValueAdapter<T>): T {
+    val previous = listGet(index, adapter)
+    removeAt(index.toUInt())
+    return previous
 }
 
 class WinRTMapViewAdapter<K, V> internal constructor(

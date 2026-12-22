@@ -148,6 +148,29 @@ class WinRTCollectionInteropTest {
     }
 
     @Test
+    fun list_helpers_keep_virtual_accessors_for_supplied_vectors() {
+        PlatformAbi.confinedScope().use { scope ->
+            val view = FakeVectorViewReference(scope, null, 1u, false to 0u, emptyList())
+            val vector = FakeVectorReference(scope, null, 1u, false to 0u, emptyList(), view)
+            val strings = WinRTReferenceValueAdapters.string
+            val readOnly = WinRTTypeHandle("List<String>", view.interfaceId)
+            val mutable = WinRTTypeHandle("MutableList<String>", vector.interfaceId)
+            WinRTReadOnlyListProjection.FromAbiHelper(view, strings, readOnly).use {
+                assertEquals("", it[0])
+                assertFailsWith<IllegalArgumentException> { it[-1] }
+                assertEquals(listOf(6 to 0u), view.uintArgSlots)
+            }
+            WinRTListProjection.FromAbiHelper(vector, strings, mutable).use {
+                assertEquals("", it[0])
+                assertTrue(it.add("item"))
+                assertEquals(listOf(6 to 0u), vector.uintArgSlots)
+                assertEquals(13, vector.appendSlots.single().first)
+                assertFailsWith<IllegalArgumentException> { it[-1] }
+            }
+        }
+    }
+
+    @Test
     fun object_vector_input_marshaling_accepts_null_values() {
         PlatformAbi.confinedScope().use { scope ->
             val vector = FakeVectorReference(

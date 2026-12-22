@@ -897,28 +897,31 @@ object WinRTReadOnlyListProjection {
             })
     }
 
-    class FromAbiHelper<T> internal constructor(
-        vectorView: WinRTVectorViewReference,
-        elementAdapter: WinRTReferenceValueAdapter<T>,
+    class FromAbiHelper<T> private constructor(
+        private val vectorView: WinRTVectorViewReference,
+        private val elementAdapter: WinRTReferenceValueAdapter<T>,
         override val primaryTypeHandle: WinRTTypeHandle,
+        private val directSlots: Boolean,
     ) : AbstractList<T>(), IWinRTObject, AutoCloseable {
-        private val adapter = WinRTVectorViewListAdapter(vectorView, elementAdapter)
+        internal constructor(
+            owner: ComPtr, elementAdapter: WinRTReferenceValueAdapter<T>, primaryTypeHandle: WinRTTypeHandle,
+        ) : this(WinRTVectorViewReference(owner), elementAdapter, primaryTypeHandle, true)
 
-        override val nativeObject: ComObjectReference
-            get() = adapter.vectorView
+        // Existing callers can supply a subclass that overrides the ABI accessors.
+        internal constructor(
+            vectorView: WinRTVectorViewReference,
+            elementAdapter: WinRTReferenceValueAdapter<T>,
+            primaryTypeHandle: WinRTTypeHandle,
+        ) : this(vectorView, elementAdapter, primaryTypeHandle, false)
 
-        override val size: Int
-            get() = adapter.size
-
-        override fun get(index: Int): T = adapter[index]
-
-        override fun indexOf(element: T): Int = adapter.indexOf(element)
-
-        override fun contains(element: T): Boolean = adapter.contains(element)
-
-        override fun close() {
-            adapter.close()
-        }
+        override val nativeObject: ComObjectReference get() = vectorView
+        override val size: Int get() = vectorView.listSize()
+        override fun get(index: Int): T =
+            if (preferDirectVectorSlots && directSlots) vectorView.projectedListGet(index, elementAdapter)
+            else vectorView.listGet(index, elementAdapter)
+        override fun indexOf(element: T): Int = vectorView.listIndexOf(element, elementAdapter)
+        override fun contains(element: T): Boolean = indexOf(element) >= 0
+        override fun close() = vectorView.close()
     }
 
     fun <T> createMarshaler(
@@ -1000,7 +1003,7 @@ object WinRTReadOnlyListProjection {
             typeHandleFactory = typeHandleFactory,
         ) { owner, typeHandle ->
             FromAbiHelper(
-                vectorView = WinRTVectorViewReference(owner),
+                owner = owner,
                 elementAdapter = elementAdapter,
                 primaryTypeHandle = typeHandle,
             )
@@ -1030,7 +1033,7 @@ object WinRTListProjection {
         internal val ownedFactory: (ComPtr, WinRTTypeHandle) -> FromAbiHelper<T> =
             { owner, primaryTypeHandle ->
                 FromAbiHelper(
-                    vector = WinRTVectorReference(owner),
+                    owner = owner,
                     elementAdapter = elementAdapter,
                     primaryTypeHandle = primaryTypeHandle,
                 )
@@ -1040,44 +1043,46 @@ object WinRTListProjection {
     fun <T> descriptor(elementAdapter: WinRTReferenceValueAdapter<T>): Descriptor<T> =
         elementAdapter.collections.vectorDescriptor
 
-    class FromAbiHelper<T> internal constructor(
-        vector: WinRTVectorReference,
-        elementAdapter: WinRTReferenceValueAdapter<T>,
+    class FromAbiHelper<T> private constructor(
+        private val vector: WinRTVectorReference,
+        private val elementAdapter: WinRTReferenceValueAdapter<T>,
         override val primaryTypeHandle: WinRTTypeHandle,
+        private val directSlots: Boolean,
     ) : AbstractMutableList<T>(), IWinRTObject, AutoCloseable {
-        private val adapter = WinRTVectorListAdapter(vector, elementAdapter)
+        internal constructor(
+            owner: ComPtr, elementAdapter: WinRTReferenceValueAdapter<T>, primaryTypeHandle: WinRTTypeHandle,
+        ) : this(WinRTVectorReference(owner), elementAdapter, primaryTypeHandle, true)
 
-        override val nativeObject: ComObjectReference
-            get() = adapter.vector
+        // Existing callers can supply a subclass that overrides the ABI accessors.
+        internal constructor(
+            vector: WinRTVectorReference,
+            elementAdapter: WinRTReferenceValueAdapter<T>,
+            primaryTypeHandle: WinRTTypeHandle,
+        ) : this(vector, elementAdapter, primaryTypeHandle, false)
 
-        override val size: Int
-            get() = adapter.size
-
-        override fun get(index: Int): T = adapter[index]
-
-        override fun indexOf(element: T): Int = adapter.indexOf(element)
-
-        override fun contains(element: T): Boolean = adapter.contains(element)
-
-        override fun remove(element: T): Boolean = adapter.remove(element)
-
-        override fun set(index: Int, element: T): T = adapter.set(index, element)
-
-        override fun add(element: T): Boolean = adapter.add(element)
-
-        override fun add(index: Int, element: T) {
-            adapter.add(index, element)
+        override val nativeObject: ComObjectReference get() = vector
+        override val size: Int get() = vector.listSize()
+        override fun get(index: Int): T =
+            if (preferDirectVectorSlots && directSlots) vector.projectedListGet(index, elementAdapter)
+            else vector.listGet(index, elementAdapter)
+        override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter)
+        override fun contains(element: T): Boolean = indexOf(element) >= 0
+        override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
+        override fun set(index: Int, element: T): T = vector.listSet(index, element, elementAdapter)
+        override fun add(element: T): Boolean {
+            // Only this projection constructs its own concrete vector. A standalone
+            // adapter must still dispatch through the caller's virtual append().
+            if (preferDirectVectorSlots && directSlots && elementAdapter === WinRTReferenceValueAdapters.string && element is String) {
+                WinRTProjectionIntrinsic.setString(vector, WinRTCollectionSlots.VectorAppend, element)
+                return true
+            }
+            return vector.listAdd(element, elementAdapter)
         }
 
-        override fun removeAt(index: Int): T = adapter.removeAt(index)
-
-        override fun clear() {
-            adapter.clear()
-        }
-
-        override fun close() {
-            adapter.close()
-        }
+        override fun add(index: Int, element: T) = vector.listAdd(index, element, elementAdapter)
+        override fun removeAt(index: Int): T = vector.listRemoveAt(index, elementAdapter)
+        override fun clear() = vector.clear()
+        override fun close() = vector.close()
     }
 
     fun <T> createMarshaler(

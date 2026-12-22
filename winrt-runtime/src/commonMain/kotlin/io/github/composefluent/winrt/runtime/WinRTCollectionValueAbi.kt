@@ -176,13 +176,31 @@ private val WinRTReferenceValueAdapter<*>.argumentCalls: CollectionArgumentCalls
 private fun WinRTCollectionReferenceBase.invokeElements(slot: Int, call: PreparedComMethodCall, vararg words: Long): Int =
     comPtr.withCallPointer { pointer -> call.invoke(pointer, slot, words) }
 
+// Only helpers built directly from a COM owner can bypass the overridable
+// nullable accessors. Keep the zero address in its raw carrier until projection.
+internal fun <T> WinRTCollectionReferenceBase.projectedListGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
+    readListElement(index.toListIndex(), adapter) { invokeAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, it) }
+
+private fun Int.toListIndex(): UInt {
+    require(this >= 0) { "index must be non-negative." }
+    return toUInt()
+}
+
+internal fun <T> WinRTVectorReference.listGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
+    getElement(index.toListIndex(), adapter)
+
+internal fun <T> WinRTVectorViewReference.listGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
+    getElement(index.toListIndex(), adapter)
+
 internal fun <T> WinRTVectorReference.getElement(index: UInt, adapter: WinRTReferenceValueAdapter<T>): T =
-    if (adapter.valueAbi == null) adapter.projectOwnedAbi(getAtAbiOrNull(index) ?: RawAddress.Null)
-    else getValueAt(index, adapter)
+    readListElement(index, adapter) { getAtAbiOrNull(it) ?: RawAddress.Null }
 
 internal fun <T> WinRTVectorViewReference.getElement(index: UInt, adapter: WinRTReferenceValueAdapter<T>): T =
-    if (adapter.valueAbi == null) adapter.projectOwnedAbi(getAtAbiOrNull(index) ?: RawAddress.Null)
-    else getValueAt(index, adapter)
+    readListElement(index, adapter) { getAtAbiOrNull(it) ?: RawAddress.Null }
+
+private inline fun <T> WinRTCollectionReferenceBase.readListElement(
+    index: UInt, adapter: WinRTReferenceValueAdapter<T>, readPointer: (UInt) -> RawAddress,
+): T = if (adapter.valueAbi == null) adapter.projectOwnedAbi(readPointer(index)) else getValueAt(index, adapter)
 
 private fun <T> WinRTCollectionReferenceBase.getValueAt(index: UInt, adapter: WinRTReferenceValueAdapter<T>): T =
     adapter.readValueResult({

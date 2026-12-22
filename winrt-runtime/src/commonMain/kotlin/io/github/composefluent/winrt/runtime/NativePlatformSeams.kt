@@ -244,6 +244,9 @@ internal const val hStringBufferOffsetBytes: Long = 16L
 @PublishedApi
 internal const val hStringReferenceFlag: Int = 1
 
+/** Native avoids nullable address boxes and input callbacks. JVM uses the virtual vector accessors. */
+internal expect val preferDirectVectorSlots: Boolean
+
 /** Reads the contiguous ABI words of an Int32, UInt32, or Single array. */
 internal expect inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,

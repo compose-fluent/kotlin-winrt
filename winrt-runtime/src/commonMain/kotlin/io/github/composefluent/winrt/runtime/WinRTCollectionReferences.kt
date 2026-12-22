@@ -125,10 +125,16 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         }
 
     protected fun invokeNullableAbiMethodWithUInt32Arg(slot: Int, value: UInt): RawAddress? =
+        withIndexedPointer(slot, value) { if (PlatformAbi.isNull(it)) null else it }
+
+    internal fun invokeAbiMethodWithUInt32Arg(slot: Int, value: UInt): RawAddress =
+        withIndexedPointer(slot, value) { it }
+
+    private inline fun <T> withIndexedPointer(slot: Int, value: UInt, read: (RawAddress) -> T): T =
         comPtr.withCallPointer { active ->
             withVtablePointerResult(active, slot, value) { hr, pointer ->
                 WinRTPlatformApi.checkSucceededRaw(hr)
-                if (PlatformAbi.isNull(pointer)) null else pointer
+                read(pointer)
             }
         }
 
