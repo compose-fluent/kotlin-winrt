@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
@@ -204,6 +205,8 @@ class KotlinProjectionSupportRenderer private constructor(
             val projected = plans.filterNot { it.type.qualifiedName in excludedProjectionTypeNames }
             // Only published projections feed type visibility and source additions into identity.
             if (!implementation) renderTypeShapeDescriptorCompilerInput(projected)?.let(::add)
+            if (implementation) registrations?.nativeIdentityInput(projected, typeRenderer,
+                supportOwnerIdentity.orEmpty(), nativeInstanceMemberDemand, runtimeClassRegistration != null)?.let(::add)
             listOfNotNull(
                 registrations?.compilerInput(),
                 renderCompilerSupportManifest(
@@ -1377,7 +1380,7 @@ class KotlinProjectionSupportRenderer private constructor(
         inventory: WinRTMetadataProjectionInventory,
         names: Set<String>,
     ): List<KotlinProjectionFile> =
-        renderSourceAdditionFiles(model, inventory, inlineOnlyModulePlatformAbiCallSupport())
+        renderSourceAdditionFiles(model, inventory, inlineOnlyModulePlatformAbiCallSupport(), nativeOverlay = true)
             .filterNot { isProjectionImplementationSourceHeader(it.contents.lineSequence().take(32).toList()) } +
             renderDispatcherQueueSynchronizationContextAdditions(names)
 
@@ -1385,7 +1388,11 @@ class KotlinProjectionSupportRenderer private constructor(
         model: WinRTMetadataModel,
         inventory: WinRTMetadataProjectionInventory,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport,
+        nativeOverlay: Boolean = false,
     ): List<KotlinProjectionFile> {
+        // Only standalone object files with no eager initializers may opt in.
+        val lazyObjectHeader = if (nativeOverlay)
+            "@file:Suppress(\"${NativeProjectionEvidence.LAZY_OBJECT_MARKER}\")\n\n" else ""
         val comInteropAdaptersByTypeName = inventory.namespaceAdditions
             .flatMap(WinRTNamespaceAddition::comInteropAdapters)
             .associateBy { adapter -> adapter.projectedTypeName }
@@ -1398,7 +1405,7 @@ class KotlinProjectionSupportRenderer private constructor(
                     ?.let { adapter ->
                         KotlinComInteropSourceRenderer(typeRenderer, modulePlatformAbiCalls).render(adapter, model)
                     }
-                    ?: renderSourceAdditionFile(typeName, modulePlatformAbiCalls)
+                    ?: renderSourceAdditionFile(typeName, modulePlatformAbiCalls, lazyObjectHeader)
             }
     }
 
@@ -1424,17 +1431,18 @@ class KotlinProjectionSupportRenderer private constructor(
     private fun renderSourceAdditionFile(
         typeName: String,
         modulePlatformAbiCalls: KotlinModulePlatformAbiCallSupport,
+        lazyObjectHeader: String,
     ): KotlinProjectionFile? =
         when (typeName) {
             "winrt.interop.WindowNative" -> KotlinProjectionFile(
                 relativePath = "winrt/interop/WindowNative.kt",
                 packageName = "winrt.interop",
-                contents = winRTInteropWindowNativeSource(modulePlatformAbiCalls),
+                contents = lazyObjectHeader + winRTInteropWindowNativeSource(modulePlatformAbiCalls),
             )
             "winrt.interop.InitializeWithWindow" -> KotlinProjectionFile(
                 relativePath = "winrt/interop/InitializeWithWindow.kt",
                 packageName = "winrt.interop",
-                contents = winRTInteropInitializeWithWindowSource(modulePlatformAbiCalls),
+                contents = lazyObjectHeader + winRTInteropInitializeWithWindowSource(modulePlatformAbiCalls),
             )
             "microsoft.ui.Win32Interop" -> KotlinProjectionFile(
                 relativePath = "microsoft/ui/Win32Interop.kt",

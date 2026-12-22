@@ -2,6 +2,7 @@ package io.github.composefluent.winrt.projections.generator
 
 import io.github.composefluent.winrt.metadata.*
 import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
+import io.github.composefluent.winrt.compiler.NativeProjectionIdentityLayout
 import io.github.composefluent.winrt.compiler.ProjectionUsage
 import io.github.composefluent.winrt.runtime.Guid
 import org.junit.Assert.*
@@ -9,6 +10,47 @@ import org.junit.Test
 import java.nio.file.Files
 
 class NativeProjectionRecipeTest {
+    @Test fun diagnostic_files_follow_only_retained_members_and_never_change_implementation_output() {
+        val owner = WinRTTypeDefinition("App", "IReader", WinRTTypeKind.Interface,
+            iid = Guid("11111111-2222-3333-4444-555555555574"), methods = listOf(
+                WinRTMethodDefinition("Read", "App.State", methodRowId = 1),
+                WinRTMethodDefinition("Unused", "App.Hidden", methodRowId = 2),
+            ))
+        val state = WinRTTypeDefinition("App", "State", WinRTTypeKind.Enum, enumUnderlyingType = WinRTIntegralType.Int32)
+        val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(owner, state, state.copy(name = "Hidden"))))).normalized()
+        val recipe = NativeProjectionRecipe.Recipe(model, WinRTMetadataProjectionContext(emptyList()),
+            emptySet(), emptySet(), emptySet(), "sdk", 1)
+        val usage = ProjectionUsage(setOf("App.IReader"), emptySet(), setOf("App.IReader\tread"), emptySet(), emptySet())
+        val proof = NativeProjectionEvidence(calls = setOf("App.IReader#read()->app.State"))
+        val plan = ProjectionImplementationPlan(listOf(recipe), listOf(usage), proof)
+        val root = Files.createTempDirectory("native-explain")
+        try {
+            val sources = root.resolve("src")
+            val report = root.resolve("report")
+            plan.generate(recipe, sources)
+            plan.writeRetentionReport(report)
+            val names = Files.readAllLines(report.resolve("types.tsv")).drop(1).map { it.substringBefore('\t') }
+            assertEquals(listOf("App.IReader", "App.State"), names)
+            assertEquals(plan.retentionReasons().keys, names.toSet())
+            assertEquals(listOf("App.IReader\tApp.State\tmethod\tRead()->App.State"),
+                Files.readAllLines(report.resolve("edges.tsv")).drop(1))
+            val slots = report.resolve("slots.tsv")
+            assertEquals(listOf("App.IReader\t6\tREAD_SLOT\t1\tRead()->App.State\ttrue",
+                "App.IReader\t7\tUNUSED_SLOT\t2\tUnused()->App.Hidden\tfalse"), Files.readAllLines(slots).drop(1))
+            assertEquals("App.IReader\t2", Files.readAllLines(report.resolve("roots.tsv")).last())
+            assertEquals("call\tApp.IReader#read()->app.State", Files.readAllLines(report.resolve("evidence.tsv")).last())
+            assertEquals(0, plan.generate(recipe, sources).writtenFiles)
+            val minimal = ProjectionImplementationPlan(listOf(recipe), listOf(usage.copy(instanceMembers = emptySet())),
+                NativeProjectionEvidence(classLiterals = usage.types))
+            minimal.writeRetentionReport(report)
+            assertTrue("\tomit\t" in Files.readString(report.resolve("types.tsv")))
+            assertEquals(1, Files.readAllLines(report.resolve("edges.tsv")).size)
+            assertTrue(Files.readAllLines(slots).drop(1).all { it.endsWith("\tfalse") })
+            assertFalse("App.State" in Files.readString(report.resolve("types.tsv")))
+            assertFalse("call\t" in Files.readString(report.resolve("evidence.tsv")))
+        } finally { root.toFile().deleteRecursively() }
+    }
+
     @Test fun only_proven_identity_links_drop_dynamic_factory_references() {
         val contract = WinRTTypeDefinition("App", "IReader", WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-555555555571"))
@@ -24,8 +66,11 @@ class NativeProjectionRecipeTest {
                 plan.generate(recipe, root)
                 return root.resolve("app").toFile().walkTopDown().filter { it.extension == "kt" }.joinToString { it.readText() }
             }
+            val layout = root.resolve("kotlin-winrt-support").resolve(NativeProjectionIdentityLayout.FILE_NAME)
             val full = render(null)
+            assertTrue(Files.readAllLines(layout).last().startsWith("Interface\t${contract.iid}\t"))
             val slim = render(evidence)
+            assertTrue(Files.readAllLines(layout).last().startsWith("None\t${contract.iid}\t"))
             assertTrue("registerInterfaceProjectionFactory" in full)
             assertFalse("registerInterfaceProjectionFactory" in slim)
             assertTrue("TYPE_HANDLE" in slim && "fun wrap(" in slim)
@@ -43,6 +88,7 @@ class NativeProjectionRecipeTest {
             val model = WinRTMetadataModel(listOf(WinRTNamespace("App", listOf(state))))
             KotlinProjectionGenerator(referenceProjection = true, projectionContext = context, emitSupportFiles = true,
                 supportOwnerIdentity = "app").generateReferenceTo(model, root)
+            assertFalse(Files.exists(root.resolve("kotlin-winrt-support").resolve(NativeProjectionIdentityLayout.FILE_NAME)))
             val recipe = NativeProjectionRecipe.read(root.resolve("kotlin-winrt-native-recipe"))
             assertEquals(context, recipe.context)
             assertEquals(model.normalized(), recipe.model)

@@ -16,7 +16,7 @@ import io.github.composefluent.winrt.metadata.projectedAttributes
 import io.github.composefluent.winrt.metadata.projectedPropertyTypeName
 
 // Keep the projected name and its source row together for both consumers and CCWs.
-private fun WinRTTypeDefinition.forEachLocalSlot(
+internal fun WinRTTypeDefinition.forEachLocalSlot(
     visit: (constant: String, row: Int?, name: String?, method: WinRTMethodDefinition?) -> Unit,
 ) {
     for (method in methods) {

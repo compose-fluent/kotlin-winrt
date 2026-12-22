@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
 import io.github.composefluent.winrt.metadata.semanticHelpers
 
 import com.squareup.kotlinpoet.CodeBlock
@@ -20792,6 +20793,23 @@ class KotlinProjectionGeneratorTest {
             .contents
         (windowsComInteropSourceAdditionTypeNames + "microsoft.ui.Win32Interop").forEach { typeName ->
             assertFalse(typeName, namespaceAdditions.contains(typeName))
+        }
+    }
+
+    @Test
+    fun only_native_business_interop_objects_are_marked_for_lazy_evidence() {
+        val generator = interopSourceAdditionGenerator()
+        val model = interopSourceAdditionModel()
+        val marker = NativeProjectionEvidence.LAZY_OBJECT_MARKER
+        assertFalse(generator.generate(model).any { marker in it.contents })
+        val output = Files.createTempDirectory("interop-overlays")
+        try {
+            generator.generateBusinessOverlaysTo(model, output)
+            val marked = output.toFile().walkTopDown().filter { it.isFile && marker in it.readText() }
+                .map { it.relativeTo(output.toFile()).invariantSeparatorsPath }.toSet()
+            assertEquals(setOf("winrt/interop/WindowNative.kt", "winrt/interop/InitializeWithWindow.kt"), marked)
+        } finally {
+            output.toFile().deleteRecursively()
         }
     }
 

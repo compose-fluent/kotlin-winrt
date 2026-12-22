@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import io.github.composefluent.winrt.compiler.NativeProjectionIdentityLayout.Factory
 import io.github.composefluent.winrt.metadata.WinRTEventDefinition
 import io.github.composefluent.winrt.metadata.WinRTEventInvokeDescriptor
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
@@ -875,6 +876,16 @@ internal fun KotlinTypeProjectionPlan.hasDirectRuntimeClassDefault(): Boolean =
         interfaceIid == null && defaultInterfaceIid != null &&
         defaultInterfaceName?.let { '<' !in it && typesByQualifiedName[it]?.iid == defaultInterfaceIid } == true
 
+internal fun KotlinTypeProjectionPlan.registrationFactory(demand: NativeInstanceMemberDemand?): Factory = when {
+    demand?.identityOnly == true -> Factory.None
+    declarationKind == KotlinProjectionDeclarationKind.Interface -> Factory.Interface
+    usesUnpublishedSealedRuntimeClassFactory() -> Factory.SealedRuntimeClass
+    else -> Factory.RuntimeClass
+}
+
+internal fun KotlinTypeProjectionPlan.registeredMarshalingType(): WinRTObjectReferenceMarshalingType? =
+    activationMarshalingType.takeIf { type.isSealedType && it != WinRTObjectReferenceMarshalingType.Unknown }
+
 internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
     builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
@@ -961,7 +972,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
     }
     val sealedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
     fun wrapperInput(name: String) = if (sealedFactory && normalizeSealedWrapperInputs) plan.wrapperInput(name) else CodeBlock.of("%L", name)
-    val knownSealedMarshaling = plan.type.isSealedType && plan.activationMarshalingType != WinRTObjectReferenceMarshalingType.Unknown
+    val knownSealedMarshaling = plan.registeredMarshalingType() != null
     fun sealedPolicy() = if (knownSealedMarshaling) CodeBlock.of("MARSHALING_TYPE")
         else CodeBlock.of("%T.Unknown", WinRTObjectReferenceMarshalingType::class)
     if (plan.hasRuntimeClassMetadata() && plan.type.genericParameterCount == 0 && plan.defaultInterfaceIid != null) {
@@ -1018,8 +1029,9 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                 .apply {
                     // The typed descriptor below publishes the default interface,
                     // base and IID independently of dynamic object construction.
-                    if (nativeInstanceMemberDemand?.identityOnly == true) return@apply
-                    if (sealedFactory) {
+                    val factory = plan.registrationFactory(nativeInstanceMemberDemand)
+                    if (factory == Factory.None) return@apply
+                    if (factory == Factory.SealedRuntimeClass) {
                         add(
                             "%T.registerSealedRuntimeClassFactory(TYPE_HANDLE, %L) { instance, registerIdentity -> %T(%L, registerIdentity) }\n",
                             COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, wrapperInput("instance"),
@@ -1101,7 +1113,7 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
         // can be projected from an untyped object callback through the same factory used by
         // Metadata.wrap(). This keeps CastExtensions.asWinRT aligned with the generated wrapper
         // surface instead of falling back to SingleInterfaceOptimizedObject.
-        if (plan.type.genericParameterCount == 0 && nativeInstanceMemberDemand?.identityOnly != true) {
+        if (plan.type.genericParameterCount == 0 && plan.registrationFactory(nativeInstanceMemberDemand) == Factory.Interface) {
             builder.addInitializerBlock(
                 CodeBlock.of(
                     "%T.registerInterfaceProjectionFactory(TYPE_HANDLE) { instance -> NativeProjection(instance) }\n",

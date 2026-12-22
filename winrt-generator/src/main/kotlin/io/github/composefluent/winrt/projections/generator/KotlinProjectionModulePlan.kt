@@ -1,6 +1,8 @@
 package io.github.composefluent.winrt.projections.generator
 
+import com.squareup.kotlinpoet.ClassName
 import io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry
+import io.github.composefluent.winrt.compiler.NativeProjectionIdentityLayout
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionInventory
@@ -8,6 +10,7 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataSemanticHelpers
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.projectionInventory
 import io.github.composefluent.winrt.metadata.semanticHelpers
+import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 
 internal fun projectedSlotLiteralMap(plans: List<KotlinTypeProjectionPlan>): Map<KotlinProjectionSlotLiteralKey, Int> =
     buildMap {
@@ -111,6 +114,35 @@ internal class ProjectionRegistrationPlan(
     }
 
     val size: Int get() = entries.size
+
+    fun nativeIdentityInput(
+        plans: List<KotlinTypeProjectionPlan>, renderer: KotlinProjectionRenderer,
+        owner: String, demand: NativeInstanceMemberDemand?, directRegistration: Boolean,
+    ): KotlinProjectionFile? {
+        val byName = plans.associateBy { it.type.qualifiedName }
+        val layouts = entries.mapNotNull { entry ->
+            if (entry.metadataClassName.isEmpty()) return@mapNotNull null
+            val plan = byName.getValue(entry.projectedTypeName)
+            if (plan.type.genericParameterCount != 0) return@mapNotNull null
+            when {
+                plan.type.kind == WinRTTypeKind.Interface && entry.interfaceIid.isNotBlank() &&
+                    entry.projectedTypeName !in demand?.ccwInputTypes.orEmpty() ->
+                    NativeProjectionIdentityLayout(entry, plan.registrationFactory(demand), entry.interfaceIid)
+                directRegistration && plan.hasDirectRuntimeClassDefault() -> {
+                    val name = requireNotNull(plan.defaultInterfaceName)
+                    val type = renderer.resolveTypeName(name) as? ClassName ?: return@mapNotNull null
+                    val iid = requireNotNull(plan.defaultInterfaceIid)
+                    NativeProjectionIdentityLayout(entry, plan.registrationFactory(demand), iid.toString(),
+                        name, type.canonicalName, WinRTTypeSignature.guid(iid).render(),
+                        plan.registeredMarshalingType()?.name.orEmpty())
+                }
+                else -> null
+            }
+        }
+        if (layouts.isEmpty()) return null
+        return KotlinProjectionFile("kotlin-winrt-support/${NativeProjectionIdentityLayout.FILE_NAME}", "",
+            NativeProjectionIdentityLayout.encode(owner, layouts))
+    }
 
     fun compilerInput(): KotlinProjectionFile? {
         if (entries.isEmpty()) return null
