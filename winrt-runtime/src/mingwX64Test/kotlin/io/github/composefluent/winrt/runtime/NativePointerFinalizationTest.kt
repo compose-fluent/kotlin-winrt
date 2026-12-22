@@ -83,6 +83,29 @@ class NativePointerFinalizationTest {
     }
 
     @Test
+    fun generated_delegate_owns_projection_children_after_materialization() = withPointer { pointer ->
+        val type = WinRTTypeHandle("test.DelegateWithChildren", IID.IUnknown)
+        val delegate = object : WinRTGeneratedDelegateReference(null) {
+            override val primaryTypeHandle get() = type
+        }
+        delegate.attachRegistration(createNativeAgilePointerRegistration(pointer), pointer.asRawComPtr())
+        val child = IUnknownReference(createProjectedResultOwner(
+            pointer.asRawComPtr(), IID.IUnknown, WinRTObjectReferenceMarshalingType.Agile,
+        ))
+        val before = pointerReleases.load()
+        delegate.beginDelegateCall()
+        delegate.ownInterfaceReference(child)
+        val state = delegate.projectedObjectState
+        delegate.close()
+        assertTrue(child.isDisposed)
+        assertEquals(before + 1, pointerReleases.load())
+        kotlin.test.assertSame(state, delegate.projectedObjectState)
+        delegate.endDelegateCall()
+        delegate.close()
+        assertEquals(before + 2, pointerReleases.load())
+    }
+
+    @Test
     fun generated_delegate_transfers_inflight_calls_and_final_release_to_a_shared_owner() = withPointer { pointer ->
         val type = WinRTTypeHandle("test.InlineDelegate", IID.IUnknown)
         val raw = pointer.asRawComPtr()

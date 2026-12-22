@@ -21,9 +21,20 @@ open class ComObjectReference internal constructor(
     internal val borrowsNativePointer: Boolean
         inline get() = directOwner != null && directOwner.preventReleaseOnDispose
 
-    // A reference initially needs only its child ownership slot. Once projection caches are
-    // requested, the same slot publishes their state and the children move into that state.
+    // A direct owner uses this slot for children and projection caches. A generated
+    // delegate without a direct owner uses it for its binding until a shared reference
+    // is requested. Only that materialized reference can own children in this case.
     private val referenceState = atomic<Any?>(null)
+
+    internal var delegateBinding: Any?
+        get() = referenceState.value
+        set(value) { referenceState.value = value }
+
+    internal fun changeDelegateBinding(expected: Any?, updated: Any): Boolean =
+        referenceState.compareAndSet(expected, updated)
+
+    private val interfaceOwner: ComObjectReference
+        get() = if (directOwner != null) this else (this as WinRTGeneratedDelegateReference).referenceForInterfaces()
 
     private class ProjectionState(var children: Any?) : WinRTObjectState<ComObjectReference>()
 
@@ -45,6 +56,9 @@ open class ComObjectReference internal constructor(
     private fun Any.asOwnedInterfaceList(): ArrayList<ComObjectReference> = this as ArrayList<ComObjectReference>
 
     internal val projectedObjectState: WinRTObjectState<ComObjectReference>
+        get() = interfaceOwner.interfaceState
+
+    private val interfaceState: WinRTObjectState<ComObjectReference>
         get() = referenceState.value as? ProjectionState ?: withObjectReferenceLock(this) {
             val state = referenceState.value
             if (state is ProjectionState) return@withObjectReferenceLock state
@@ -240,11 +254,8 @@ open class ComObjectReference internal constructor(
     override fun close() {
         // C++/WinRT releases its sole interface directly. An empty Kotlin child
         // slot likewise needs only one transition before releasing the ABI owner.
-        if (referenceState.compareAndSet(null, ClosedInterfaces)) closeDirectOwner() else closeWithInterfaceState()
-    }
-
-    private fun closeDirectOwner() {
-        if (directOwner != null) directOwner.close() else (this as WinRTGeneratedDelegateReference).closeBinding()
+        if (directOwner == null) return (this as WinRTGeneratedDelegateReference).closeBinding()
+        if (referenceState.compareAndSet(null, ClosedInterfaces)) directOwner.close() else closeWithInterfaceState()
     }
 
     private fun closeWithInterfaceState() {
@@ -255,7 +266,7 @@ open class ComObjectReference internal constructor(
             owned
         }
         if (children == null) {
-            closeDirectOwner()
+            comPtr.close()
             return
         }
         var failure: Throwable? = null
@@ -283,7 +294,10 @@ open class ComObjectReference internal constructor(
      * those lazy interface views must follow that owner on both JVM and Native.
      * Independent queryInterface results keep their existing independent lifetime.
      */
-    internal fun <T : ComObjectReference> ownInterfaceReference(reference: T): T {
+    internal fun <T : ComObjectReference> ownInterfaceReference(reference: T): T =
+        interfaceOwner.attachInterfaceReference(reference)
+
+    private fun <T : ComObjectReference> attachInterfaceReference(reference: T): T {
         val accepted = withObjectReferenceLock(this) {
             val state = referenceState.value
             if (state == null) {

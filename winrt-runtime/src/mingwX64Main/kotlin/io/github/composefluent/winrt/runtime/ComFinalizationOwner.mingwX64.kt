@@ -419,30 +419,29 @@ private const val CANCELLED_DELEGATE = -2
 actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: WinRTObjectReferenceOwner?) :
     WinRTProjectedReference(owner as ComPtr?) {
     private val leases = atomic(UNBOUND_DELEGATE)
-    // Promotion transfers the same Cleaner to the shared owner. One reference
-    // field suffices for both stages; leases still publishes the transferred count.
-    private val registrationOrOwner = atomic<Any?>(null)
+    // With no direct owner the inherited slot holds a binding, then the shared
+    // reference. The lease word publishes the transfer to concurrent callers.
     private var raw = PlatformAbi.nullComPtr
 
     internal fun attachRegistration(cleaner: Any, pointer: RawComPtr) {
         // The callback does not have the address or registration before this point.
         // A failed constructor, a reused object, or close during construction
         // leaves the incoming reference with prepareProjectedResult's rollback.
-        check(directOwner == null && registrationOrOwner.compareAndSet(null, cleaner)) { "Delegate already bound." }
+        check(directOwner == null && changeDelegateBinding(null, cleaner)) { "Delegate already bound." }
         raw = pointer
         check(leases.compareAndSet(UNBOUND_DELEGATE, 0)) { "Delegate closed during construction." }
     }
 
-    internal fun hasIdentityBinding(): Boolean = registrationOrOwner.value === IdentityDelegateBinding
+    internal fun hasIdentityBinding(): Boolean = delegateBinding === IdentityDelegateBinding
 
     // Both operations belong to the identity table's critical section. The generated
     // factory has handed over its unpublished target before the initial transfer.
     internal fun transferBindingToIdentity() {
-        registrationOrOwner.value = IdentityDelegateBinding
+        delegateBinding = IdentityDelegateBinding
     }
 
     internal fun detachBindingFromIdentity(persist: Boolean) {
-        if (hasIdentityBinding()) registrationOrOwner.value =
+        if (hasIdentityBinding()) delegateBinding =
             if (persist) createNativeAgilePointerRegistration(raw.asRawAddress()) else UnpublishedDelegateBinding
     }
 
@@ -464,14 +463,14 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         leases.value = 0
     }
 
-    internal fun hasUnpublishedBinding(): Boolean = registrationOrOwner.value === UnpublishedDelegateBinding
+    internal fun hasUnpublishedBinding(): Boolean = delegateBinding === UnpublishedDelegateBinding
 
     internal fun persistUnpublishedBinding() {
         if (!hasUnpublishedBinding()) return
         UnpublishedDelegateBinding.Promotion.lock.withLock {
             if (hasUnpublishedBinding()) {
                 val cleaner = createNativeAgilePointerRegistration(raw.asRawAddress())
-                if (!registrationOrOwner.compareAndSet(UnpublishedDelegateBinding, cleaner)) {
+                if (!changeDelegateBinding(UnpublishedDelegateBinding, cleaner)) {
                     // An explicit close claimed the incoming reference while the Cleaner was allocated.
                     // Only the successfully published registration may perform the native release.
                     withClaimedRegistration(cleaner) {}
@@ -503,7 +502,13 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     private fun promotedIsDisposed(): Boolean = promotedOwner().isDisposed
 
     @kotlin.native.NoInline
-    private fun promotedOwner(): NativeAgilePointerOwner = registrationOrOwner.value as NativeAgilePointerOwner
+    private fun promotedOwner(): NativeAgilePointerOwner =
+        (delegateBinding as ComObjectReference).directOwner as NativeAgilePointerOwner
+
+    internal actual fun referenceForInterfaces(): ComObjectReference {
+        materializeOwner()
+        return delegateBinding as ComObjectReference
+    }
 
     internal actual fun existingBindingOwner(): ComPtr? = when (leases.value) {
         PROMOTED -> promotedOwner()
@@ -537,7 +542,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     internal actual fun closeBinding() {
         if (leases.value == UNBOUND_DELEGATE && leases.compareAndSet(UNBOUND_DELEGATE, CANCELLED_DELEGATE)) return
-        closeAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().close() }, ::releaseLastLease)
+        closeAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { (delegateBinding as ComObjectReference).close() }, ::releaseLastLease)
     }
 
     // The original delegate stays callable in place. Only an operation which
@@ -550,19 +555,19 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
             val count = leases.value
             if (count == PROMOTED) return@withObjectReferenceLock promotedOwner()
             if (count == UNBOUND_DELEGATE || count == CANCELLED_DELEGATE) throwDisposedObjectReference()
-            var cleaner = registrationOrOwner.value
+            var cleaner = delegateBinding
             if (cleaner === IdentityDelegateBinding) {
                 ComWrappersSupport.detachIdentityOwnership(raw.value, this, persist = true)
-                cleaner = registrationOrOwner.value
+                cleaner = delegateBinding
             }
             if (cleaner === UnpublishedDelegateBinding) {
                 persistUnpublishedBinding()
-                cleaner = registrationOrOwner.value
+                cleaner = delegateBinding
             }
             if (cleaner === ReleasedDelegateBinding) cleaner = UnpublishedDelegateBinding.ClosedOwner.registration
             if (cleaner == null) throwDisposedObjectReference()
             val owner = NativeAgilePointerOwner(primaryTypeHandle.interfaceId, raw, cleaner)
-            registrationOrOwner.value = owner
+            delegateBinding = ComObjectReference(owner)
             while (true) {
                 val live = leases.value
                 owner.inheritUnpublishedLeases(live)
@@ -577,22 +582,22 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     private fun releaseInitialReference() {
         // Closing the last lease can race promotion or be deferred by a tracker.
         // Both states lead to the same dispose-once registration.
-        var binding = checkNotNull(registrationOrOwner.value)
+        var binding = checkNotNull(delegateBinding)
         if (binding === IdentityDelegateBinding) {
             ComWrappersSupport.detachIdentityOwnership(raw.value, this, persist = false)
-            binding = checkNotNull(registrationOrOwner.value)
+            binding = checkNotNull(delegateBinding)
         }
         if (binding === UnpublishedDelegateBinding) {
-            if (registrationOrOwner.compareAndSet(binding, ReleasedDelegateBinding)) {
+            if (changeDelegateBinding(binding, ReleasedDelegateBinding)) {
                 // The caller closing the last lease owns this release. A tracker
                 // walk was handled by releaseLastLease before detaching the binding.
                 WinRTPlatformApi.releaseRaw(raw.asRawAddress())
                 return
             }
-            binding = checkNotNull(registrationOrOwner.value)
+            binding = checkNotNull(delegateBinding)
         }
         if (binding === ReleasedDelegateBinding) return
-        val cleaner = if (binding is NativeAgilePointerOwner) binding.delegateRegistration() else binding
+        val cleaner = if (binding is ComObjectReference) promotedOwner().delegateRegistration() else binding
         releaseRegisteredPointer(cleaner, raw.asRawAddress())
     }
 }

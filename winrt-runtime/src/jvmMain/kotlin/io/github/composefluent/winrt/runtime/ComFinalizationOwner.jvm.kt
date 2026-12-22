@@ -87,6 +87,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     WinRTProjectedReference(owner as ComPtr?) {
     @PublishedApi internal actual fun materializeOwner(): ComPtr = directOwner ?: throwDisposedObjectReference()
     internal actual fun existingBindingOwner(): ComPtr? = materializeOwner()
+    internal actual fun referenceForInterfaces(): ComObjectReference = this
     @PublishedApi internal actual fun borrowPointer(): RawComPtr = materializeOwner().resolvePointer()
     @PublishedApi internal actual val leasedPointer: RawComPtr get() = materializeOwner().pointerForActiveCall()
     @PublishedApi internal actual fun beginDelegateCall() = materializeOwner().support.beginCall()

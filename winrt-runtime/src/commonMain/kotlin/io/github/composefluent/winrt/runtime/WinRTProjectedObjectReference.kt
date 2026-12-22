@@ -42,6 +42,7 @@ abstract class WinRTProjectedObjectReference(
 expect abstract class WinRTGeneratedDelegateReference(owner: WinRTObjectReferenceOwner?) : WinRTProjectedReference {
     @PublishedApi internal fun materializeOwner(): ComPtr
     internal fun existingBindingOwner(): ComPtr?
+    internal fun referenceForInterfaces(): ComObjectReference
     @PublishedApi internal fun borrowPointer(): RawComPtr
     @PublishedApi internal val leasedPointer: RawComPtr
     @PublishedApi internal fun beginDelegateCall()
