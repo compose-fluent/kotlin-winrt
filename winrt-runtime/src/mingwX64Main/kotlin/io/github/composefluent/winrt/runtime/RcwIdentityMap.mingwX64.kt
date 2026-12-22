@@ -41,11 +41,11 @@ private const val RESUME_SWEEP = 2
 // A dead COM owner is released after tracing. Its external weak node is freed
 // on the following collection. Allow room for both cohorts in the shard budget.
 // A retained population still has to double before it requests another GC.
-private const val MIN_NEW_DELEGATE_OWNERS = 512
+private const val INITIAL_OWNERS_PER_SHARD = 512
 
 // Closed interfaces share one table. Give it the same initial population
 // budget as all ordinary identity shards together.
-private const val INITIAL_CLOSED_IDENTITIES = MIN_NEW_DELEGATE_OWNERS * RCW_SHARD_COUNT
+private const val INITIAL_CLOSED_IDENTITIES = INITIAL_OWNERS_PER_SHARD * RCW_SHARD_COUNT
 
 // GC.schedule() collects the entire process. The requesting shard's live SRW
 // lock address identifies it without retaining its Kotlin storage until the callback.
@@ -239,13 +239,13 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     }
 
     private var ownedDelegateCount = 0
-    private var nextOwnershipCollection = MIN_NEW_DELEGATE_OWNERS
+    private var nextOwnershipCollection = INITIAL_OWNERS_PER_SHARD
 
     // Kotlin/Native schedules collections from its own heap. The COM objects held
     // by these weak entries live outside it. After a sweep, budget new growth
     // against the survivors so a large retained cohort does not repeatedly collect.
     private fun budgetOwnershipGrowth() {
-        val growth = maxOf(ownedDelegateCount, MIN_NEW_DELEGATE_OWNERS)
+        val growth = maxOf(ownedDelegateCount, INITIAL_OWNERS_PER_SHARD)
         nextOwnershipCollection = minOf(Int.MAX_VALUE.toLong(), ownedDelegateCount.toLong() + growth).toInt()
     }
 
@@ -547,6 +547,9 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     // This keeps streams of unobserved calls out of the hash table and its GC sweeps.
     private val callKeys = LongArray(RCW_READER_SLOT_COUNT).toNativePinnable()
     private val activeCalls = arrayOfNulls<IWinRTObject>(RCW_READER_SLOT_COUNT)
+    // A scoped activation drops its identity at the end of the call, but its
+    // COM owner remains live until collection. A table size limit misses these.
+    private var startupActivationsLeft = INITIAL_OWNERS_PER_SHARD
 
     private inline fun observeActive(key: Long, hash: Long) {
         val slot = rcwReaderIndex(hash)
@@ -594,12 +597,24 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         true
     }
 
-    fun retireUnobserved(key: Long, hash: Long, value: Any): Boolean = withLock {
-        val slot = rcwReaderIndex(hash)
-        if (callKeys.atomicGet(slot) != key || activeCalls[slot] !== value) return@withLock false
-        callKeys.publishWord(slot, 0L)
-        activeCalls[slot] = null
-        true
+    fun retireUnobserved(key: Long, hash: Long, value: Any): Boolean {
+        val requestCollection = withLock {
+            val slot = rcwReaderIndex(hash)
+            if (callKeys.atomicGet(slot) != key || activeCalls[slot] !== value) return false
+            callKeys.publishWord(slot, 0L)
+            activeCalls[slot] = null
+            // Temporary delegates release directly. Count only abandoned activations
+            // and stop checking after this shard's initial budget has been spent.
+            if (startupActivationsLeft == 0 || value is WinRTGeneratedDelegateReference) return true
+            if (--startupActivationsLeft != 0 || !IdentityHeap.awaitingFirstCollection) return true
+            if (!cleanupArmed) {
+                scheduleCleanup()
+                cleanupArmed = true
+            }
+            IdentityHeap.requestInitialCollection(lockWord)
+        }
+        if (requestCollection) GC.schedule()
+        return true
     }
 
     private var slots = Slots(16)
@@ -941,7 +956,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         lookupSlots = next
         lastReadKeys.fill(0L)
         repeatedReadSlots = 0
-        nextOwnershipCollection = MIN_NEW_DELEGATE_OWNERS
+        nextOwnershipCollection = INITIAL_OWNERS_PER_SHARD
         count = 0
         occupied = 0
         sweepGroupCursor = 0
