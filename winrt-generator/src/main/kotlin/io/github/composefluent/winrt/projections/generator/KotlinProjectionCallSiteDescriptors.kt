@@ -305,28 +305,14 @@ private fun KotlinProjectionRenderer.registerCallSiteAbiType(
         KotlinProjectionAbiTypeMetadata(
             abiTypeName = binding.callSiteAbiMetadataName(projectedCallSiteType(binding)),
             kind = kind,
-            carrier = (storage.valueCarrier ?: WinRTProjectionCallSiteAbiCarrier.ADDRESS).generatedCarrier(),
-            transform = storage.valueTransform.generatedTransform(),
+            carrier = storage.valueCarrier ?: WinRTProjectionCallSiteAbiCarrier.ADDRESS,
+            transform = storage.valueTransform,
             size = storage.sizeBytes,
             alignment = storage.alignmentBytes,
             reference = reference,
         ),
     )
 }
-
-private fun WinRTProjectionCallSiteValueTransform.generatedTransform(): KotlinProjectionAbiValueTransform =
-    KotlinProjectionAbiValueTransform.valueOf(name)
-
-internal fun WinRTProjectionCallSiteAbiCarrier.generatedCarrier(): KotlinProjectionAbiCarrier =
-    when (this) {
-        WinRTProjectionCallSiteAbiCarrier.ADDRESS -> KotlinProjectionAbiCarrier.ADDRESS
-        WinRTProjectionCallSiteAbiCarrier.INT8 -> KotlinProjectionAbiCarrier.INT8
-        WinRTProjectionCallSiteAbiCarrier.INT16 -> KotlinProjectionAbiCarrier.INT16
-        WinRTProjectionCallSiteAbiCarrier.INT32 -> KotlinProjectionAbiCarrier.INT32
-        WinRTProjectionCallSiteAbiCarrier.INT64 -> KotlinProjectionAbiCarrier.INT64
-        WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> KotlinProjectionAbiCarrier.FLOAT32
-        WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> KotlinProjectionAbiCarrier.FLOAT64
-    }
 
 private val GENERATED_ABI_METADATA_RECIPE_KINDS = setOf(
     WinRTProjectionCallSiteRecipeKind.ENUM,

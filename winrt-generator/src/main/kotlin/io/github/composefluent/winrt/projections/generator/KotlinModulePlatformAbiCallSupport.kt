@@ -832,23 +832,6 @@ internal enum class KotlinProjectionAbiTypeKind {
     ARRAY,
 }
 
-internal enum class KotlinProjectionAbiCarrier {
-    ADDRESS,
-    INT8,
-    INT16,
-    INT32,
-    INT64,
-    FLOAT32,
-    FLOAT64,
-}
-
-internal enum class KotlinProjectionAbiValueTransform {
-    IDENTITY,
-    BOOLEAN,
-    UNSIGNED,
-    CHAR16,
-}
-
 internal enum class KotlinProjectionAbiReferenceKind {
     NONE,
     UNKNOWN,
@@ -858,8 +841,8 @@ internal enum class KotlinProjectionAbiReferenceKind {
 internal data class KotlinProjectionAbiTypeMetadata(
     val abiTypeName: String,
     val kind: KotlinProjectionAbiTypeKind,
-    val carrier: KotlinProjectionAbiCarrier = KotlinProjectionAbiCarrier.ADDRESS,
-    val transform: KotlinProjectionAbiValueTransform = KotlinProjectionAbiValueTransform.IDENTITY,
+    val carrier: WinRTProjectionCallSiteAbiCarrier = WinRTProjectionCallSiteAbiCarrier.ADDRESS,
+    val transform: WinRTProjectionCallSiteValueTransform = WinRTProjectionCallSiteValueTransform.IDENTITY,
     val size: Int = 0,
     val alignment: Int = 0,
     val reference: KotlinProjectionAbiReferenceKind = KotlinProjectionAbiReferenceKind.NONE,
@@ -873,7 +856,7 @@ internal fun KotlinProjectionAbiTypeMetadata.annotationSpec(): AnnotationSpec =
         .apply {
             if (size > 0) addMember("size = %L", size)
             if (alignment > 0) addMember("alignment = %L", alignment)
-            if (transform != KotlinProjectionAbiValueTransform.IDENTITY) {
+            if (transform != WinRTProjectionCallSiteValueTransform.IDENTITY) {
                 addMember(
                     "transform = %T.%L",
                     WINRT_PROJECTION_ABI_VALUE_TRANSFORM_CLASS_NAME,

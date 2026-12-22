@@ -2884,7 +2884,7 @@ class KotlinProjectionRenderer(
                         KotlinProjectionAbiTypeMetadata(
                             abiTypeName = projectionClassName(plan.type.qualifiedName).canonicalName,
                             kind = KotlinProjectionAbiTypeKind.STRUCT,
-                            carrier = size.win64StructArgumentCarrier().generatedCarrier(),
+                            carrier = size.win64StructArgumentCarrier(),
                             size = size,
                             alignment = alignment,
                         ).annotationSpec(),

@@ -399,8 +399,8 @@ internal class WinRTProjectionCallSitePlanner(
         } ?: return null
         return WinRTProjectionCallSiteRecipe(
             kind = WinRTProjectionCallSiteRecipeKind.STRUCT,
-            abiCarriers = listOf(facts.carrier.loweringCarrier()),
-            valueCarrier = facts.carrier.loweringCarrier(),
+            abiCarriers = listOf(facts.carrier),
+            valueCarrier = facts.carrier,
             nullable = type.isNullable(),
             sizeBytes = facts.size,
             alignmentBytes = facts.alignment,
@@ -772,10 +772,10 @@ internal class WinRTProjectionCallSitePlanner(
             toAbi?.returnIrType ?: fromAbi?.parameterIrTypes?.singleOrNull()
                 ?: error("enum $projectedName has no closed ABI carrier type"),
         ) ?: error("enum $projectedName codec uses non-primitive ABI carrier $carrierType")
-        require(carrierRecipe.valueCarrier == facts.carrier.loweringCarrier()) {
+        require(carrierRecipe.valueCarrier == facts.carrier) {
             "enum $projectedName metadata carrier ${facts.carrier} disagrees with codec carrier $carrierType"
         }
-        require(carrierRecipe.valueTransform == facts.transform.loweringTransform()) {
+        require(carrierRecipe.valueTransform == facts.transform) {
             "enum $projectedName metadata transform ${facts.transform} disagrees with codec carrier $carrierType"
         }
         val callables = callables(
@@ -802,7 +802,7 @@ internal class WinRTProjectionCallSitePlanner(
         facts: AbiTypeFacts,
         usage: RecipeUsage,
     ): WinRTProjectionCallSiteRecipe {
-        val carrier = facts.carrier.loweringCarrier()
+        val carrier = facts.carrier
         val carrierType = facts.carrier.kotlinTypeName()
         val toAbi = exactCodec(abiTypeName, projectedName, AbiCodecRole.TO_ABI) { codec ->
             codec.parameterTypes == listOf(projectedName) && codec.returnType == carrierType
@@ -959,7 +959,7 @@ internal class WinRTProjectionCallSitePlanner(
         facts: AbiTypeFacts,
         usage: RecipeUsage,
     ): WinRTProjectionCallSiteRecipe {
-        require(facts.carrier == AbiCarrier.ADDRESS) { "array $projectedName must use address storage" }
+        require(facts.carrier == WinRTProjectionCallSiteAbiCarrier.ADDRESS) { "array $projectedName must use address storage" }
         val simple = type as? IrSimpleType ?: error("array $projectedName has no closed IR type")
         val elementType = simple.arguments.singleOrNull()?.typeOrNull
             ?: error("array $projectedName has no closed element type")
@@ -1026,14 +1026,14 @@ internal class WinRTProjectionCallSitePlanner(
         val signature = facts.kind.typeSignature(projectedName)
         return when (facts.kind) {
             AbiTypeKind.ENUM -> valueRecipe(
-                carrier = facts.carrier.loweringCarrier(),
-                transform = facts.transform.loweringTransform(),
+                carrier = facts.carrier,
+                transform = facts.transform,
                 signature = facts.carrier.primitiveSignature(facts.transform),
             )
             AbiTypeKind.STRUCT -> WinRTProjectionCallSiteRecipe(
                 kind = WinRTProjectionCallSiteRecipeKind.STRUCT,
-                abiCarriers = listOf(facts.carrier.loweringCarrier()),
-                valueCarrier = facts.carrier.loweringCarrier(),
+                abiCarriers = listOf(facts.carrier),
+                valueCarrier = facts.carrier,
                 nullable = type.isNullable(),
                 sizeBytes = facts.size,
                 alignmentBytes = facts.alignment,
@@ -1444,8 +1444,8 @@ internal class WinRTProjectionCallSitePlanner(
             ?: error("generated ABI type metadata has malformed name '$rawName'")
         val facts = AbiTypeFacts(
             kind = annotation.enumArgument("kind", AbiTypeKind.PROJECTION),
-            carrier = annotation.enumArgument("carrier", AbiCarrier.ADDRESS),
-            transform = annotation.enumArgument("transform", AbiValueTransform.IDENTITY),
+            carrier = annotation.enumArgument("carrier", WinRTProjectionCallSiteAbiCarrier.ADDRESS),
+            transform = annotation.enumArgument("transform", WinRTProjectionCallSiteValueTransform.IDENTITY),
             size = annotation.intArgument("size"),
             alignment = annotation.intArgument("alignment"),
             reference = annotation.enumArgument("reference", AbiReferenceKind.NONE),
@@ -1521,8 +1521,8 @@ private val DIRECT_INBOUND_RECIPE_KINDS = setOf(
 
 private data class AbiTypeFacts(
     val kind: AbiTypeKind,
-    val carrier: AbiCarrier,
-    val transform: AbiValueTransform,
+    val carrier: WinRTProjectionCallSiteAbiCarrier,
+    val transform: WinRTProjectionCallSiteValueTransform,
     val size: Int,
     val alignment: Int,
     val reference: AbiReferenceKind,
@@ -1547,60 +1547,35 @@ private enum class AbiTypeKind {
         "${name.lowercase().replaceFirstChar(Char::uppercase)}($projectedName|typed)"
 }
 
-private enum class AbiCarrier {
-    ADDRESS,
-    INT8,
-    INT16,
-    INT32,
-    INT64,
-    FLOAT32,
-    FLOAT64,
-    ;
-
-    fun loweringCarrier(): WinRTProjectionCallSiteAbiCarrier =
-        WinRTProjectionCallSiteAbiCarrier.valueOf(name)
-
-    fun kotlinTypeName(): String = when (this) {
-        ADDRESS -> WINRT_RAW_ADDRESS_FQ_NAME.asString()
-        INT8 -> KOTLIN_BYTE_FQ_NAME.asString()
-        INT16 -> KOTLIN_SHORT_FQ_NAME.asString()
-        INT32 -> KOTLIN_INT_FQ_NAME.asString()
-        INT64 -> KOTLIN_LONG_FQ_NAME.asString()
-        FLOAT32 -> KOTLIN_FLOAT_FQ_NAME.asString()
-        FLOAT64 -> KOTLIN_DOUBLE_FQ_NAME.asString()
-    }
-
-    fun primitiveSignature(transform: AbiValueTransform): String = when (transform) {
-        AbiValueTransform.BOOLEAN -> "Boolean"
-        AbiValueTransform.CHAR16 -> "Char16"
-        AbiValueTransform.UNSIGNED -> when (this) {
-            INT8 -> "UInt8"
-            INT16 -> "UInt16"
-            INT32 -> "UInt32"
-            INT64 -> "UInt64"
-            else -> error("Unsigned array element metadata requires an integral carrier")
-        }
-        AbiValueTransform.IDENTITY -> when (this) {
-            ADDRESS -> error("An address is not a primitive array element recipe")
-            INT8 -> "Int8"
-            INT16 -> "Int16"
-            INT32 -> "Int32"
-            INT64 -> "Int64"
-            FLOAT32 -> "Float"
-            FLOAT64 -> "Double"
-        }
-    }
+private fun WinRTProjectionCallSiteAbiCarrier.kotlinTypeName(): String = when (this) {
+    WinRTProjectionCallSiteAbiCarrier.ADDRESS -> WINRT_RAW_ADDRESS_FQ_NAME.asString()
+    WinRTProjectionCallSiteAbiCarrier.INT8 -> KOTLIN_BYTE_FQ_NAME.asString()
+    WinRTProjectionCallSiteAbiCarrier.INT16 -> KOTLIN_SHORT_FQ_NAME.asString()
+    WinRTProjectionCallSiteAbiCarrier.INT32 -> KOTLIN_INT_FQ_NAME.asString()
+    WinRTProjectionCallSiteAbiCarrier.INT64 -> KOTLIN_LONG_FQ_NAME.asString()
+    WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> KOTLIN_FLOAT_FQ_NAME.asString()
+    WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> KOTLIN_DOUBLE_FQ_NAME.asString()
 }
 
-private enum class AbiValueTransform {
-    IDENTITY,
-    BOOLEAN,
-    UNSIGNED,
-    CHAR16,
-    ;
-
-    fun loweringTransform(): WinRTProjectionCallSiteValueTransform =
-        WinRTProjectionCallSiteValueTransform.valueOf(name)
+private fun WinRTProjectionCallSiteAbiCarrier.primitiveSignature(transform: WinRTProjectionCallSiteValueTransform): String = when (transform) {
+    WinRTProjectionCallSiteValueTransform.BOOLEAN -> "Boolean"
+    WinRTProjectionCallSiteValueTransform.CHAR16 -> "Char16"
+    WinRTProjectionCallSiteValueTransform.UNSIGNED -> when (this) {
+        WinRTProjectionCallSiteAbiCarrier.INT8 -> "UInt8"
+        WinRTProjectionCallSiteAbiCarrier.INT16 -> "UInt16"
+        WinRTProjectionCallSiteAbiCarrier.INT32 -> "UInt32"
+        WinRTProjectionCallSiteAbiCarrier.INT64 -> "UInt64"
+        else -> error("Unsigned array element metadata requires an integral carrier")
+    }
+    WinRTProjectionCallSiteValueTransform.IDENTITY -> when (this) {
+        WinRTProjectionCallSiteAbiCarrier.ADDRESS -> error("An address is not a primitive array element recipe")
+        WinRTProjectionCallSiteAbiCarrier.INT8 -> "Int8"
+        WinRTProjectionCallSiteAbiCarrier.INT16 -> "Int16"
+        WinRTProjectionCallSiteAbiCarrier.INT32 -> "Int32"
+        WinRTProjectionCallSiteAbiCarrier.INT64 -> "Int64"
+        WinRTProjectionCallSiteAbiCarrier.FLOAT32 -> "Float"
+        WinRTProjectionCallSiteAbiCarrier.FLOAT64 -> "Double"
+    }
 }
 
 private enum class AbiReferenceKind {
