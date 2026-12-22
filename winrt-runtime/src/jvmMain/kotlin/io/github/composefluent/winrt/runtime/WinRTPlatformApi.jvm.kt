@@ -1201,9 +1201,16 @@ internal actual inline fun <T> withVtablePointerResult(
     slot: Int,
     index: UInt,
     consume: (Int, RawAddress) -> T,
-): T = withWinRTScalarResult { resultOut ->
-    val hr = ComVtableInvoker.invokeArgs(instance, slot, index, resultOut)
-    consume(hr, PlatformAbi.readPointer(resultOut))
+): T {
+    // The frame already owns a sized segment. Keep it alive through conversion
+    // and avoid reconstructing a second segment from the output address.
+    val frame = acquireNativeScalarScratchFrame()
+    return try {
+        val hr = ComVtableInvoker.invokeArgs(instance, slot, index, frame.pointer)
+        consume(hr, frame.readPointer())
+    } finally {
+        frame.close()
+    }
 }
 
 @PublishedApi
