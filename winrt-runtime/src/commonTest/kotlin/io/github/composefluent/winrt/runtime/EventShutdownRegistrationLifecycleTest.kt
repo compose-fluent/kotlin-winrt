@@ -27,6 +27,9 @@ class EventShutdownRegistrationLifecycleTest {
                 try {
                     owner.queryInterface(owner.interfaceId).getOrThrow().use { original ->
                         assertEquals(pointer, original.pointer.asRawAddress())
+                        // Reuse the very first record at the new publisher too. Its
+                        // identity must not authorize the displaced registration.
+                        if (retirePublisher) EventSourceCache.create(original, 41, current.getWeakReferenceForCache())
                         EventSourceCache.create(original, 41, old.getWeakReferenceForCache())
                         EventSourceShutdownRegistry.registerCallback(
                             original, old.getWeakReferenceForCache(), EventRegistrationToken(1), remove,

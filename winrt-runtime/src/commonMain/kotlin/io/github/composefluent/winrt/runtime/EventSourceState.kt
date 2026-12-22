@@ -391,6 +391,17 @@ abstract class EventSourceState<T : Any> private constructor(
 
         // Read and written only under the event source cache lock.
         var publisherIdentity: Any? = null
+            private set
+
+        fun bindPublisher(existing: Any?): Any {
+            // A state has one cache record. Its weak handle can identify the
+            // first publisher without keeping either object alive. Never use it
+            // twice if a detached record is admitted at a reused address.
+            val marker = existing ?: if (publisherIdentity == null) checkNotNull(target.handle) else Any()
+            publisherIdentity = marker
+            return marker
+        }
+
         // Close publishes this before cache eviction. Admission reads it under a different lock.
         @kotlin.concurrent.Volatile
         var phase = ACTIVE

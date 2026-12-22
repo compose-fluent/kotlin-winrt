@@ -147,10 +147,10 @@ internal object EventSourceCache {
     // One weak interface per publisher. The entry itself owns the reference
     // and uses the same resolve lease and apartment checks as a standalone weak reference.
     internal class CacheEntry(owner: ComPtr) : WeakReferenceReference(owner) {
-        // Addresses can be reused while a detached delegate still owns its token.
-        // Share only this marker with registrations so they cannot retain the
-        // cache entry, its other event states or its closed weak COM reference.
-        val identity = Any()
+        // The first admission supplies a detached marker. Keep it across all
+        // state replacements, even after that original registration is gone.
+        var identity: Any? = null
+            private set
 
         // Keep the primary event in fixed fields. Additional storage is null, one
         // CacheReference whose cleanup index matches its published key, or our index map.
@@ -183,7 +183,7 @@ internal object EventSourceCache {
             } else {
                 setAdditionalState(index, state)
             }
-            state.publisherIdentity = identity
+            identity = state.bindPublisher(identity)
         }
 
         private fun setAdditionalState(index: Int, state: EventSourceState.CacheReference) {
