@@ -15,7 +15,7 @@ fun weakXamlBindingScopeWriteBack(scope: WinUIXamlBindingScope, bindingId: Int):
 /** CSharpPagePass2 creates one binding object per DataTemplate/ControlTemplate instance. */
 class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int) : AutoCloseable {
     private val owner = WeakReference(owner)
-    private val targets = mutableMapOf<Int, Any>()
+    private val targets = HashMap<Int, Any>()
     private var phases: MutableMap<Int, Int>? = null
     private var completedPhases = 0
     private var updatingPhases = -1

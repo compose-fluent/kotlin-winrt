@@ -199,7 +199,7 @@ internal object EventSourceCache {
                 additionalStates = state
                 return
             }
-            val entries = mutableMapOf<Int, EventSourceState.CacheReference>()
+            val entries = HashMap<Int, EventSourceState.CacheReference>()
             if (previous != null && previous.index != index) entries[previous.index] = previous
             entries[index] = state
             additionalStates = entries
