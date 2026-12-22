@@ -276,12 +276,20 @@ class EventRuntimeInfrastructureCommonTest {
                         val event = if (direct) WinRTEvent.fromEventSource(source) else WinRTEvent(source)
                         val observed = mutableListOf<Int>()
                         val handlers = List(32) { id -> windows.foundation.EventHandler<Int> { _, _ -> observed += id } }
+                        // Keep the native registration alive even if both removals
+                        // arrive before the second subscription on the tested facade.
+                        val peer = WinRTEvent.fromEventSource(source)
+                        val anchor = peer.add(windows.foundation.EventHandler<Int> { _, _ -> })
+                        val early = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> observed += -1 }, testIntEventDescriptor)
+                        val first = event.add(early)
                         val registrations = runBlocking {
                             val start = CompletableDeferred<Unit>()
                             val workers = (0 until 4).map { worker ->
                                 async(Dispatchers.Default) {
                                     start.await()
                                     RuntimeScope.initializeMultithreaded().use {
+                                        if (worker == 0) event.remove(first)
+                                        if (worker == 1) event.remove(early)
                                         (worker until handlers.size step 4).map { id -> id to event.add(handlers[id]) }
                                     }
                                 }
@@ -289,6 +297,8 @@ class EventRuntimeInfrastructureCommonTest {
                             start.complete(Unit)
                             workers.awaitAll().flatten()
                         }
+                        peer.remove(anchor)
+                        assertFalse(event.remove(early))
                         assertEquals(handlers.size, registrations.map { it.second }.toSet().size)
                         assertEquals(1, host.registrations)
                         registrations.filter { it.first % 2 == 0 }.forEach { event.remove(it.second) }

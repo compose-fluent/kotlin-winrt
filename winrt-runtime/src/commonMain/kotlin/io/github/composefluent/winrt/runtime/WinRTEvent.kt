@@ -44,13 +44,27 @@ open class WinRTEvent<T : Any> private constructor(
     private val lockSlot = atomic<PlatformLock?>(null)
     private val registrations = atomic<Any?>(null)
 
-    // Source tokens have a known first value. Publish just the handler until the
-    // first lookup or another registration. Only the initial CAS runs outside the lock.
+    // A regular source may claim its first occurrence without allocating a
+    // registration list or a lock. Promotion must win the same CAS, even when
+    // already holding the lock, so it cannot restore a removed occurrence.
     @Suppress("UNCHECKED_CAST")
     private fun currentRegistrations(): Registrations<T>? {
-        val current = registrations.value ?: return null
-        if (current is Registrations<*>) return current as Registrations<T>
-        return SmallRegistrations(current as T, firstSourceToken).also { registrations.value = it }
+        while (true) {
+            val current = registrations.value ?: return null
+            if (current is Registrations<*>) return current as Registrations<T>
+            val single = SmallRegistrations(current as T, firstSourceToken)
+            if (registrations.compareAndSet(current, single)) return single
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun claimFirstSourceHandler(expected: T? = null): T? {
+        val first = registrations.value ?: return null
+        if (first is Registrations<*> || this is XamlSourceEvent) return null
+        // Only a source facade stores the handler directly. Custom equality and
+        // XAML lifetime tracking must still run through the locked bookkeeping.
+        if (expected != null && (expected !== first || !hasIdentityEventHandlerEquality(first))) return null
+        return if (registrations.compareAndSet(first, null)) first as T else null
     }
 
     private fun lockForRegistrations(): PlatformLock {
@@ -137,7 +151,8 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(token: EventRegistrationToken) {
         if (token.value == 0L) return
-        val handler = lockForRegistrations().withLock { takeRegistration(token) }
+        val first = if (token == firstSourceToken) claimFirstSourceHandler() else null
+        val handler = first ?: lockForRegistrations().withLock { takeRegistration(token) }
         unsubscribeRegistration(token, handler)
     }
 
@@ -159,6 +174,10 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(handler: T?): Boolean {
         if (handler == null) return false
+        if (claimFirstSourceHandler(handler) != null) {
+            unsubscribeRegistration(firstSourceToken, handler)
+            return true
+        }
         var owner: T? = null
         val lock = lockForRegistrations()
         val token = lock.withLock {
