@@ -296,21 +296,21 @@ class NativeInstanceMemberDemandTest {
     @Test fun ccw_parameter_dependencies_converge_across_cycles_and_exposed_hierarchies() {
         // CsWinRT InteropTypeDiscovery recursively marks exposed implementations;
         // dependencies discovered only after retaining a CCW must not be omitted.
-        fun iface(name: String, input: String, id: Int) = WinRTTypeDefinition("App", name, WinRTTypeKind.Interface,
+        fun iface(name: String, id: Int, vararg inputs: String) = WinRTTypeDefinition("App", name, WinRTTypeKind.Interface,
             iid = Guid("11111111-2222-3333-4444-55555555557$id"), methods = listOf(
                 WinRTMethodDefinition("Accept", "Unit", methodRowId = id,
-                    parameters = listOf(WinRTParameterDefinition("value", "App.$input")))))
-        val types = listOf(iface("IStart", "IA", 1), iface("IA", "IB", 2), iface("IB", "IA", 3))
+                    parameters = inputs.mapIndexed { index, input -> WinRTParameterDefinition("value$index", "App.$input") })))
+        // The same retained slot needs both IB (which closes the cycle) and the independent IC.
+        val types = listOf(iface("IStart", 1, "IA"), iface("IA", 2, "IB", "IC"), iface("IB", 3, "IA"), iface("IC", 4))
         val graph = WinRTMetadataModel(listOf(WinRTNamespace("App", types)))
-        for (demand in listOf(
-            NativeInstanceMemberDemand.create(graph, setOf("App.IStart\taccept"), emptySet()),
-            NativeInstanceMemberDemand.create(graph, emptySet(), setOf("App.IStart")),
-        )) {
-            assertEquals(setOf("App.IA", "App.IB"), demand.ccwInputTypes)
+        val forward = NativeInstanceMemberDemand.create(graph, setOf("App.IStart\taccept"), emptySet())
+        val exposed = NativeInstanceMemberDemand.create(graph, emptySet(), setOf("App.IStart"))
+        for (demand in listOf(forward, exposed)) {
+            assertEquals(setOf("App.IA", "App.IB", "App.IC"), demand.ccwInputTypes)
             assertTrue(demand.retain("App.IA", "accept"))
             assertTrue(demand.retain("App.IB", "accept"))
+            assertTrue(demand.retain("App.IC", "accept"))
         }
-        val forward = NativeInstanceMemberDemand.create(graph, setOf("App.IStart\taccept"), emptySet())
         val reversed = NativeInstanceMemberDemand.create(
             WinRTMetadataModel(listOf(WinRTNamespace("App", types.reversed()))), setOf("App.IStart\taccept"), emptySet())
         assertEquals(forward.omittedMembers, reversed.omittedMembers)

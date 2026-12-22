@@ -4878,30 +4878,6 @@ private data class EventInboundCallSite(
     val function: FunSpec,
 )
 
-internal fun List<KotlinTypeProjectionPlan>.projectedInterfaceCcwInputPlans(
-    retainStaticBinding: (KotlinTypeProjectionPlan, KotlinProjectionStaticMemberBinding) -> Boolean = { _, _ -> true },
-    retainInstanceBinding: (KotlinTypeProjectionPlan, KotlinProjectionInstanceMemberBinding) -> Boolean = { _, _ -> true },
-): List<KotlinTypeProjectionPlan> {
-    val plansByQualifiedName = associateBy { plan -> plan.type.qualifiedName }
-    val inputTypeNames = asSequence()
-        .flatMap { plan ->
-            sequenceOf(
-                plan.instanceMemberBindings.asSequence().filter { retainInstanceBinding(plan, it) }
-                    .flatMap { binding -> binding.parameterBindings.asSequence() },
-                plan.staticMemberBindings.asSequence().filter { retainStaticBinding(plan, it) }
-                    .flatMap { binding -> binding.parameterBindings.asSequence() },
-            ).flatten()
-        }
-        .map(KotlinProjectionAbiParameterBinding::typeBinding)
-        .filter { binding -> binding.kind == KotlinProjectionAbiValueKind.ProjectedInterface }
-        .map { binding -> binding.resolvedTypeName.substringBefore('<').removeSuffix("?") }
-        .toSet()
-    return inputTypeNames
-        .mapNotNull(plansByQualifiedName::get)
-        .filter { plan -> plan.type.kind == WinRTTypeKind.Interface }
-        .sortedBy { plan -> plan.type.qualifiedName }
-}
-
 private data class AuthoringServerFactoryInterface(
     val name: String,
     val kinds: Set<AuthoringServerFactoryInterfaceKind>,

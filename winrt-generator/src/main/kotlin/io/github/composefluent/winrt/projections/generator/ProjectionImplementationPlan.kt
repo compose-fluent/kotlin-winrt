@@ -49,7 +49,7 @@ class ProjectionImplementationPlan @JvmOverloads constructor(
                 if (name in recipe.ownedTypes || name !in this) put(name, type)
             }
         }
-    }.values.toList(), usage.instanceMembers,
+    }, usage.instanceMembers,
         usage.exposedTypes, usage.constructionTypes, usage.staticMembers, abiOnly, identityOnly) { owner ->
         // Use the same winning producer as the member graph above. Dependency overlays
         // must never rename protected methods in the owner they reference.

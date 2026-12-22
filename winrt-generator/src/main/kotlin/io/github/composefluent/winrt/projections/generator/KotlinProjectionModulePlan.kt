@@ -80,8 +80,26 @@ internal class KotlinProjectionModulePlan(
             (plan.type.kind == WinRTTypeKind.Delegate &&
                 mappedTypeByAbiName(plan.type.qualifiedName)?.runtimeOwnedPublicDeclaration == true)
     }
-    val inbound = types.projectedInterfaceCcwInputPlans().filter {
-        demand?.ccwInputTypes?.contains(it.type.qualifiedName) != false
+    val inbound: List<KotlinTypeProjectionPlan> = run {
+        val inputs = mutableSetOf<String>()
+        for (plan in types) {
+            for (binding in plan.instanceMemberBindings) binding.parameterBindings.forEachProjectedInterface(inputs::add)
+            for (binding in plan.staticMemberBindings) binding.parameterBindings.forEachProjectedInterface(inputs::add)
+        }
+        types.filter { plan ->
+            val type = plan.type
+            type.kind == WinRTTypeKind.Interface && type.qualifiedName in inputs &&
+                demand?.ccwInputTypes?.contains(type.qualifiedName) != false
+        }.sortedBy { it.type.qualifiedName }
+    }
+}
+
+internal inline fun List<KotlinProjectionAbiParameterBinding>.forEachProjectedInterface(visit: (String) -> Unit) {
+    for (parameter in this) {
+        val type = parameter.typeBinding
+        if (type.kind == KotlinProjectionAbiValueKind.ProjectedInterface) {
+            visit(type.resolvedTypeName.substringBefore('<').removeSuffix("?"))
+        }
     }
 }
 
