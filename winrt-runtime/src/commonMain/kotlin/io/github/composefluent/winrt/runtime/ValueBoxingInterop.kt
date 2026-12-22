@@ -378,6 +378,12 @@ internal object ValueBoxingInterop {
     private val dynamicAdaptersByPropertyType = ConcurrentCacheMap<PropertyType, WinRTValueAdapter<*>>()
     private val dynamicAdaptersByPropertyTypeArray = ConcurrentCacheMap<PropertyType, WinRTValueAdapter<*>>()
 
+    // The built-in descriptor pairs a Kotlin carrier with its exact PropertyType.
+    // Resolve once when constructing the codec, never while reading a value.
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : Any> WinRTValueTypeMetadata.fixedScalarReader(): WinRTScalarValueReader<T> =
+        checkNotNull(fixedPropertyScalarReader(checkNotNull(propertyType))) as WinRTScalarValueReader<T>
+
     private fun createBuiltInAdapter(descriptor: WinRTValueTypeMetadata): WinRTValueAdapter<*> =
         when (descriptor.projectedClass) {
             Byte::class -> directValueAdapter(
@@ -397,7 +403,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as UByte },
                 argumentWordWriter = { ComAbiWord.int8(it.toByte()) },
                 propertyValueCoerce = ::coerceUByte,
-                readOwnedValue = WinRTScalarReaders.uint8,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<UByteArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asByteArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt8(destination, value.toByte()) },
@@ -409,7 +415,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Short },
                 argumentWordWriter = ComAbiWord::int16,
                 propertyValueCoerce = ::coerceShort,
-                readOwnedValue = WinRTScalarReaders.int16,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<ShortArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt16(destination, value) },
             )
@@ -420,7 +426,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as UShort },
                 argumentWordWriter = { ComAbiWord.int16(it.toShort()) },
                 propertyValueCoerce = ::coerceUShort,
-                readOwnedValue = WinRTScalarReaders.uint16,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<UShortArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asShortArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt16(destination, value.toShort()) },
@@ -432,7 +438,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Int },
                 argumentWordWriter = ComAbiWord::int32,
                 propertyValueCoerce = ::coerceInt,
-                readOwnedValue = WinRTScalarReaders.int32,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<IntArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, value) },
             )
@@ -443,7 +449,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as UInt },
                 argumentWordWriter = ComAbiWord::uint32,
                 propertyValueCoerce = ::coerceUInt,
-                readOwnedValue = WinRTScalarReaders.uint32,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<UIntArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asIntArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt32(destination, value.toInt()) },
@@ -455,7 +461,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Long },
                 argumentWordWriter = ComAbiWord::int64,
                 propertyValueCoerce = ::coerceLong,
-                readOwnedValue = WinRTScalarReaders.int64,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<LongArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, value) },
             )
@@ -466,7 +472,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as ULong },
                 argumentWordWriter = { it.toLong() },
                 propertyValueCoerce = ::coerceULong,
-                readOwnedValue = WinRTScalarReaders.uint64,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<ULongArray>({ it.size }, { it.copyOf() },
                     { values, destination -> copyPackedArrayToAbi(values.asLongArray(), destination) }),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, value.toLong()) },
@@ -478,7 +484,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Float },
                 argumentWordWriter = ComAbiWord::float,
                 propertyValueCoerce = ::coerceFloat,
-                readOwnedValue = WinRTScalarReaders.float32,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<FloatArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeFloat(destination, value) },
             )
@@ -489,7 +495,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Double },
                 argumentWordWriter = ComAbiWord::double,
                 propertyValueCoerce = ::coerceDouble,
-                readOwnedValue = WinRTScalarReaders.float64,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<DoubleArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeDouble(destination, value) },
             )
@@ -500,7 +506,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Char },
                 argumentWordWriter = { it.code.toLong() },
                 propertyValueCoerce = ::coerceChar,
-                readOwnedValue = WinRTScalarReaders.char16,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<CharArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeChar16(destination, value) },
             )
@@ -511,7 +517,7 @@ internal object ValueBoxingInterop {
                 exactUnbox = { it as Boolean },
                 argumentWordWriter = { if (it) 1L else 0L },
                 propertyValueCoerce = ::coerceBoolean,
-                readOwnedValue = WinRTScalarReaders.boolean,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 packedArrayWriter = packedArrayWriter<BooleanArray>({ it.size }, { it.copyOf() }, ::copyPackedArrayToAbi),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt8(destination, if (value) 1 else 0) },
             )
@@ -529,7 +535,7 @@ internal object ValueBoxingInterop {
                 abiKind = ComAbiValueKind.Int64,
                 exactUnbox = { it as kotlin.time.Instant },
                 argumentWordWriter = DateTimeProjection::toAbi,
-                readOwnedValue = TimeScalarReaders.dateTime,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, DateTimeProjection.toAbi(value)) },
             )
             kotlin.time.Duration::class -> directValueAdapter(
@@ -538,7 +544,7 @@ internal object ValueBoxingInterop {
                 abiKind = ComAbiValueKind.Int64,
                 exactUnbox = { it as kotlin.time.Duration },
                 argumentWordWriter = TimeSpanProjection::toAbi,
-                readOwnedValue = TimeScalarReaders.timeSpan,
+                readOwnedValue = descriptor.fixedScalarReader(),
                 writeTransferredValue = { value, destination -> PlatformAbi.writeInt64(destination, TimeSpanProjection.toAbi(value)) },
             )
             String::class -> pointerValueAdapter(

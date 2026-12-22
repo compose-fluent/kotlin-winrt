@@ -37,7 +37,9 @@ class ValueBoxingTest {
             assertSame(adapter, ValueBoxingInterop.adapterForReferenceArrayInterface(requireNotNull(descriptor.referenceArrayInterfaceId)))
             descriptor.propertyType?.let {
                 assertSame(adapter, ValueBoxingInterop.adapterForPropertyType(it))
-                assertSame(adapter.queriedScalarReader, ValueBoxingInterop.fixedPropertyScalarReader(it))
+                val reader = ValueBoxingInterop.fixedPropertyScalarReader(it)
+                assertSame(adapter.queriedScalarReader, reader)
+                if (reader != null) assertEquals(descriptor.projectedClass, reader.fromBits(0L)::class)
             }
             descriptor.propertyTypeArray?.let { assertSame(adapter, ValueBoxingInterop.adapterForPropertyTypeArray(it)) }
         }
