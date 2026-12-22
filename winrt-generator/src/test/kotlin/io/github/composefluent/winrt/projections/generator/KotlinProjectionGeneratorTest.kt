@@ -7006,7 +7006,7 @@ class KotlinProjectionGeneratorTest {
         )
 
         assertTrue(support.renderFiles(KotlinProjectionGenerationLayout.ExpectActualJvm).isEmpty())
-        assertTrue(support.plannedCalls().isEmpty())
+        assertTrue(support.plannedCallNames().isEmpty())
     }
 
     @Test
@@ -7040,7 +7040,7 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(call.toString().contains("WinRTProjectionIntrinsic.setString("))
         assertTrue(support.renderFiles(KotlinProjectionGenerationLayout.ExpectActualJvm).isEmpty())
-        assertTrue(support.plannedCalls().isEmpty())
+        assertTrue(support.plannedCallNames().isEmpty())
     }
 
     @Test

@@ -35,23 +35,22 @@ private val metadataReferencePattern = Regex("metadata_[0-9a-f]{16}")
 /** Selects ownership and placement for an already-composed typed WinRT call site. */
 class KotlinModulePlatformAbiCallSupport internal constructor(
     private val className: ClassName,
-    enabledCalls: Set<KotlinTypedProjectionCallSitePlan>? = null,
+    private var enabledCalls: Set<String>? = null,
     private val abiSupportShardCount: Int = 1,
     private val emitSupportFile: Boolean = true,
 ) {
     internal val sharesTypedInputs: Boolean get() = emitSupportFile
 
-    private var enabledCallNames: Set<String>? = enabledCalls?.mapTo(linkedSetOf()) { it.functionName }
     private class ObservedCall(val plan: KotlinTypedProjectionCallSitePlan) {
         var occurrences = 0
         var emitted = false
     }
 
     private val observedCalls = linkedMapOf<String, ObservedCall>()
-    private val platformShapeDescriptorsByHash = linkedMapOf<String, String>()
-    private val preparedCallSitePlans = mutableMapOf<PreparedCallSiteKey, KotlinTypedProjectionCallSitePlan>()
+    private val platformShapeDescriptorsByHash = HashMap<String, String>()
+    private val preparedCallSitePlans = HashMap<PreparedCallSiteKey, KotlinTypedProjectionCallSitePlan>()
     private val codecs = linkedMapOf<String, KotlinProjectionCallSiteCodec>()
-    private val codecsByIdentity = linkedMapOf<KotlinProjectionCallSiteCodecIdentity, KotlinProjectionCallSiteCodec>()
+    private val codecsByIdentity = HashMap<KotlinProjectionCallSiteCodecIdentity, KotlinProjectionCallSiteCodec>()
     private val abiTypes = linkedMapOf<String, KotlinProjectionAbiTypeMetadata>()
     private val metadata = linkedMapOf<String, KotlinProjectionModuleMetadata>()
     private val externalMetadataReferences = linkedSetOf<String>()
@@ -275,16 +274,16 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         }
     }
 
-    internal fun plannedCalls(minCallOccurrences: Int = 2): Set<KotlinTypedProjectionCallSitePlan> =
-        observedCalls.values.mapNotNullTo(linkedSetOf()) { call ->
-            call.plan.takeIf {
-                call.occurrences >= minCallOccurrences && KotlinRuntimeOwnedProjectionCallSites.declarationFor(it) == null
+    internal fun plannedCallNames(minCallOccurrences: Int = 2): Set<String> =
+        observedCalls.mapNotNullTo(HashSet()) { (name, call) ->
+            name.takeIf {
+                call.occurrences >= minCallOccurrences && KotlinRuntimeOwnedProjectionCallSites.declarationFor(call.plan) == null
             }
         }
 
     /** Keep the module tables, but count actual uses independently of planning. */
     internal fun beginEmission() {
-        enabledCallNames = plannedCalls().mapTo(mutableSetOf()) { it.functionName }
+        enabledCalls = plannedCallNames()
         observedCalls.clear()
     }
 
@@ -307,7 +306,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 functionName = declaration.functionName,
             )
         }
-        val enabled = enabledCallNames
+        val enabled = enabledCalls
         if (enabled != null && functionName !in enabled) {
             return ModuleCallTarget(
                 functionName = "__winrtCallSite_$functionName",

@@ -612,8 +612,11 @@ class KotlinProjectionCallSiteDescriptorsTest {
         renderer.composeTypedProjectionCallSite(plan)
         assertEquals(1, support.observedTypedCallSitePlans().size)
         renderer.composeTypedProjectionCallSite(plan)
-        assertEquals(support.observedTypedCallSitePlans(), support.plannedCalls(minCallOccurrences = 1))
-        assertTrue(support.plannedCalls().isEmpty())
+        assertEquals(
+            support.observedTypedCallSitePlans().single().functionName,
+            support.plannedCallNames(minCallOccurrences = 1).single(),
+        )
+        assertTrue(support.plannedCallNames().isEmpty())
     }
 
     @Test
@@ -807,7 +810,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             )
             collectingSupport.typedInvocation("instance", CodeBlock.of("slot"), invocation)
             collectingSupport.typedInvocation("instance", CodeBlock.of("slot"), invocation)
-            val enabledCalls = collectingSupport.plannedCalls()
+            val enabledCalls = collectingSupport.plannedCallNames()
             val selectedSupport = KotlinModulePlatformAbiCallSupport(
                 className = ClassName("sample", "ModulePlatformAbi"),
                 enabledCalls = enabledCalls,
@@ -842,7 +845,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             val inlineSource = inlineSupport.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
                 .joinToString("\n") { file -> file.contents }
 
-            assertTrue(enabledCalls.contains(invocation.plan))
+            assertTrue(invocation.plan.functionName in enabledCalls)
             assertTrue(moduleSource.contains("fun ${selectedInvocation.plan.functionName}("))
             assertTrue(moduleSource.contains("referenceValueAdapter"))
             assertTrue(inlineSource.contains("referenceValueAdapter"))
@@ -873,7 +876,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
 
         support.typedInvocation("instance", CodeBlock.of("slot"), invocation)
         support.typedInvocation("instance", CodeBlock.of("slot"), invocation)
-        val enabled = support.plannedCalls()
+        val enabled = support.plannedCallNames()
         val rendered = KotlinModulePlatformAbiCallSupport(
             className = ClassName("sample", "ModulePlatformAbi"),
             enabledCalls = enabled,
@@ -881,7 +884,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
             selected.typedInvocation("instance", CodeBlock.of("slot"), invocation)
         }.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
 
-        assertEquals(setOf(plan), enabled)
+        assertEquals(setOf(plan.functionName), enabled)
         assertTrue(rendered.contains("@WinRTProjectionCallSite"))
         assertTrue(rendered.contains("@PublishedApi"))
         assertTrue(rendered.contains("internal fun ${plan.functionName}("))
@@ -909,7 +912,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
                 KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value"))),
             )
         }
-        val enabled = collector.plannedCalls()
+        val enabled = collector.plannedCallNames()
         assertEquals(1, enabled.size)
 
         collector.beginEmission()
