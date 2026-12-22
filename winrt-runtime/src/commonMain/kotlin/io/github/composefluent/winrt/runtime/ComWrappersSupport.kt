@@ -805,7 +805,11 @@ object ComWrappersSupport {
     internal inline fun tryConsumeExistingRcwForOwnedRuntimeClass(
         pointer: RawAddress,
         expectedType: KClass<*>,
-    ): Any? = consumeCachedRuntimeClassReference(pointer, expectedType) { findCachedRcw(it) }
+    ): Any? = consumeCachedRuntimeClassReference(pointer, expectedType) { key ->
+        // The generated adapter already tried the hot reader. Consult the authoritative
+        // table, including a pending activation or a replacement installed during validation.
+        validateCachedRcw(key, rcwCache.readEntry(key), null)
+    }
 
     internal fun tryConsumePreviousRcwForOwnedRuntimeClass(
         pointer: RawAddress,

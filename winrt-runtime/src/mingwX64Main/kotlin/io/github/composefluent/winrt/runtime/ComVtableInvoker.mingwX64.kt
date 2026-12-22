@@ -658,10 +658,8 @@ internal actual fun <V> stringMapLookup(
     values: WinRTReferenceValueAdapter<V>,
 ): (String) -> V? {
     val owner = reference.comPtr
-    return { key ->
-        val result = readStringMapResult(owner, key)
-        projectMapLookupResult(result.getLongAt(1), values) { RawAddress(result.getLongAt(0)) }
-    }
+    val expected = if (values.supportsPreviousRuntimeClass) selectPreviousMapType(values) else null
+    return { key -> projectStringMapResult(readStringMapResult(owner, key), values, expected) }
 }
 
 @PublishedApi
@@ -698,7 +696,7 @@ internal fun selectWinRTMapOwner(map: Any?, values: WinRTReferenceValueAdapter<*
 // Select the same generated class as projectOwnedAbi. Never retain a result
 // or consume the ABI pointer twice if the primary cache misses.
 @PublishedApi
-@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+@Suppress("NOTHING_TO_INLINE")
 internal inline fun <K, V> readTypedWinRTMap(
     map: Map<K, V>,
     key: K,
@@ -707,7 +705,16 @@ internal inline fun <K, V> readTypedWinRTMap(
     expected: kotlin.reflect.KClass<*>?,
 ): V? {
     if (values == null || owner == null || key !is String) return map[key]
-    val result = readStringMapResult(owner, key)
+    return projectStringMapResult(readStringMapResult(owner, key), values, expected)
+}
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+internal inline fun <V> projectStringMapResult(
+    result: Vector128,
+    values: WinRTReferenceValueAdapter<*>,
+    expected: kotlin.reflect.KClass<*>?,
+): V? {
     return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
         if (expected == null) values.projectOwnedAbi(pointer)
         else ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(pointer, expected)

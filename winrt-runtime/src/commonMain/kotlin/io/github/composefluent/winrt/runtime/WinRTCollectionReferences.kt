@@ -71,12 +71,6 @@ internal fun <T> ComPtr.tryGetProjectedMapValue(
     return projectMapLookupResult(status, { PlatformAbi.readPointer(resultOut) }, absent, adapter::projectOwnedAbi)
 }
 
-internal inline fun <T> projectMapLookupResult(
-    status: Long,
-    adapter: WinRTReferenceValueAdapter<T>,
-    readResult: () -> RawAddress,
-): T? = projectMapLookupResult(status, readResult, project = adapter::projectOwnedAbi)
-
 @PublishedApi
 internal inline fun <T> projectMapLookupResult(status: Long, readResult: () -> RawAddress, project: (RawAddress) -> T): T? =
     projectMapLookupResult(status, readResult, null, project)
