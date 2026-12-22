@@ -99,6 +99,53 @@ fun WinRTMetadataModel.projectionDependencyParents(
     ) { child, owner -> put(child, owner) }
 }
 
+/** Visit every retained edge, including links between roots. The returned first
+ * parents still describe a shortest path. Only diagnostics need the edge labels. */
+fun WinRTMetadataModel.traceProjectionDependencies(
+    roots: Set<String>,
+    additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef> = { emptyList() },
+    visit: (owner: String, dependency: String, role: String, member: String) -> Unit,
+): Map<String, String> = buildMap {
+    if (roots.isNotEmpty()) projectionTypeNames(
+        WinRTProjectionSurfaceFilter(types = roots).normalized(), additionalTypeReferences, null,
+        ProjectionTrace(typesByQualifiedName, visit),
+    ) { child, owner -> put(child, owner) }
+}
+
+private class ProjectionTrace(
+    private val types: Map<String, WinRTTypeDefinition>,
+    private val visit: (String, String, String, String) -> Unit,
+) {
+    val references = linkedSetOf<String>()
+
+    // Drain after each declaration so repeated references to the same type from
+    // distinct members stay visible. Preserve the traversal's encounter order.
+    fun emit(destination: MutableSet<String>, owner: String, role: String, member: String = "") {
+        for (child in references) {
+            destination.add(child)
+            if (child in types) visit(owner, child, role, member)
+        }
+        references.clear()
+    }
+}
+
+/** Human-readable WinMD signature shared by dependency and slot diagnostics. */
+fun WinRTMethodDefinition.projectionTraceSignature(): String = buildString {
+    append(name)
+    if (genericParameterCount != 0) append('`').append(genericParameterCount)
+    append(parameters.joinToString(",", "(", ")") { parameter ->
+        val direction = when (parameter.direction) {
+            WinRTParameterDirection.In -> if (parameter.typeIsByRef) "in ref " else ""
+            WinRTParameterDirection.Ref -> "ref "
+            WinRTParameterDirection.Out -> "out "
+        }
+        direction + parameter.typeName
+    })
+    append("->")
+    if (returnTypeIsByRef) append("ref ")
+    append(returnTypeName)
+}
+
 private fun WinRTMetadataModel.selectProjectionSurface(
     filter: WinRTProjectionSurfaceFilter,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
@@ -121,6 +168,7 @@ private fun WinRTMetadataModel.projectionTypeNames(
     normalizedFilter: WinRTProjectionSurfaceFilter,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
     uses: StaticFactoryUses?,
+    trace: ProjectionTrace? = null,
     onDependency: ((child: String, owner: String) -> Unit)? = null,
 ): Set<String> {
     val byName = typesByQualifiedName
@@ -136,7 +184,7 @@ private fun WinRTMetadataModel.projectionTypeNames(
     val pending = ArrayDeque(includedNames)
     while (pending.isNotEmpty()) {
         val type = byName[pending.removeFirst()] ?: continue
-        for (referenced in type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses)) {
+        for (referenced in type.referencedProjectionTypeNames(byName, additionalTypeReferences, uses, trace)) {
             if (referenced in byName && !normalizedFilter.isProjectionDependencyExcluded(referenced) &&
                 includedNames.add(referenced)) {
                 onDependency?.invoke(referenced, type.qualifiedName)
@@ -199,26 +247,45 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
     typesByQualifiedName: Map<String, WinRTTypeDefinition>,
     additionalTypeReferences: (WinRTTypeRef) -> Iterable<WinRTTypeRef>,
     uses: StaticFactoryUses?,
+    trace: ProjectionTrace? = null,
 ): Set<String> = buildSet {
+    val refs = trace?.references ?: this
     fun addTypeRefWithAdditionalReferences(type: WinRTTypeRef) {
-        addTypeRef(type)
-        additionalTypeReferences(type).forEach(::addTypeRef)
+        refs.addTypeRef(type)
+        additionalTypeReferences(type).forEach(refs::addTypeRef)
     }
 
     fun addTypeNameWithAdditionalReferences(typeName: String) {
         addTypeRefWithAdditionalReferences(WinRTTypeRef.fromDisplayName(typeName))
     }
 
-    baseType?.let(::addTypeRefWithAdditionalReferences)
-    defaultInterface?.let(::addTypeRefWithAdditionalReferences)
-    implementedInterfaces.forEach { addTypeRefWithAdditionalReferences(it.interfaceType) }
+    fun hierarchy(type: WinRTTypeRef, role: String) {
+        if (trace == null) return addTypeRefWithAdditionalReferences(type)
+        // A collection's element type is required by its default interface, but
+        // the element itself is neither an interface nor a base of the owner.
+        type.qualifiedName?.let(refs::add)
+        trace.emit(this, qualifiedName, role, if (type.typeArguments.isEmpty()) "" else type.typeName)
+        type.typeArguments.forEach(refs::addTypeRef)
+        type.elementType?.let(refs::addTypeRef)
+        trace.emit(this, qualifiedName, "type-argument", "$role:${type.typeName}")
+        additionalTypeReferences(type).forEach(refs::addTypeRef)
+        trace.emit(this, qualifiedName, "redirect", type.typeName)
+    }
+    baseType?.let { hierarchy(it, "base") }
+    defaultInterface?.let { hierarchy(it, "default-interface") }
+    implementedInterfaces.forEach { hierarchy(it.interfaceType, "interface") }
     genericParameters.forEach { parameter ->
         parameter.constraintTypes.forEach(::addTypeRefWithAdditionalReferences)
+        trace?.emit(this, qualifiedName, "constraint", parameter.name)
     }
-    for (attribute in customAttributes) if (attribute.typeName != STATIC_ATTRIBUTE) addCustomAttributeRefs(attribute)
+    for (attribute in customAttributes) if (attribute.typeName != STATIC_ATTRIBUTE) {
+        refs.addCustomAttributeRefs(attribute)
+        trace?.emit(this, qualifiedName, "attribute", attribute.typeName)
+    }
     fields.forEach { field ->
         addTypeRefWithAdditionalReferences(field.type)
         addTypeNameWithAdditionalReferences(field.typeName)
+        trace?.emit(this, qualifiedName, "field", field.name)
     }
     methods.forEach { method ->
         addTypeRefWithAdditionalReferences(method.returnType)
@@ -227,27 +294,34 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
             addTypeRefWithAdditionalReferences(parameter.type)
             addTypeNameWithAdditionalReferences(parameter.typeName)
         }
-        method.returnParameterAttributes.forEach(::addCustomAttributeRefs)
+        method.returnParameterAttributes.forEach(refs::addCustomAttributeRefs)
+        trace?.emit(this, qualifiedName, "method", method.projectionTraceSignature())
     }
     properties.forEach { property ->
         addTypeRefWithAdditionalReferences(property.type)
         addTypeNameWithAdditionalReferences(property.typeName)
+        trace?.emit(this, qualifiedName, "property", property.name)
     }
     events.forEach { event ->
         addTypeRefWithAdditionalReferences(event.delegateType)
         addTypeNameWithAdditionalReferences(event.delegateTypeName)
+        trace?.emit(this, qualifiedName, "event", event.name)
     }
-    forwardedProjectionDependencyTypeNames(typesByQualifiedName).forEach(::add)
+    forwardedProjectionDependencyTypeNames(typesByQualifiedName).forEach(refs::add)
+    trace?.emit(this, qualifiedName, "forwarded")
     activation.activatableFactoryInterface?.let(::addTypeRefWithAdditionalReferences)
+    trace?.emit(this, qualifiedName, "activation")
     activation.composableFactoryInterface?.let(::addTypeRefWithAdditionalReferences)
+    trace?.emit(this, qualifiedName, "composition")
     for (factory in activation.factories) if (factory.kind != WinRTAttributedFactoryKind.Static) {
         addTypeRefWithAdditionalReferences(factory.interfaceType)
+        trace?.emit(this, qualifiedName, "factory", factory.kind.name)
     }
 
     // Take ordinary edges first, including signatures on a factory that return its own interface.
     // Static attributes and activation edges contribute to closure without demanding a wrapper.
     uses?.ordinary?.addAll(this)
-    for (attribute in customAttributes) if (attribute.typeName == STATIC_ATTRIBUTE) addCustomAttributeRefs(attribute)
+    for (attribute in customAttributes) if (attribute.typeName == STATIC_ATTRIBUTE) refs.addCustomAttributeRefs(attribute)
     for (name in activation.staticInterfaceNames) {
         uses?.factories?.add(name)
         addTypeNameWithAdditionalReferences(name)
@@ -256,6 +330,7 @@ private fun WinRTTypeDefinition.referencedProjectionTypeNames(
         uses?.factories?.add(factory.interfaceName)
         addTypeRefWithAdditionalReferences(factory.interfaceType)
     }
+    trace?.emit(this, qualifiedName, "static-factory")
 }
 
 private const val STATIC_ATTRIBUTE = "Windows.Foundation.Metadata.StaticAttribute"
