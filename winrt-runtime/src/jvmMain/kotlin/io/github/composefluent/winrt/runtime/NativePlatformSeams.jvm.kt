@@ -446,6 +446,9 @@ actual class NativeCallbackHandle internal constructor(
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = false
 
+internal actual fun ComPtr.appendProjectedString(value: String) =
+    WinRTProjectionIntrinsic.setString(WinRTVectorReference(this), WinRTCollectionSlots.VectorAppend, value)
+
 internal actual inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,
 ): Array<Any?> {

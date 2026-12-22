@@ -5,6 +5,7 @@ import kotlin.collections.AbstractMap
 import kotlin.collections.AbstractMutableList
 import kotlin.collections.AbstractMutableMap
 import kotlin.reflect.KClass
+import kotlinx.atomicfu.atomic
 
 /**
  * Runtime projection helper layer corresponding to `.cswinrt/src/WinRT.Runtime/Projections/IEnumerable*`,
@@ -1050,11 +1051,11 @@ object WinRTListProjection {
     }
 
     class FromAbiHelper<T> private constructor(
-        private val vector: WinRTVectorReference,
+        initial: AutoCloseable,
         private val layout: Layout<T>,
     ) : AbstractMutableList<T>(), IWinRTObject, AutoCloseable {
         internal constructor(owner: ComPtr, descriptor: Descriptor<T>) :
-            this(WinRTVectorReference(owner), descriptor.layout)
+            this(if (descriptor.layout.directStrings) owner else WinRTVectorReference(owner), descriptor.layout)
 
         internal constructor(
             vector: WinRTVectorReference,
@@ -1062,14 +1063,31 @@ object WinRTListProjection {
             primaryTypeHandle: WinRTTypeHandle,
         ) : this(vector, Layout(elementAdapter, primaryTypeHandle, directSlots = false))
 
+        // A Native string vector can append, read and count using the original owner.
+        // Publish one reference on first exposure. Losing views share that owner and
+        // have no independent COM reference to close.
+        private val source = atomic(initial)
+        private val vector: WinRTVectorReference
+            get() {
+                val current = source.value
+                if (current is WinRTVectorReference) return current
+                val view = WinRTVectorReference(current as ComPtr)
+                return if (source.compareAndSet(current, view)) view else source.value as WinRTVectorReference
+            }
+        private val owner: ComPtr
+            get() {
+                val current = source.value
+                return if (current is ComPtr) current else (current as WinRTVectorReference).comPtr
+            }
+
         private val elementAdapter get() = layout.element
         private val directStrings get() = preferDirectVectorSlots && layout.directStrings
         override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
         override val nativeObject: ComObjectReference get() = vector
-        override val size: Int get() = vector.listSize()
+        override val size: Int get() = if (directStrings) owner.projectedVectorSize() else vector.listSize()
         @Suppress("UNCHECKED_CAST")
         override fun get(index: Int): T = when {
-            directStrings -> vector.projectedStringGet(index) as T
+            directStrings -> owner.projectedStringGet(index) as T
             preferDirectVectorSlots && layout.directSlots -> vector.projectedListGet(index, elementAdapter)
             else -> vector.listGet(index, elementAdapter)
         }
@@ -1078,10 +1096,9 @@ object WinRTListProjection {
         override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
         override fun set(index: Int, element: T): T = vector.listSet(index, element, elementAdapter)
         override fun add(element: T): Boolean {
-            // Only this projection constructs its own concrete vector. A standalone
-            // adapter must still dispatch through the caller's virtual append().
+            // Caller-supplied vectors must still dispatch through their virtual append().
             if (directStrings && element is String) {
-                WinRTProjectionIntrinsic.setString(vector, WinRTCollectionSlots.VectorAppend, element)
+                owner.appendProjectedString(element)
                 return true
             }
             return vector.listAdd(element, elementAdapter)

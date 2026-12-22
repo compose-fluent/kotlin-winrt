@@ -183,6 +183,15 @@ class WinRTCollectionProjectionTest {
             inputs.forEach { list.add(it) }
             list.add("outer")
             assertEquals(inputs + listOf("nested", "outer"), list.toList())
+
+            // First exposure may race after direct Native calls. All views own the same lifetime.
+            val views = arrayOfNulls<ComObjectReference>(2)
+            runReferenceContentionWorkers(views.size) { views[it] = list.nativeObject }
+            views.forEach { assertSame(list.nativeObject, it) }
+            assertEquals("outer", list.last())
+            views[0]!!.close()
+            assertFailsWith<WinRTObjectDisposedException> { list.size }
+            assertFailsWith<WinRTObjectDisposedException> { list[0] }
         }
         assertFailsWith<WinRTObjectDisposedException> { projected.add("closed") }
         assertEquals(inputs + listOf("nested", "outer"), values.toList())

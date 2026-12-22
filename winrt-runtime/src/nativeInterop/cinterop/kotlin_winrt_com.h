@@ -57,6 +57,13 @@ static int32_t __stdcall kotlin_winrt_call_owned_string_input(void *object, uint
     return hr;
 }
 
+/* Direct vector calls use the same counted input as the generated call recipe. */
+static inline int32_t kotlin_winrt_append_string(
+        uint64_t address, int32_t slot, uint64_t characters, uint32_t length) {
+    return kotlin_winrt_call_owned_string_input((void*)(uintptr_t)address, slot,
+            (const WCHAR*)(uintptr_t)characters, length);
+}
+
 static inline int64_t kotlin_winrt_owned_string_input_entry(void) {
     return (int64_t)(uintptr_t)&kotlin_winrt_call_owned_string_input;
 }

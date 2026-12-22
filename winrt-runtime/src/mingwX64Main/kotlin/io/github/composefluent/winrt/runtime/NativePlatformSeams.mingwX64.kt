@@ -26,6 +26,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_optional_que
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_complete_async
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_int32_getter
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_array_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_append_string
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_scalar_array
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_scalar_array_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_indexed_pointer_result
@@ -1188,6 +1189,22 @@ internal inline fun readGuidWord(address: Long): Long = readNativeWord(address)
 private external fun writeGuidWords(address: Long, low: Long, high: Long)
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
+
+internal actual fun ComPtr.appendProjectedString(value: String) {
+    val length = value.length
+    val pinned = winRTPinStringSpan(value, length)
+    try {
+        withCallPointer { instance ->
+            val hr = kotlin_winrt_append_string(
+                instance.value.toULong(), WinRTCollectionSlots.VectorAppend,
+                winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+            )
+            if (hr < 0) throwHResultFailure(HResult(hr), "WinRT call")
+        }
+    } finally {
+        winRTKeepAlive(pinned)
+    }
+}
 
 internal actual inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,

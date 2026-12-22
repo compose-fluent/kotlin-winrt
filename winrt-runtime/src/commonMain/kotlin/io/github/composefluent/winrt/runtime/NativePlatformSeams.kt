@@ -246,6 +246,7 @@ internal const val hStringReferenceFlag: Int = 1
 
 /** Native avoids nullable address boxes and input callbacks. JVM uses the virtual vector accessors. */
 internal expect val preferDirectVectorSlots: Boolean
+internal expect fun ComPtr.appendProjectedString(value: String)
 
 /** Reads the contiguous ABI words of an Int32, UInt32, or Single array. */
 internal expect inline fun readPackedInt32Array(
