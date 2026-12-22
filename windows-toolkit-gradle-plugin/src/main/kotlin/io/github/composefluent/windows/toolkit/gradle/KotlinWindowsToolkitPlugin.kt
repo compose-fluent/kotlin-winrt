@@ -4547,16 +4547,6 @@ internal fun memoizedBooleanProvider(
         finalizeValueOnRead()
     }
 
-private fun addGeneratedProjectionSourcesToKotlinMain(
-    project: Project,
-    generatedSources: org.gradle.api.provider.Provider<org.gradle.api.file.Directory>,
-) {
-    val kotlinExtension = project.extensions.findByType(KotlinProjectExtension::class.java) ?: return
-    kotlinExtension.sourceSets.named("main").configure { sourceSet ->
-        sourceSet.kotlin.srcDir(conditionalGeneratedProjectionSourceDirectory(project, generatedSources))
-    }
-}
-
 private fun addGeneratedSourcesToKotlinMain(
     project: Project,
     generatedSources: org.gradle.api.provider.Provider<org.gradle.api.file.Directory>,
