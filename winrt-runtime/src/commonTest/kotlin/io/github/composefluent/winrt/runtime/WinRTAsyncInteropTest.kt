@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -542,26 +543,31 @@ class WinRTAsyncInteropTest {
         }
     }
 
+    private fun assertGetResultsFailure(
+        failure: WinRTIllegalStateException,
+        complete: (WinRTAsyncStatus) -> Unit,
+        awaitResult: suspend () -> Unit,
+    ) = runBlocking {
+        // A cancelled child can still join normally. Observe its actual failure in the parent.
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            runCatching { awaitResult() }.exceptionOrNull()
+        }
+        complete(WinRTAsyncStatus.Completed)
+        assertEquals(failure, pending.await())
+    }
+
+    private fun assertWinRTCancellation(kind: String, awaitResult: suspend () -> Unit) = runBlocking {
+        val error = assertFailsWith<CancellationException> { awaitResult() }
+        assertEquals("WinRT async $kind was canceled.", error.message)
+    }
+
     @Test
     fun async_action_await_faults_and_closes_completed_handler_when_get_results_fails() {
         PlatformAbi.confinedScope().use { scope ->
             val failure = WinRTIllegalStateException("get results failed", KnownHResults.E_FAIL)
             val action = FakeAsyncActionReference(scope, WinRTAsyncStatus.Started, resultsFailure = failure)
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        action.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                action.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, action::complete) { action.await() }
             assertTrue(action.resultsCalled)
             assertTrue(action.completedHandlerClosed())
         }
@@ -570,22 +576,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_action_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val action = FakeAsyncActionReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    action.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async action was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async action.")
-            }
+            val action = FakeAsyncActionReference(
+                scope, WinRTAsyncStatus.Error, errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("action") { action.await() }
         }
     }
 
@@ -1035,20 +1029,7 @@ class WinRTAsyncInteropTest {
             val failure = WinRTIllegalStateException("get results failed", KnownHResults.E_FAIL)
             val action = FakeAsyncActionWithProgressReference(scope, WinRTAsyncStatus.Started, resultsFailure = failure)
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        action.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                action.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, action::complete) { action.await() }
             assertTrue(action.resultsCalled)
             assertTrue(action.completedHandlerClosed())
         }
@@ -1057,22 +1038,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_action_with_progress_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val action = FakeAsyncActionWithProgressReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    action.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async action was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async action.")
-            }
+            val action = FakeAsyncActionWithProgressReference(
+                scope, WinRTAsyncStatus.Error, errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("action") { action.await() }
         }
     }
 
@@ -1087,20 +1056,7 @@ class WinRTAsyncInteropTest {
                 resultsFailure = failure,
             )
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        operation.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                operation.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, operation::complete) { operation.await() }
             assertTrue(operation.resultsCalled)
             assertTrue(operation.completedHandlerClosed())
         }
@@ -1109,23 +1065,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_operation_with_progress_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val operation = FakeAsyncOperationWithProgressReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    result = "unused",
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    operation.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async operation was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async operation.")
-            }
+            val operation = FakeAsyncOperationWithProgressReference(
+                scope, WinRTAsyncStatus.Error, "unused", errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("operation") { operation.await() }
         }
     }
 
@@ -1168,23 +1111,10 @@ class WinRTAsyncInteropTest {
     @Test
     fun async_operation_await_maps_error_cancelled_to_coroutine_cancellation() {
         PlatformAbi.confinedScope().use { scope ->
-            runBlocking {
-                val operation = FakeAsyncOperationReference(
-                    scope = scope,
-                    statusState = WinRTAsyncStatus.Error,
-                    result = "unused",
-                    errorCode = KnownHResults.ERROR_CANCELLED,
-                )
-
-                try {
-                    operation.await()
-                } catch (error: CancellationException) {
-                    assertEquals("WinRT async operation was canceled.", error.message)
-                    return@runBlocking
-                }
-
-                throw AssertionError("Expected CancellationException from canceled WinRT async operation.")
-            }
+            val operation = FakeAsyncOperationReference(
+                scope, WinRTAsyncStatus.Error, "unused", errorCode = KnownHResults.ERROR_CANCELLED,
+            )
+            assertWinRTCancellation("operation") { operation.await() }
         }
     }
 
@@ -1199,20 +1129,7 @@ class WinRTAsyncInteropTest {
                 resultsFailure = failure,
             )
 
-            runBlocking {
-                val awaitJob = launch(start = CoroutineStart.UNDISPATCHED) {
-                    try {
-                        operation.await()
-                    } catch (error: WinRTIllegalStateException) {
-                        assertEquals(failure, error)
-                        return@launch
-                    }
-                    throw AssertionError("Expected getResults failure from await().")
-                }
-                operation.complete(WinRTAsyncStatus.Completed)
-                awaitJob.join()
-            }
-
+            assertGetResultsFailure(failure, operation::complete) { operation.await() }
             assertTrue(operation.resultsCalled)
             assertTrue(operation.completedHandlerClosed())
         }
