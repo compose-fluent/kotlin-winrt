@@ -912,24 +912,21 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val enabled = collector.plannedCalls()
         assertEquals(1, enabled.size)
 
-        val selected = KotlinModulePlatformAbiCallSupport(
-            className = ClassName("sample", "ModulePlatformAbi"),
-            enabledCalls = enabled,
-            preparedSource = collector,
-        )
-        selected.observe(KotlinTypedProjectionCallSiteInvocation(first, listOf(CodeBlock.of("value"))))
-        assertTrue(selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).isEmpty())
+        collector.beginEmission()
+        assertTrue(collector.observedTypedCallSitePlans().isEmpty())
+        collector.observe(KotlinTypedProjectionCallSiteInvocation(first, listOf(CodeBlock.of("value"))))
+        assertTrue(collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).isEmpty())
         listOf(first, second).forEach { plan ->
-            selected.typedInvocation(
+            collector.typedInvocation(
                 "instance",
                 CodeBlock.of("slot"),
                 KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value"))),
             )
         }
-        val rendered = selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
+        val rendered = collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet).single().contents
 
         assertEquals(1, Regex("fun ${first.functionName}\\(").findAll(rendered).count())
-        val helper = selected.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
+        val helper = collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
         val reference = requireNotNull(helper.kotlinPoetFile).referenceDeclarations().toString()
         assertTrue(reference, reference.contains("TODO("))
     }

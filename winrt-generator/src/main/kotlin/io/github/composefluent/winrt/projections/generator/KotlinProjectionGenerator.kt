@@ -1618,12 +1618,8 @@ class KotlinProjectionGenerator(
             closedGenerics = closedGenerics,
             modulePlatformAbiCalls = collector,
         )
-        return KotlinModulePlatformAbiCallSupport(
-            className = modulePlatformAbiCallClassName,
-            enabledCalls = collector.plannedCalls(),
-            abiSupportShardCount = abiSupportShardCount,
-            preparedSource = collector,
-        )
+        collector.beginEmission()
+        return collector
     }
 
     private fun KotlinModulePlatformAbiCallSupport?.orEmptyFiles(): List<KotlinProjectionFile> =

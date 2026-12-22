@@ -23,12 +23,16 @@ internal fun KotlinProjectionRenderer.composeTypedProjectionCallSite(
     hResultPolicy: WinRTProjectionCallSiteHResultPolicy? = null,
     callerOwnedResultType: TypeName? = null,
 ): KotlinTypedProjectionCallSiteInvocation {
-    callSiteSupport?.preparedCallSitePlan(callPlan, hResultPolicy, callerOwnedResultType)?.let { preparedPlan ->
-        return KotlinTypedProjectionCallSiteInvocation(
-            plan = preparedPlan,
-            arguments = callSiteArguments(callPlan, preparedPlan),
-        )
-    }
+    fun prepare() = buildTypedProjectionCallSite(callPlan, callSiteSupport, hResultPolicy, callerOwnedResultType)
+    return callSiteSupport?.prepareCallSite(callPlan, hResultPolicy, callerOwnedResultType, ::prepare) ?: prepare()
+}
+
+private fun KotlinProjectionRenderer.buildTypedProjectionCallSite(
+    callPlan: KotlinProjectionAbiCallPlan,
+    callSiteSupport: KotlinModulePlatformAbiCallSupport?,
+    hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
+    callerOwnedResultType: TypeName?,
+): KotlinTypedProjectionCallSiteInvocation {
     val slots = mutableListOf<WinRTProjectionCallSiteSlot>()
     val parameters = mutableListOf<KotlinTypedProjectionCallSiteParameter>()
     val arguments = mutableListOf<CodeBlock>()
@@ -157,7 +161,7 @@ internal fun KotlinProjectionRenderer.composeTypedProjectionCallSite(
         callPlan.returnBinding.kind == KotlinProjectionAbiValueKind.Unit -> parameterResultAbiType
         else -> callPlan.returnBinding.explicitCallSiteAbiTypeName()
     }
-    val invocation = KotlinTypedProjectionCallSiteInvocation(
+    return KotlinTypedProjectionCallSiteInvocation(
         plan = KotlinTypedProjectionCallSitePlan(
             descriptor = descriptor,
             returnType = returnType,
@@ -171,22 +175,17 @@ internal fun KotlinProjectionRenderer.composeTypedProjectionCallSite(
         ),
         arguments = arguments,
     )
-    callSiteSupport?.rememberPreparedCallSitePlan(
-        callPlan = callPlan,
-        hResultPolicy = hResultPolicy,
-        callerOwnedResultType = callerOwnedResultType,
-        plan = invocation.plan,
-    )
-    return invocation
 }
 
-private fun callSiteArguments(
+internal fun KotlinTypedProjectionCallSitePlan.bindArguments(
     callPlan: KotlinProjectionAbiCallPlan,
-    preparedPlan: KotlinTypedProjectionCallSitePlan,
-): List<CodeBlock> = callPlan.parameterSlots
-    .zip(preparedPlan.descriptor.slots)
-    .filter { (_, slot) -> slot.functionParameterCount > 0 }
-    .map { (slotPlan, slot) -> callSiteInputArgument(slotPlan, slot) }
+): KotlinTypedProjectionCallSiteInvocation = KotlinTypedProjectionCallSiteInvocation(
+    plan = this,
+    arguments = callPlan.parameterSlots.mapIndexedNotNull { index, parameter ->
+        val slot = descriptor.slots[index]
+        if (slot.functionParameterCount > 0) callSiteInputArgument(parameter, slot) else null
+    },
+)
 
 /** Keep the public parameter typed; normalize only the shared wrapper's input contract. */
 private fun KotlinProjectionRenderer.sharedCallSiteInput(

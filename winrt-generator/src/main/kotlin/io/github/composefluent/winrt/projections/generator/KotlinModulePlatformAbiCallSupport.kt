@@ -16,6 +16,7 @@ import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteH
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteParameterDirection
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteResultKind
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionParameterMetadata
+import io.github.composefluent.winrt.metadata.WinRTMetadataParameterCategory
 import io.github.composefluent.winrt.runtime.Guid
 import java.security.MessageDigest
 
@@ -37,11 +38,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     enabledCalls: Set<KotlinTypedProjectionCallSitePlan>? = null,
     private val abiSupportShardCount: Int = 1,
     private val emitSupportFile: Boolean = true,
-    preparedSource: KotlinModulePlatformAbiCallSupport? = null,
 ) {
     internal val sharesTypedInputs: Boolean get() = emitSupportFile
 
-    private val enabledCallNames = enabledCalls?.mapTo(linkedSetOf()) { plan -> plan.functionName }
+    private var enabledCallNames: Set<String>? = enabledCalls?.mapTo(linkedSetOf()) { it.functionName }
     private class ObservedCall(val plan: KotlinTypedProjectionCallSitePlan) {
         var occurrences = 0
         var emitted = false
@@ -49,7 +49,7 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
 
     private val observedCalls = linkedMapOf<String, ObservedCall>()
     private val platformShapeDescriptorsByHash = linkedMapOf<String, String>()
-    private val preparedCallSitePlans = linkedMapOf<String, KotlinTypedProjectionCallSitePlan>()
+    private val preparedCallSitePlans = mutableMapOf<PreparedCallSiteKey, KotlinTypedProjectionCallSitePlan>()
     private val codecs = linkedMapOf<String, KotlinProjectionCallSiteCodec>()
     private val codecsByIdentity = linkedMapOf<KotlinProjectionCallSiteCodecIdentity, KotlinProjectionCallSiteCodec>()
     private val abiTypes = linkedMapOf<String, KotlinProjectionAbiTypeMetadata>()
@@ -71,7 +71,6 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         ) {
             "The module ABI support shard count must be a positive power of two."
         }
-        preparedSource?.let(::copyPreparedStateFrom)
     }
 
     internal fun codecOwnerFqName(abiTypeName: String): String =
@@ -90,28 +89,27 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     internal fun platformShapeOwnerFqName(shape: KotlinProjectionPlatformCallShape): String =
         callSiteSupportClassName(shape).canonicalName
 
-    internal fun preparedCallSitePlan(
+    internal fun prepareCallSite(
         callPlan: KotlinProjectionAbiCallPlan,
         hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
         callerOwnedResultType: TypeName?,
-    ): KotlinTypedProjectionCallSitePlan? =
-        preparedCallSitePlans[callSitePreparationKey(callPlan, hResultPolicy, callerOwnedResultType)]
-
-    internal fun rememberPreparedCallSitePlan(
-        callPlan: KotlinProjectionAbiCallPlan,
-        hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
-        callerOwnedResultType: TypeName?,
-        plan: KotlinTypedProjectionCallSitePlan,
-    ) {
-        val key = callSitePreparationKey(callPlan, hResultPolicy, callerOwnedResultType)
-        val existing = preparedCallSitePlans.putIfAbsent(key, plan)
-        if (existing != null) {
-            require(existing.hasSameRenderedDeclarationAs(plan)) {
-                "Conflicting prepared WinRT CallSite plans for '$key'."
-            }
+        prepare: () -> KotlinTypedProjectionCallSiteInvocation,
+    ): KotlinTypedProjectionCallSiteInvocation {
+        val key = PreparedCallSiteKey(
+            callPlan.returnBinding,
+            callPlan.parameterSlots.map { it.binding.typeBinding to it.binding.category },
+            callPlan.suppressHResultCheck,
+            hResultPolicy,
+            callerOwnedResultType,
+        )
+        preparedCallSitePlans[key]?.let { return it.bindArguments(callPlan) }
+        val invocation = prepare()
+        val existing = preparedCallSitePlans.putIfAbsent(key, invocation.plan)
+        require(existing == null || existing.hasSameRenderedDeclarationAs(invocation.plan)) {
+            "Conflicting prepared WinRT CallSite plans for '$key'."
         }
+        return invocation
     }
-
 
     internal fun registerCodec(
         operation: String,
@@ -284,22 +282,10 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
             }
         }
 
-    private fun copyPreparedStateFrom(source: KotlinModulePlatformAbiCallSupport) {
-        require(source.className == className) {
-            "Prepared WinRT CallSite state belongs to ${source.className}, not $className."
-        }
-        require(source.abiSupportShardCount == abiSupportShardCount) {
-            "Prepared WinRT CallSite state uses ${source.abiSupportShardCount} shards, not $abiSupportShardCount."
-        }
-        preparedCallSitePlans.putAll(source.preparedCallSitePlans)
-        platformShapeDescriptorsByHash.putAll(source.platformShapeDescriptorsByHash)
-        // Business overlays may be compiled separately. Selection in the planning pass
-        // only makes a helper eligible; an emitted invocation makes it necessary.
-        codecs.putAll(source.codecs)
-        codecsByIdentity.putAll(source.codecsByIdentity)
-        abiTypes.putAll(source.abiTypes)
-        metadata.putAll(source.metadata)
-        externalMetadataReferences.addAll(source.externalMetadataReferences)
+    /** Keep the module tables, but count actual uses independently of planning. */
+    internal fun beginEmission() {
+        enabledCallNames = plannedCalls().mapTo(mutableSetOf()) { it.functionName }
+        observedCalls.clear()
     }
 
     private fun record(plan: KotlinTypedProjectionCallSitePlan): ObservedCall {
@@ -321,7 +307,8 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
                 functionName = declaration.functionName,
             )
         }
-        if (enabledCallNames != null && functionName !in enabledCallNames) {
+        val enabled = enabledCallNames
+        if (enabled != null && functionName !in enabled) {
             return ModuleCallTarget(
                 functionName = "__winrtCallSite_$functionName",
                 inlineCall = plan,
@@ -795,22 +782,14 @@ private data class KotlinProjectionCallSiteCodecIdentity(
     }
 }
 
-private fun callSitePreparationKey(
-    callPlan: KotlinProjectionAbiCallPlan,
-    hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
-    callerOwnedResultType: TypeName?,
-): String = buildString {
-    append("return=").append(callPlan.returnBinding)
-    append("|parameters=")
-    callPlan.parameterSlots.forEach { slot ->
-        append(slot.binding.typeBinding)
-        append(':').append(slot.binding.category)
-        append(';')
-    }
-    append("|suppressHResult=").append(callPlan.suppressHResultCheck)
-    append("|hResult=").append(hResultPolicy?.name ?: "default")
-    append("|callerOwned=").append(callerOwnedResultType ?: "")
-}
+// Exclude caller expressions and parameter names. Each use binds its own arguments.
+private data class PreparedCallSiteKey(
+    val result: KotlinProjectionAbiTypeBinding,
+    val parameters: List<Pair<KotlinProjectionAbiTypeBinding, WinRTMetadataParameterCategory>>,
+    val suppressHResult: Boolean,
+    val hResultPolicy: WinRTProjectionCallSiteHResultPolicy?,
+    val callerOwnedResultType: TypeName?,
+)
 
 internal enum class KotlinProjectionAbiCodecRole {
     TO_ABI,
