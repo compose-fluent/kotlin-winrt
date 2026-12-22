@@ -204,6 +204,8 @@ The two supplemental ProjectionGuidPerf workloads read the unsigned Data1 field 
 
 The ProjectionEventPerf workloads set a fresh component’s integer property to one before registering handlers. RegisterAndRaiseIntAndDouble raises once per event type and weights the two observed values by 1 and 16. RaiseThreeIntHandlers raises once and weights its three handlers by 1, 16 and 256. They return 17 and 273 respectively. Every runner keeps the subscriptions on the source and ends the operation after the callbacks, retaining only the scalar result. Physical COM release timing can differ and requires separate lifetime measurements.
 
+For these two scenarios, select `-Runners kotlin-native,kotlin-native-closed,kotlin-native-abi` and pass the scenario names to `-Scenarios`. The optional `kotlin-native-closed` control runs the same projected handler code and closes the publisher's native reference after the callbacks, inside the timed operation. This matches the thin ABI publisher lifetime. Compare it with the regular Kotlin/Native runner to separate deferred release costs from registration and dispatch. The three-handler projection still shares one native registration. Use a separate `-NativeGcDiagnostics` run for collection counts and live roots.
+
 ## Compilation performance
 
 Measure compilation independently, without runtime benchmarks competing for CPU:

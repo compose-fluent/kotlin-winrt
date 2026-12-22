@@ -151,8 +151,7 @@ private class EventPerf {
         return instance
     }
 
-    fun registerAndRaiseIntAndDouble(): Int {
-        val source = ClassWithMarshalingRoutines()
+    fun registerAndRaiseIntAndDouble(source: ClassWithMarshalingRoutines): Int {
         source.intProperty = 1
         var observed = 0
         source.intPropertyChanged += { _, value -> observed += value }
@@ -162,8 +161,7 @@ private class EventPerf {
         return observed
     }
 
-    fun raiseThreeIntHandlers(): Int {
-        val source = ClassWithMarshalingRoutines()
+    fun raiseThreeIntHandlers(source: ClassWithMarshalingRoutines): Int {
         source.intProperty = 1
         var observed = 0
         source.intPropertyChanged += { _, value -> observed += value }
@@ -201,12 +199,26 @@ private class EventPerf {
         }
 }
 
+// Match the thin Native runner's publisher lifetime, including release inside
+// the measured operation. The ordinary suite keeps its GC-managed lifetime.
+internal fun closedPublisherEventScenarios(): List<BenchmarkScenario> = listOf(
+    closedPublisherScenario("RegisterAndRaiseIntAndDouble", 17, EventPerf::registerAndRaiseIntAndDouble),
+    closedPublisherScenario("RaiseThreeIntHandlers", 273, EventPerf::raiseThreeIntHandlers),
+)
+
+private inline fun closedPublisherScenario(
+    name: String, expected: Long, crossinline invoke: (EventPerf, ClassWithMarshalingRoutines) -> Int,
+) = referenceValueScenario("ProjectionEventPerf.$name", ::EventPerf, invoke = { session ->
+    val source = ClassWithMarshalingRoutines()
+    source.nativeObject.use { invoke(session, source) }
+}, checksum = Int::toLong, expectedSingleChecksum = expected)
+
 internal fun eventScenarios(): List<BenchmarkScenario> =
     listOf(
         referenceValueScenario("ProjectionEventPerf.RegisterAndRaiseIntAndDouble", ::EventPerf,
-            invoke = EventPerf::registerAndRaiseIntAndDouble, checksum = Int::toLong, expectedSingleChecksum = 17),
+            invoke = { it.registerAndRaiseIntAndDouble(ClassWithMarshalingRoutines()) }, checksum = Int::toLong, expectedSingleChecksum = 17),
         referenceValueScenario("ProjectionEventPerf.RaiseThreeIntHandlers", ::EventPerf,
-            invoke = EventPerf::raiseThreeIntHandlers, checksum = Int::toLong, expectedSingleChecksum = 273),
+            invoke = { it.raiseThreeIntHandlers(ClassWithMarshalingRoutines()) }, checksum = Int::toLong, expectedSingleChecksum = 273),
         objectScenario("IntEventOverhead") { it.intEventOverhead() },
         objectScenario("AddIntEventToNewEventSource") { it.addIntEventToNewEventSource() },
         objectScenario("AddMultipleEventsToNewEventSource") { it.addMultipleEventsToNewEventSource() },

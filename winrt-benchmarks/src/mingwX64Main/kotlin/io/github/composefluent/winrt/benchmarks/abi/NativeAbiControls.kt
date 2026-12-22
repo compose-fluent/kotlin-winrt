@@ -5,6 +5,7 @@ package io.github.composefluent.winrt.benchmarks.abi
 import benchmarkcomponent.ClassWithMarshalingRoutines
 import io.github.composefluent.winrt.benchmarks.main as projectedMain
 import io.github.composefluent.winrt.benchmarks.NativeNonAgileObjectPerf
+import io.github.composefluent.winrt.benchmarks.closedPublisherEventScenarios
 import io.github.composefluent.winrt.benchmarks.createPreparedNonAgileObjectPerf
 import io.github.composefluent.winrt.benchmarks.nonAgileObjectScenarios
 import io.github.composefluent.winrt.benchmarks.referenceValueScenario
@@ -46,11 +47,16 @@ import kotlinx.cinterop.toCPointer
 import windows.foundation.EventHandler
 
 fun main(args: Array<String>) {
-    if ("--prepared-transfer-control" in args) {
+    val control = args.firstOrNull { it == "--prepared-transfer-control" || it == "--closed-publisher-control" }
+    if (control != null) {
         RuntimeScope.initializeMultithreaded().use {
             WinRTProjectionSupportIntrinsic.ensureInitialized()
-            runBenchmarkSuite(args.filterNot { it == "--prepared-transfer-control" }.toTypedArray(),
-                nonAgileObjectScenarios(::createPreparedNonAgileObjectPerf), runner = "kotlin-native-prepared")
+            val options = args.filterNot { it == control }.toTypedArray()
+            if (control == "--closed-publisher-control") {
+                runBenchmarkSuite(options, closedPublisherEventScenarios(), runner = "kotlin-native-closed")
+            } else {
+                runBenchmarkSuite(options, nonAgileObjectScenarios(::createPreparedNonAgileObjectPerf), runner = "kotlin-native-prepared")
+            }
         }
         return
     }

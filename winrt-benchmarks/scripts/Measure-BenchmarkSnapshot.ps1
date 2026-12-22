@@ -57,7 +57,11 @@ if ($PSBoundParameters.ContainsKey('PreviousNativeManifest')) {
 }
 if ($live -and !$PSBoundParameters.ContainsKey('Runners')) { $Runners = @($manifest.runners.name) }
 $nativeRunners = @('kotlin-native','kotlin-native-previous')
-$controls = @{ 'kotlin-native-abi' = '--native-abi-control'; 'kotlin-native-prepared' = '--prepared-transfer-control' }
+$controls = @{
+    'kotlin-native-abi' = '--native-abi-control'
+    'kotlin-native-prepared' = '--prepared-transfer-control'
+    'kotlin-native-closed' = '--closed-publisher-control'
+}
 foreach ($name in $Runners) {
     if (!$controls.ContainsKey($name)) { continue }
     $option = $controls[$name]
