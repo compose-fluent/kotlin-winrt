@@ -11,9 +11,8 @@ class WinRTEventTest {
     @Test
     fun identity_handlers_keep_order_across_removal_refill_and_promotion() {
         val descriptor = WinRTDelegateDescriptor(Guid("397dc211-1ac5-4e36-a603-87a4728a017d"), emptyList())
-        fun handler() = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> Unit }, descriptor)
-        val first = handler()
-        val second = handler()
+        val first = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> Unit }, descriptor)
+        val second = adaptWinRTTypedEventHandler<String, Int>({ _: String, _: Int -> Unit }, descriptor)
         var next = 0L
         val removed = mutableListOf<Long>()
         val event = WinRTEvent<Any>({ EventRegistrationToken(++next) }, { removed += it.value })
