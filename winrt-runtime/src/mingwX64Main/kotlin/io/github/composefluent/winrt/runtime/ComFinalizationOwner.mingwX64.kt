@@ -357,19 +357,26 @@ private object UnpublishedDelegateBinding {
     }
 }
 
-// One empty shell per executing thread. A nested invocation cannot take the shell
-// its caller still owns. Keeping the type here bounds idle storage across delegate types.
+// Two pointer-free shells per thread cover alternating projections without
+// retaining a map of every type. Taking one makes it unavailable to nested calls.
 @kotlin.native.concurrent.ThreadLocal
 private object TemporaryDelegateShell {
     private var type: WinRTTemporaryDelegateInvocation? = null
     private var spare: WinRTGeneratedDelegateReference? = null
+    private var otherType: WinRTTemporaryDelegateInvocation? = null
+    private var otherSpare: WinRTGeneratedDelegateReference? = null
 
     fun take(invocation: WinRTTemporaryDelegateInvocation): WinRTGeneratedDelegateReference? {
-        if (type !== invocation) return null
-        return spare.also { spare = null }
+        if (type === invocation) return spare.also { spare = null }
+        if (otherType !== invocation) return null
+        return otherSpare.also { otherSpare = null }
     }
 
     fun keep(invocation: WinRTTemporaryDelegateInvocation, value: WinRTGeneratedDelegateReference) {
+        if (type !== invocation && spare != null) {
+            otherType = type
+            otherSpare = spare
+        }
         type = invocation
         spare = value
     }

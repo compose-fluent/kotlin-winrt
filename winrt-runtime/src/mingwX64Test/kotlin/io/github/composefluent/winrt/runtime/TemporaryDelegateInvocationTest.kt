@@ -228,16 +228,21 @@ class TemporaryDelegateInvocationTest {
                 assertEquals(initial, host.currentReferenceCount())
                 repeat(3) { call(false) }
                 assertEquals(2, constructions)
+                var otherConstructions = 0
                 val other = object : WinRTTemporaryDelegateInvocation(type, { owner ->
+                    otherConstructions++
                     object : WinRTGeneratedDelegateReference(owner), TemporaryNumber {
                         override val primaryTypeHandle get() = type
                         override fun invoke() = 71
                     }
                 }, reusable = true) {}
-                val pointer = source.acquireOwnedPointer().value
-                assertEquals(71, other.consumeAfterLookup(pointer, other.cachedCandidate(pointer)) { (it as TemporaryNumber)() })
-                call(false)
-                assertEquals(3, constructions)
+                repeat(3) {
+                    val pointer = source.acquireOwnedPointer().value
+                    assertEquals(71, other.consumeAfterLookup(pointer, other.cachedCandidate(pointer)) { (it as TemporaryNumber)() })
+                    call(false)
+                }
+                assertEquals(2, constructions)
+                assertEquals(1, otherConstructions)
                 assertEquals(initial, host.currentReferenceCount())
             }
         }
