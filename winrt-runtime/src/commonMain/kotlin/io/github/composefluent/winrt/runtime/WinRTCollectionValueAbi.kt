@@ -181,6 +181,9 @@ private fun WinRTCollectionReferenceBase.invokeElements(slot: Int, call: Prepare
 internal fun <T> WinRTCollectionReferenceBase.projectedListGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
     readListElement(index.toListIndex(), adapter) { invokeAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, it) }
 
+internal fun WinRTVectorReference.projectedStringGet(index: Int): String =
+    consumeOwnedHString(invokeAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index.toListIndex()))
+
 private fun Int.toListIndex(): UInt {
     require(this >= 0) { "index must be non-negative." }
     return toUInt()

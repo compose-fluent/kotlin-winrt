@@ -1044,7 +1044,10 @@ object WinRTListProjection {
         val element: WinRTReferenceValueAdapter<T>,
         val type: WinRTTypeHandle,
         val directSlots: Boolean,
-    )
+    ) {
+        // Only the built-in adapter owns an HSTRING directly. Equal IIDs can still have custom mappings.
+        val directStrings = preferDirectVectorSlots && directSlots && element === WinRTReferenceValueAdapters.string
+    }
 
     class FromAbiHelper<T> private constructor(
         private val vector: WinRTVectorReference,
@@ -1060,13 +1063,16 @@ object WinRTListProjection {
         ) : this(vector, Layout(elementAdapter, primaryTypeHandle, directSlots = false))
 
         private val elementAdapter get() = layout.element
-        private val directSlots get() = layout.directSlots
+        private val directStrings get() = preferDirectVectorSlots && layout.directStrings
         override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
         override val nativeObject: ComObjectReference get() = vector
         override val size: Int get() = vector.listSize()
-        override fun get(index: Int): T =
-            if (preferDirectVectorSlots && directSlots) vector.projectedListGet(index, elementAdapter)
-            else vector.listGet(index, elementAdapter)
+        @Suppress("UNCHECKED_CAST")
+        override fun get(index: Int): T = when {
+            directStrings -> vector.projectedStringGet(index) as T
+            preferDirectVectorSlots && layout.directSlots -> vector.projectedListGet(index, elementAdapter)
+            else -> vector.listGet(index, elementAdapter)
+        }
         override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
         override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
@@ -1074,7 +1080,7 @@ object WinRTListProjection {
         override fun add(element: T): Boolean {
             // Only this projection constructs its own concrete vector. A standalone
             // adapter must still dispatch through the caller's virtual append().
-            if (preferDirectVectorSlots && directSlots && elementAdapter === WinRTReferenceValueAdapters.string && element is String) {
+            if (directStrings && element is String) {
                 WinRTProjectionIntrinsic.setString(vector, WinRTCollectionSlots.VectorAppend, element)
                 return true
             }

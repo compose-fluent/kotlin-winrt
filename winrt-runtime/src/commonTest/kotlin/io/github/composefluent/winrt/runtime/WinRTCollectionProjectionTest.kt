@@ -67,6 +67,7 @@ class WinRTCollectionProjectionTest {
         ) {
             override val abiValueIsComReference = false
             override fun createOutputMarshaler(value: String) = strings.createOutputMarshaler("[$value]")
+            override fun projectOwnedAbi(pointer: RawAddress) = "<${strings.projectOwnedAbi(pointer)}>"
             override fun disposeAbi(pointer: RawAddress) = strings.disposeAbi(pointer)
         }
         val iid = vectorInterfaceIdFor(strings)
@@ -87,6 +88,9 @@ class WinRTCollectionProjectionTest {
                     assertEquals(2u, snapshot.size())
                     assertEquals(expected, vector.getElement(0u, strings))
                     assertEquals(expected, snapshot.getElement(0u, strings))
+                    checkNotNull(WinRTListProjection.fromBorrowedAbi(vector.pointer.asRawAddress(), adapter)).use { list ->
+                        assertEquals(if (adapter === strings) item else "<$expected>", list[0])
+                    }
                 }
             }
             val iterable = WinRTIterableProjection.fromManaged(source, adapter)
@@ -101,7 +105,7 @@ class WinRTCollectionProjectionTest {
         }
         checkCollection("left", strings, "left")
         checkCollection("middle", decorated, "[middle]")
-        checkCollection("right", strings, "right")
+        checkCollection("", strings, "")
         checkCollection("last", decorated, "[last]")
         assertEquals(16, releases)
     }
