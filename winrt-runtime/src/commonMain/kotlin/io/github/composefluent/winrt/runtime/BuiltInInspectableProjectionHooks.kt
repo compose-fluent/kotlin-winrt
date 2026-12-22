@@ -9,9 +9,11 @@ internal object WinRTBuiltInProjectionRuntimeHooks {
     private var registered = false
 
     fun ensureRegistered() {
-        if (registered || !FeatureSwitches.enableDefaultCustomTypeMappings) {
-            return
-        }
+        if (!registered) registerIfEnabled()
+    }
+
+    private fun registerIfEnabled() {
+        if (!FeatureSwitches.enableDefaultCustomTypeMappings) return
         registrationLock.withLock {
             if (registered) {
                 return@withLock

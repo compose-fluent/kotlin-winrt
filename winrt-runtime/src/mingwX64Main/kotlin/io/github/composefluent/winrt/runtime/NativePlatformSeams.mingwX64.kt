@@ -172,14 +172,43 @@ internal actual fun tryConsumeQueriedScalarArray(
     try {
         val length = result.getIntAt(3)
         if (adapter.queriedScalarReader === WinRTScalarReaders.int32 && adapter.abiLayout.byteSize == 4L) {
-            return readPackedInt32Array(data, length) { value ->
-                if (value in Byte.MIN_VALUE..Byte.MAX_VALUE) value else ArrayInt32Box.get(value)
-            }
+            return readBoxedInt32Array(data, length)
         }
         return adapter.readOwnedArray(length, data)
     } finally {
         kotlin_winrt_release_scalar_array_result(data.value.toULong(), pointer.value.toULong())
     }
+}
+
+// Win64 stores the first Int32 in the low half of an unaligned word.
+// Only fetch complete pairs. A final scalar occupies exactly four bytes.
+private fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
+    val result = arrayOfNulls<Any?>(length)
+    if (length == 0) return result
+    val small = SmallArrayInts.values
+    var index = 0
+    var address = data.value
+    while (index < length - 1) {
+        val pair = readNativeWord(address)
+        result[index] = small.boxArrayInt32(pair.toInt())
+        result[index + 1] = small.boxArrayInt32((pair shr 32).toInt())
+        index += 2
+        address += Long.SIZE_BYTES
+    }
+    if (index < length) result[index] = small.boxArrayInt32(PlatformAbi.readInt32(RawAddress(address)))
+    return result
+}
+
+// Keep the already interned Native boxes erased when they are stored in
+// a reference array. Re-boxing an Int installs a GC frame even on a hit.
+private object SmallArrayInts {
+    val values = Array<Any>(Byte.MAX_VALUE - Byte.MIN_VALUE + 1) { it + Byte.MIN_VALUE }
+}
+
+@Suppress("NOTHING_TO_INLINE")
+private inline fun Array<Any>.boxArrayInt32(value: Int): Any {
+    val index = value - Byte.MIN_VALUE
+    return if (index in indices) this[index] else ArrayInt32Box.get(value)
 }
 
 // Kotlin/Native already interns signed byte-sized Ints. Across repeated reads

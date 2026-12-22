@@ -56,6 +56,42 @@ class RuntimeClassProjectionCacheTest {
     }
 
     @Test
+    fun owned_erased_array_returns_fresh_values_and_observes_a_later_factory() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            val name = WinRTReferenceTypeNames.boxedReferenceArray("Int32")
+            val iid = IID.IReferenceArrayOfInt32
+            // Exercise both halves of each packed pair and the odd final scalar.
+            val values = (listOf(Int.MIN_VALUE, -129) + (-128..127) + listOf(128, 1729, Int.MAX_VALUE)).toTypedArray()
+            val definition = ValueBoxingInterop.createReferenceArrayInterfaceDefinition(iid, values)
+            WinRTInspectableComObject(listOf(definition), defaultInterfaceId = iid, runtimeClassName = name).use { host ->
+                host.createReference(IID.IInspectable).use { source ->
+                    val count = host.currentReferenceCount()
+                    fun read() = ComWrappersSupport.createRcwForOwnedComObject(source.acquireOwnedPointer().asRawAddress())
+
+                    @Suppress("UNCHECKED_CAST")
+                    val first = read() as Array<Any?>
+                    assertEquals(values.toList(), first.toList())
+                    first[3] = null
+                    assertEquals(values.toList(), (read() as Array<*>).toList())
+                    assertNull(first[3])
+                    assertEquals(count, host.currentReferenceCount())
+
+                    ComWrappersSupport.registerRuntimeClassFactory(name) { it }
+                    (read() as IInspectableReference).use { reference ->
+                        assertSame(reference, read())
+                        assertEquals(count + 1, host.currentReferenceCount())
+                    }
+                    assertEquals(count, host.currentReferenceCount())
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun borrowed_erased_scalar_releases_the_queried_reference_and_honors_late_factory() {
         // The C++ consumer borrows the object and owns the reference returned by as<IReference<T>>.
         // Kotlin's registered projection factory has precedence over built-in unboxing.

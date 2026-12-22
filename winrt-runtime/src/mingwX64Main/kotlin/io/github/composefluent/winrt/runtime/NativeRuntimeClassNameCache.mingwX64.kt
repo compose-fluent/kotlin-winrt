@@ -44,15 +44,19 @@ internal class NativeRuntimeClassNameCache {
         return read(pointer)
     }
 
-    private fun decode(result: Vector128): String? {
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun decode(result: Vector128): String? {
         if (result.getIntAt(2) < 0) return null
-        val flags = result.getIntAt(3)
         // The COM callback may have replaced the cache. The native comparison
         // used the current state after that callback, so use its current text.
-        if (flags and 1 != 0) return text
+        if (result.getIntAt(3) and 1 != 0) return text
+        return decodeMiss(result)
+    }
+
+    private fun decodeMiss(result: Vector128): String? {
         val handle = result.getLongAt(0)
         if (handle == 0L) return null
-        if (flags and 2 == 0) return consumeOwnedHString(RawAddress(handle))
+        if (result.getIntAt(3) and 2 == 0) return consumeOwnedHString(RawAddress(handle))
         val decoded = try {
             // The bounded native cache has taken the ABI output ownership.
             // Read its text without duplicating or releasing that owner.
