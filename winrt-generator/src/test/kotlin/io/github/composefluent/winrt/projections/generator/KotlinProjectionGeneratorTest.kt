@@ -16181,6 +16181,8 @@ class KotlinProjectionGeneratorTest {
             isSealedType = true,
             baseTypeName = base.qualifiedName,
             defaultInterfaceName = derivedDefault.qualifiedName,
+            availability = WinRTAvailabilityMetadata(marshalingBehavior = 2L),
+            activation = WinRTActivationShape(isActivatable = true),
             implementedInterfaces = listOf(
                 WinRTInterfaceImplementationDefinition(derivedDefault.qualifiedName, isDefault = true),
                 WinRTInterfaceImplementationDefinition(derivedNonDefault.qualifiedName),
@@ -16206,6 +16208,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(baseContents, baseContents.contains("getDefaultInterfaceObjectReference(0)"))
         assertTrue(baseContents, normalizedBaseContents.contains("WinRTFastAbiInt32Getter(hierarchyIndex = 0, slot = 6)"))
         assertTrue(derivedContents, normalizedDerivedContents.contains("WinRTFastAbiBaseSlots(firstSlot = 7, count = 1)"))
+        assertTrue(derivedContents, normalizedDerivedContents.contains("return Derived(reference, false)"))
+        assertTrue(derivedContents, normalizedDerivedContents.contains("@WinRTActivationInt32Getter"))
+        assertFalse(baseContents, baseContents.contains("__winrtActivateUnpublished"))
         assertTrue(baseContents, normalizedBaseContents.contains("_defaultInterface, 7,"))
         assertTrue(
             derivedContents,

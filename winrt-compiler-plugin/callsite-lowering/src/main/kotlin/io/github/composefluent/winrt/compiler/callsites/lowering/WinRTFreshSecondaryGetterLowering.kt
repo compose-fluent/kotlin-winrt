@@ -22,6 +22,7 @@ import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
+import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstructorCall
@@ -67,6 +68,8 @@ private fun IrCall.fastAbiSlots(fresh: IrConstructorCall): Pair<Int, Int>? {
 private val activationGetter = FqName("io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter")
 private val beginActivation = CallableId(activationGetter.parent(), Name.identifier("beginTemporaryActivation"))
 private val endActivation = CallableId(activationGetter.parent(), Name.identifier("endTemporaryActivation"))
+private val beginFastActivation = CallableId(activationGetter.parent(), Name.identifier("beginTemporaryObjectActivation"))
+private val endFastActivation = CallableId(activationGetter.parent(), Name.identifier("endTemporaryObjectActivation"))
 
 /** Supply a real owner before the original getter. Only the identity entry may be withdrawn. */
 private fun IrCall.lowerActivatedGetter(
@@ -74,10 +77,12 @@ private fun IrCall.lowerActivatedGetter(
     file: IrFile,
     scope: IrSymbol?,
     fresh: IrConstructorCall,
+    readBase: ((IrVariable) -> IrExpression)? = null,
 ): IrExpression? {
     if (scope == null || fresh.symbol.owner.parameters.isNotEmpty() || fresh.arguments.isNotEmpty()) return null
-    val owner = symbol.owner.parent as? IrClass ?: return null
-    if (fresh.symbol.owner.parent != owner || owner.typeParameters.isNotEmpty()) return null
+    val owner = fresh.symbol.owner.parent as? IrClass ?: return null
+    if (owner.typeParameters.isNotEmpty() || (readBase == null && symbol.owner.parent != owner)) return null
+    val fastAbi = owner.getAnnotation(fastAbiBases) != null
     val factory = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
         it.name.asString() == "ActivationFactory" && it.kind == ClassKind.OBJECT
     } ?: return null
@@ -87,8 +92,8 @@ private fun IrCall.lowerActivatedGetter(
             !it.isSuspend && it.typeParameters.isEmpty()
     } ?: return null
     val finder = plugin.finderForSource(file)
-    val begin = finder.findFunctions(beginActivation).singleOrNull() ?: return null
-    val end = finder.findFunctions(endActivation).singleOrNull() ?: return null
+    val begin = finder.findFunctions(if (fastAbi) beginFastActivation else beginActivation).singleOrNull() ?: return null
+    val end = finder.findFunctions(if (fastAbi) endFastActivation else endActivation).singleOrNull() ?: return null
     val input = begin.owner.parameters.singleOrNull() ?: return null
     if (!fresh.type.isSubtypeOfClass(input.type.classOrNull ?: return null) ||
         begin.owner.returnType != plugin.irBuiltIns.longType || end.owner.returnType != plugin.irBuiltIns.unitType ||
@@ -107,7 +112,7 @@ private fun IrCall.lowerActivatedGetter(
         val key = irTemporary(builder.irCall(begin).apply { arguments[0] = builder.irGet(receiver) }, "registration")
         +builder.irTry(
             type = getter.type,
-            tryResult = getter.apply { arguments[0] = builder.irGet(receiver) },
+            tryResult = readBase?.invoke(receiver) ?: getter.apply { arguments[0] = builder.irGet(receiver) },
             catches = emptyList(),
             finallyExpression = builder.irCall(end).apply {
                 arguments[0] = builder.irGet(receiver)
@@ -149,8 +154,7 @@ internal fun lowerFreshSecondaryGetters(module: IrModuleFragment, plugin: IrPlug
             if (!fresh.type.isSubtypeOfClass(receiverType)) return call
             val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
             val builder = DeclarationIrBuilder(plugin, scope, call.startOffset, call.endOffset)
-            return builder.irBlock(resultType = call.type) {
-                val receiver = irTemporary(fresh, "receiver")
+            fun read(receiver: IrVariable): IrExpression = builder.irBlock(resultType = call.type) {
                 val result = irTemporary(irCall(helper).apply {
                     arguments[0] = irGet(receiver)
                     if (iidWords != null) {
@@ -165,6 +169,12 @@ internal fun lowerFreshSecondaryGetters(module: IrModuleFragment, plugin: IrPlug
                 +irIfThenElse(call.type, irEquals(irGet(result), irLong(Long.MIN_VALUE)),
                     call.apply { arguments[0] = irGet(receiver) },
                     irCall(toInt).apply { arguments[0] = irGet(result) })
+            }
+            if (base != null) {
+                call.lowerActivatedGetter(plugin, currentFile, scope, fresh, ::read)?.let { return it }
+            }
+            return builder.irBlock(resultType = call.type) {
+                +read(irTemporary(fresh, "receiver"))
             }
         }
     })

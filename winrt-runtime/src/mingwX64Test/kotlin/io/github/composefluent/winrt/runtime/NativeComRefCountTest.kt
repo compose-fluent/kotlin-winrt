@@ -41,8 +41,26 @@ class NativeComRefCountTest {
         assertEquals(0, state.count)
     }
 
+    @Test
+    fun fresh_base_activation_retires_identity_even_on_getter_failure() = withBaseCall { state ->
+        val pointer = state.owner.pointer.asRawAddress()
+        FastAbiDerived.ActivationFactory.source = state.owner
+        state.hr = KnownHResults.E_FAIL
+        try {
+            val failure = assertFailsWith<WinRTRuntimeException> { FastAbiDerived().scalar }
+            assertEquals(state.hr, failure.hResult)
+            // A full findObject miss would query IUnknown after the source's last Release.
+            kotlin.test.assertNull(ComWrappersSupport.pendingTemporaryDelegate(pointer.value))
+            assertEquals(listOf("add source", "release source", "enter", "closed", "read base", "release source"), state.events)
+            assertEquals(0, state.count)
+        } finally {
+            FastAbiDerived.ActivationFactory.source = null
+        }
+    }
+
     private fun withBaseCall(block: (BaseCall) -> Unit) = memScoped<Unit> {
         val table = allocArray<COpaquePointerVar>(9)
+        table[0] = staticCFunction(::baseIdentity)
         table[1] = staticCFunction(::baseAddRef)
         table[2] = staticCFunction(::baseRelease)
         table[6] = staticCFunction(::nullBase)
@@ -122,18 +140,38 @@ private abstract class FastAbiBase : IWinRTObject {
 }
 
 @WinRTFastAbiBaseSlots(6, 2)
-private class FastAbiDerived(override val nativeObject: IUnknownReference) : FastAbiBase()
+private class FastAbiDerived(override val nativeObject: IUnknownReference) : FastAbiBase() {
+    constructor() : this(checkNotNull(ActivationFactory.source))
+
+    object ActivationFactory {
+        var source: IUnknownReference? = null
+
+        @PublishedApi
+        internal fun __winrtActivateUnpublished() = FastAbiDerived(checkNotNull(source))
+    }
+}
+
+private fun baseIdentity(self: COpaquePointer?, iid: COpaquePointer?, result: CPointer<COpaquePointerVar>?): Int {
+    if (result == null) return KnownHResults.E_POINTER.value
+    result.pointed.value = null
+    if (self == null || iid == null) return KnownHResults.E_POINTER.value
+    if (PlatformAbi.readGuid(RawAddress(iid.rawValue.toLong())) != IID.IUnknown) return KnownHResults.E_NOINTERFACE.value
+    baseAddRef(self)
+    result.pointed.value = self
+    return KnownHResults.S_OK.value
+}
 
 private fun baseScalar(self: COpaquePointer?, out: CPointer<IntVar>?): Int {
     val state = baseState(self)
     state.events.add(if (self == state.base && state.count == 1) "read base" else "invalid lease")
     out!!.pointed.value = Int.MIN_VALUE
-    return KnownHResults.S_OK.value
+    return state.hr.value
 }
 
 private class BaseCall(val owner: IUnknownReference, val base: COpaquePointer) {
     val events = mutableListOf<String>()
     var count = 1
+    var hr = KnownHResults.S_OK
 }
 
 private fun baseState(self: COpaquePointer?): BaseCall =

@@ -1305,7 +1305,7 @@ object ComWrappersSupport {
 
     // As with registerRuntimeClassWrapper, a concurrent cache winner keeps its identity.
     // The getter still runs on the newly constructed receiver. Never activate it again.
-    internal fun publishActivation(value: WinRTNativeProjectionInput, address: RawAddress, canScope: Boolean): Long {
+    internal fun publishActivation(value: IWinRTObject, address: RawAddress, canScope: Boolean): Long {
         if (PlatformAbi.isNull(address)) return 0L
         val key = rcwCacheKey(address)
         val directKey = PlatformAbi.pointerKey(address)
@@ -1316,7 +1316,7 @@ object ComWrappersSupport {
         return 0L
     }
 
-    internal fun retireActivation(key: Long, value: WinRTNativeProjectionInput) {
+    internal fun retireActivation(key: Long, value: IWinRTObject) {
         if (key != 0L) rcwCache.retireUnobserved(key, value)
     }
 

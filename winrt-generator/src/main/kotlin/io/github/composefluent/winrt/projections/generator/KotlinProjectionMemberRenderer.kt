@@ -571,14 +571,25 @@ internal fun KotlinProjectionRenderer.prepareBoundPropertyCalls(
     return calls
 }
 
+// The inherited metadata wrapper still normalizes its input and publishes identity.
+// Only an agile, sealed activation can supply the typed wrapper before publication.
+private fun KotlinTypeProjectionPlan.hasAgileDefaultActivation(): Boolean =
+    KotlinProjectionCompanionKind.ActivationFactory in companionKinds && composableFactoryBindings.isEmpty() &&
+        activationMarshalingType == io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType.Agile &&
+        usesInnerForDefaultInterface()
+
+internal fun KotlinTypeProjectionPlan.supportsScopedFastAbiActivation(): Boolean =
+    fastAbiClassDescriptor != null && type.isSealedType && type.genericParameterCount == 0 &&
+        defaultInterfaceIid != null && runtimeClassBaseTypeName?.let(typesByQualifiedName::get)?.isFastAbi == true &&
+        KotlinProjectionCompanionKind.ComposableFactory !in companionKinds && hasAgileDefaultActivation()
+
 internal fun KotlinTypeProjectionPlan.supportsScopedActivation(binding: KotlinProjectionInstanceMemberBinding): Boolean =
     binding.bindingName.endsWith("_GETTER_SLOT") && binding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
         binding.ownerCachePropertyName == "_defaultInterface" && binding.ownerInterfaceQualifiedName == defaultInterfaceName &&
         binding.slotInterfaceQualifiedName == defaultInterfaceName && binding.slot != null && binding.slot >= 6 &&
         binding.parameterBindings.isEmpty() && !binding.suppressHResultCheck &&
-        KotlinProjectionCompanionKind.ActivationFactory in companionKinds && usesUnpublishedSealedRuntimeClassFactory() &&
-        activationMarshalingType == io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType.Agile &&
-        composableFactoryBindings.isEmpty() && fastAbiClassDescriptor == null && usesInnerForDefaultInterface()
+        (supportsScopedFastAbiActivation() ||
+            (fastAbiClassDescriptor == null && usesUnpublishedSealedRuntimeClassFactory() && hasAgileDefaultActivation()))
 
 internal fun KotlinProjectionRenderer.renderBoundProperty(
     plan: KotlinTypeProjectionPlan,

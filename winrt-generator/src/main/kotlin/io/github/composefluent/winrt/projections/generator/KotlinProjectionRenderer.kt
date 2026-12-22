@@ -1173,7 +1173,8 @@ class KotlinProjectionRenderer(
             CodeBlock.of("null")
         }
         val runtimeClassBaseTypeName = plan.runtimeClassBaseTypeName
-        val usesUnpublishedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
+        val scopedFastAbi = retainsFactories(plan) && plan.supportsScopedFastAbiActivation()
+        val usesUnpublishedFactory = plan.usesUnpublishedSealedRuntimeClassFactory() || scopedFastAbi
         val wrapperInner = plan.scopedWrapperInput(
             builder,
             if (usesUnpublishedFactory) CodeBlock.of("_inner") else plan.wrapperInput("_inner"),
@@ -1446,7 +1447,7 @@ class KotlinProjectionRenderer(
         if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds && retainsFactories(plan)) {
             builder.addFunction(
                 FunSpec.constructorBuilder()
-                    .callThisConstructor(CodeBlock.of("ActivationFactory.activate(), %L", if (usesUnpublishedFactory) "true" else "kotlin.Unit"))
+                    .callThisConstructor(CodeBlock.of("ActivationFactory.activate(), %L", if (usesUnpublishedFactory && !scopedFastAbi) "true" else "kotlin.Unit"))
                     .build(),
             )
             renderFactoryConstructors(plan).forEach(builder::addFunction)
@@ -1511,7 +1512,8 @@ class KotlinProjectionRenderer(
             KotlinProjectionCompanionKind.Metadata in plan.companionKinds) {
             builder.addType(buildMetadataCompanionShell(plan, staticMethods, staticProperties, staticEvents))
         }
-        appendCompanionShells(builder, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata))
+        appendCompanionShells(builder, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata),
+            scopedFastAbi = scopedFastAbi)
         return builder.build()
     }
 

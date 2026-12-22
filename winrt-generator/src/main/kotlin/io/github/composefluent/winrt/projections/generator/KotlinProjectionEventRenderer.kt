@@ -441,18 +441,20 @@ internal fun KotlinProjectionRenderer.appendCompanionShells(
     builder: TypeSpec.Builder,
     plan: KotlinTypeProjectionPlan,
     excludeKinds: Set<KotlinProjectionCompanionKind> = emptySet(),
+    scopedFastAbi: Boolean = false,
 ) {
     plan.companionKinds
         .filterNot(excludeKinds::contains)
         .filter { it !in setOf(KotlinProjectionCompanionKind.ActivationFactory, KotlinProjectionCompanionKind.ComposableFactory) || retainsFactories(plan) }
         .forEach { kind ->
-            builder.addType(buildCompanionShell(kind, plan))
+            builder.addType(buildCompanionShell(kind, plan, scopedFastAbi))
         }
 }
 
 internal fun KotlinProjectionRenderer.buildCompanionShell(
     kind: KotlinProjectionCompanionKind,
     plan: KotlinTypeProjectionPlan,
+    scopedFastAbi: Boolean = false,
 ): TypeSpec = when (kind) {
     KotlinProjectionCompanionKind.Metadata ->
         TypeSpec.companionObjectBuilder("Metadata")
@@ -529,7 +531,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                     .build(),
             )
             .apply {
-                if (plan.instanceMemberBindings.any(plan::supportsScopedActivation)) {
+                if (scopedFastAbi || (plan.fastAbiClassDescriptor == null && plan.instanceMemberBindings.any(plan::supportsScopedActivation))) {
                     val type = ClassName(plan.packageName, plan.type.name)
                     addFunction(
                         FunSpec.builder("__winrtActivateUnpublished")
