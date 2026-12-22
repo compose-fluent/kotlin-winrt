@@ -745,9 +745,14 @@ class WinRTCallSiteLoweringContractTest {
         assertEquals(1, method.countOccurrences("kotlinWinRTAbiInvoke_"), method)
         assertTrue(sharedAbiBytecode(method).contains("MethodHandle.invokeExact:(Ljava/lang/foreign/MemorySegment;JJJJ)I"))
         assertEquals(0, method.countOccurrences("MemorySegment.ofAddress:(J)"))
-        val cleanupLocals = method.readPointerFrameLocals().takeLast(4).distinct()
-        assertEquals(2, cleanupLocals.size)
-        assertTrue(cleanupLocals[0] > cleanupLocals[1], cleanupLocals.toString())
+        // The success path reads both fields in ABI order. Failure disposal reads
+        // the same scratch frames in reverse, independent of JVM local numbering.
+        val constructor = "WinRTComposableFactoryResult.\"<init>\""
+        val resultLocals = method.substringBefore(constructor).readPointerFrameLocals()
+        val cleanupLocals = method.substringAfter(constructor).readPointerFrameLocals()
+        assertEquals(2, resultLocals.size, method)
+        assertEquals(2, resultLocals.distinct().size, method)
+        assertEquals(resultLocals.asReversed(), cleanupLocals, method)
         assertTrue(
             Regex("""composableOutputs-[^(]+\([^)]*ComObjectReference, int, long\);""")
                 .containsMatchIn(bytecode),
