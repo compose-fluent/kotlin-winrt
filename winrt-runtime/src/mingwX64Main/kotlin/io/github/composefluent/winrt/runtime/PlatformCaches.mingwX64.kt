@@ -6,6 +6,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import androidx.collection.MutableIntObjectMap
 import androidx.collection.MutableLongObjectMap
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
@@ -19,6 +20,19 @@ private const val EVENT_PUBLISHER_BATCH = 1024
 private const val NO_COLLECTION = 0
 private const val FIRST_COLLECTION = 1
 private const val BACKLOG_COLLECTION = 2
+
+internal actual typealias EventIndexTable<V> = MutableIntObjectMap<V>
+
+internal actual fun <V> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
+
+internal actual fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
+    remove(index)
+    return isEmpty()
+}
+
+// The first event stays inline. Reserve the next seven so eight simultaneous
+// indices don't require a second set of backing arrays.
+internal actual fun createEventIndex(): EventIndexTable<EventSourceState.CacheReference> = EventIndexTable(7)
 
 internal actual class EventPublisherTable actual constructor() {
     // The surrounding event cache serializes reads, writes and shutdown drains.

@@ -4,6 +4,17 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.reflect.KClass
 
+// Only publishers with more than two events or an explicit key need a table.
+internal expect class EventIndexTable<V> {
+    operator fun set(key: Int, value: V)
+}
+
+internal expect fun <V> EventIndexTable<V>.stateAt(index: Int): V?
+
+internal expect fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean
+
+internal expect fun createEventIndex(): EventIndexTable<EventSourceState.CacheReference>
+
 /** Caller holds the event cache lock. Entries retired by an update are closed after unlocking. */
 internal expect class EventPublisherTable() {
     operator fun get(key: Long): EventSourceCache.CacheEntry?

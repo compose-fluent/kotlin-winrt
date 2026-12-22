@@ -11,6 +11,19 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
+internal actual class EventIndexTable<V> : HashMap<Int, V>() {
+    actual operator fun set(key: Int, value: V) { put(key, value) }
+}
+
+internal actual fun <V> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
+
+internal actual fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
+    remove(index)
+    return isEmpty()
+}
+
+internal actual fun createEventIndex(): EventIndexTable<EventSourceState.CacheReference> = EventIndexTable()
+
 internal actual class EventPublisherTable actual constructor() {
     private val entries = MutableLongObjectMap<EventSourceCache.CacheEntry>()
 

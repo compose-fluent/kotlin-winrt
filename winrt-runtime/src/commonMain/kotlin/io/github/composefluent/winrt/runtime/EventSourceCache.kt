@@ -171,7 +171,7 @@ internal object EventSourceCache {
             if (additional is EventSourceState.CacheReference) {
                 if (additional.index == index) additional else null
             } else {
-                indexMap(additional)[index]
+                indexMap(additional).stateAt(index)
             }
 
         fun setState(
@@ -202,7 +202,7 @@ internal object EventSourceCache {
                 additionalStates = state
                 return
             }
-            val entries = HashMap<Int, EventSourceState.CacheReference>()
+            val entries = createEventIndex()
             if (previous != null && previous.index != index) entries[previous.index] = previous
             entries[index] = state
             additionalStates = entries
@@ -226,15 +226,14 @@ internal object EventSourceCache {
                 return
             }
             val entries = indexMap(additional)
-            if (entries[index] === state) {
-                entries.remove(index)
-                if (entries.isEmpty()) additionalStates = null
+            if (entries.stateAt(index) === state && entries.removeAndIsEmpty(index)) {
+                additionalStates = null
             }
         }
 
         @Suppress("UNCHECKED_CAST")
-        private fun indexMap(additional: Any): MutableMap<Int, EventSourceState.CacheReference> =
-            additional as MutableMap<Int, EventSourceState.CacheReference>
+        private fun indexMap(additional: Any): EventIndexTable<EventSourceState.CacheReference> =
+            additional as EventIndexTable<EventSourceState.CacheReference>
 
         fun resolveOwnedTarget(interfaceId: Guid, lease: RawComObjectReferenceSupport?): RawAddress =
             try {
