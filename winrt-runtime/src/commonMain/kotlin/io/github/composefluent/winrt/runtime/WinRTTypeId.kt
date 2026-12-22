@@ -151,6 +151,44 @@ object WinRTTypeRegistry {
         return lock.withLock { transform(byClass[type] as? WinRTTypeId<T>).also { index(it) } }
     }
 
+    /** Incremental registration must retain the rest of an existing descriptor, including enum and exception metadata. */
+    internal fun <T : Any> registerMetadata(
+        type: KClass<T>,
+        projectedTypeName: String,
+        helperType: KClass<*>? = null,
+        guid: Guid? = null,
+        iid: Guid? = null,
+        signature: String? = null,
+        boxedName: String? = null,
+        runtimeClassName: String? = null,
+        defaultInterface: KClass<*>? = null,
+        isRuntimeClass: Boolean = false,
+        enumAbiValue: ((T) -> Int)? = null,
+        enumEntries: Array<T>? = null,
+    ) {
+        update(type) { existing ->
+            WinRTTypeId(
+                kClass = type,
+                projectedTypeName = projectedTypeName,
+                guid = guid ?: existing?.guid,
+                iid = iid ?: existing?.iid,
+                signature = signature ?: existing?.signature,
+                enumAbiValue = enumAbiValue ?: existing?.enumAbiValue,
+                enumEntries = enumEntries ?: existing?.enumEntries,
+                isExceptionType = existing?.isExceptionType == true,
+                helperType = helperType ?: existing?.helperType,
+                defaultInterface = defaultInterface ?: existing?.defaultInterface,
+                boxedName = boxedName ?: existing?.boxedName,
+                runtimeClassName = runtimeClassName ?: existing?.runtimeClassName,
+                vftblType = existing?.vftblType,
+                isDelegate = existing?.isDelegate == true,
+                isRuntimeClass = isRuntimeClass || existing?.isRuntimeClass == true,
+                isWindowsRuntimeType = true,
+                aliases = existing?.aliases.orEmpty(),
+            )
+        }
+    }
+
     // The directory and Metadata can reach us in either order. Under the mapping lock,
     // inspect the active indexes directly, without re-entering a class initializer.
     @Suppress("UNCHECKED_CAST")

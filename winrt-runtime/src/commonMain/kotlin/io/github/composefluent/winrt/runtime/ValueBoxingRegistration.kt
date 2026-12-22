@@ -79,17 +79,11 @@ object WinRTValueBoxingRegistration {
             disposeTransferredValue = adapter::disposeAbi,
         )
         ValueBoxingInterop.registerAdapter(valueAdapter, registerMetadata = true)
-        Projections.registerCustomAbiTypeMapping(
-            publicType = type,
-            helperType = type,
-            abiTypeName = projectedTypeName,
-        )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        Projections.registerAbiMapping(
             type = type,
             projectedTypeName = projectedTypeName,
             helperType = type,
             signature = signature,
-            isWindowsRuntimeType = true,
         )
         arrayType?.let { TypeNameSupport.registerReferenceArrayType(type, it) }
         // Publish invalidation after every descriptor/name/adapter update. A resolver

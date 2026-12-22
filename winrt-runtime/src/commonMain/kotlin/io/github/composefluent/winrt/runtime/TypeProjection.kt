@@ -228,20 +228,14 @@ internal object WinRTBuiltInProjectionMappings {
     }
 
     private fun registerAlwaysOnMappings() {
-        Projections.registerCustomAbiTypeMapping(
-            publicType = KClass::class,
-            helperType = TypeProjection::class,
-            abiTypeName = "Windows.UI.Xaml.Interop.TypeName",
-        )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        Projections.registerAbiMapping(
             type = KClass::class,
             projectedTypeName = "Windows.UI.Xaml.Interop.TypeName",
             helperType = TypeProjection::class,
             signature = "struct(Windows.UI.Xaml.Interop.TypeName;string;enum(Windows.UI.Xaml.Interop.TypeKind;i4))",
             boxedName = WinRTReferenceTypeNames.boxedReference("Windows.UI.Xaml.Interop.TypeName"),
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerReferenceArrayType(
+        TypeNameSupport.registerReferenceArrayType(
             elementType = KClass::class,
             arrayType = emptyArray<KClass<*>>()::class,
         )

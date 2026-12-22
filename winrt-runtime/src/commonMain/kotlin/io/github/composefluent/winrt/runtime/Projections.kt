@@ -26,14 +26,11 @@ object Projections {
     ): Boolean {
         ensureProjectionMappingsRegistered()
         explicitProjectedTypeName(publicType)?.let { projectedTypeName ->
-            registerTypeDescriptor(
+            WinRTTypeRegistry.registerMetadata(
                 type = publicType,
                 projectedTypeName = projectedTypeName,
                 helperType = helperType,
-                runtimeClassName = publicType.registeredWinRTType()?.runtimeClassName,
                 defaultInterface = tryGetDefaultInterfaceTypeForRuntimeClassType(publicType),
-                isRuntimeClass = publicType.registeredWinRTType()?.isRuntimeClass == true,
-                isWindowsRuntimeType = true,
             )
         }
         return customTypeToHelperTypeMappings.putIfAbsent(publicType, helperType) == null
@@ -44,20 +41,36 @@ object Projections {
         helperType: KClass<*>,
         abiTypeName: String,
         isRuntimeClass: Boolean = false,
+    ): Boolean = registerAbiMapping(publicType, helperType, abiTypeName, isRuntimeClass)
+
+    /** Publish complete built-in and value mappings once, with the same first-writer rules as dynamic registrations. */
+    internal fun registerAbiMapping(
+        type: KClass<*>,
+        helperType: KClass<*>,
+        projectedTypeName: String,
+        isRuntimeClass: Boolean = false,
+        defaultInterface: KClass<*>? = null,
+        iid: Guid? = null,
+        signature: String? = null,
+        boxedName: String? = null,
     ): Boolean {
         ensureProjectionMappingsRegistered()
-        val helperAdded = customTypeToHelperTypeMappings.putIfAbsent(publicType, helperType) == null
-        val existing = publicType.registeredWinRTType()
-        registerTypeDescriptor(
-            type = publicType,
-            projectedTypeName = abiTypeName,
+        val helperAdded = customTypeToHelperTypeMappings.putIfAbsent(type, helperType) == null
+        val existing = type.registeredWinRTType()
+        WinRTTypeRegistry.registerMetadata(
+            type = type,
+            projectedTypeName = projectedTypeName,
             helperType = helperType,
-            runtimeClassName = if (isRuntimeClass) abiTypeName else publicType.registeredWinRTType()?.runtimeClassName,
-            defaultInterface = tryGetDefaultInterfaceTypeForRuntimeClassType(publicType),
+            runtimeClassName = if (isRuntimeClass) projectedTypeName else null,
+            defaultInterface = defaultInterface ?: existing?.defaultInterface ?: runtimeClassToDefaultInterfaceMappings[type],
             isRuntimeClass = isRuntimeClass,
-            isWindowsRuntimeType = true,
+            guid = iid,
+            iid = iid,
+            signature = signature,
+            boxedName = boxedName,
         )
-        return helperAdded || existing == null || existing.projectedTypeName != abiTypeName || existing.helperType != helperType
+        if (defaultInterface != null) runtimeClassToDefaultInterfaceMappings.putIfAbsent(type, defaultInterface)
+        return helperAdded || existing == null || existing.projectedTypeName != projectedTypeName || existing.helperType != helperType
     }
 
     /** Generated metadata knows the complete runtime class before its first publication. */
@@ -91,14 +104,13 @@ object Projections {
         require(runtimeClassName.isNotBlank()) { "Runtime class name must not be blank." }
         ensureProjectionMappingsRegistered()
         val existing = publicType.registeredWinRTType()
-        registerTypeDescriptor(
+        WinRTTypeRegistry.registerMetadata(
             type = publicType,
             projectedTypeName = runtimeClassName,
             helperType = findCustomHelperTypeMapping(publicType),
             runtimeClassName = runtimeClassName,
             defaultInterface = tryGetDefaultInterfaceTypeForRuntimeClassType(publicType),
             isRuntimeClass = true,
-            isWindowsRuntimeType = true,
         )
         if (baseRuntimeClassName != null) {
             WinUIAuthoredTypeMetadata.register(publicType, runtimeClassName, baseRuntimeClassName)
@@ -106,7 +118,6 @@ object Projections {
         return existing == null || existing.runtimeClassName != runtimeClassName || !existing.isRuntimeClass
     }
 
-    @Suppress("UNCHECKED_CAST")
     fun <T : Any> registerEnumType(
         type: KClass<T>,
         projectedTypeName: String,
@@ -118,17 +129,12 @@ object Projections {
         require(signature.isNotBlank()) { "Projected enum signature must not be blank." }
         ensureProjectionMappingsRegistered()
         val existing = type.registeredWinRTType()
-        registerTypeDescriptor(
+        WinRTTypeRegistry.registerMetadata(
             type = type,
             projectedTypeName = projectedTypeName,
-            helperType = existing?.helperType,
-            runtimeClassName = existing?.runtimeClassName,
-            defaultInterface = existing?.defaultInterface,
-            isRuntimeClass = false,
-            isWindowsRuntimeType = true,
             signature = signature,
-            enumAbiValue = { value -> abiValue(value as T) },
-            enumEntries = enumEntries as Array<Any>,
+            enumAbiValue = abiValue,
+            enumEntries = enumEntries,
         )
         WinRTValueBoxing.clearRuntimeClassProjectionPlans()
         return existing == null ||
@@ -172,14 +178,12 @@ object Projections {
     ): Boolean {
         ensureProjectionMappingsRegistered()
         explicitProjectedTypeName(runtimeClass)?.let { projectedTypeName ->
-            registerTypeDescriptor(
+            WinRTTypeRegistry.registerMetadata(
                 type = runtimeClass,
                 projectedTypeName = projectedTypeName,
                 helperType = findCustomHelperTypeMapping(runtimeClass),
                 runtimeClassName = inferRuntimeClassName(runtimeClass) ?: runtimeClass.registeredWinRTType()?.runtimeClassName,
                 defaultInterface = defaultInterface,
-                isRuntimeClass = runtimeClass.registeredWinRTType()?.isRuntimeClass == true,
-                isWindowsRuntimeType = true,
                 guid = defaultInterfaceId,
                 iid = defaultInterfaceId,
             )
@@ -313,45 +317,6 @@ object Projections {
 
     private fun explicitProjectedTypeName(type: KClass<*>): String? =
         type.registeredWinRTType()?.projectedTypeName
-
-    @Suppress("UNCHECKED_CAST")
-    private fun registerTypeDescriptor(
-        type: KClass<*>,
-        projectedTypeName: String,
-        helperType: KClass<*>?,
-        runtimeClassName: String?,
-        defaultInterface: KClass<*>?,
-        isRuntimeClass: Boolean,
-        isWindowsRuntimeType: Boolean,
-        guid: Guid? = null,
-        iid: Guid? = null,
-        signature: String? = null,
-        enumAbiValue: ((Any) -> Int)? = null,
-        enumEntries: Array<Any>? = null,
-    ) {
-        val kClass = type as KClass<Any>
-        WinRTTypeRegistry.update(kClass) { existing ->
-            WinRTTypeId(
-                kClass = kClass,
-                projectedTypeName = projectedTypeName,
-                guid = guid ?: existing?.guid,
-                iid = iid ?: existing?.iid,
-                signature = signature ?: existing?.signature,
-                enumAbiValue = enumAbiValue ?: existing?.enumAbiValue,
-                enumEntries = enumEntries ?: existing?.enumEntries,
-                isExceptionType = existing?.isExceptionType == true,
-                helperType = helperType ?: existing?.helperType,
-                defaultInterface = defaultInterface ?: existing?.defaultInterface,
-                boxedName = existing?.boxedName,
-                runtimeClassName = runtimeClassName ?: existing?.runtimeClassName,
-                vftblType = existing?.vftblType,
-                isDelegate = existing?.isDelegate == true,
-                isRuntimeClass = isRuntimeClass || existing?.isRuntimeClass == true,
-                isWindowsRuntimeType = isWindowsRuntimeType || existing?.isWindowsRuntimeType == true,
-                aliases = existing?.aliases.orEmpty(),
-            )
-        }
-    }
 
     private fun inferRuntimeClassName(type: KClass<*>): String? =
         type.registeredWinRTType()?.runtimeClassName

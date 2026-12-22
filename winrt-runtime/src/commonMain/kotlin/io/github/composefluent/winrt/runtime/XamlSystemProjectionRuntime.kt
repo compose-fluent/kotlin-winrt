@@ -666,27 +666,17 @@ internal object XamlSystemProjectionMappings {
         iid: Guid,
         aliases: Set<String> = emptySet(),
     ) {
-        @Suppress("UNCHECKED_CAST")
-        val helperKClass = helperType as KClass<Any>
-        Projections.registerCustomAbiTypeMapping(
-            publicType = type,
-            helperType = helperType,
-            abiTypeName = canonicalAbiTypeName,
-        )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        Projections.registerAbiMapping(
             type = type,
             projectedTypeName = canonicalAbiTypeName,
             helperType = helperType,
-            guid = iid,
             iid = iid,
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
-            type = helperKClass,
+        WinRTTypeRegistry.registerMetadata(
+            type = helperType,
             projectedTypeName = canonicalAbiTypeName,
             guid = iid,
             iid = iid,
-            isWindowsRuntimeType = true,
         )
         aliases.forEach { alias ->
             WinRTTypeRegistry.registerAlias(type, alias)
@@ -702,31 +692,19 @@ internal object XamlSystemProjectionMappings {
         signature: String,
         aliases: Set<String> = emptySet(),
     ) {
-        @Suppress("UNCHECKED_CAST")
-        val helperKClass = helperType as KClass<Any>
-        Projections.registerCustomAbiTypeMapping(
-            publicType = type,
-            helperType = helperType,
-            abiTypeName = runtimeClassName,
-            isRuntimeClass = true,
-        )
-        Projections.registerDefaultInterfaceType(type, defaultInterfaceType)
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
+        Projections.registerAbiMapping(
             type = type,
             projectedTypeName = runtimeClassName,
             helperType = helperType,
             signature = signature,
-            runtimeClassName = runtimeClassName,
             defaultInterface = defaultInterfaceType,
             isRuntimeClass = true,
-            isWindowsRuntimeType = true,
         )
-        CommonWinRTBuiltInProjectionMappings.registerMetadata(
-            type = helperKClass,
+        WinRTTypeRegistry.registerMetadata(
+            type = helperType,
             projectedTypeName = runtimeClassName,
             guid = defaultInterfaceIid,
             iid = defaultInterfaceIid,
-            isWindowsRuntimeType = true,
         )
         aliases.forEach { alias ->
             WinRTTypeRegistry.registerAlias(type, alias)
