@@ -30,21 +30,20 @@ internal object EventSourceCache {
             }
             if (reused) return
         }
-        val target = obj.tryGetWeakReference() ?: return
-        val retired = ComWrappersSupport.withProjectionFailureCleanup<AutoCloseable?>(target) {
+        val candidate = obj.tryGetWeakReference(::CacheEntry) ?: return
+        val retired = ComWrappersSupport.withProjectionFailureCleanup<CacheEntry?>(candidate) {
             val key = PlatformAbi.pointerKey(obj.pointer)
             withPublisher(key) { entry, alive ->
                 // Acquiring or resolving the weak reference can reenter unsubscribe.
                 // Return the unused weak owner for release outside the cache lock.
                 if (state.disposed) {
-                    target
+                    candidate
                 } else if (entry != null && alive) {
                     entry.setState(index, state)
-                    target
+                    candidate
                 } else {
-                    val created = CacheEntry(target)
-                    created.setState(index, state)
-                    caches.put(key, created)
+                    candidate.setState(index, state)
+                    caches.put(key, candidate)
                 }
             }
         }
@@ -87,7 +86,7 @@ internal object EventSourceCache {
             lock.enter()
             try {
                 entry = caches[key] ?: return action(null, false)
-                lease = entry.beginResolve()
+                lease = entry.beginResolveCall()
             } finally {
                 lock.exit()
             }
@@ -113,8 +112,8 @@ internal object EventSourceCache {
         try {
             entry = caches[objectPointerKey] ?: return RawAddress.Null
             if (entry.identity !== state.publisherIdentity) return RawAddress.Null
-            if (!entry.isTargetCallableInCurrentContext) onForeignApartment()
-            lease = entry.beginResolve()
+            if (!entry.isCallableInCurrentContext) onForeignApartment()
+            lease = entry.beginResolveCall()
         } finally {
             lock.exit()
         }
@@ -145,9 +144,9 @@ internal object EventSourceCache {
         entries.forEach(CacheEntry::close)
     }
 
-    internal class CacheEntry(
-        private val target: WeakReferenceReference,
-    ) : AutoCloseable {
+    // One weak interface per publisher. The entry itself owns the reference
+    // and uses the same resolve lease and apartment checks as a standalone weak reference.
+    internal class CacheEntry(owner: ComPtr) : WeakReferenceReference(owner) {
         // Addresses can be reused while a detached delegate still owns its token.
         // Share only this marker with registrations so they cannot retain the
         // cache entry, its other event states or its closed weak COM reference.
@@ -234,22 +233,11 @@ internal object EventSourceCache {
         private fun indexMap(additional: Any): MutableMap<Int, EventSourceState.CacheReference> =
             additional as MutableMap<Int, EventSourceState.CacheReference>
 
-        val isTargetCallableInCurrentContext: Boolean
-            get() = target.isCallableInCurrentContext
-
-        fun beginResolve(): RawComObjectReferenceSupport? = target.beginResolveCall()
-
-        fun isTargetAlive(lease: RawComObjectReferenceSupport?): Boolean = target.isTargetAlive(lease)
-
         fun resolveOwnedTarget(interfaceId: Guid, lease: RawComObjectReferenceSupport?): RawAddress =
             try {
-                target.withResolvedWeakReference(interfaceId, lease) { it }
+                withResolvedWeakReference(interfaceId, lease) { it }
             } catch (_: Throwable) {
                 RawAddress.Null
             }
-
-        override fun close() {
-            target.close()
-        }
     }
 }
