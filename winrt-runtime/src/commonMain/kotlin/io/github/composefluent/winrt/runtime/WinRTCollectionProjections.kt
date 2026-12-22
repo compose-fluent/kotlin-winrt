@@ -1175,6 +1175,54 @@ internal class MapLayouts<K, V>(
         get() = cachedHosts ?: MapHostLayouts(this).also { cachedHosts = it }
 }
 
+// The two dictionary interfaces share ownership and cache lookup, never an IID or a wrapper.
+private typealias MapWrapper<K, V, T> = (
+    ComPtr, WinRTTypeHandle, WinRTReferenceValueAdapter<K>, WinRTReferenceValueAdapter<V>, WinRTMapIteration<K, V>?,
+) -> T
+
+private inline fun <K, V, T : IWinRTObject> readMapAbi(
+    pointer: RawAddress,
+    keys: WinRTReferenceValueAdapter<K>,
+    values: WinRTReferenceValueAdapter<V>,
+    interfaceId: Guid?,
+    mutable: Boolean,
+    borrowed: Boolean,
+    crossinline wrap: MapWrapper<K, V, T>,
+): T? {
+    if (PlatformAbi.isNull(pointer)) return null
+    val type = if (interfaceId == null) keys.mapType(values, mutable) else null
+    val iid = interfaceId ?: checkNotNull(type).interfaceId
+    return ComWrappersSupport.createRcwForInterfaceProjection(
+        pointer, ClosedProjectionShape(iid, keys.projectionMapping, values.projectionMapping), borrowed,
+        typeHandleFactory = {
+            type ?: if (mutable) mapTypeHandle(keys, values, iid) else mapViewTypeHandle(keys, values, iid)
+        },
+    ) { owner, handle -> wrap(owner, handle, keys, values, null) }
+}
+
+private inline fun <K, V, T : IWinRTObject> ownedMapReader(
+    keys: WinRTReferenceValueAdapter<K>,
+    values: WinRTReferenceValueAdapter<V>,
+    type: WinRTTypeHandle,
+    iteration: WinRTMapIteration<K, V>?,
+    crossinline wrap: MapWrapper<K, V, T>,
+): WinRTClosedCollectionReader<T> {
+    val shape = ClosedProjectionShape(type.interfaceId, keys.projectionMapping, values.projectionMapping)
+    return WinRTClosedCollectionReader { pointer ->
+        ComWrappersSupport.createRcwForInterfaceProjection(
+            pointer, shape, borrowed = false, typeHandleFactory = { type },
+        ) { owner, handle -> wrap(owner, handle, keys, values, iteration) }
+    }
+}
+
+private fun <K, V> wrapMapView(
+    owner: ComPtr,
+    type: WinRTTypeHandle,
+    keys: WinRTReferenceValueAdapter<K>,
+    values: WinRTReferenceValueAdapter<V>,
+    iteration: WinRTMapIteration<K, V>?,
+) = WinRTReadOnlyDictionaryProjection.FromAbiHelper(WinRTMapViewReference.Projected(owner), keys, values, type, iteration)
+
 object WinRTReadOnlyDictionaryProjection {
     fun <K, V> referenceAdapter(
         name: String,
@@ -1185,9 +1233,13 @@ object WinRTReadOnlyDictionaryProjection {
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = mapViewTypeHandle(key, value, iid)
         val hosts by lazy { key.mapLayouts(value).hosts }
-        return OwnedInterfaceAdapter(name, signature, type,
-            ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping),
-            { read(it, key, value, iid) { type } ?: emptyMap() },
+        val shape = ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping)
+        return OwnedInterfaceAdapter(name, signature, type, shape,
+            { pointer ->
+                ComWrappersSupport.createRcwForInterfaceProjection(
+                    pointer, shape, borrowed = false, typeHandleFactory = { type },
+                ) { owner, handle -> wrapMapView(owner, handle, key, value, null) } ?: emptyMap()
+            },
             { source ->
                 existingMapReference(source, key, value, iid, mutable = false)?.acquireOwnedPointer()?.asRawAddress()
                     ?: hosts.view(iid).detachCollection(source)
@@ -1273,29 +1325,16 @@ object WinRTReadOnlyDictionaryProjection {
         pointer: RawAddress,
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
-    ): FromAbiHelper<K, V>? = readAbi(pointer, keyAdapter, valueAdapter, null, borrowed = true)
+    ): FromAbiHelper<K, V>? =
+        readMapAbi(pointer, keyAdapter, valueAdapter, null, mutable = false, borrowed = true, wrap = ::wrapMapView)
 
     fun <K, V> fromAbi(
         pointer: RawAddress,
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
-    ): FromAbiHelper<K, V>? = readAbi(pointer, keyAdapter, valueAdapter, interfaceId, borrowed = false)
-
-    private fun <K, V> readAbi(
-        pointer: RawAddress,
-        keyAdapter: WinRTReferenceValueAdapter<K>,
-        valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid?,
-        borrowed: Boolean,
-    ): FromAbiHelper<K, V>? {
-        if (PlatformAbi.isNull(pointer)) return null
-        val type = if (interfaceId == null) keyAdapter.mapType(valueAdapter, mutable = false) else null
-        val iid = interfaceId ?: checkNotNull(type).interfaceId
-        return read(pointer, keyAdapter, valueAdapter, iid, borrowed = borrowed) {
-            type ?: mapViewTypeHandle(keyAdapter, valueAdapter, iid)
-        }
-    }
+    ): FromAbiHelper<K, V>? =
+        readMapAbi(pointer, keyAdapter, valueAdapter, interfaceId, mutable = false, borrowed = false, wrap = ::wrapMapView)
 
     fun <K, V> ownedReader(
         keyAdapter: WinRTReferenceValueAdapter<K>,
@@ -1315,44 +1354,21 @@ object WinRTReadOnlyDictionaryProjection {
     )
 
     private fun <K, V> ownedReader(
-        keyAdapter: WinRTReferenceValueAdapter<K>,
-        valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid,
+        keys: WinRTReferenceValueAdapter<K>,
+        values: WinRTReferenceValueAdapter<V>,
+        iid: Guid,
         iteration: WinRTMapIteration<K, V>?,
-    ): WinRTClosedCollectionReader<Map<K, V>> {
-        val typeHandle = mapViewTypeHandle(keyAdapter, valueAdapter, interfaceId)
-        val cacheShape = ClosedProjectionShape(interfaceId, keyAdapter.projectionMapping, valueAdapter.projectionMapping)
-        return WinRTClosedCollectionReader { pointer ->
-            read(pointer, keyAdapter, valueAdapter, interfaceId, iteration, cacheShape) { typeHandle }
-        }
-    }
-
-    private inline fun <K, V> read(
-        pointer: RawAddress,
-        keyAdapter: WinRTReferenceValueAdapter<K>,
-        valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid,
-        iteration: WinRTMapIteration<K, V>? = null,
-        cacheShape: ClosedProjectionShape = ClosedProjectionShape(interfaceId, keyAdapter.projectionMapping, valueAdapter.projectionMapping),
-        borrowed: Boolean = false,
-        crossinline typeHandleFactory: () -> WinRTTypeHandle,
-    ): FromAbiHelper<K, V>? {
-        return ComWrappersSupport.createRcwForInterfaceProjection(
-            pointer = pointer,
-            borrowed = borrowed,
-            shape = cacheShape,
-            typeHandleFactory = typeHandleFactory,
-        ) { owner, typeHandle ->
-            FromAbiHelper(
-                mapView = WinRTMapViewReference.Projected(owner),
-                keyAdapter = keyAdapter,
-                valueAdapter = valueAdapter,
-                primaryTypeHandle = typeHandle,
-                iteration = iteration,
-            )
-        }
-    }
+    ): WinRTClosedCollectionReader<Map<K, V>> =
+        ownedMapReader(keys, values, mapViewTypeHandle(keys, values, iid), iteration, ::wrapMapView)
 }
+
+private fun <K, V> wrapMap(
+    owner: ComPtr,
+    type: WinRTTypeHandle,
+    keys: WinRTReferenceValueAdapter<K>,
+    values: WinRTReferenceValueAdapter<V>,
+    iteration: WinRTMapIteration<K, V>?,
+) = WinRTDictionaryProjection.FromAbiHelper(WinRTMapReference.Projected(owner), keys, values, type, iteration)
 
 object WinRTDictionaryProjection {
     fun <K, V> referenceAdapter(
@@ -1364,9 +1380,13 @@ object WinRTDictionaryProjection {
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = mapTypeHandle(key, value, iid)
         val hosts by lazy { key.mapLayouts(value).hosts }
-        return OwnedInterfaceAdapter(name, signature, type,
-            ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping),
-            { read(it, key, value, iid) { type } ?: linkedMapOf() },
+        val shape = ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping)
+        return OwnedInterfaceAdapter(name, signature, type, shape,
+            { pointer ->
+                ComWrappersSupport.createRcwForInterfaceProjection(
+                    pointer, shape, borrowed = false, typeHandleFactory = { type },
+                ) { owner, handle -> wrapMap(owner, handle, key, value, null) } ?: linkedMapOf()
+            },
             { source ->
                 existingMapReference(source, key, value, iid, mutable = true)?.acquireOwnedPointer()?.asRawAddress()
                     ?: hosts.map(iid).detachCollection(source)
@@ -1474,29 +1494,16 @@ object WinRTDictionaryProjection {
         pointer: RawAddress,
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
-    ): FromAbiHelper<K, V>? = readAbi(pointer, keyAdapter, valueAdapter, null, borrowed = true)
+    ): FromAbiHelper<K, V>? =
+        readMapAbi(pointer, keyAdapter, valueAdapter, null, mutable = true, borrowed = true, wrap = ::wrapMap)
 
     fun <K, V> fromAbi(
         pointer: RawAddress,
         keyAdapter: WinRTReferenceValueAdapter<K>,
         valueAdapter: WinRTReferenceValueAdapter<V>,
         interfaceId: Guid? = null,
-    ): FromAbiHelper<K, V>? = readAbi(pointer, keyAdapter, valueAdapter, interfaceId, borrowed = false)
-
-    private fun <K, V> readAbi(
-        pointer: RawAddress,
-        keyAdapter: WinRTReferenceValueAdapter<K>,
-        valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid?,
-        borrowed: Boolean,
-    ): FromAbiHelper<K, V>? {
-        if (PlatformAbi.isNull(pointer)) return null
-        val type = if (interfaceId == null) keyAdapter.mapType(valueAdapter, mutable = true) else null
-        val iid = interfaceId ?: checkNotNull(type).interfaceId
-        return read(pointer, keyAdapter, valueAdapter, iid, borrowed = borrowed) {
-            type ?: mapTypeHandle(keyAdapter, valueAdapter, iid)
-        }
-    }
+    ): FromAbiHelper<K, V>? =
+        readMapAbi(pointer, keyAdapter, valueAdapter, interfaceId, mutable = true, borrowed = false, wrap = ::wrapMap)
 
     fun <K, V> ownedReader(
         keyAdapter: WinRTReferenceValueAdapter<K>,
@@ -1516,43 +1523,12 @@ object WinRTDictionaryProjection {
     )
 
     private fun <K, V> ownedReader(
-        keyAdapter: WinRTReferenceValueAdapter<K>,
-        valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid,
+        keys: WinRTReferenceValueAdapter<K>,
+        values: WinRTReferenceValueAdapter<V>,
+        iid: Guid,
         iteration: WinRTMapIteration<K, V>?,
-    ): WinRTClosedCollectionReader<MutableMap<K, V>> {
-        val typeHandle = mapTypeHandle(keyAdapter, valueAdapter, interfaceId)
-        val cacheShape = ClosedProjectionShape(interfaceId, keyAdapter.projectionMapping, valueAdapter.projectionMapping)
-        return WinRTClosedCollectionReader { pointer ->
-            read(pointer, keyAdapter, valueAdapter, interfaceId, iteration, cacheShape) { typeHandle }
-        }
-    }
-
-    private inline fun <K, V> read(
-        pointer: RawAddress,
-        keyAdapter: WinRTReferenceValueAdapter<K>,
-        valueAdapter: WinRTReferenceValueAdapter<V>,
-        interfaceId: Guid,
-        iteration: WinRTMapIteration<K, V>? = null,
-        cacheShape: ClosedProjectionShape = ClosedProjectionShape(interfaceId, keyAdapter.projectionMapping, valueAdapter.projectionMapping),
-        borrowed: Boolean = false,
-        crossinline typeHandleFactory: () -> WinRTTypeHandle,
-    ): FromAbiHelper<K, V>? {
-        return ComWrappersSupport.createRcwForInterfaceProjection(
-            pointer = pointer,
-            borrowed = borrowed,
-            shape = cacheShape,
-            typeHandleFactory = typeHandleFactory,
-        ) { owner, typeHandle ->
-            FromAbiHelper(
-                map = WinRTMapReference.Projected(owner),
-                keyAdapter = keyAdapter,
-                valueAdapter = valueAdapter,
-                primaryTypeHandle = typeHandle,
-                iteration = iteration,
-            )
-        }
-    }
+    ): WinRTClosedCollectionReader<MutableMap<K, V>> =
+        ownedMapReader(keys, values, mapTypeHandle(keys, values, iid), iteration, ::wrapMap)
 }
 
 private fun iterableTypeHandle(
