@@ -1,8 +1,31 @@
 # Kotlin/WinRT 架构演进计划
 
-**本版已按第 6 节的停止条件完成定向实施与验证。** Native 列表保住了首次回收带来的峰值降幅，补上了大表在少数对象长期存活时的收缩。列表每次少分配 8 B。生成器按可能需要 CCW 的参数槽求闭包，Gallery 规划线程的分配下降约 7.54%。
+## 本版目标与进度
 
-本版接续 `codex/kmp-projection-architecture` 分支 `858d41048` 及其工作区改动。原设计从 `a38aa237c` 开始，批次 0–7、测试精简和历史对照见[实施记录](kmp-architecture-progress.md)。[本轮测量与取舍](../winrt-benchmarks/results/kmp-evolution-20261222.md)列出分阶段数据、波动和未采用的方案。以下沿用 [PLAN.md](../PLAN.md) 的批准范围与依赖顺序，保留可复查的方法和重新启动工作的条件。
+按[结构评审](kmp-structure-review.md)实施，起点为 `codex/kmp-projection-architecture` 的 `98a7b8772` 及当时的工作区。优先删除失效实现和重复测试准备，生产代码只合并本来就应一致的规则。保持公开 Kotlin API、WinRT ABI、COM 身份与引用归属。
+
+| 顺序 | 完成的工作 | 验收依据 |
+| --- | --- | --- |
+| 1 | 删除评审列出的五组未引用实现及恒空的 CCW 查询链 | 保留 WinMD 属性解析、现行 TSV、调用点 lowering 和 CCW 初始化顺序。组合、借用与释放用例通过 |
+| 2 | 复用接口与类的成员、authoring 样例和工具包准备逻辑。合并 JSON 样例的两次生成，删除重复断言，按实际静态接口与槽位验证调用 | 显式与隐式事件、延迟生成与缓存恢复仍独立。保留不同 ABI、重入和生命周期条件 |
+| 3 | 由 [WinRTTypeRegistry](../winrt-runtime/src/commonMain/kotlin/io/github/composefluent/winrt/runtime/WinRTTypeId.kt) 合并已注册字段。完整内置映射一次发布 | 先复现补充元数据时枚举条目丢失，再验证字段保留、替换、别名、缓存失效和重入 |
+| 4 | [类型描述符](../winrt-generator/src/main/kotlin/io/github/composefluent/winrt/projections/generator/KotlinProjectionTypeShapeRenderer.kt)的 27 个字段按同一顺序取值，分别写 Kotlin 与 TSV | 两个小模型共 47 个 Kotlin 文件和 3 个 TSV 文件与各自改动前逐字节相同 |
+| 5 | 共享宿主清单解析、[PRI 输入](../windows-toolkit-gradle-plugin/src/main/kotlin/io/github/composefluent/windows/toolkit/gradle/ProjectPriInputs.kt)和[编译器版本选择](../gradle/compiler-variants.settings.gradle.kts) | 显式类目标覆盖默认目标。保留任务诊断、JAR 筛选和延迟配置。核对三套编译器与 lowering 产物、IDE 任务和插件外部 Kotlin DSL 消费 |
+| 6 | 合并 [IMap 与 IMapView 读取](../winrt-runtime/src/commonMain/kotlin/io/github/composefluent/winrt/runtime/WinRTCollectionProjections.kt)的共同步骤。预判内置字符串适配器。[动态值读取](../winrt-runtime/src/commonMain/kotlin/io/github/composefluent/winrt/runtime/ComWrappersSupport.kt)与包装器创建分开，直接和别名命中共用引用归还逻辑 | 保留两种 IID、包装工厂及借用与接管路径。核对读取器捕获字段、列表、数组与标量分配、进程峰值和稀疏表回收。JVM 只在逐字节核对本次类名后复用文本，验证重入、UTF-16 边界和句柄释放 |
+
+**六项已完成。** 按模块和目标去重，421 项定向测试通过。Native 列表与基线的 8 对长测耗时变化为 −0.26%，峰值工作集和提交量分别变化 −0.0195、−0.0605 MiB，均在波动内。四元素数组的 8 对复测均更快，配对中位数约 −5.0%。列表与数组每次稳定分配仍为 328 B、56 B。可空 Int32 保留自定义转换，内置读者在当前栈帧装箱，未测到相对原始基线的稳定退化。
+
+JVM 重复解箱时，可空标量从 312 降至 136 B/次，四元素数组从 456 降至 264 B/次。代价是每个读到短类名的线程按需保留一个 512 B 数据区、数组视图和一个短字符串。普通字符串读取不使用这份缓冲。
+
+本轮 Kotlin 净减 **2,910 行**，其中主源码 1,370 行、测试 1,540 行。按评审的连续 12 行窗口，测试重复覆盖从 9,257 行降至 7,470 行。统计排除开始时已有的本地改动，包含本轮新增的源码文件。见[验证与复测记录](../winrt-benchmarks/results/kmp-structure-20261222.md)。
+
+保留类型化 ABI 重载、旧 JVM 链接入口、Native 两种弱引用读取和 IDE 独立发布边界。只有调用成本、分配或兼容性证据发生变化时再调整这些路径。以下保留上一版的基线、复测条件和取舍依据。
+
+## 上一版性能基线
+
+**上一版已按第 6 节的停止条件完成定向实施与验证。** Native 列表保住了首次回收带来的峰值降幅，补上了大表在少数对象长期存活时的收缩。列表每次少分配 8 B。生成器按可能需要 CCW 的参数槽求闭包，Gallery 规划线程的分配下降约 7.54%。
+
+上一版接续 `codex/kmp-projection-architecture` 分支 `858d41048` 及其工作区改动。原设计从 `a38aa237c` 开始，批次 0–7、测试精简和历史对照见[实施记录](kmp-architecture-progress.md)。[上一版测量与取舍](../winrt-benchmarks/results/kmp-evolution-20261222.md)列出分阶段数据、波动和未采用的方案。以下沿用 [PLAN.md](../PLAN.md) 的批准范围与依赖顺序，保留可复查的方法和重新启动工作的条件。
 
 ## 1. 当前判断与开发顺序
 
