@@ -1097,23 +1097,30 @@ object ComWrappersSupport {
         directPointerKey: Long,
         shape: ClosedProjectionShape,
         restoringAlias: Boolean,
-    ): IWinRTObject = rcwPublicationLock.withLock {
-        while (true) {
-            val observed = closedInterfaceRcwCache.publishIfAbsent(pointerKey, shape, candidate) ?: break
-            // Validation can reenter and publish a replacement. Removing the stale
-            // entry by identity preserves that replacement, so check again before writing.
-            val cached = validateClosedInterfaceRcw(pointerKey, shape, observed) ?: continue
-            if (directPointerKey != pointerKey && closedInterfaceRcwCache[directPointerKey, shape] !== cached) {
-                cacheClosedInterfaceRcw(directPointerKey, shape, cached)
+    ): IWinRTObject {
+        // The cache already publishes a single key atomically. Serialize only
+        // the two-key update that must also install or repair a tear-off alias.
+        if (directPointerKey == pointerKey) return publishCanonicalClosedRcw(candidate, pointerKey, shape)
+        return rcwPublicationLock.withLock {
+            val winner = publishCanonicalClosedRcw(candidate, pointerKey, shape)
+            if ((winner === candidate && !restoringAlias) || closedInterfaceRcwCache[directPointerKey, shape] !== winner) {
+                cacheClosedInterfaceRcw(directPointerKey, shape, winner)
             }
-            return@withLock cached
+            winner
         }
-        if (directPointerKey != pointerKey &&
-            (!restoringAlias || closedInterfaceRcwCache[directPointerKey, shape] !== candidate)
-        ) {
-            cacheClosedInterfaceRcw(directPointerKey, shape, candidate)
+    }
+
+    private fun publishCanonicalClosedRcw(
+        candidate: IWinRTObject,
+        pointerKey: Long,
+        shape: ClosedProjectionShape,
+    ): IWinRTObject {
+        while (true) {
+            val observed = closedInterfaceRcwCache.publishIfAbsent(pointerKey, shape, candidate) ?: return candidate
+            // Validation can reenter. Only the stale identity is removed, so a
+            // replacement published during validation wins on the next attempt.
+            validateClosedInterfaceRcw(pointerKey, shape, observed)?.let { return it }
         }
-        candidate
     }
 
     @PublishedApi

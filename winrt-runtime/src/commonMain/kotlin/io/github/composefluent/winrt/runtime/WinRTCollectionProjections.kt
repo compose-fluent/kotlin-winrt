@@ -1032,37 +1032,36 @@ object WinRTListProjection {
             interfaceId,
         )
         internal val cacheShape = ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping)
-        internal val typeHandleFactory: () -> WinRTTypeHandle = { typeHandle }
-        internal val ownedFactory: (ComPtr, WinRTTypeHandle) -> FromAbiHelper<T> =
-            { owner, primaryTypeHandle ->
-                FromAbiHelper(
-                    owner = owner,
-                    elementAdapter = elementAdapter,
-                    primaryTypeHandle = primaryTypeHandle,
-                )
-            }
+        internal val layout = Layout(elementAdapter, typeHandle, directSlots = true)
     }
 
     fun <T> descriptor(elementAdapter: WinRTReferenceValueAdapter<T>): Descriptor<T> =
         elementAdapter.collections.vectorDescriptor
 
+    // Share the immutable mapping across all vectors of the same closed type.
+    // Only a vector constructed here can bypass overridable ABI accessors.
+    internal class Layout<T>(
+        val element: WinRTReferenceValueAdapter<T>,
+        val type: WinRTTypeHandle,
+        val directSlots: Boolean,
+    )
+
     class FromAbiHelper<T> private constructor(
         private val vector: WinRTVectorReference,
-        private val elementAdapter: WinRTReferenceValueAdapter<T>,
-        override val primaryTypeHandle: WinRTTypeHandle,
-        private val directSlots: Boolean,
+        private val layout: Layout<T>,
     ) : AbstractMutableList<T>(), IWinRTObject, AutoCloseable {
-        internal constructor(
-            owner: ComPtr, elementAdapter: WinRTReferenceValueAdapter<T>, primaryTypeHandle: WinRTTypeHandle,
-        ) : this(WinRTVectorReference(owner), elementAdapter, primaryTypeHandle, true)
+        internal constructor(owner: ComPtr, descriptor: Descriptor<T>) :
+            this(WinRTVectorReference(owner), descriptor.layout)
 
-        // Existing callers can supply a subclass that overrides the ABI accessors.
         internal constructor(
             vector: WinRTVectorReference,
             elementAdapter: WinRTReferenceValueAdapter<T>,
             primaryTypeHandle: WinRTTypeHandle,
-        ) : this(vector, elementAdapter, primaryTypeHandle, false)
+        ) : this(vector, Layout(elementAdapter, primaryTypeHandle, directSlots = false))
 
+        private val elementAdapter get() = layout.element
+        private val directSlots get() = layout.directSlots
+        override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
         override val nativeObject: ComObjectReference get() = vector
         override val size: Int get() = vector.listSize()
         override fun get(index: Int): T =
@@ -1139,8 +1138,8 @@ object WinRTListProjection {
             pointer = pointer,
             borrowed = borrowed,
             shape = descriptor.cacheShape,
-            typeHandleFactory = descriptor.typeHandleFactory,
-            factory = descriptor.ownedFactory,
+            typeHandleFactory = { descriptor.typeHandle },
+            factory = { owner, _ -> FromAbiHelper(owner, descriptor) },
         )
     }
 }
