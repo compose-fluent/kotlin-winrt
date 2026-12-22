@@ -253,11 +253,20 @@ open class WinRTEvent<T : Any> private constructor(
         // unsubscribe, but older registrations remain visible by handler.
         // A source that only adds and dispatches handlers never needs a hash table.
         // The first lookup materializes the same ordered map used by custom events.
-        private var pending = if (deferOwners) ArrayList<Pair<T, EventRegistrationToken>>(4) else null
+        // Consecutive handler/token slots avoid a Pair for every subscription.
+        // Only source-generated, unique tokens reach this append-only buffer.
+        private var pending = if (deferOwners) ArrayList<Any>(8) else null
         private var byToken: MutableMap<EventRegistrationToken, T>? = null
         private val owners: MutableMap<EventRegistrationToken, T>
             get() = byToken ?: linkedMapOf<EventRegistrationToken, T>().also { map ->
-                pending?.forEach { (handler, token) -> map[token] = handler }
+                pending?.let { entries ->
+                    var i = 0
+                    while (i < entries.size) {
+                        @Suppress("UNCHECKED_CAST")
+                        val handler = entries[i++] as T
+                        map[entries[i++] as EventRegistrationToken] = handler
+                    }
+                }
                 pending = null
                 byToken = map
             }
@@ -272,7 +281,9 @@ open class WinRTEvent<T : Any> private constructor(
 
         fun record(handler: T, token: EventRegistrationToken) {
             pending?.let {
-                it.add(handler to token)
+                it.ensureCapacity(it.size + 2)
+                it.add(handler)
+                it.add(token)
                 return
             }
             if (repeated == null && owners.containsKey(token)) {
