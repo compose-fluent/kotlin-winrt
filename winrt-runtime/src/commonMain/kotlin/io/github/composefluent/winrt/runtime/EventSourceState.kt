@@ -178,7 +178,14 @@ abstract class EventSourceState<T : Any> private constructor(
                 is EventSourceHandlerSnapshot<*> -> {
                     val snapshot = current as EventSourceHandlerSnapshot<T>
                     val many = snapshot.manyHandlers
-                    EventSourceHandlerSnapshot(manyHandlers = if (many != null) many + handler else EventHandlerPair(checkNotNull(snapshot.singleHandler), handler))
+                    val expanded = if (many == null) {
+                        EventHandlerPair(checkNotNull(snapshot.singleHandler), handler)
+                    } else {
+                        // Both representations have indexed access. Copy the immutable
+                        // snapshot without allocating an iterator or intermediate array.
+                        List(many.size + 1) { if (it < many.size) many[it] else handler }
+                    }
+                    EventSourceHandlerSnapshot(manyHandlers = expanded)
                 }
                 else -> EventSourceHandlerSnapshot(manyHandlers = EventHandlerPair(current as T, handler))
             }
@@ -284,9 +291,10 @@ abstract class EventSourceState<T : Any> private constructor(
         handle.addCleanupAction(cacheEntry)
     }
 
-    internal fun initializeReferenceTracking(pointer: RawAddress) {
+    internal fun initializeReferenceTracking(pointer: RawAddress, host: ManagedComHostState? = null) {
         lock.withLock {
-            eventInvokeHost = eventInvokeHandle?.observedCompactHost ?: WinRTInspectableComObject.findRegisteredInboundBinding(pointer)?.host
+            eventInvokeHost = host ?: eventInvokeHandle?.observedCompactHost
+                ?: WinRTInspectableComObject.findRegisteredInboundBinding(pointer)?.host
         }
     }
 

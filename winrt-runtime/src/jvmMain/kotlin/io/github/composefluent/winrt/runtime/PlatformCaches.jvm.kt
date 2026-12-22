@@ -19,6 +19,8 @@ internal actual class EventPublisherTable actual constructor() {
     actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? =
         entries.put(key, value)
 
+    actual fun afterPublication() = Unit
+
     actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
 
     actual fun drain(): List<EventSourceCache.CacheEntry> {

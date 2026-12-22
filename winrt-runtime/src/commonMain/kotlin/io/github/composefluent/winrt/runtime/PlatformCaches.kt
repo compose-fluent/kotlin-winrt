@@ -8,6 +8,8 @@ import kotlin.reflect.KClass
 internal expect class EventPublisherTable() {
     operator fun get(key: Long): EventSourceCache.CacheEntry?
     fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry?
+    // Called after the cache lock is released. Must not touch the mutable table.
+    fun afterPublication()
     fun remove(key: Long): EventSourceCache.CacheEntry?
     fun drain(): List<EventSourceCache.CacheEntry>
 }

@@ -49,6 +49,7 @@ internal object EventSourceCache {
             }
         }
         retired?.close()
+        caches.afterPublication()
     }
 
     // Only subscription needs the publisher hint. Share the ordinary lookup

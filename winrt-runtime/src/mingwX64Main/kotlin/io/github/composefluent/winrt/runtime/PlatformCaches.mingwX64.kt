@@ -6,11 +6,15 @@
 
 package io.github.composefluent.winrt.runtime
 
+import kotlin.concurrent.atomics.AtomicBoolean
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.native.ref.createCleaner
 import kotlin.native.ref.WeakReferenceImpl
 import kotlin.native.ref.getWeakReferenceImpl
+import kotlin.native.runtime.GC
 import kotlin.native.identityHashCode
+
+private const val EVENT_PUBLISHER_BATCH = 1024
 
 internal actual class EventPublisherTable actual constructor() {
     // Under sustained registration the boxed table had a lower peak working set on Native.
@@ -18,14 +22,37 @@ internal actual class EventPublisherTable actual constructor() {
 
     actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
 
-    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? =
-        entries.put(key, value)
+    // Native callback hosts can accumulate faster than the Kotlin heap grows.
+    // Count new publications under the cache lock, including replacement of
+    // retired publishers. The live population bounds the backlog.
+    private var publications = 0
+    private val collectionPending = AtomicBoolean(false)
+
+    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? {
+        val previous = entries.put(key, value)
+        publications = minOf(publications + 1, entries.size)
+        // A retained population must at least double to request another GC.
+        // With steady turnover the table need never shrink between batches.
+        if (publications >= EVENT_PUBLISHER_BATCH && publications >= entries.size - publications) {
+            publications = 0
+            collectionPending.store(true)
+        }
+        return previous
+    }
+
+    @OptIn(ExperimentalStdlibApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+    actual fun afterPublication() {
+        // Coalesce requests outside the cache lock and respect a manually tuned heap.
+        if (collectionPending.load() && collectionPending.compareAndSet(true, false) && GC.autotune) GC.schedule()
+    }
 
     actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
 
     actual fun drain(): List<EventSourceCache.CacheEntry> {
         val snapshot = entries.values.toList()
         entries.clear()
+        publications = 0
+        collectionPending.store(false)
         return snapshot
     }
 }

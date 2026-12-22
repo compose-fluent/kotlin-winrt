@@ -61,6 +61,14 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         this.delegateDescriptor = delegateDescriptor
     }
 
+    internal override fun createRegistrationHost(handler: EventHandler<TArgs>): WinRTInspectableComObject? {
+        if (!hasStaticEntryPoint) return null
+        return createPreparedDelegateCcwHost(
+            delegateDescriptor, handler, WinRTDelegateCcwTemplates.static(delegateDescriptor, abiEntryPoint),
+            initialNativeReference = true,
+        )
+    }
+
     override fun createMarshaler(handler: EventHandler<TArgs>): WinRTDelegateHandle {
         if (hasStaticEntryPoint) {
             return WinRTDelegateBridge.createEventSourceDelegate(

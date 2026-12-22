@@ -700,6 +700,42 @@ class EventRuntimeInfrastructureCommonTest {
         testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
     )
 
+    @Test
+    fun generated_event_indexes_only_its_own_registrations_when_removal_starts() {
+        if (!PlatformRuntime.isWindows) return
+        TestEventHost(retainHandler = true).use { host ->
+            host.createReference().use { owner ->
+                val source = preparedIntSource(owner)
+                val event = WinRTEvent.fromEventSource(source)
+                val other = WinRTEvent.fromEventSource(source)
+                val received = mutableListOf<Int>()
+                fun handler(tag: Int) = adaptWinRTEventHandler<Int>(
+                    { _: Any?, _: Int -> received += tag }, testIntEventDescriptor,
+                )
+                val first = handler(1)
+                val token = event.add(first)
+                val second = handler(2)
+                val middle = event.add(second)
+                event.add(first)
+                event.add(second)
+                assertEquals(token, other.add(handler(3)))
+                val state = currentRegistration(host.retainedHandler)
+                event.remove(middle)
+                assertTrue(event.remove(first))
+                event.remove(token)
+                @Suppress("UNCHECKED_CAST")
+                val invoke = state.eventInvoke as windows.foundation.EventHandler<Int>
+                invoke(null, 0)
+                assertEquals(listOf(2, 3), received)
+                assertTrue(event.remove(second))
+                assertFalse(event.remove(first))
+                other.remove(token)
+                assertRegistrationRetired(state)
+                assertEquals(1, host.registrations)
+            }
+        }
+    }
+
     private fun currentRegistration(pointer: RawAddress): EventSourceState<*> =
         WinRTInspectableComObject.findManagedValue(pointer) as EventSourceState<*>
 
