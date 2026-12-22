@@ -4,6 +4,7 @@ param(
     [ValidateRange(1, 10000)] [int] $Processes = 10,
     [switch] $SelectNamespaces,
     [switch] $ProjectedReceiver,
+    [switch] $CheckIdentity,
     [switch] $FreshCache
 )
 
@@ -44,7 +45,7 @@ try {
         Write-Host "Consumer $consumer using $artifacts"
         New-Item -ItemType Directory -Path $consumer | Out-Null
         Copy-Item "$PSScriptRoot/*.gradle.kts", "$PSScriptRoot/gradle.properties" -Destination $consumer
-        foreach ($module in 'bindings', 'producer', 'reader', 'app') {
+        foreach ($module in 'bindings', 'producer', 'reader', 'app', 'identity') {
             New-Item -ItemType Directory -Path "$consumer/$module" | Out-Null
             Copy-Item "$PSScriptRoot/$module/build.gradle.kts" -Destination "$consumer/$module"
             $sources = Join-Path $PSScriptRoot "$module/src"
@@ -52,16 +53,48 @@ try {
                 Copy-Item -LiteralPath $sources -Recurse -Destination "$consumer/$module"
             }
         }
-        $tasks = @('-p', $consumer, "-PcompilerVersion=$version", "-PtoolkitVersion=$($versions[0].Name)",
-            "-PwinrtRepository=$artifacts", "-PselectNamespaces=$($SelectNamespaces.IsPresent.ToString().ToLowerInvariant())",
-            ':app:runProjectedCalls', ':app:linkReleaseSharedMingwX64', '--profile')
-        if ($FreshCache) { $tasks += @('--gradle-user-home', "$work/cache-$version") }
+        $options = @('-p', $consumer, "-PcompilerVersion=$version", "-PtoolkitVersion=$($versions[0].Name)",
+            "-PwinrtRepository=$artifacts", "-PselectNamespaces=$($SelectNamespaces.IsPresent.ToString().ToLowerInvariant())")
+        if ($FreshCache) { $options += @('--gradle-user-home', "$work/cache-$version") }
+        $tasks = $options + @(':app:runProjectedCalls', ':app:linkReleaseSharedMingwX64', '--profile')
+        if ($CheckIdentity) { $tasks += ':bindings:publishAllPublicationsToFixtureRepository' }
         Invoke-FixtureGradle $tasks
         $dll = Get-Item -LiteralPath "$consumer/app/build/bin/mingwX64/releaseShared/winrt_probe.dll"
         Get-Content -LiteralPath "$consumer/app/build/kotlin-winrt/native-demand/releaseShared/demand-report.txt"
         Write-Host "Kotlin $version linked $($dll.Length) bytes"
         & dotnet "$hostProject/bin/Release/$framework/Host.dll" $dll.FullName $Processes
         if ($LASTEXITCODE -ne 0) { throw "Parallel first use failed on Kotlin $version." }
+        if (!$CheckIdentity) { continue }
+
+        # Resolve the completed Maven publication. Reuse the output path and remove
+        # the last object use at the end to catch stale incremental factory decisions.
+        foreach ($probe in 'construct', 'typed', 'erased', 'identity') {
+            Invoke-FixtureGradle ($options + @("-PidentityProbe=$probe",
+                ':identity:explainReleaseExecutableWinRTDemand', ':identity:linkReleaseExecutableMingwX64'))
+            $output = "$consumer/identity/build/kotlin-winrt"
+            $implementation = "$output/native-demand/releaseExecutable"
+            $report = "$output/native-demand-reports/releaseExecutable"
+            $facts = Get-Content -LiteralPath "$implementation/demand-report.txt"
+            $closed = $probe -eq 'identity'
+            if ("identity-only-link=$([int]$closed)" -notin $facts) {
+                throw "Unexpected link policy for $probe on Kotlin $version."
+            }
+            $uri = Import-Csv -Delimiter "`t" -LiteralPath "$report/types.tsv" |
+                Where-Object type -eq 'Windows.Foundation.Uri'
+            $policy = if ($closed) { 'omit' } else { 'preserve' }
+            $activation = $probe -in 'construct', 'erased'
+            if (@($uri).Count -ne 1 -or $uri.'rcw-policy' -ne $policy -or
+                $uri.'construction-demand' -ne $activation.ToString()) {
+                throw "Unexpected Uri wrapping or activation demand for $probe on Kotlin $version."
+            }
+            $sources = @(Get-ChildItem -LiteralPath "$implementation/sources" -Recurse -File -Filter '*.kt')
+            if (!$sources.Count) { throw "Missing implementation sources for $probe." }
+            $factory = 'ComWrappersSupport\.register(InterfaceProjection|SealedRuntimeClass|RuntimeClass)Factory\('
+            $registered = Select-String -LiteralPath $sources.FullName -Pattern $factory -Quiet
+            if ($registered -eq $closed) { throw "Unexpected factory registration for $probe." }
+            & "$consumer/identity/build/bin/mingwX64/releaseExecutable/winrt_identity.exe"
+            if ($LASTEXITCODE -ne 0) { throw "Uri probe $probe failed on Kotlin $version." }
+        }
     }
 } finally {
     Pop-Location

@@ -17,6 +17,10 @@ dependencyResolutionManagement {
     repositoriesMode = RepositoriesMode.PREFER_SETTINGS
     repositories {
         exclusiveContent {
+            forRepository { maven { url = uri(rootDir.resolve("build/fixture-maven")) } }
+            filter { includeGroup("io.github.composefluent.winrt.consumer") }
+        }
+        exclusiveContent {
             forRepository { maven { url = uri(providers.gradleProperty("winrtRepository").get()) } }
             filter { includeGroupByRegex("io[.]github[.]compose-fluent([.].*)?") }
         }
@@ -31,4 +35,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "local-projection-consumer"
-include(":bindings", ":producer", ":reader", ":app")
+include(":bindings", ":producer", ":reader", ":app", ":identity")

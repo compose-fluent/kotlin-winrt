@@ -1,6 +1,18 @@
 plugins {
     kotlin("multiplatform")
     id("io.github.compose-fluent.windows-toolkit")
+    id("maven-publish")
+}
+
+group = "io.github.composefluent.winrt.consumer"
+version = "1.0"
+publishing {
+    repositories {
+        maven {
+            name = "Fixture"
+            url = uri(rootDir.resolve("build/fixture-maven"))
+        }
+    }
 }
 
 kotlin {
