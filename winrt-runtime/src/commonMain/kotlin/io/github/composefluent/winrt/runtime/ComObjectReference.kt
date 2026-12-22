@@ -215,13 +215,7 @@ open class ComObjectReference internal constructor(
         comPtr.queryInterface(requestedInterfaceId).map(::wrapQueriedReference)
 
     fun getDefaultInterfaceObjectReference(vtableSlot: Int): IUnknownReference = comPtr.withCallPointer { activePointer ->
-        val pointer = ComVtableInvoker.invokePointer(activePointer, vtableSlot)
-        if (PlatformAbi.isNull(pointer)) {
-            throw WinRTUnsupportedOperationException(
-                "Fast ABI default-interface object reference returned a null pointer from vtable slot $vtableSlot",
-                KnownHResults.E_POINTER,
-            )
-        }
+        val pointer = borrowedFastAbiBase(activePointer, vtableSlot)
         IUnknownReference(comPtr.attachKnownPointerForActiveCall(pointer.asRawComPtr(), activePointer))
     }
 
@@ -624,4 +618,16 @@ internal fun throwOwnedInterfaceResultFailure(hr: Int, pointer: RawAddress, oper
         }
         throw error
     }
+}
+
+// The base pointer is valid only while the caller holds the derived object lease.
+internal fun borrowedFastAbiBase(activePointer: RawComPtr, vtableSlot: Int): RawAddress {
+    val pointer = ComVtableInvoker.invokePointer(activePointer, vtableSlot)
+    if (PlatformAbi.isNull(pointer)) {
+        throw WinRTUnsupportedOperationException(
+            "Fast ABI default-interface object reference returned a null pointer from vtable slot $vtableSlot",
+            KnownHResults.E_POINTER,
+        )
+    }
+    return pointer
 }

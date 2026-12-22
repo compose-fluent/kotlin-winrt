@@ -3433,6 +3433,15 @@ class KotlinProjectionRenderer(
             ?.firstOrNull { slot -> slot.isDefault }
             ?: return
         val hierarchyDepth = defaultSlot.hierarchyOffsetAfterDefault
+        val firstBaseSlot = defaultSlot.vtableStartIndex + defaultSlot.methodCount
+        if (hierarchyDepth > 0 && plan.type.isSealedType && plan.usesInnerForDefaultInterface() &&
+            plan.composableFactoryBindings.isEmpty()) {
+            builder.addAnnotation(
+                AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTFastAbiBaseSlots::class)
+                    .addMember("firstSlot = %L, count = %L", firstBaseSlot, hierarchyDepth)
+                    .build(),
+            )
+        }
         val hasFastAbiBase = plan.runtimeClassBaseTypeName
             ?.let(plan.typesByQualifiedName::get)
             ?.isFastAbi == true
@@ -3453,7 +3462,7 @@ class KotlinProjectionRenderer(
                         beginControlFlow("if (hierarchyIndex < %L)", hierarchyDepth)
                         addStatement(
                             "return nativeObject.getDefaultInterfaceObjectReference(%L + hierarchyIndex)",
-                            defaultSlot.vtableStartIndex + defaultSlot.methodCount,
+                            firstBaseSlot,
                         )
                         endControlFlow()
                     }

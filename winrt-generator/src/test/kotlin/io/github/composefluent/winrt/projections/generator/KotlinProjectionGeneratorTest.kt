@@ -16204,6 +16204,8 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(baseContents, baseContents.contains("protected open fun getDefaultInterfaceObjectReference(hierarchyIndex: Int): ComObjectReference"))
         assertTrue(baseContents, baseContents.contains("getDefaultInterfaceObjectReference(0)"))
+        assertTrue(baseContents, normalizedBaseContents.contains("WinRTFastAbiInt32Getter(hierarchyIndex = 0, slot = 6)"))
+        assertTrue(derivedContents, normalizedDerivedContents.contains("WinRTFastAbiBaseSlots(firstSlot = 7, count = 1)"))
         assertTrue(baseContents, normalizedBaseContents.contains("_defaultInterface, 7,"))
         assertTrue(
             derivedContents,

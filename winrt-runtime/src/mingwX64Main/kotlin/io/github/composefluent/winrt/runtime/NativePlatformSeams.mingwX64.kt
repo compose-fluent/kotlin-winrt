@@ -505,6 +505,17 @@ internal inline fun isTemporaryDelegateResultNull(receiver: IWinRTObject, slot: 
     }
 }
 
+/** The caller consumes the scalar in this expression. Neither the base nor a view escapes. */
+@PublishedApi
+internal fun tryReadFreshFastAbiInt32(receiver: IWinRTObject, baseSlot: Int, getterSlot: Int): Long {
+    val owner = receiver.nativeObject.comPtr
+    return owner.withCallPointer { pointer ->
+        if (!owner.canUseScopedQueryInterfaceLease) return Long.MIN_VALUE
+        val base = borrowedFastAbiBase(pointer, baseSlot)
+        readScalarGetterBits(base, getterSlot).toInt().toLong()
+    }
+}
+
 /** Native compiler entry. Long.MIN_VALUE requests the original ownership-aware getter. */
 @PublishedApi
 internal fun tryReadFreshSecondaryInt32(receiver: IWinRTObject, iidLow: Long, iidHigh: Long, slot: Int): Long {

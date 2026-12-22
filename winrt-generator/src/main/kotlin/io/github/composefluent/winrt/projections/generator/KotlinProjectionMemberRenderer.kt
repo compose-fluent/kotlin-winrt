@@ -588,6 +588,18 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val (getterBinding, getterPlan) = calls.firstOrNull() ?: return null
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val getter = FunSpec.getterBuilder()
+    if (plan.fastAbiClassDescriptor != null && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
+        getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
+        getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
+        getterBinding.slot != null && getterBinding.slot >= 6) {
+        val index = plan.objectReferenceSurfaceDescriptor?.objectReferencePlans?.singleOrNull {
+            it.isDefaultInterface && it.usesDefaultInterfaceObjRef && !it.usesInner
+        }?.defaultInterfaceHierarchyIndex
+        if (index != null) {
+            getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTFastAbiInt32Getter::class)
+                .addMember("hierarchyIndex = %L, slot = %L", index, getterBinding.slot).build())
+        }
+    }
     if (retainsFactories(plan) && plan.supportsScopedActivation(getterBinding)) {
         getter.addAnnotation(
             AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter::class)

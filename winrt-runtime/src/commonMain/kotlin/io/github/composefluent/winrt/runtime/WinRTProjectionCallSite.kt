@@ -64,6 +64,16 @@ annotation class WinRTDelegateResultGetter(val slot: Int)
 @Retention(AnnotationRetention.BINARY)
 annotation class WinRTActivationInt32Getter
 
+/** Slots returning borrowed base interfaces on this sealed Fast ABI class. */
+@Target(AnnotationTarget.CLASS)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTFastAbiBaseSlots(val firstSlot: Int, val count: Int)
+
+/** Checked scalar getter on the default interface of a Fast ABI base. */
+@Target(AnnotationTarget.PROPERTY_GETTER)
+@Retention(AnnotationRetention.BINARY)
+annotation class WinRTFastAbiInt32Getter(val hierarchyIndex: Int, val slot: Int)
+
 /** A checked Int32 getter dispatched through a fixed secondary WinRT interface. */
 @Target(AnnotationTarget.PROPERTY_GETTER)
 @Retention(AnnotationRetention.BINARY)

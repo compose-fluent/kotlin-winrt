@@ -10,15 +10,44 @@ import kotlin.test.assertFailsWith
 
 class NativeComRefCountTest {
     @Test
-    fun borrowed_base_survives_reentrant_source_close_and_gc() = memScoped<Unit> {
-        // The Fast ABI slot borrows a different interface on the same object.
-        // Closing the source in the callback must leave its call lease alive
-        // until the returned interface has acquired an independent reference.
-        val table = allocArray<COpaquePointerVar>(8)
+    fun borrowed_base_survives_reentrant_source_close_and_gc() = withBaseCall { state ->
+        val owner = state.owner
+        val base = state.base
+        owner.getDefaultInterfaceObjectReference(7).use { reference ->
+            assertEquals(base.rawValue.toLong(), reference.pointer.asRawAddress().value)
+            assertEquals(listOf("enter", "closed", "add source", "release source"), state.events)
+            runReferenceContentionWorkers(1) {
+                GC.collect()
+                val retained = reference.comPtr.acquireOwnedPointer().asRawAddress()
+                try {
+                    reference.close()
+                    assertEquals(base.rawValue.toLong(), retained.value)
+                } finally {
+                    WinRTPlatformApi.releaseRaw(retained)
+                }
+            }
+        }
+        assertEquals(listOf("add base", "release base", "release base"), state.events.drop(4))
+        assertEquals(0, state.count)
+    }
+
+    @Test
+    fun fresh_base_getter_keeps_the_source_leased_without_retaining_the_base() = withBaseCall { state ->
+        val held = FastAbiDerived(state.owner)
+        assertEquals(17, held.scalar)
+        assertFailsWith<WinRTUnsupportedOperationException> { tryReadFreshFastAbiInt32(held, 6, 8) }
+        assertEquals(Int.MIN_VALUE, FastAbiDerived(state.owner).scalar)
+        assertEquals(listOf("enter", "closed", "read base", "release source"), state.events)
+        assertEquals(0, state.count)
+    }
+
+    private fun withBaseCall(block: (BaseCall) -> Unit) = memScoped<Unit> {
+        val table = allocArray<COpaquePointerVar>(9)
         table[1] = staticCFunction(::baseAddRef)
         table[2] = staticCFunction(::baseRelease)
         table[6] = staticCFunction(::nullBase)
         table[7] = staticCFunction(::reentrantBase)
+        table[8] = staticCFunction(::baseScalar)
         val source = allocArray<COpaquePointerVar>(2)
         val base = allocArray<COpaquePointerVar>(2)
         source[0] = table
@@ -38,22 +67,7 @@ class NativeComRefCountTest {
             table[5] = null
             assertFailsWith<IllegalStateException> { owner.getDefaultInterfaceObjectReference(5) }
             assertFailsWith<WinRTUnsupportedOperationException> { owner.getDefaultInterfaceObjectReference(6) }
-            owner.getDefaultInterfaceObjectReference(7).use { reference ->
-                assertEquals(base.rawValue.toLong(), reference.pointer.asRawAddress().value)
-                assertEquals(listOf("enter", "closed", "add source", "release source"), state.events)
-                runReferenceContentionWorkers(1) {
-                    GC.collect()
-                    val retained = reference.comPtr.acquireOwnedPointer().asRawAddress()
-                    try {
-                        reference.close()
-                        assertEquals(base.rawValue.toLong(), retained.value)
-                    } finally {
-                        WinRTPlatformApi.releaseRaw(retained)
-                    }
-                }
-            }
-            assertEquals(listOf("add base", "release base", "release base"), state.events.drop(4))
-            assertEquals(0, state.count)
+            block(state)
         } finally {
             owner.close()
             root.dispose()
@@ -100,6 +114,21 @@ private fun zeroRefCount(instance: COpaquePointer?): UInt {
     check(instance != null)
     GC.collect()
     return 0u
+}
+
+private abstract class FastAbiBase : IWinRTObject {
+    @get:WinRTFastAbiInt32Getter(1, 8)
+    open val scalar: Int get() = 17
+}
+
+@WinRTFastAbiBaseSlots(6, 2)
+private class FastAbiDerived(override val nativeObject: IUnknownReference) : FastAbiBase()
+
+private fun baseScalar(self: COpaquePointer?, out: CPointer<IntVar>?): Int {
+    val state = baseState(self)
+    state.events.add(if (self == state.base && state.count == 1) "read base" else "invalid lease")
+    out!!.pointed.value = Int.MIN_VALUE
+    return KnownHResults.S_OK.value
 }
 
 private class BaseCall(val owner: IUnknownReference, val base: COpaquePointer) {
