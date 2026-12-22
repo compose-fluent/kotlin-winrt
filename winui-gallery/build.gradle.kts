@@ -1,5 +1,6 @@
 import java.security.MessageDigest
 import io.github.composefluent.windows.toolkit.gradle.SignWinAppPackageTask
+import io.github.composefluent.windows.toolkit.gradle.WindowsPackageType
 import io.github.composefluent.windows.toolkit.gradle.WindowsApplicationModel
 import io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment
 
@@ -216,6 +217,10 @@ windows {
             windowsAppSdkDeployment = WindowsAppSdkDeployment.None
             executableBaseName = "kotlin-winui2-gallery"
             appxManifest(layout.projectDirectory.file("src/uwpMain/AppxManifest.xml"))
+        } else if (!signPackage.get()) {
+            // Signed Gallery builds need the default MSIX layout.
+            packageType = WindowsPackageType.None
+            selfContained()
         }
     }
     packageReferences {

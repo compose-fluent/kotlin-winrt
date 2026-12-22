@@ -214,23 +214,13 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         startIndex: UInt?,
         capacity: Int,
     ): List<IUnknownReference?> =
-        RawObjectAbiSupport.objectGetManyResult(
-            capacity = capacity,
-            invoke = { itemsOut, countOut ->
-                if (startIndex == null) {
-                    invokeSlot(slot, capacity, itemsOut, countOut)
-                } else {
-                    invokeSlot(slot, startIndex, capacity, itemsOut, countOut)
-                }
-            },
-            wrap = { elementPointer ->
-                if (PlatformAbi.isNull(elementPointer)) {
-                    null
-                } else {
-                    IUnknownReference(elementPointer.asRawComPtr())
-                }
-            },
-        )
+        RawObjectAbiSupport.objectGetManyResult(capacity) { itemsOut, countOut ->
+            if (startIndex == null) {
+                invokeSlot(slot, capacity, itemsOut, countOut)
+            } else {
+                invokeSlot(slot, startIndex, capacity, itemsOut, countOut)
+            }
+        }
 
     protected fun invokeReplaceAllObjectArray(slot: Int, items: List<ComObjectReference>) {
         // Native code can reenter and mutate the source list. Only this snapshot

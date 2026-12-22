@@ -115,22 +115,58 @@ internal object RawObjectAbiSupport {
             project(PlatformAbi.readInt8(foundOut).toInt() != 0, frame.readInt32().toUInt())
         }
 
-    fun <T> objectGetManyResult(
+    // The count is a UInt32 next to a cleared span of owned COM pointers. Keep small
+    // reads on the reentrant scratch stack without pinning large arrays to the thread.
+    private const val MAX_POOLED_ITEMS_BYTES = 1024L
+
+    inline fun objectGetManyResult(
         capacity: Int,
-        invoke: (itemsOut: RawAddress, countOut: RawAddress) -> Int,
-        wrap: (RawAddress) -> T?,
-    ): List<T?> {
+        crossinline invoke: (itemsOut: RawAddress, countOut: RawAddress) -> Int,
+    ): List<IUnknownReference?> {
         require(capacity >= 0) { "capacity must be non-negative." }
-        return PlatformAbi.confinedScope().use { scope ->
-            val itemsOut = PlatformAbi.allocatePointerArray(scope, capacity)
-            val countOut = PlatformAbi.allocateInt32Slot(scope)
-            val hResult = invoke(itemsOut, countOut)
-            WinRTPlatformApi.checkSucceededRaw(hResult)
-            val actualCount = PlatformAbi.readInt32(countOut)
-            return List(actualCount) { index ->
-                wrap(PlatformAbi.readPointerAt(itemsOut, index))
+        val layout = NativeAbiLayout.ADDRESS
+        val bytes = capacity * layout.byteSize
+        val size = bytes + Int.SIZE_BYTES
+        val items: RawAddress
+        val storage: AutoCloseable
+        if (bytes <= MAX_POOLED_ITEMS_BYTES) {
+            val frame = acquireNativeStructScratchFrame(size, layout.byteAlignment)
+            storage = frame
+            items = frame.pointer
+        } else {
+            val allocation = PlatformAbi.allocateBytesOwned(size, layout.byteAlignment)
+            storage = allocation
+            items = allocation.pointer
+        }
+        return storage.use {
+            val count = PlatformAbi.slice(items, bytes, Int.SIZE_BYTES.toLong())
+            var adopted: ArrayList<IUnknownReference?>? = null
+            try {
+                WinRTPlatformApi.checkSucceededRaw(invoke(items, count))
+                val actual = PlatformAbi.readInt32(count)
+                check(actual in 0..capacity) { "GetMany returned ${actual.toUInt()} items for capacity $capacity" }
+                val result = ArrayList<IUnknownReference?>(actual)
+                adopted = result
+                repeat(actual) { index ->
+                    val pointer = PlatformAbi.readPointerAt(items, index)
+                    result.add(if (PlatformAbi.isNull(pointer)) null else IUnknownReference(pointer.asRawComPtr()))
+                }
+                result
+            } catch (failure: Throwable) {
+                releaseGetManyResults(failure, items, capacity, adopted)
             }
         }
+    }
+
+    private fun releaseGetManyResults(
+        failure: Throwable, items: RawAddress, capacity: Int, adopted: List<IUnknownReference?>?,
+    ): Nothing {
+        // A failed call may have filled only some slots and left count unset. The
+        // wrapper owns each completed entry. Every remaining slot is still raw.
+        for (index in capacity - 1 downTo 0) {
+            failure.releaseInterfaceResult(PlatformAbi.readPointerAt(items, index), adopted?.getOrNull(index))
+        }
+        throw failure
     }
 }
 
