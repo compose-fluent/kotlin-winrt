@@ -79,28 +79,55 @@ internal fun writeXamlBindingSupportSource(root: Path, assemblyName: String? = n
         ) : $connectorInterfaces, IDataTemplateComponent, IDataTemplateExtension {
             private val scope = WinUIXamlBindingScope(owner, scopeId)
             private val isControlTemplate = controlTemplate
+            private var listening = false
 
             init {
                 val root = requireNotNull(target).asWinRT<FrameworkElement>()
-                if (scope.attachTemplate(parent, root)) {
-                    // Set the source before the SDK connects the children.
-                    scope.setDataRoot(if (controlTemplate) root else root.dataContext)
-                    if (!controlTemplate) {
-                        connect(scopeId, target)
-                        scope.trackDataContext(
-                            { root.dataContextChanged.add(::dataContextChanged) },
-                            { root.dataContextChanged.remove(::dataContextChanged) },
-                        )
-                        DataTemplate.setExtensionInstance(root, this)
+                try {
+                    if (scope.attachTemplate(parent, root)) {
+                        // The SDK can synchronously close the page at each handoff.
+                        scope.setDataRoot(if (controlTemplate) root else root.dataContext)
+                        if (!controlTemplate && scope.templateRoot != null) attachDataTemplate(root, target)
+                        if (scope.templateRoot != null) XamlBindingHelper.setDataTemplateComponent(root, this)
                     }
-                    XamlBindingHelper.setDataTemplateComponent(root, this)
+                } catch (failure: Throwable) {
+                    try { scope.close() } catch (cleanup: Throwable) {
+                        if (cleanup !== failure) failure.addSuppressed(cleanup)
+                    }
+                    throw failure
                 }
                 // CSharpPagePass2 subscribes Loading only for the file root.
                 // Template instances are initialized and recycled by the SDK.
             }
 
+            private fun attachDataTemplate(root: FrameworkElement, target: Any?) {
+                connect(scope.scopeId, target)
+                if (scope.templateRoot == null) return
+                // A copied handler must not pin a recycled template.
+                val handler = weakXamlBindingCallback(this, $className::dataContextChanged)
+                lateinit var token: windows.foundation.EventRegistrationToken
+                scope.trackDataContext(
+                    {
+                        listening = true
+                        try {
+                            token = root.dataContextChanged.add(handler)
+                        } catch (failure: Throwable) {
+                            listening = false
+                            throw failure
+                        }
+                    },
+                    {
+                        listening = false
+                        root.dataContextChanged.remove(token)
+                    },
+                )
+                if (scope.templateRoot != null) DataTemplate.setExtensionInstance(root, this)
+            }
+
             private fun dataContextChanged(sender: FrameworkElement?, args: DataContextChangedEventArgs?) {
-                scope.initialize(requireNotNull(args).newValue)
+                if (!listening) return
+                val value = requireNotNull(args).newValue
+                if (listening) scope.initialize(value)
             }
 
             override fun connect(connectionId: Int, target: Any?) {
@@ -117,7 +144,10 @@ internal fun writeXamlBindingSupportSource(root: Path, assemblyName: String? = n
                     scope.createConnector(connectionId, target)?.asWinRT<IComponentConnector>()
 
             override fun processBindings(item: Any?, itemIndex: Int, phase: Int, nextPhase: WinRTOut<Int>) {
-                if (phase == 0) scope.disconnectDataContext()
+                if (phase == 0) {
+                    listening = false
+                    scope.disconnectDataContext()
+                }
                 if (phase != 0) scope.phaseTargets(phase).forEach { XamlBindingHelper.resumeRendering(it.asWinRT<UIElement>()) }
                 nextPhase.value = scope.processBindings(item, phase)
             }

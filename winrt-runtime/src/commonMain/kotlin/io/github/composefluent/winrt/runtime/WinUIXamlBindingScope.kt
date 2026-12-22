@@ -22,6 +22,7 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
     private var closed = false
     private var realization: WinRTLifetime? = null
     private var detachDataContext: (() -> Unit)? = null
+    private var attachingDataContext = false
     @InternalWinRTApi
     var templateRoot: Any? = null
         private set
@@ -114,15 +115,27 @@ class WinUIXamlBindingScope(owner: WinUIXamlBindingScopeOwner, val scopeId: Int)
     @InternalWinRTApi
     fun trackDataContext(attach: () -> Unit, detach: () -> Unit) {
         if (closed) return
-        WinRTLifetime.withoutCapture(attach)
-        if (closed) detach() else detachDataContext = detach
+        check(!attachingDataContext && detachDataContext == null) { "DataContext is already tracked" }
+        // The SDK may call ProcessBindings or close this realization during add.
+        // Publish the slot first, but wait for the token before invoking remove.
+        detachDataContext = detach
+        attachingDataContext = true
+        try {
+            WinRTLifetime.withoutCapture(attach)
+        } catch (failure: Throwable) {
+            detachDataContext = null
+            throw failure
+        } finally {
+            attachingDataContext = false
+        }
+        if (detachDataContext == null) detach()
     }
 
     @InternalWinRTApi
     fun disconnectDataContext() {
         val release = detachDataContext ?: return
         detachDataContext = null
-        release()
+        if (!attachingDataContext) release()
     }
 
     /** CSharpPagePass2.SetDataRoot prepares the source before template children connect. */

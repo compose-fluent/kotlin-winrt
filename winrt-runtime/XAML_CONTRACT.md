@@ -101,9 +101,17 @@ parent are weak. Temporary Unloaded, StopTracking and template recycling preserv
 ability to reattach. A cache that reuses instances should keep a separate `WinRTLifetime`
 per entry, call `capture` for construction and close the lifetime on eviction.
 
+If a publisher throws during a temporary disconnect, the connection keeps the original
+error as the cause of a rejected reconnect. Permanent close releases that error and
+drains the remaining slots. A removal that closes the component and then throws still
+reports its error to the caller. It cannot reopen the component.
+
 In a capture, `element.click.add(handler)` and `+=` on projected XAML instance events
 automatically register a removal. Explicit `addClick` tokens, static events and non-XAML
 events remain caller-owned. For shared resources use `WinRTLifetime.withoutCapture`.
+Removing a captured subscription explicitly by its token or matching handler
+also releases the lifetime's removal action. The lifetime still owns any other
+subscriptions, including further registrations of the same handler.
 For other resources use `own` or `onClose` for an explicit transfer. Jobs and application
 callbacks do not inherit the thread-local owner. Enter the lifetime again explicitly for
 late work. Cleanup runs once in reverse order and reports subsequent failures as suppressed
@@ -115,6 +123,10 @@ assignments re-enter it on the UI thread while it is open. Each managed template
 has a separate lifetime for components created during these callbacks. Recycling an item
 invalidates its old write-back callbacks before disconnecting subscriptions. The realized
 controls can accept another item. Closing the realization ends its lifetime.
+Refreshing a phase revokes the copied listeners for that phase before the first
+native unsubscribe can reenter managed code. Other phases keep their listeners.
+A full update, stop or close revokes every phase. A callback rechecks its
+generation after resolving the weak receiver.
 
 ## Cross-heap ownership and release
 
@@ -194,6 +206,10 @@ Template connector construction prepares the data root without updating child
 targets. DataTemplate updates run through the SDK's processing/context callbacks;
 ControlTemplate initialization waits for the template's completion connection,
 as in `CSharpPagePass2.GetBindingConnector` and `Connect`.
+The temporary DataContext listener holds the connector weakly. Phase zero of
+`ProcessBindings` disconnects it before applying the item. If the SDK reenters
+processing or closes the realization during the add operation, removal waits
+for the returned token. A copied handler cannot reinitialize the previous item.
 ControlTemplate scopes use the SDK's `Microsoft.UI.Xaml.Controls.ControlTemplate`
 identity. Their data source is the templated parent, while deferred element
 lookups use the realized template visual root's namescope.

@@ -39,10 +39,16 @@ class WinUIXamlBindingState : AutoCloseable {
     private var updating = false
     // Only listeners that escape into native code need a generation. The callback
     // retains this flag, never the binding state, page, lifetime or data item.
-    internal class Generation(var live: Boolean)
+    internal class Generation(@kotlin.concurrent.Volatile var live: Boolean)
     private var generation: Generation? = null
-    internal fun listenerGeneration(): Generation =
-        generation ?: Generation(active && !closed).also { if (it.live) generation = it }
+    private var laterPhases: MutableMap<Int, Generation>? = null
+    internal fun listenerGeneration(): Generation {
+        if (!active || closed) return Generation(false)
+        // Ordinary pages and unphased templates need only the first slot.
+        if (trackingPhase == 0) return generation ?: Generation(true).also { generation = it }
+        val phases = laterPhases ?: mutableMapOf<Int, Generation>().also { laterPhases = it }
+        return phases.getOrPut(trackingPhase) { Generation(true) }
+    }
     private var subscriptions: XamlSubscription? = null
     private var trackingPhase = 0
     private var deferredAssignments: MutableMap<Int, MutableMap<String, () -> Unit>>? = null
@@ -125,8 +131,6 @@ class WinUIXamlBindingState : AutoCloseable {
 
     fun stopTracking() {
         active = false
-        generation?.live = false
-        generation = null
         deferredAssignments = null
         disconnect()
     }
@@ -149,6 +153,18 @@ class WinUIXamlBindingState : AutoCloseable {
     }
 
     private fun disconnect(phase: Int? = null) {
+        // A native publisher may already have copied these delegates. Revoke the
+        // whole selection before the first remover can re-enter another listener.
+        if (phase == null || phase == 0) {
+            generation?.live = false
+            generation = null
+        }
+        if (phase == null) {
+            laterPhases?.values?.forEach { it.live = false }
+            laterPhases = null
+        } else if (phase != 0) {
+            laterPhases?.remove(phase)?.live = false
+        }
         subscriptions?.drain(phase) { subscriptions = it }?.let { throw it }
     }
 
@@ -192,6 +208,7 @@ fun <Target : Any, A, B> weakTrackedXamlBindingCallback(
     val generation = state.listenerGeneration()
     val reference = WeakReference(target)
     return { first, second ->
-        if (generation.live) reference.tryGetTarget()?.let { invoke(it, first, second) }
+        // Resolving a native weak reference may itself re-enter a refresh.
+        if (generation.live) reference.tryGetTarget()?.let { if (generation.live) invoke(it, first, second) }
     }
 }

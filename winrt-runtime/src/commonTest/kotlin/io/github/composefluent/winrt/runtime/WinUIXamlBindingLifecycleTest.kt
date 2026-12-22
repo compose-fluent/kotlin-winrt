@@ -65,6 +65,59 @@ class WinUIXamlBindingLifecycleTest {
 
     @OptIn(InternalWinRTApi::class)
     @Test
+    fun refresh_revokes_the_selected_phase_before_removing_its_first_listener() {
+        val state = WinUIXamlBindingState()
+        val writes = mutableListOf<Int>()
+        fun listen(phase: Int): (Int, Any?) -> Unit {
+            state.trackPhase(phase)
+            return weakTrackedXamlBindingCallback(state, writes) { target, value, _ ->
+                target.add(value)
+            }
+        }
+        state.initialize {}
+        val early = listen(0)
+        val late = listen(2)
+        state.trackEvent(Unit, late) { _, _ -> late(1, null) }
+        state.trackProperty(Unit, Unit, 42L) { _, _, _ ->
+            late(2, null)
+            early(3, null)
+        }
+        lateinit var renewed: (Int, Any?) -> Unit
+        state.updatePhase(2) { renewed = listen(2) }
+        late(4, null)
+        early(5, null)
+        renewed(6, null)
+        state.update { }
+        early(7, null)
+        renewed(8, null)
+        listen(0)(9, null)
+        state.close()
+        assertEquals(listOf(3, 5, 6, 9), writes)
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun failed_listener_removal_cannot_reactivate_a_previous_write_back() {
+        val state = WinUIXamlBindingState()
+        val writes = mutableListOf<Int>()
+        state.initialize {}
+        val old: (Int, Unit) -> Unit = weakTrackedXamlBindingCallback(state, writes) { target, value, _ ->
+            target.add(value)
+        }
+        val failure = IllegalStateException("listener removal")
+        state.trackEvent(Unit, old) { _, copied ->
+            copied(1, Unit)
+            throw failure
+        }
+        assertSame(failure, assertFailsWith<IllegalStateException> { state.updateAll {} })
+        state.initialize {}
+        old(2, Unit)
+        assertTrue(writes.isEmpty())
+        state.close()
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
     fun template_instances_isolate_late_work_and_reject_write_back_after_recycling() {
         val writes = mutableListOf<Any?>()
         val releases = mutableListOf<Int>()
@@ -91,6 +144,8 @@ class WinUIXamlBindingLifecycleTest {
         val a = realize(1)
         val b = realize(2)
         val stale = weakXamlBindingScopeWriteBack(a, 1)
+        stale(null, null)
+        // The write-back refreshed the same item and removed the old listener.
         stale(null, null)
         a.recycle()
         a.initialize("second")
@@ -122,6 +177,12 @@ class WinUIXamlBindingLifecycleTest {
         val child = WinUIXamlBindingScope(owner, 1)
         assertTrue(child.attachTemplate(parent, root))
         var listeners = 0
+        child.trackDataContext({
+            // ProcessBindings can take over while add is still producing the token.
+            child.disconnectDataContext()
+            listeners++
+        }, { listeners-- })
+        assertEquals(0, listeners)
         child.trackDataContext({ listeners++ }, { listeners-- })
         child.connect(2, Any())
         child.initialize(Any())
