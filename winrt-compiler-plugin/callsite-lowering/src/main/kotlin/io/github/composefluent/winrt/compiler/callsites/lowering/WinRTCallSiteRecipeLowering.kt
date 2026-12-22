@@ -4737,9 +4737,6 @@ private fun IrClassSymbol.functionNamedWithRegularParameterCount(
     .singleOrNull { it.name.asString() == name && it.regularParameters().size == count }
     ?.symbol
 
-private fun IrClassSymbol.functionNamed(name: String, count: Int): IrSimpleFunctionSymbol? =
-    functionNamedWithRegularParameterCount(name, count)
-
 private fun IrClassSymbol.functionNamedWithRegularParameterTypes(
     name: String,
     types: List<FqName>,

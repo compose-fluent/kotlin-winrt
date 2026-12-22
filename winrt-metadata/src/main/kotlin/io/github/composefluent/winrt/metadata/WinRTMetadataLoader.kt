@@ -1913,9 +1913,6 @@ private class MetadataTables private constructor(
             TABLE_METHOD_SPEC,
         ).toSet()
 
-        private const val TYPE_ATTRIBUTE_LAYOUT_MASK = 0x18
-        private const val TYPE_ATTRIBUTE_SEQUENTIAL_LAYOUT = 0x08
-        private const val TYPE_ATTRIBUTE_EXPLICIT_LAYOUT = 0x10
         private const val TYPE_ATTRIBUTE_INTERFACE = 0x20
         private const val FIELD_ATTRIBUTE_STATIC = 0x0010
         private const val FIELD_ATTRIBUTE_INIT_ONLY = 0x0020

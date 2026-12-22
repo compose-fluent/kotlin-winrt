@@ -656,46 +656,12 @@ private fun IrDeclaration.callSiteSourceLocation(): CompilerMessageLocation? {
     else CompilerMessageLocation.create(entry.name, entry.getLineNumber(startOffset) + 1, entry.getColumnNumber(startOffset) + 1, null)
 }
 
-private fun IrPluginContext.findClassSymbol(classId: ClassId, fromFile: IrFile? = null): IrClassSymbol? =
-    fromFile?.let { finderForSource(it).findClass(classId) } ?: finderForBuiltins().findClass(classId)
-
-private fun IrPluginContext.findFunctionSymbols(
-    callableId: CallableId,
-    fromFile: IrFile? = null,
-): Collection<IrSimpleFunctionSymbol> {
-    val source = fromFile?.let { finderForSource(it).findFunctions(callableId) }.orEmpty()
-    return source.ifEmpty { finderForBuiltins().findFunctions(callableId) }
-}
-
-private fun IrClassSymbol.functionNamed(name: String): IrSimpleFunctionSymbol? =
-    owner.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull { it.name.asString() == name }?.symbol
-
-private fun IrClassSymbol.functionNamedWithRegularParameterCount(name: String, count: Int): IrSimpleFunctionSymbol? =
-    owner.declarations.filterIsInstance<IrSimpleFunction>()
-        .singleOrNull { it.name.asString() == name && it.regularParameters().size == count }
-        ?.symbol
-
-private fun IrClassSymbol.propertyGetter(name: String): IrSimpleFunctionSymbol? =
-    owner.declarations.filterIsInstance<IrProperty>().singleOrNull { it.name.asString() == name }?.getter?.symbol
-
 private fun IrClassSymbol.singleValueConstructor(): IrConstructorSymbol? =
     owner.declarations.filterIsInstance<IrConstructor>().singleOrNull { it.regularParameters().size == 1 }?.symbol
 
-private val WINRT_RUNTIME_PACKAGE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime")
-private val WINRT_COM_VTABLE_INVOKER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComVtableInvoker")
 private val WINRT_COM_OBJECT_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComObjectReference")
-private val WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeScalarScratchFrame")
-private val WINRT_NATIVE_HSTRING_REFERENCE_FRAME_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeHStringReferenceFrame")
-private val WINRT_NATIVE_STRUCT_ADAPTER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeStructAdapter")
-private val WINRT_MARSHALER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.Marshaler")
-private val WINRT_RAW_ADDRESS_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawAddress")
-private val WINRT_RAW_COM_PTR_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawComPtr")
 private val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
-private val WINRT_HRESULT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.HResult")
-private val WINRT_INSPECTABLE_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.InspectableReference")
-private val WINRT_IUNKNOWN_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.IUnknownReference")
 private val KOTLIN_UNIT_FQ_NAME = FqName("kotlin.Unit")
-private val KOTLIN_BOOLEAN_FQ_NAME = FqName("kotlin.Boolean")
 private val KOTLIN_BYTE_FQ_NAME = FqName("kotlin.Byte")
 private val KOTLIN_UBYTE_FQ_NAME = FqName("kotlin.UByte")
 private val KOTLIN_SHORT_FQ_NAME = FqName("kotlin.Short")
@@ -704,9 +670,6 @@ private val KOTLIN_INT_FQ_NAME = FqName("kotlin.Int")
 private val KOTLIN_UINT_FQ_NAME = FqName("kotlin.UInt")
 private val KOTLIN_LONG_FQ_NAME = FqName("kotlin.Long")
 private val KOTLIN_ULONG_FQ_NAME = FqName("kotlin.ULong")
-private val KOTLIN_FLOAT_FQ_NAME = FqName("kotlin.Float")
-private val KOTLIN_DOUBLE_FQ_NAME = FqName("kotlin.Double")
-private val KOTLIN_STRING_FQ_NAME = FqName("kotlin.String")
 
 private const val INLINE_CALL_SITE_ARGUMENT_PREFIX = "__winrtCallSiteArgument"
 private const val INLINE_CALL_SITE_RESULT_NAME = "__winrtCallSiteResult"

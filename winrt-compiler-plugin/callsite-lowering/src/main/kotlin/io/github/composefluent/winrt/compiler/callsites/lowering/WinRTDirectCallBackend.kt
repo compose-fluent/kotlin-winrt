@@ -1368,23 +1368,17 @@ private fun IrClassSymbol.directField(name: String): IrField? =
     owner.declarations.filterIsInstance<IrField>().singleOrNull { it.name.asString() == name }
 
 private val WINRT_RUNTIME_PACKAGE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime")
-private val WINRT_COM_VTABLE_INVOKER_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("ComVtableInvoker"))
 private val WINRT_RAW_COM_PTR_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawComPtr")
 private val WINRT_RAW_ADDRESS_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.RawAddress")
 private val WINRT_RAW_COM_PTR_CLASS_ID = ClassId.topLevel(WINRT_RAW_COM_PTR_FQ_NAME)
 private val WINRT_RAW_ADDRESS_CLASS_ID = ClassId.topLevel(WINRT_RAW_ADDRESS_FQ_NAME)
-private val WINRT_PLATFORM_ABI_CLASS_ID = ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("PlatformAbi"))
 private val WINRT_JVM_FFM_HANDLES_CLASS_ID =
     ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("WinRTJvmFfmDowncallHandles"))
-private val WINRT_NATIVE_SCALAR_SCRATCH_FRAME_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeScalarScratchFrame"))
 private val JAVA_FOREIGN_PACKAGE_FQ_NAME = FqName("java.lang.foreign")
 private val JAVA_MEMORY_SEGMENT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("MemorySegment"))
 private val JAVA_MEMORY_LAYOUT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("MemoryLayout"))
 private val JAVA_VALUE_LAYOUT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("ValueLayout"))
 private val JAVA_ADDRESS_LAYOUT_CLASS_ID = ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("AddressLayout"))
-private val JAVA_ADDRESS_LAYOUT_FQ_NAME = FqName("java.lang.foreign.AddressLayout")
 private val JAVA_METHOD_HANDLE_CLASS_ID = ClassId(FqName("java.lang.invoke"), Name.identifier("MethodHandle"))
 private val KOTLINX_CINTEROP_PACKAGE_FQ_NAME = FqName("kotlinx.cinterop")
 private val KOTLINX_CINTEROP_CPOINTER_CLASS_ID =
@@ -1393,8 +1387,6 @@ private val KOTLINX_CINTEROP_CFUNCTION_CLASS_ID =
     ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("CFunction"))
 private val KOTLINX_CINTEROP_VECTOR128_FQ_NAME = FqName("kotlinx.cinterop.Vector128")
 private val KOTLINX_CINTEROP_VECTOR128_CLASS_ID = ClassId.topLevel(KOTLINX_CINTEROP_VECTOR128_FQ_NAME)
-private val KOTLINX_CINTEROP_COPAQUE_CLASS_ID =
-    ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("COpaque"))
 private val KOTLIN_NATIVE_INTERNAL_PACKAGE_FQ_NAME = FqName("kotlin.native.internal")
 private val KOTLIN_NATIVE_PTR_CLASS_ID =
     ClassId(KOTLIN_NATIVE_INTERNAL_PACKAGE_FQ_NAME, Name.identifier("NativePtr"))
