@@ -6,7 +6,7 @@
 
 package io.github.composefluent.winrt.runtime
 
-import kotlin.concurrent.atomics.AtomicBoolean
+import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.native.ref.createCleaner
 import kotlin.native.ref.WeakReferenceImpl
@@ -15,9 +15,12 @@ import kotlin.native.runtime.GC
 import kotlin.native.identityHashCode
 
 private const val EVENT_PUBLISHER_BATCH = 1024
+private const val NO_COLLECTION = 0
+private const val FIRST_COLLECTION = 1
+private const val BACKLOG_COLLECTION = 2
 
 internal actual class EventPublisherTable actual constructor() {
-    // Under sustained registration the boxed table had a lower peak working set on Native.
+    // The surrounding event cache serializes reads, writes and shutdown drains.
     private val entries = mutableMapOf<Long, EventSourceCache.CacheEntry>()
 
     actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
@@ -26,16 +29,21 @@ internal actual class EventPublisherTable actual constructor() {
     // Count new publications under the cache lock, including replacement of
     // retired publishers. The live population bounds the backlog.
     private var publications = 0
-    private val collectionPending = AtomicBoolean(false)
+    private var firstBatch = true
+    private val collectionPending = AtomicInt(NO_COLLECTION)
 
     actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? {
         val previous = entries.put(key, value)
-        publications = minOf(publications + 1, entries.size)
+        // Explicit removal also leaves the source's COM owner for its
+        // cleaner. Bound the first burst even if the event table stays tiny.
+        publications = if (firstBatch) publications + 1 else minOf(publications + 1, entries.size)
         // A retained population must at least double to request another GC.
         // With steady turnover the table need never shrink between batches.
         if (publications >= EVENT_PUBLISHER_BATCH && publications >= entries.size - publications) {
             publications = 0
-            collectionPending.store(true)
+            val startupOnly = firstBatch && entries.size < EVENT_PUBLISHER_BATCH
+            firstBatch = false
+            collectionPending.store(if (startupOnly) FIRST_COLLECTION else BACKLOG_COLLECTION)
         }
         return previous
     }
@@ -43,7 +51,10 @@ internal actual class EventPublisherTable actual constructor() {
     @OptIn(ExperimentalStdlibApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
     actual fun afterPublication() {
         // Coalesce requests outside the cache lock and respect a manually tuned heap.
-        if (collectionPending.load() && collectionPending.compareAndSet(true, false) && GC.autotune) GC.schedule()
+        if (collectionPending.load() == NO_COLLECTION) return
+        val request = collectionPending.exchange(NO_COLLECTION)
+        if (request == NO_COLLECTION || !GC.autotune) return
+        if (request == BACKLOG_COLLECTION || GC.lastGCInfo == null) GC.schedule()
     }
 
     actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
@@ -52,7 +63,7 @@ internal actual class EventPublisherTable actual constructor() {
         val snapshot = entries.values.toList()
         entries.clear()
         publications = 0
-        collectionPending.store(false)
+        collectionPending.store(NO_COLLECTION)
         return snapshot
     }
 }
