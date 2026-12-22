@@ -48,7 +48,6 @@ import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrDeclaration
-import org.jetbrains.kotlin.ir.declarations.IrField
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
@@ -66,7 +65,6 @@ import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
 import org.jetbrains.kotlin.ir.expressions.impl.IrVarargImpl
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
-import org.jetbrains.kotlin.ir.symbols.IrConstructorSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
 import org.jetbrains.kotlin.ir.builders.irAs
@@ -1678,217 +1676,6 @@ internal fun IrPluginContext.findFunctionSymbols(
     return sourceSymbols.ifEmpty { finderForBuiltins().findFunctions(callableId) }
 }
 
-private fun IrPluginContext.findPropertySymbols(
-    callableId: CallableId,
-    fromFile: IrFile? = null,
-) =
-    fromFile
-        ?.let { file -> finderForSource(file).findProperties(callableId) }
-        .orEmpty()
-        .ifEmpty { finderForBuiltins().findProperties(callableId) }
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.functionNamed(name: String): IrSimpleFunctionSymbol? =
-    owner.declarations
-        .filterIsInstance<IrSimpleFunction>()
-        .singleOrNull { it.name.asString() == name }
-        ?.symbol
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.functionNamedWithValueParameterTypes(
-    name: String,
-    vararg typeNames: FqName,
-): IrSimpleFunctionSymbol? =
-    owner.declarations
-        .filterIsInstance<IrSimpleFunction>()
-        .singleOrNull { function ->
-            function.name.asString() == name &&
-                function.parameters
-                    .filter { parameter -> parameter.kind == IrParameterKind.Regular }
-                    .map { parameter -> parameter.type.classFqName } == typeNames.toList()
-        }
-        ?.symbol
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.functionNamedWithRegularParameterCount(
-    name: String,
-    count: Int,
-): IrSimpleFunctionSymbol? =
-    owner.declarations
-        .filterIsInstance<IrSimpleFunction>()
-        .singleOrNull { function ->
-            function.name.asString() == name &&
-                function.parameters.count { parameter -> parameter.kind == IrParameterKind.Regular } == count
-        }
-        ?.symbol
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.fieldNamed(name: String): IrField? =
-    owner.declarations
-        .filterIsInstance<IrField>()
-        .singleOrNull { field -> field.name.asString() == name }
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.propertyGetter(name: String): IrSimpleFunctionSymbol? =
-    owner.declarations
-        .filterIsInstance<IrProperty>()
-        .singleOrNull { it.name.asString() == name }
-        ?.getter
-        ?.symbol
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.singleValueConstructor(): IrConstructorSymbol? =
-    owner.declarations
-        .filterIsInstance<IrConstructor>()
-        .singleOrNull { constructor ->
-            constructor.parameters.count { parameter -> parameter.kind == IrParameterKind.Regular } == 1
-        }
-        ?.symbol
-
-@OptIn(UnsafeDuringIrConstructionAPI::class)
-private fun IrClassSymbol.constructorWithRegularParameterCount(count: Int): IrConstructorSymbol? =
-    owner.declarations
-        .filterIsInstance<IrConstructor>()
-        .singleOrNull { constructor ->
-            constructor.parameters.count { parameter -> parameter.kind == IrParameterKind.Regular } == count
-        }
-        ?.symbol
-
-private val WINRT_RUNTIME_PACKAGE_FQ_NAME =
-    FqName("io.github.composefluent.winrt.runtime")
-
-private val KOTLIN_PACKAGE_FQ_NAME =
-    FqName("kotlin")
-
-private val KOTLIN_COLLECTIONS_PACKAGE_FQ_NAME =
-    FqName("kotlin.collections")
-
-private val KOTLIN_BYTE_FQ_NAME =
-    FqName("kotlin.Byte")
-
-private val KOTLIN_SHORT_FQ_NAME =
-    FqName("kotlin.Short")
-
-private val KOTLIN_INT_FQ_NAME =
-    FqName("kotlin.Int")
-
-private val KOTLIN_LONG_FQ_NAME =
-    FqName("kotlin.Long")
-
-private val KOTLIN_FLOAT_FQ_NAME =
-    FqName("kotlin.Float")
-
-private val KOTLIN_DOUBLE_FQ_NAME =
-    FqName("kotlin.Double")
-
-private val KOTLIN_UINT_FQ_NAME =
-    FqName("kotlin.UInt")
-
-private val KOTLIN_ULONG_FQ_NAME =
-    FqName("kotlin.ULong")
-
-private val KOTLIN_UBYTE_CLASS_ID =
-    ClassId(KOTLIN_PACKAGE_FQ_NAME, Name.identifier("UByte"))
-
-private val KOTLIN_USHORT_CLASS_ID =
-    ClassId(KOTLIN_PACKAGE_FQ_NAME, Name.identifier("UShort"))
-
-private val WINRT_RAW_COM_PTR_FQ_NAME =
-    FqName("io.github.composefluent.winrt.runtime.RawComPtr")
-
-private val WINRT_RAW_ADDRESS_FQ_NAME =
-    FqName("io.github.composefluent.winrt.runtime.RawAddress")
-
-private val JAVA_ADDRESS_LAYOUT_FQ_NAME =
-    FqName("java.lang.foreign.AddressLayout")
-
-private val KOTLIN_UINT_CLASS_ID =
-    ClassId(KOTLIN_PACKAGE_FQ_NAME, Name.identifier("UInt"))
-
-private val KOTLIN_ULONG_CLASS_ID =
-    ClassId(KOTLIN_PACKAGE_FQ_NAME, Name.identifier("ULong"))
-
-private val KOTLIN_FUNCTION1_CLASS_ID =
-    ClassId(KOTLIN_PACKAGE_FQ_NAME, Name.identifier("Function1"))
-
-private val WINRT_COM_VTABLE_INVOKER_FQ_NAME =
-    FqName("io.github.composefluent.winrt.runtime.ComVtableInvoker")
-
-private val WINRT_NATIVE_HSTRING_REFERENCE_FRAME_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeHStringReferenceFrame"))
-
-private val WINRT_NATIVE_SCALAR_SCRATCH_FRAME_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeScalarScratchFrame"))
-
-private val WINRT_NATIVE_STRUCT_SCRATCH_FRAME_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeStructScratchFrame"))
-
-private val WINRT_IWINRT_OBJECT_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("IWinRTObject"))
-
-private val WINRT_OBJECT_MARSHALLER_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("WinRTObjectMarshaller"))
-
-private val WINRT_COM_OBJECT_REFERENCE_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("ComObjectReference"))
-
-private val WINRT_IUNKNOWN_REFERENCE_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("IUnknownReference"))
-
-private val WINRT_RAW_COM_PTR_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("RawComPtr"))
-
-private val WINRT_RAW_ADDRESS_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("RawAddress"))
-
-private val WINRT_PLATFORM_ABI_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("PlatformAbi"))
-
-private val WINRT_NATIVE_SCOPE_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeScope"))
-
-private val WINRT_NATIVE_STRUCT_ADAPTER_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeStructAdapter"))
-
-private val WINRT_NATIVE_STRUCT_LAYOUT_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("NativeStructLayout"))
-
-private val WINRT_MARSHALER_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("Marshaler"))
-
-private val WINRT_HRESULT_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("HResult"))
-
-private val WINRT_JVM_FFM_DOWNCALL_HANDLES_CLASS_ID =
-    ClassId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier("WinRTJvmFfmDowncallHandles"))
-
-private val JAVA_FOREIGN_PACKAGE_FQ_NAME =
-    FqName("java.lang.foreign")
-
-private val JAVA_MEMORY_SEGMENT_CLASS_ID =
-    ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("MemorySegment"))
-
-private val JAVA_VALUE_LAYOUT_CLASS_ID =
-    ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("ValueLayout"))
-
-private val JAVA_ADDRESS_LAYOUT_CLASS_ID =
-    ClassId(JAVA_FOREIGN_PACKAGE_FQ_NAME, Name.identifier("AddressLayout"))
-
-private val JAVA_METHOD_HANDLE_CLASS_ID =
-    ClassId(FqName("java.lang.invoke"), Name.identifier("MethodHandle"))
-
-private val KOTLINX_CINTEROP_PACKAGE_FQ_NAME =
-    FqName("kotlinx.cinterop")
-
-private val KOTLINX_CINTEROP_CPOINTER_CLASS_ID =
-    ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("CPointer"))
-
-private val KOTLINX_CINTEROP_CFUNCTION_CLASS_ID =
-    ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("CFunction"))
-
-private val KOTLINX_CINTEROP_COPAQUE_CLASS_ID =
-    ClassId(KOTLINX_CINTEROP_PACKAGE_FQ_NAME, Name.identifier("COpaque"))
-
 internal fun generatedSourceRootFromMetadataIndex(metadataIndexPath: String?): String? {
     val indexPath = metadataIndexPath?.takeIf(String::isNotBlank)?.let(Path::of) ?: return null
     val parent = indexPath.toAbsolutePath().normalize().parent ?: return null
@@ -2490,9 +2277,6 @@ private fun ClassWriter.addProjectionRegistrarChunk(
 private fun String.toInternalName(): String =
     replace('.', '/')
 
-private fun String.splitListFieldOrNull(): List<String>? =
-    splitSupportListFieldOrNull(',')
-
 fun <T> readCompilerSupportInputEntries(
     manifestPath: Path,
     manifestEntries: List<KotlinWinRTCompilerSupportManifestEntry>,
@@ -2566,58 +2350,6 @@ private fun String.splitSupportListFieldOrNull(separator: String): List<String>?
 
 private fun String.splitSupportListFieldOrNull(separator: Char): List<String>? =
     splitSupportListFieldOrNull(separator.toString())
-
-private fun org.jetbrains.org.objectweb.asm.MethodVisitor.addWinRTTypeHandle(
-    projectedTypeName: String,
-    interfaceId: String,
-) {
-    visitTypeInsn(Opcodes.NEW, "io/github/composefluent/winrt/runtime/WinRTTypeHandle")
-    visitInsn(Opcodes.DUP)
-    visitLdcInsn(projectedTypeName)
-    visitTypeInsn(Opcodes.NEW, "io/github/composefluent/winrt/runtime/Guid")
-    visitInsn(Opcodes.DUP)
-    visitLdcInsn(interfaceId)
-    visitMethodInsn(Opcodes.INVOKESPECIAL, "io/github/composefluent/winrt/runtime/Guid", "<init>", "(Ljava/lang/String;)V", false)
-    visitMethodInsn(
-        Opcodes.INVOKESPECIAL,
-        "io/github/composefluent/winrt/runtime/WinRTTypeHandle",
-        "<init>",
-        "(Ljava/lang/String;Lio/github/composefluent/winrt/runtime/Guid;)V",
-        false,
-    )
-}
-
-private fun org.jetbrains.org.objectweb.asm.MethodVisitor.addStringList(values: List<String>) {
-    pushInt(values.size)
-    visitTypeInsn(Opcodes.ANEWARRAY, "java/lang/Object")
-    values.forEachIndexed { index, value ->
-        visitInsn(Opcodes.DUP)
-        pushInt(index)
-        visitLdcInsn(value)
-        visitInsn(Opcodes.AASTORE)
-    }
-    visitMethodInsn(
-        Opcodes.INVOKESTATIC,
-        "kotlin/collections/CollectionsKt",
-        "listOf",
-        "([Ljava/lang/Object;)Ljava/util/List;",
-        false,
-    )
-}
-
-private fun org.jetbrains.org.objectweb.asm.MethodVisitor.pushInt(value: Int) {
-    when (value) {
-        0 -> visitInsn(Opcodes.ICONST_0)
-        1 -> visitInsn(Opcodes.ICONST_1)
-        2 -> visitInsn(Opcodes.ICONST_2)
-        3 -> visitInsn(Opcodes.ICONST_3)
-        4 -> visitInsn(Opcodes.ICONST_4)
-        5 -> visitInsn(Opcodes.ICONST_5)
-        in Byte.MIN_VALUE..Byte.MAX_VALUE -> visitIntInsn(Opcodes.BIPUSH, value)
-        in Short.MIN_VALUE..Short.MAX_VALUE -> visitIntInsn(Opcodes.SIPUSH, value)
-        else -> visitLdcInsn(value)
-    }
-}
 
 private fun compilerSupportFieldPrefix(kind: String): String =
     kind.uppercase()
