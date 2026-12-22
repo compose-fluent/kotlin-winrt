@@ -602,12 +602,13 @@ class RcwIdentityMapNativeTest {
     }
 
     @Test
-    fun growth_preserves_sparse_readers_and_bare_handles_in_the_same_shard() {
+    fun growth_and_shrinking_preserve_sparse_readers_and_bare_handles_in_the_same_shard() {
         val map = RcwIdentityMap()
         val keys = generateSequence(1L) { it + 1 }
             .filter { rcwStorageIndex(rcwIdentityHash(it)) == 0 }.take(1024).toList()
-        val owners = keys.map { Any() }
+        val owners = MutableList(keys.size) { Any() }
         val readers = mutableMapOf<Int, RcwIdentityReference>()
+        val publication = RcwIdentityReaders()
         try {
             keys.forEachIndexed { index, key ->
                 assertNull(map.compareAndPublish(key, null, owners[index], null))
@@ -615,10 +616,17 @@ class RcwIdentityMapNativeTest {
             }
             GC.collect()
             keys.forEachIndexed { index, key ->
-                val reader = requireNotNull(map.reference(key))
-                readers[index]?.let { assertSame(it, reader) }
-                assertSame(owners[index], reader.get())
+                readers[index]?.let { assertSame(it, map.reference(key)) }
+                assertSame(owners[index], map.readValue(key, publication))
             }
+            val expanded = map.capacityFor(keys[0])
+            val survivors = owners.take(2)
+            owners.clear()
+            repeat(8) { GC.collect() }
+            assertTrue(map.capacityFor(keys[0]) < expanded)
+            assertSame(readers[0], map.reference(keys[0]))
+            assertSame(survivors[0], readers[0]?.get())
+            assertSame(survivors[1], map.readValue(keys[1], publication))
             map.clear()
             readers.values.forEach { assertNull(it.get()) }
         } finally {

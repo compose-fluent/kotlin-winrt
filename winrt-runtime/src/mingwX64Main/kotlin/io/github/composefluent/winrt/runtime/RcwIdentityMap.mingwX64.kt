@@ -95,6 +95,8 @@ internal actual class RcwIdentityMap actual constructor() {
         winRTKeepAlive(this)
     }
 
+    internal fun capacityFor(key: Long): Int = withShard(key) { store, _ -> store.capacity }
+
     actual fun reference(key: Long): RcwIdentityReference? = withShard(key) { store, hash -> store.reference(key, hash) }
     actual fun lookupValue(key: Long, publication: RcwIdentityReaders): Any? =
         withShard(key) { store, hash -> store.lookupValue(key, hash, publication) }
@@ -1033,9 +1035,11 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
                         scheduleCleanup(action)
                         // Active bursts can leave few survivors after every GC. Shrink only
                         // if the previous sparse table was still quiet at the next sweep.
-                        // Keep headroom for another burst and migrate handles, never targets.
-                        if (closedInterfaces != null && slots.size >= 8192 && count <= slots.size / 16) {
-                            if (count <= slots.sparseSurvivors) rebuild(maxOf(4096, slots.size / 4))
+                        // Migrate handles, leaving room for another ownership budget.
+                        val budget = if (closedInterfaces == null) INITIAL_OWNERS_PER_SHARD else INITIAL_CLOSED_IDENTITIES
+                        val minimum = 2 * budget
+                        if (slots.size > minimum && count <= slots.size / 16) {
+                            if (count <= slots.sparseSurvivors) rebuild(maxOf(minimum, slots.size / 4))
                             else slots.sparseSurvivors = count
                         }
                     }
