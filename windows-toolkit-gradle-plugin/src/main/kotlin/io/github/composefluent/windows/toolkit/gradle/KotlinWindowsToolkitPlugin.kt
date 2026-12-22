@@ -922,6 +922,39 @@ private fun configureWinAppTasks(
         tools.cliCacheDirectory.set(winAppCliCacheDirectory)
         tools.offline.set(project.gradle.startParameter.isOffline)
     }
+    fun defaultProjectPriFiles(vararg patterns: String) = project.provider {
+        if (options.enableDefaultProjectPriResources.get()) {
+            project.fileTree(project.projectDir) { spec ->
+                spec.include(*patterns)
+                spec.exclude(".gradle/**", "build/**", "**/.gradle/**", "**/build/**", "**/appxResources/**")
+            }
+        } else {
+            project.files()
+        }
+    }
+    fun configureProjectPri(task: ProjectPriInputs) {
+        task.generateProjectPri.set(options.generateProjectPri)
+        task.makePriExecutable.set(options.makePriExecutable)
+        task.projectPriIndexName.set(options.projectPriIndexName.orElse(""))
+        task.projectPriFallbackIndexName.set(project.name)
+        task.projectPriInitialPath.set(options.projectPriInitialPath)
+        task.projectPriDefaultLanguage.set(options.projectPriDefaultLanguage)
+        task.projectPriDefaultQualifiers.set(options.projectPriDefaultQualifiers)
+        task.enableDefaultProjectPriResources.set(options.enableDefaultProjectPriResources)
+        task.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
+        task.defaultProjectPriResourceFiles.from(defaultProjectPriFiles("**/*.resw"))
+        task.defaultProjectPriLayoutFiles.from(defaultProjectPriFiles("**/*.xaml", "**/*.xbf"))
+        task.defaultProjectPriContentFiles.from(
+            defaultProjectPriFiles("**/*.png", "**/*.bmp", "**/*.jpg", "**/*.dds", "**/*.tif", "**/*.tga", "**/*.gif"),
+        )
+        task.appxManifestFiles.from(options.appxManifestFiles, defaultAppxManifestFiles)
+        task.projectPriResourceFiles.from(options.projectPriResourceFiles)
+        task.projectPriLayoutFiles.from(options.projectPriLayoutFiles)
+        task.projectPriContentFiles.from(options.projectPriContentFiles)
+        task.projectPriEmbedFiles.from(options.projectPriEmbedFiles)
+        task.projectPriTargetPaths.set(options.projectPriTargetPaths)
+        task.projectPriExcludedFromBuildPaths.set(options.projectPriExcludedFromBuildPaths)
+    }
     fun configureWinAppHostDevTools(task: RunWinAppHostTask) {
         task.devTools.convention(options.devTools)
         task.winAppCliExecutable.set(extension.winAppCliExecutable)
@@ -1109,80 +1142,10 @@ private fun configureWinAppTasks(
             })
             task.includeJvmAuthoringArtifacts.set(hasMingwReleaseExecutable.map { hasNativeExecutable -> !hasNativeExecutable })
             task.runtimeIdentifier.set(selectedVariant.map { variant -> variant.runtimeIdentifier })
-            task.generateProjectPri.set(options.generateProjectPri)
-            task.makePriExecutable.set(options.makePriExecutable)
+            configureProjectPri(task)
             configureWinAppSdkTools(task.winAppSdkTools)
-            task.projectPriIndexName.set(project.provider { options.projectPriIndexName.orNull.orEmpty() })
-            task.projectPriFallbackIndexName.set(project.name)
-            task.projectPriInitialPath.set(options.projectPriInitialPath)
-            task.projectPriDefaultLanguage.set(options.projectPriDefaultLanguage)
-            task.projectPriDefaultQualifiers.set(options.projectPriDefaultQualifiers)
-            task.enableDefaultProjectPriResources.set(options.enableDefaultProjectPriResources)
-            task.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            task.defaultProjectPriResourceFiles.from(
-                project.provider {
-                    if (options.enableDefaultProjectPriResources.get()) {
-                        project.fileTree(project.projectDir) { spec ->
-                            spec.include("**/*.resw")
-                            spec.exclude(".gradle/**")
-                            spec.exclude("build/**")
-                            spec.exclude("**/.gradle/**")
-                            spec.exclude("**/build/**")
-                            spec.exclude("**/appxResources/**")
-                        }
-                    } else {
-                        project.files()
-                    }
-                },
-            )
-            task.defaultProjectPriLayoutFiles.from(
-                project.provider {
-                    if (options.enableDefaultProjectPriResources.get()) {
-                        project.fileTree(project.projectDir) { spec ->
-                            spec.include("**/*.xaml")
-                            spec.include("**/*.xbf")
-                            spec.exclude(".gradle/**")
-                            spec.exclude("build/**")
-                            spec.exclude("**/.gradle/**")
-                            spec.exclude("**/build/**")
-                            spec.exclude("**/appxResources/**")
-                        }
-                    } else {
-                        project.files()
-                    }
-                },
-            )
-            task.defaultProjectPriContentFiles.from(
-                project.provider {
-                    if (options.enableDefaultProjectPriResources.get()) {
-                        project.fileTree(project.projectDir) { spec ->
-                            spec.include("**/*.png")
-                            spec.include("**/*.bmp")
-                            spec.include("**/*.jpg")
-                            spec.include("**/*.dds")
-                            spec.include("**/*.tif")
-                            spec.include("**/*.tga")
-                            spec.include("**/*.gif")
-                            spec.exclude(".gradle/**")
-                            spec.exclude("build/**")
-                            spec.exclude("**/.gradle/**")
-                            spec.exclude("**/build/**")
-                            spec.exclude("**/appxResources/**")
-                        }
-                    } else {
-                        project.files()
-                    }
-                },
-            )
-            task.appxManifestFiles.from(options.appxManifestFiles, defaultAppxManifestFiles)
             task.resolvedNuGetPackageManifestFiles.from(resolveRuntimeNuGetPackagesTask.flatMap { it.outputFile })
             task.winAppRestoreLockFiles.from(restoreWinAppDependenciesTask.flatMap { it.winmdLockFile })
-            task.projectPriResourceFiles.from(options.projectPriResourceFiles)
-            task.projectPriLayoutFiles.from(options.projectPriLayoutFiles)
-            task.projectPriContentFiles.from(options.projectPriContentFiles)
-            task.projectPriEmbedFiles.from(options.projectPriEmbedFiles)
-            task.projectPriTargetPaths.set(options.projectPriTargetPaths)
-            task.projectPriExcludedFromBuildPaths.set(options.projectPriExcludedFromBuildPaths)
             task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
             task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
             task.executableBaseName.set(executableBaseName)
@@ -1292,77 +1255,10 @@ private fun configureWinAppTasks(
             })
             task.applicationVariant.set(selectedVariant.map { it.id })
             task.resourceResolutionReport.set(formatIntermediates(format).map { it.file("appx-resource-resolution.json") })
-            task.generateProjectPri.set(options.generateProjectPri)
+            configureProjectPri(task)
             task.minWindowsVersion.set(options.minWindowsVersion.orElse(""))
             task.maxVersionTested.set(options.maxVersionTested.orElse(""))
-            task.projectPriIndexName.set(project.provider { options.projectPriIndexName.orNull.orEmpty() })
-            task.projectPriFallbackIndexName.set(project.name)
-            task.projectPriInitialPath.set(options.projectPriInitialPath)
-            task.projectPriDefaultLanguage.set(options.projectPriDefaultLanguage)
-            task.projectPriDefaultQualifiers.set(options.projectPriDefaultQualifiers)
-            task.enableDefaultProjectPriResources.set(options.enableDefaultProjectPriResources)
-            task.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            task.defaultProjectPriResourceFiles.from(
-                project.provider {
-                    if (options.enableDefaultProjectPriResources.get()) {
-                        project.fileTree(project.projectDir) { spec ->
-                            spec.include("**/*.resw")
-                            spec.exclude(".gradle/**")
-                            spec.exclude("build/**")
-                            spec.exclude("**/.gradle/**")
-                            spec.exclude("**/build/**")
-                            spec.exclude("**/appxResources/**")
-                        }
-                    } else {
-                        project.files()
-                    }
-                },
-            )
-            task.defaultProjectPriLayoutFiles.from(
-                project.provider {
-                    if (options.enableDefaultProjectPriResources.get()) {
-                        project.fileTree(project.projectDir) { spec ->
-                            spec.include("**/*.xaml")
-                            spec.include("**/*.xbf")
-                            spec.exclude(".gradle/**")
-                            spec.exclude("build/**")
-                            spec.exclude("**/.gradle/**")
-                            spec.exclude("**/build/**")
-                            spec.exclude("**/appxResources/**")
-                        }
-                    } else {
-                        project.files()
-                    }
-                },
-            )
-            task.defaultProjectPriContentFiles.from(
-                project.provider {
-                    if (options.enableDefaultProjectPriResources.get()) {
-                        project.fileTree(project.projectDir) { spec ->
-                            spec.include("**/*.png")
-                            spec.include("**/*.bmp")
-                            spec.include("**/*.jpg")
-                            spec.include("**/*.dds")
-                            spec.include("**/*.tif")
-                            spec.include("**/*.tga")
-                            spec.include("**/*.gif")
-                            spec.exclude(".gradle/**")
-                            spec.exclude("build/**")
-                            spec.exclude("**/.gradle/**")
-                            spec.exclude("**/build/**")
-                            spec.exclude("**/appxResources/**")
-                        }
-                    } else {
-                        project.files()
-                    }
-                },
-            )
-            task.appxManifestFiles.from(options.appxManifestFiles, defaultAppxManifestFiles)
             task.resolvedNuGetPackageManifestFiles.from(resolveRuntimeNuGetPackagesTask.flatMap { it.outputFile })
-            task.projectPriResourceFiles.from(options.projectPriResourceFiles)
-            task.projectPriLayoutFiles.from(options.projectPriLayoutFiles)
-            task.projectPriContentFiles.from(options.projectPriContentFiles)
-            task.projectPriEmbedFiles.from(options.projectPriEmbedFiles)
             task.packagePayloadFiles.from(options.packagePayloadFiles)
             task.defaultAppxResourceRoots.set(
                 appxResourceRoots.map { roots -> roots.map(Path::toString) },
@@ -1371,9 +1267,6 @@ private fun configureWinAppTasks(
             task.defaultAppxResourceFiles.from(generatedVisualAssets.map { it.asFileTree }.orElse(project.files().asFileTree))
             task.defaultAppxResourceFiles.from(defaultAppxResourceFiles)
             task.appxResourceArchives.from(dependencyAppxResourceArchives)
-            task.projectPriTargetPaths.set(options.projectPriTargetPaths)
-            task.projectPriExcludedFromBuildPaths.set(options.projectPriExcludedFromBuildPaths)
-            task.makePriExecutable.set(options.makePriExecutable)
             configureWinAppSdkTools(task.winAppSdkTools)
             task.windowsSdkVersion.set(project.provider { extension.windowsSdkVersion.orNull.orEmpty() })
             task.windowsSdkRegistryRoots.set(windowsSdkRegistryRoots)
