@@ -246,6 +246,15 @@ The normal Gradle entry points resolve and compile XAML automatically:
 .\gradlew.bat :winui-gallery:signWinAppPackageMingwX64MainReleaseExecutable
 ```
 
+The default development commands register an AppX identity without requiring
+a signing certificate. To run a self-contained WinUI 3 build without package
+identity, select one of the direct launch tasks. This mode skips signing.
+
+```powershell
+.\gradlew.bat :winui-gallery:runWinAppHostWinuiJvmMain '-PkotlinWinRT.gallery.packageType=none' --args=Home
+.\gradlew.bat :winui-gallery:runWinAppNativeMingwX64MainDebugExecutable '-PkotlinWinRT.gallery.packageType=none' --args=Home
+```
+
 Use `--offline` once dependencies and the verified compiler package are cached.
 The snapshot workflow builds WinUI 3 JVM, WinUI 3 Native, and UWP Native Release
 packages in independent jobs without cloning the XamlCompiler fork. Signing uses

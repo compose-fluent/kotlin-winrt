@@ -13,6 +13,12 @@ plugins {
 val galleryWinUIVersion = providers.gradleProperty("kotlinWinRT.gallery.winuiVersion").orElse("3").get()
 require(galleryWinUIVersion in setOf("2", "3")) { "kotlinWinRT.gallery.winuiVersion must be 2 or 3" }
 val galleryUsesWinUI2 = galleryWinUIVersion == "2"
+val galleryUnpackaged = when (providers.gradleProperty("kotlinWinRT.gallery.packageType").orNull?.lowercase()) {
+    null, "packaged" -> false
+    "none" -> true
+    else -> error("kotlinWinRT.gallery.packageType must be 'packaged' or 'none'")
+}
+require(!galleryUsesWinUI2 || !galleryUnpackaged) { "The UWP Gallery requires a package identity." }
 // Select at build time: UWP and desktop XAML have different base classes and
 // activation contracts. A runtime Boolean cannot hide unavailable SDK symbols.
 if (galleryUsesWinUI2) layout.buildDirectory = layout.projectDirectory.dir("build/winui2")
@@ -204,7 +210,7 @@ windows {
         mainClass = "io.github.composefluent.winrt.gallery.MainKt"
         launcherIcon = layout.projectDirectory.file("src/winuiMain/appxResources/Assets/Tiles/GalleryIcon.ico")
         minWindowsVersion = "10.0.19041.0"
-        if (!gallerySigningCertificateThumbprint.isNullOrBlank()) {
+        if (!galleryUnpackaged && !gallerySigningCertificateThumbprint.isNullOrBlank()) {
             signPackage = true
             signingCertificateThumbprint = gallerySigningCertificateThumbprint
         }
@@ -217,8 +223,7 @@ windows {
             windowsAppSdkDeployment = WindowsAppSdkDeployment.None
             executableBaseName = "kotlin-winui2-gallery"
             appxManifest(layout.projectDirectory.file("src/uwpMain/AppxManifest.xml"))
-        } else if (!signPackage.get()) {
-            // Signed Gallery builds need the default MSIX layout.
+        } else if (galleryUnpackaged) {
             packageType = WindowsPackageType.None
             selfContained()
         }
