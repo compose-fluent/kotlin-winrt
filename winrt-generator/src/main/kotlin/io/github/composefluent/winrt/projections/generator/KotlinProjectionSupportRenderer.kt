@@ -494,124 +494,6 @@ class KotlinProjectionSupportRenderer private constructor(
         )
     }
 
-    private fun MutableList<String>.addTypeShapeDescriptorRows(plan: KotlinTypeProjectionPlan) {
-        val typeName = plan.type.qualifiedName
-        fun row(key: String, value: String) {
-            add(listOf(typeName, key, value).joinToString("\t"))
-        }
-        fun listRow(key: String, values: List<String>) {
-            if (values.isNotEmpty()) {
-                row(key, values.joinToString(TYPE_SHAPE_DESCRIPTOR_LIST_SEPARATOR))
-            }
-        }
-        fun boolRow(key: String, value: Boolean) {
-            row(key, value.toString())
-        }
-        // Preserve CsWinRT's internal exclusive interfaces without advertising
-        // them as Kotlin declarations accessible from another projection module.
-        row("PROJECTION_VISIBILITY", plan.visibility.name.lowercase())
-
-        listRow(
-            "PROJECTED_ATTRIBUTES",
-            plan.projectedAttributes.map { attribute ->
-                listOf(
-                    attribute.projectedTypeName,
-                    attribute.metadataTypeName,
-                    "platform=${attribute.isPlatformAttribute}",
-                    "args=${attribute.renderedArguments.joinToString(",")}",
-                ).joinToString("|")
-            },
-        )
-        val declaration = plan.typeDeclarationDescriptor
-        boolRow("WRITES_ABI_DECLARATION", declaration.writesAbiDeclaration)
-        boolRow("WRITES_WRAPPER_DECLARATION", declaration.writesWrapperDeclaration)
-        boolRow("WRITES_HELPER_CLASS", declaration.writesHelperClass)
-        plan.factorySurfaceDescriptor?.let { descriptor ->
-            row("FACTORY_CACHE_NAME", descriptor.activationFactoryCacheName)
-            listRow("FACTORY_STATIC_TARGETS", descriptor.staticMemberTargets)
-            listRow("FACTORY_CONSTRUCTOR_TARGETS", descriptor.constructorFactories)
-            listRow("FACTORY_COMPOSABLE_TARGETS", descriptor.composableFactories)
-        }
-        plan.objectReferenceSurfaceDescriptor?.let { descriptor ->
-            listRow("OBJECT_REFERENCE_NAMES", descriptor.objectReferenceNames)
-            listRow("OBJECT_REFERENCE_METADATA_NAMES", descriptor.exposedTypeMetadataNames)
-            listRow(
-                "OBJECT_REFERENCE_PLANS",
-                descriptor.objectReferencePlans.map { referencePlan ->
-                    listOf(
-                        referencePlan.interfaceName,
-                        "cache=${referencePlan.cacheName}",
-                        "default=${referencePlan.isDefaultInterface}",
-                        "skip=${referencePlan.skippedReason.orEmpty()}",
-                        "inner=${referencePlan.usesInner}",
-                        "defaultObjRef=${referencePlan.usesDefaultInterfaceObjRef}",
-                        "hierarchy=${referencePlan.defaultInterfaceHierarchyIndex?.toString().orEmpty()}",
-                        "defaultObjRefSlot=${referencePlan.defaultInterfaceObjRefVtableSlot?.toString().orEmpty()}",
-                        "generic=${referencePlan.requiresGenericInstantiation}",
-                    ).joinToString("|")
-                },
-            )
-        }
-        plan.guidSignatureDescriptor?.takeIf { it.guidText != null }?.let { descriptor ->
-            row("GUID_SIGNATURE_FRAGMENT", descriptor.signatureFragment)
-        }
-        plan.interfaceMemberSignatureSetDescriptor?.let { descriptor ->
-            listRow(
-                "INTERFACE_METHOD_SIGNATURES",
-                descriptor.methodSignatures.map { signature ->
-                    "${signature.methodName}:${signature.returnTypeName}(${signature.parameterTypeNames.joinToString(",")})"
-                },
-            )
-            listRow("INTERFACE_PROPERTY_NAMES", descriptor.propertyNames)
-            listRow("INTERFACE_EVENT_NAMES", descriptor.eventNames)
-        }
-        plan.customMappedMemberOutputDescriptor?.let { descriptor ->
-            listRow("CUSTOM_MAPPED_MEMBER_PLANS", descriptor.memberPlans)
-            row("CUSTOM_MAPPED_MEMBER_CALL_MODE", descriptor.callMode)
-            boolRow("CUSTOM_MAPPED_MEMBER_EXPLICIT", descriptor.emitsExplicitMembers)
-            boolRow("CUSTOM_MAPPED_MEMBER_PRIVATE", descriptor.emitsPrivateMembers)
-        }
-        plan.requiredInterfaceAugmentationDescriptor?.let { descriptor ->
-            listRow("REQUIRED_INTERFACE_NAMES", descriptor.requiredInterfaceNames)
-            listRow("REQUIRED_EXPLICIT_FORWARD_MEMBERS", descriptor.explicitForwardMemberNames)
-            listRow("REQUIRED_MAPPED_AUGMENTATION_MEMBERS", descriptor.mappedAugmentationMembers)
-            listRow(
-                "REQUIRED_MAPPED_HELPER_PLANS",
-                descriptor.mappedHelperPlans.map { helperPlan -> helperPlan.toSupportPlanString() },
-            )
-        }
-        plan.fastAbiClassDescriptor?.let { descriptor ->
-            listRow(
-                "FAST_ABI_INTERFACE_SLOTS",
-                descriptor.interfaceSlots.map { slot ->
-                    listOf(
-                        slot.interfaceName,
-                        "default=${slot.isDefault}",
-                        "start=${slot.vtableStartIndex}",
-                        "count=${slot.methodCount}",
-                        "hierarchyOffset=${slot.hierarchyOffsetAfterDefault}",
-                        "next=${slot.nextVtableStartIndex}",
-                    ).joinToString("|")
-                },
-            )
-            listRow(
-                "FAST_ABI_PROPERTY_SLOTS",
-                descriptor.propertySlots.map { slot ->
-                    listOf(
-                        slot.propertyName,
-                        "start=${slot.vtableStartIndex}",
-                        "get=${slot.getterVtableIndex ?: ""}",
-                        "set=${slot.setterVtableIndex ?: ""}",
-                    ).joinToString("|")
-                },
-            )
-        }
-        plan.moduleActivationAndAuthoringDescriptor?.let { module ->
-            listRow("DEFERRED_AUTHORING_FACTORY_MEMBERS", module.factoryMemberNames)
-            listRow("DEFERRED_MODULE_ACTIVATION_FACTORY_ENTRIES", module.moduleActivationFactoryEntries)
-        }
-    }
-
     private fun renderCompilerSupportManifest(
         model: WinRTMetadataModel,
         plans: List<KotlinTypeProjectionPlan>,
@@ -4597,42 +4479,14 @@ ${invocation.toString().prependIndent("                        ")}
     private fun nullableStringCode(value: String?): CodeBlock =
         value?.let { CodeBlock.of("%S", it) } ?: CodeBlock.of("null")
 
-    private fun stringListCode(values: List<String>): CodeBlock {
-        if (values.isEmpty()) {
-            return CodeBlock.of("emptyList()")
-        }
-        val code = CodeBlock.builder()
-        code.add("listOf(")
-        values.forEachIndexed { index, value ->
-            if (index > 0) code.add(", ")
-            code.add("%S", value)
-        }
-        code.add(")")
-        return code.build()
-    }
-
     private fun stringTypeName(): TypeName = String::class.asClassName()
 
     private fun stringListTypeName(): TypeName =
         List::class.asClassName().parameterizedBy(stringTypeName())
 
-    private fun io.github.composefluent.winrt.metadata.WinRTRequiredMappedHelperPlanDescriptor.toSupportPlanString(): String =
-        listOf(
-            interfaceName,
-            memberFamily,
-            callMode,
-            "helper=${helperWrapperName.orEmpty()}",
-            "adapter=${adapterFieldName.orEmpty()}",
-            "private=$emitsPrivateMembers",
-            "mappedHelpers=$emitsMappedTypeHelpers",
-            "removeEnumerable=$removesNonGenericEnumerable",
-            "removeGeneric=${removesGenericEnumerableName.orEmpty()}",
-        ).joinToString("|")
-
     private companion object {
         const val SUPPORT_PACKAGE = "io.github.composefluent.winrt.projections.support"
         const val PROJECTION_REGISTRAR_CHUNK_SIZE = 64
-        const val TYPE_SHAPE_DESCRIPTOR_LIST_SEPARATOR = "\u001F"
         const val WINDOWS_FOUNDATION_ISTRINGABLE_TYPE_NAME = "Windows.Foundation.IStringable"
     }
 }

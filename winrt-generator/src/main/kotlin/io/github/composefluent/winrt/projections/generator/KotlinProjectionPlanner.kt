@@ -19,12 +19,6 @@ import io.github.composefluent.winrt.runtime.ActivationFactory
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.ParameterizedInterfaceId
 import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
-import com.squareup.kotlinpoet.CodeBlock
-import com.squareup.kotlinpoet.KModifier
-import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
-import com.squareup.kotlinpoet.PropertySpec
-import com.squareup.kotlinpoet.TypeSpec
-import com.squareup.kotlinpoet.asClassName
 
 class KotlinProjectionPlanner(
     private val validator: KotlinProjectionContractValidator = KotlinProjectionContractValidator(),
@@ -628,32 +622,6 @@ private fun WinRTMethodDefinition.overloadOrdinal(methods: List<WinRTMethodDefin
             candidate.returnType.normalized().typeName == returnType.normalized().typeName
     }.coerceAtLeast(0)
 }
-
-internal fun TypeSpec.Builder.addStringListProperty(
-    name: String,
-    values: List<String>,
-) {
-    addProperty(
-        PropertySpec.builder(name, List::class.asClassName().parameterizedBy(String::class.asClassName()))
-            .addModifiers(KModifier.INTERNAL)
-            .initializer("%L", stringListCode(values))
-            .build(),
-    )
-}
-
-internal fun stringListCode(values: List<String>): CodeBlock =
-    CodeBlock.builder()
-        .add("listOf(")
-        .apply {
-            values.forEachIndexed { index, value ->
-                if (index > 0) {
-                    add(", ")
-                }
-                add("%S", value)
-            }
-        }
-        .add(")")
-        .build()
 
 private fun WinRTMappedTypeDescriptor.requiresKotlinMappedSupportDeclaration(type: WinRTTypeDefinition): Boolean =
     hasCustomMembersOutput ||
