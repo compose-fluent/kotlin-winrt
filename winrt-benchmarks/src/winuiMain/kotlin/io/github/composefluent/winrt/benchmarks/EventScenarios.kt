@@ -45,7 +45,7 @@ private class ManagedEvents : IEvents {
     }
 }
 
-private class EventPerf {
+internal class EventPerf {
     private lateinit var instance: ClassWithMarshalingRoutines
     private var z2 = 0
     private lateinit var instance2: ClassWithMarshalingRoutines
@@ -91,14 +91,6 @@ private class EventPerf {
         return instance
     }
 
-    fun addIntEventToNewEventSource(): Any {
-        val instance = ClassWithMarshalingRoutines()
-        var z = 0
-        val handler: EventHandler<Int> = { _, value -> z = value }
-        instance.intPropertyChanged += handler
-        return instance
-    }
-
     fun addMultipleEventsToNewEventSource(): Any {
         val instance = ClassWithMarshalingRoutines()
         var z = 0
@@ -140,15 +132,6 @@ private class EventPerf {
     fun invokeIntEventWithSenderCheck(): Int {
         instance2.raiseIntChanged()
         return z4
-    }
-
-    fun addAndRemoveIntEventOnNewEventSource(): Any {
-        val instance = ClassWithMarshalingRoutines()
-        var z = 0
-        val handler: EventHandler<Int> = { _, value -> z = value }
-        instance.intPropertyChanged += handler
-        instance.intPropertyChanged -= handler
-        return instance
     }
 
     fun registerAndRaiseIntAndDouble(source: ClassWithMarshalingRoutines): Int {
@@ -220,13 +203,18 @@ internal fun eventScenarios(): List<BenchmarkScenario> =
         referenceValueScenario("ProjectionEventPerf.RaiseThreeIntHandlers", ::EventPerf,
             invoke = { it.raiseThreeIntHandlers(ClassWithMarshalingRoutines()) }, checksum = Int::toLong, expectedSingleChecksum = 273),
         objectScenario("IntEventOverhead") { it.intEventOverhead() },
-        objectScenario("AddIntEventToNewEventSource") { it.addIntEventToNewEventSource() },
+        newIntEventScenario("AddIntEventToNewEventSource") { instance, handler ->
+            instance.intPropertyChanged += handler
+        },
         objectScenario("AddMultipleEventsToNewEventSource") { it.addMultipleEventsToNewEventSource() },
         objectScenario("AddAndInvokeIntEventOnNewEventSource") { it.addAndInvokeIntEventOnNewEventSource() },
         objectScenario("AddAndInvokeMultipleIntEventsToSameEventSource") { it.addAndInvokeMultipleIntEventsToSameEventSource() },
         intScenario("InvokeIntEvent") { it.invokeIntEvent() },
         intScenario("InvokeIntEventWithSenderCheck") { it.invokeIntEventWithSenderCheck() },
-        objectScenario("AddAndRemoveIntEventOnNewEventSource") { it.addAndRemoveIntEventOnNewEventSource() },
+        newIntEventScenario("AddAndRemoveIntEventOnNewEventSource") { instance, handler ->
+            instance.intPropertyChanged += handler
+            instance.intPropertyChanged -= handler
+        },
         objectScenario("NativeIntEventOverhead") { it.nativeIntEventOverhead() },
         objectScenario("AddNativeIntEventToNewEventSource") { it.addNativeIntEventToNewEventSource() },
         objectScenario("AddMultipleNativeEventsToNewEventSource") { it.addMultipleNativeEventsToNewEventSource() },
@@ -234,6 +222,18 @@ internal fun eventScenarios(): List<BenchmarkScenario> =
         voidScenario("InvokeNativeIntEvent") { it.invokeNativeIntEvent() },
         objectScenario("AddAndRemoveNativeIntEventOnNewEventSource") { it.addAndRemoveNativeIntEventOnNewEventSource() },
     )
+
+// Both paths use the same fixture, capture and returned publisher lifetime.
+internal inline fun newIntEventScenario(
+    method: String,
+    crossinline operation: (ClassWithMarshalingRoutines, EventHandler<Int>) -> Unit,
+): BenchmarkScenario = objectScenario(method) {
+    val instance = ClassWithMarshalingRoutines()
+    var z = 0
+    val handler: EventHandler<Int> = { _, value -> z = value }
+    operation(instance, handler)
+    instance
+}
 
 private inline fun objectScenario(method: String, crossinline invoke: (EventPerf) -> Any?): BenchmarkScenario =
     referenceObjectScenario("EventPerf.$method", ::EventPerf, EventPerf::setup, invoke, EventPerf::cleanup)

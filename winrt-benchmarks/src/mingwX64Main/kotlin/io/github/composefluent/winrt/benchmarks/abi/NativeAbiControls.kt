@@ -7,6 +7,7 @@ import io.github.composefluent.winrt.benchmarks.main as projectedMain
 import io.github.composefluent.winrt.benchmarks.NativeNonAgileObjectPerf
 import io.github.composefluent.winrt.benchmarks.closedPublisherEventScenarios
 import io.github.composefluent.winrt.benchmarks.createPreparedNonAgileObjectPerf
+import io.github.composefluent.winrt.benchmarks.newIntEventScenario
 import io.github.composefluent.winrt.benchmarks.nonAgileObjectScenarios
 import io.github.composefluent.winrt.benchmarks.referenceValueScenario
 import io.github.composefluent.winrt.benchmarks.runBenchmarkSuite
@@ -44,6 +45,7 @@ import kotlinx.cinterop.ptr
 import kotlinx.cinterop.rawValue
 import kotlinx.cinterop.set
 import kotlinx.cinterop.toCPointer
+import kotlinx.cinterop.value
 import windows.foundation.EventHandler
 
 fun main(args: Array<String>) {
@@ -82,6 +84,16 @@ fun main(args: Array<String>) {
                 "ProjectionEventPerf.RaiseThreeIntHandlers", { Unit },
                 invoke = { registerAndRaise(true) }, checksum = Int::toLong, expectedSingleChecksum = 273L,
             ),
+            newIntEventScenario("AddIntEventToNewEventSource") { instance, handler ->
+                withRegistration(instance.nativeObject.pointer.value, 32, handler) {}
+            },
+            newIntEventScenario("AddAndRemoveIntEventOnNewEventSource") { instance, handler ->
+                val receiver = instance.nativeObject.pointer.value
+                withRegistration(receiver, 32, handler) { token ->
+                    val table = receiver.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
+                    checkHr(table[33].toCPointer<CFunction<(Long, Long) -> Int>>()!!(receiver, token))
+                }
+            },
             control("ReflectionPerf.GetNewIntDelegate", 1) { observe(NEW_DELEGATE) },
             control("ReflectionPerf.GetExistingIntDelegate", 1) { observe(EXISTING_DELEGATE) },
             control("ProjectionDelegatePerf.ObserveFreshResult", 1) { observe(NEW_DELEGATE) },
@@ -347,18 +359,22 @@ private class AbiCalls {
 
 // IClassWithMarshalingRoutines slots in the pinned BenchmarkComponent.0.h.
 // Keep each delegate alive through dispatch, including failure unwinding.
-private inline fun <T> withRegistration(
+private inline fun <T, R> withRegistration(
     receiver: Long,
     slot: Int,
     handler: EventHandler<T>,
-    block: () -> Int,
-): Int = handler.createWinRTDelegateHandle().use { handle ->
-    handle.createReference().use { reference ->
+    block: (token: Long) -> R,
+): R = handler.createWinRTDelegateHandle().use { handle ->
+    val token = handle.createReference().use { reference ->
         val table = receiver.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
         val add = table[slot].toCPointer<CFunction<(Long, Long, CPointer<LongVar>) -> Int>>()!!
-        memScoped { checkHr(add(receiver, reference.pointer.value, alloc<LongVar>().ptr)) }
+        memScoped {
+            val result = alloc<LongVar>()
+            checkHr(add(receiver, reference.pointer.value, result.ptr))
+            result.value
+        }
     }
-    block()
+    block(token)
 }
 
 private fun registerAndRaise(triple: Boolean): Int =
