@@ -769,7 +769,9 @@ class RcwIdentityMapNativeTest {
                             f.map.put(17L, if (step and 1 == 0) f.second else f.first)
                             if (step < 1024) f.map.put(100L + step, f.first)
                         } else {
-                            val observed = f.map.readValue(17L, publication)
+                            // Alternate full lookups and table reads after a reader miss.
+                            val observed = if (step and 1 == 0) f.map.lookupValue(17L, publication)
+                            else f.map.readValue(17L, publication)
                             check(observed === f.first || observed === f.second)
                         }
                     }

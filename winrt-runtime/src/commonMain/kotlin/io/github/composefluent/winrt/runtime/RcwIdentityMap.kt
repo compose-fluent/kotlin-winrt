@@ -54,8 +54,9 @@ internal class RcwIdentityReaders {
 // keys or maintain a second queue entry for every identity publication.
 internal expect class RcwIdentityMap() {
     fun reference(key: Long): RcwIdentityReference?
-    // Reads an identity held under the table lock. An unlocked reader is useful
-    // only when later accesses to the same address can reuse it.
+    // Full lookup may reuse a weak reader. Callers that already probed it
+    // can read the table directly and still contribute to reader publication.
+    fun lookupValue(key: Long, publication: RcwIdentityReaders): Any?
     fun readValue(key: Long, publication: RcwIdentityReaders): Any?
     fun put(key: Long, value: Any): RcwIdentityReference
     // Null means candidate was published; otherwise returns the intervening live target.

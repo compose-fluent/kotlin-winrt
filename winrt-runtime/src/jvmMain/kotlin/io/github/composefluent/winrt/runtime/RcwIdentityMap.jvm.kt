@@ -16,6 +16,9 @@ internal actual class RcwIdentityMap actual constructor() {
 
     actual fun reference(key: Long): RcwIdentityReference? = readEntry(key) { entry, _ -> entry }
 
+    actual fun lookupValue(key: Long, publication: RcwIdentityReaders): Any? =
+        publication.get(key)?.getHotValue() ?: readValue(key, publication)
+
     actual fun readValue(key: Long, publication: RcwIdentityReaders): Any? =
         readEntry(key) { entry, value ->
             publication.publish(rcwIdentityHash(key), entry)

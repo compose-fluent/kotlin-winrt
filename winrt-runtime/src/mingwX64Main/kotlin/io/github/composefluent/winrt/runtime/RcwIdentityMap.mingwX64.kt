@@ -96,6 +96,8 @@ internal actual class RcwIdentityMap actual constructor() {
     }
 
     actual fun reference(key: Long): RcwIdentityReference? = withShard(key) { store, hash -> store.reference(key, hash) }
+    actual fun lookupValue(key: Long, publication: RcwIdentityReaders): Any? =
+        withShard(key) { store, hash -> store.lookupValue(key, hash, publication) }
     actual fun readValue(key: Long, publication: RcwIdentityReaders): Any? =
         withShard(key) { store, hash -> store.readValue(key, hash, publication) }
     actual fun put(key: Long, value: Any): RcwIdentityReference = withShard(key) { store, hash -> store.put(key, hash, value) }
@@ -636,9 +638,26 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
     private val sizeLocked: Int get() = count + activeCalls.count { it != null }
 
-    fun reference(key: Long, hash: Long): RcwIdentityReference? = withLiveEntry(key, hash) { index, value -> slots.reader(index, value) }
+    // Erased values often miss twice (direct address and canonical identity).
+    // Check the active call and table fingerprint before loading a weak reader.
+    // A pending GC sweep must still reach the locked path on a miss.
+    private fun needsLookup(key: Long, hash: Long): Boolean =
+        callKeys.atomicGet(rcwReaderIndex(hash)) == key || lookupSlots.mayContain(hash) ||
+            cooperativeSweepRequest.value != NO_SWEEP_REQUEST
+
+    fun reference(key: Long, hash: Long): RcwIdentityReference? =
+        if (needsLookup(key, hash)) withLiveEntry(key, hash) { index, value -> slots.reader(index, value) } else null
+
+    fun lookupValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? {
+        if (!needsLookup(key, hash)) return null
+        return publication.get(key)?.getHotValue() ?: readPresentValue(key, hash, publication)
+    }
 
     fun readValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? =
+        if (needsLookup(key, hash)) readPresentValue(key, hash, publication) else null
+
+    @kotlin.native.NoInline
+    private fun readPresentValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? =
         withLiveEntry(key, hash) { index, value ->
             // An event sender may be projected twice and never read again.
             // Keep those reads in the table before allocating a weak reader.
@@ -656,8 +675,6 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         }
 
     private inline fun <T> withLiveEntry(key: Long, hash: Long, read: (Int, Any) -> T): T? {
-        if (callKeys.atomicGet(rcwReaderIndex(hash)) != key && !lookupSlots.mayContain(hash) &&
-            cooperativeSweepRequest.value == NO_SWEEP_REQUEST) return null
         return withLock {
             assistGcCleanup()
             observeActive(key, hash)

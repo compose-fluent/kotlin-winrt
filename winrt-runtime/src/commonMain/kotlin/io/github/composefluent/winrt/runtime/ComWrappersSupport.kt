@@ -2597,7 +2597,7 @@ internal class RcwIdentityCache {
     @Suppress("NOTHING_TO_INLINE")
     inline fun readEntry(pointerKey: Long): Any? = entries.readValue(pointerKey, readers)
 
-    operator fun get(pointerKey: Long): Any? = getHotEntry(pointerKey)?.getHotValue() ?: readEntry(pointerKey)
+    operator fun get(pointerKey: Long): Any? = entries.lookupValue(pointerKey, readers)
 
     operator fun set(pointerKey: Long, value: Any) {
         if (!ComWrappersSupport.canCacheRcwIdentity(value)) return
