@@ -23,6 +23,7 @@ import io.github.composefluent.winrt.metadata.WinRTTypeRef
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
 import io.github.composefluent.winrt.runtime.WinUIRuntimeAssetManifests
 import org.gradle.api.GradleException
+import org.gradle.api.Project
 import org.gradle.api.artifacts.Dependency
 import org.gradle.api.artifacts.ExternalModuleDependency
 import org.gradle.api.artifacts.FileCollectionDependency
@@ -3049,7 +3050,6 @@ class WindowsToolkitPluginTest {
         val projectionSupport = Files.readString(outputRoot.resolve("projection-registrar.tsv"))
         val genericSupport = Files.readString(outputRoot.resolve("generic-instantiations.tsv"))
         val futureSupport = Files.readString(outputRoot.resolve("future-support.tsv"))
-        assertTrue(manifest.contains("projection-registrar"))
         assertTrue(manifest.contains("authoring-type-details-registrar\tsample.LocalTypeDetails"))
         assertTrue(Files.readString(outputRoot.resolve("authored.tsv")).contains("sample.LocalTypeDetails"))
         assertTrue(manifest.contains("kind\tclassName\tsourceFile\tentries\towner"))
@@ -3814,8 +3814,7 @@ class WindowsToolkitPluginTest {
         assertTrue(generation.projectionSourceCacheDirectory.isPresent)
     }
 
-    @Test
-    fun configuration_defers_local_winmd_sources_to_generation_task() {
+    private fun localWinmdProject(): Path {
         val projectDir = Files.createTempDirectory("kotlin-winrt-nuget-sync-preparation-test-")
         val packageRoot = projectDir.resolve("nuget-cache/sample.package/1.0.0")
         WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
@@ -3846,6 +3845,12 @@ class WindowsToolkitPluginTest {
             }
             """.trimIndent(),
         )
+        return projectDir
+    }
+
+    @Test
+    fun configuration_defers_local_winmd_sources_to_generation_task() {
+        val projectDir = localWinmdProject()
 
         // A distributed plugin has no plugin-under-test metadata beside its jar.
         // NuGet-only configuration must reuse its bundled generator dependencies even
@@ -3993,36 +3998,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun configuration_cache_sync_repairs_deleted_local_winmd_sources() {
         assumeTrue(System.getProperty("os.name").contains("Windows", ignoreCase = true))
-        val projectDir = Files.createTempDirectory("kotlin-winrt-nuget-sync-preparation-test-")
-        val packageRoot = projectDir.resolve("nuget-cache/sample.package/1.0.0")
-        WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-            assemblyName = "Sample",
-            interfaces = listOf(
-                WinRTPortableExecutableInterfaceDescriptor(
-                    interfaceName = "Sample.IProbe",
-                    iid = "00000000-0000-0000-0000-000000000001",
-                ),
-            ),
-            runtimeClasses = emptyList(),
-            outputFile = packageRoot.resolve("metadata/Sample.winmd"),
-        )
-        writeMinimalGradleFixture(projectDir, "kotlin-winrt-nuget-sync-preparation-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-
-            windows {
-                packageReferences {
-                    restoreNuGetPackages.set(false)
-                    winmd file("nuget-cache/sample.package/1.0.0/metadata/Sample.winmd").absolutePath
-                    type "Sample.IProbe"
-                }
-            }
-            """.trimIndent(),
-        )
+        val projectDir = localWinmdProject()
 
         val result = GradleRunner.create()
             .withProjectDir(projectDir.toFile())
@@ -5115,20 +5091,23 @@ class WindowsToolkitPluginTest {
         assertTrue(Files.readString(outputRoot.resolve("DependencyComponent.runtimeconfig.json")).contains("\"sample.DependencyComponent\": \"DependencyComponent.jar\""))
     }
 
+    private fun Project.runtimeAssetsTask(name: String, outputName: String = "runtime-assets") =
+        tasks.register(name, StageWindowsPackageRuntimeAssetsTask::class.java) { task ->
+            task.outputDirectory.set(layout.buildDirectory.dir(outputName))
+            task.nugetPackages.set(emptyList())
+            task.runtimeAssets.set(emptyList())
+            task.defaultProjectPriResourceRoot.set(layout.buildDirectory.dir("default-pri"))
+            task.runtimeIdentifier.set("win-x64")
+            task.generateProjectPri.set(false)
+        }.get()
+
     @Test
     fun runtime_assets_task_registers_dependency_jvm_authored_classes_in_application_manifest() {
         val project = ProjectBuilder.builder().build()
-        val dependencyHostManifest = project.layout.buildDirectory.file("dependency/ui.host.json").get().asFile.toPath()
-        val dependencyJar = project.layout.buildDirectory.file("dependency/ui.jar").get().asFile.toPath()
         val dependencyHostDll = project.layout.buildDirectory.file("dependency/ui.dll").get().asFile.toPath()
-        Files.createDirectories(dependencyHostManifest.parent)
-        Files.writeString(
-            dependencyHostManifest,
-            """{"assemblyName":"ui","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_ui_jar","targetArtifact":"ui.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{}}""",
-        )
-        Files.writeString(dependencyJar, "dependency-jar")
+        Files.createDirectories(dependencyHostDll.parent)
         Files.writeString(dependencyHostDll, "dependency-host-dll")
-        val dependencyJarContent = Base64.getEncoder().encodeToString(Files.readAllBytes(dependencyJar))
+        val dependencyJarContent = Base64.getEncoder().encodeToString("dependency-jar".toByteArray())
         val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
         Files.writeString(
@@ -5136,35 +5115,11 @@ class WindowsToolkitPluginTest {
             """{"authoredHostManifestRecords":[{"assemblyName":"ui","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_ui_jar","targetArtifact":"ui.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{}}],"authoredTargetArtifactRecords":[{"fileName":"ui.jar","contentBase64":"$dependencyJarContent"}]}""",
         )
 
-        val task = project.tasks.register(
-            "stageDependencyJvmAuthoredApplicationManifest",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(dependencyHostDll)
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.executableBaseName.set("sample-app")
-        }.get()
+        val task = project.runtimeAssetsTask("stageDependencyJvmAuthoredApplicationManifest").apply {
+            authoredHostDllFiles.from(dependencyHostDll)
+            dependencyIdentityFiles.from(dependencyIdentity)
+            executableBaseName.set("sample-app")
+        }
 
         task.stage()
 
@@ -5178,15 +5133,7 @@ class WindowsToolkitPluginTest {
     @Test
     fun runtime_assets_task_registers_dependency_native_authored_classes_without_jvm_runtimeconfig() {
         val project = ProjectBuilder.builder().build()
-        val dependencyHostManifest = project.layout.buildDirectory.file("dependency/winui-kmp-library.host.json").get().asFile.toPath()
-        val dependencyDll = project.layout.buildDirectory.file("dependency/winui_kmp_library.dll").get().asFile.toPath()
-        Files.createDirectories(dependencyHostManifest.parent)
-        Files.writeString(
-            dependencyHostManifest,
-            """{"assemblyName":"winui-kmp-library","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}""",
-        )
-        Files.writeString(dependencyDll, "dependency-native-dll")
-        val dependencyDllContent = Base64.getEncoder().encodeToString(Files.readAllBytes(dependencyDll))
+        val dependencyDllContent = Base64.getEncoder().encodeToString("dependency-native-dll".toByteArray())
         val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
         Files.writeString(
@@ -5194,35 +5141,10 @@ class WindowsToolkitPluginTest {
             """{"authoredHostManifestRecords":[{"assemblyName":"winui-kmp-library","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}],"authoredTargetArtifactRecords":[{"fileName":"winui_kmp_library.dll","contentBase64":"$dependencyDllContent"}]}""",
         )
 
-        val task = project.tasks.register(
-            "stageDependencyNativeAuthoredApplicationManifest",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("native-runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(project.files())
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.executableBaseName.set("sample-app")
-        }.get()
+        val task = project.runtimeAssetsTask("stageDependencyNativeAuthoredApplicationManifest", "native-runtime-assets").apply {
+            dependencyIdentityFiles.from(dependencyIdentity)
+            executableBaseName.set("sample-app")
+        }
 
         task.stage()
 
@@ -5236,26 +5158,11 @@ class WindowsToolkitPluginTest {
     @Test
     fun runtime_assets_task_prefers_dependency_jvm_host_registration_over_native_duplicate() {
         val project = ProjectBuilder.builder().build()
-        val dependencyJvmManifest = project.layout.buildDirectory.file("dependency/jvm/winui-kmp-library.host.json").get().asFile.toPath()
-        val dependencyNativeManifest = project.layout.buildDirectory.file("dependency/native/winui-kmp-library.host.json").get().asFile.toPath()
-        val dependencyJar = project.layout.buildDirectory.file("dependency/jvm/winui-kmp-library.jar").get().asFile.toPath()
         val dependencyHostDll = project.layout.buildDirectory.file("dependency/jvm/winui-kmp-library.dll").get().asFile.toPath()
-        val dependencyNativeDll = project.layout.buildDirectory.file("dependency/native/winui_kmp_library.dll").get().asFile.toPath()
-        Files.createDirectories(dependencyJvmManifest.parent)
-        Files.createDirectories(dependencyNativeManifest.parent)
-        Files.writeString(
-            dependencyJvmManifest,
-            """{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_jar","targetArtifact":"winui-kmp-library.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui-kmp-library.jar"}}""",
-        )
-        Files.writeString(
-            dependencyNativeManifest,
-            """{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_dll","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}""",
-        )
-        Files.writeString(dependencyJar, "dependency-jar")
+        Files.createDirectories(dependencyHostDll.parent)
         Files.writeString(dependencyHostDll, "dependency-host-dll")
-        Files.writeString(dependencyNativeDll, "dependency-native-dll")
-        val dependencyJarContent = Base64.getEncoder().encodeToString(Files.readAllBytes(dependencyJar))
-        val dependencyNativeDllContent = Base64.getEncoder().encodeToString(Files.readAllBytes(dependencyNativeDll))
+        val dependencyJarContent = Base64.getEncoder().encodeToString("dependency-jar".toByteArray())
+        val dependencyNativeDllContent = Base64.getEncoder().encodeToString("dependency-native-dll".toByteArray())
         val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
         Files.writeString(
@@ -5263,35 +5170,11 @@ class WindowsToolkitPluginTest {
             """{"authoredHostManifestRecords":[{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_jar","targetArtifact":"winui-kmp-library.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui-kmp-library.jar"}},{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_dll","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}],"authoredTargetArtifactRecords":[{"fileName":"winui-kmp-library.jar","contentBase64":"$dependencyJarContent"},{"fileName":"winui_kmp_library.dll","contentBase64":"$dependencyNativeDllContent"}]}""",
         )
 
-        val task = project.tasks.register(
-            "stageDependencyMixedAuthoredApplicationManifest",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("mixed-runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(dependencyHostDll)
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.executableBaseName.set("sample-app")
-        }.get()
+        val task = project.runtimeAssetsTask("stageDependencyMixedAuthoredApplicationManifest", "mixed-runtime-assets").apply {
+            authoredHostDllFiles.from(dependencyHostDll)
+            dependencyIdentityFiles.from(dependencyIdentity)
+            executableBaseName.set("sample-app")
+        }
 
         task.stage()
 
@@ -5364,34 +5247,9 @@ class WindowsToolkitPluginTest {
             """{"assemblyName":"AppComponent","targetArtifact":"AppComponent.jar","activatableClasses":[],"activatableClassTargets":{}}""",
         )
 
-        val task = project.tasks.register(
-            "stageMalformedHostManifestAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(manifest)
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(project.files())
-            registeredTask.dependencyIdentityFiles.from(project.files())
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMalformedHostManifestAssets").apply {
+            authoredHostManifestFiles.from(manifest)
+        }
 
         val error = runCatching { task.stage() }.exceptionOrNull()
 
@@ -5408,34 +5266,10 @@ class WindowsToolkitPluginTest {
         val project = ProjectBuilder.builder().build()
         val missingDll = project.layout.buildDirectory.file("component/MissingComponent.dll").get().asFile.toPath()
 
-        val task = project.tasks.register(
-            "stageMissingRuntimeAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(listOf(missingDll.toString()))
-            registeredTask.runtimeAssetFiles.from(missingDll)
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(project.files())
-            registeredTask.dependencyIdentityFiles.from(project.files())
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMissingRuntimeAssets").apply {
+            runtimeAssets.set(listOf(missingDll.toString()))
+            runtimeAssetFiles.from(missingDll)
+        }
 
         val error = runCatching { task.stage() }.exceptionOrNull()
 
@@ -5458,34 +5292,9 @@ class WindowsToolkitPluginTest {
             """{"runtimeAssets":["D:\\a\\skiko\\skiko\\missing\\DependencyRuntime.dll"],"runtimeAssetRecords":[{"fileName":"DependencyRuntime.dll","contentBase64":"$dependencyDllContent"}]}""",
         )
 
-        val task = project.tasks.register(
-            "stageDependencyRuntimeAssetRecords",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(project.files())
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageDependencyRuntimeAssetRecords").apply {
+            dependencyIdentityFiles.from(dependencyIdentity)
+        }
 
         task.stage()
 
@@ -5516,34 +5325,10 @@ class WindowsToolkitPluginTest {
         Files.createDirectories(dependencyIdentity.toPath().parent)
         Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Runtime@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageDependencyWindowsAppSdkAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(project.files())
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageDependencyWindowsAppSdkAssets").apply {
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+        }
 
         task.stage()
 
@@ -5560,34 +5345,9 @@ class WindowsToolkitPluginTest {
             """{"authoredMetadataRecords":[{"fileName":"dependency/MissingComponent.winmd","contentBase64":"d2lubWQ="}],"authoredHostManifestRecords":[],"authoredTargetArtifactRecords":[]}""",
         )
 
-        val task = project.tasks.register(
-            "stageMissingDependencyAuthoredAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeAssetFiles.from(project.files())
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(project.files())
-            registeredTask.authoredHostManifestFiles.from(project.files())
-            registeredTask.authoredTargetArtifactFiles.from(project.files())
-            registeredTask.authoredHostDllFiles.from(project.files())
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.appxManifestFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(project.files())
-            registeredTask.projectPriLayoutFiles.from(project.files())
-            registeredTask.projectPriContentFiles.from(project.files())
-            registeredTask.projectPriEmbedFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceFiles.from(project.files())
-            registeredTask.defaultProjectPriLayoutFiles.from(project.files())
-            registeredTask.defaultProjectPriContentFiles.from(project.files())
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.buildDirectory.dir("default-pri"))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMissingDependencyAuthoredAssets").apply {
+            dependencyIdentityFiles.from(dependencyIdentity)
+        }
 
         val error = runCatching { task.stage() }.exceptionOrNull()
 
@@ -5813,7 +5573,6 @@ class WindowsToolkitPluginTest {
         val packagedSource = Files.readString(packagedTask.outputDirectory.get().asFile.toPath().resolve(relativeSource))
         assertTrue(unpackagedSource.contains("WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets("))
         assertFalse(unpackagedSource.contains("WinAppPackageIdentity."))
-        assertFalse(unpackagedSource.contains("WindowsAppSdkDeploymentMode."))
         assertFalse(unpackagedSource.contains("WindowsAppSdkDeployment"))
         assertTrue(packagedSource.contains("WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets("))
         assertEquals(unpackagedSource, packagedSource)

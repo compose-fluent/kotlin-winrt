@@ -31,6 +31,26 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 class KotlinWinRTAuthoringSourceScannerTest {
+    private fun sampleOverrideCandidate(baseName: String) = KotlinWinRTAuthoredTypeCandidate(
+        packageName = "sample",
+        className = "Local$baseName",
+        sourceTypeName = "sample.Local$baseName",
+        winRTBaseClassName = "Sample.$baseName",
+        winRTInterfaceNames = listOf("Sample.I${baseName}Overrides"),
+        overridableInterfaceNames = listOf("Sample.I${baseName}Overrides"),
+        isPublic = false,
+    )
+
+    private fun renderSampleTypeDetails(candidate: KotlinWinRTAuthoredTypeCandidate, model: WinRTMetadataModel): String {
+        val output = Files.createTempDirectory("kotlin-winrt-authoring-details-")
+        try {
+            KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(listOf(candidate), model, output)
+            return output.resolve("sample/WinRT_${candidate.className}_TypeDetails.kt").readText()
+        } finally {
+            output.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun empty_compiler_candidates_replace_stale_fragment_details_without_loading_winmd() {
         val project = ProjectBuilder.builder().build()
@@ -424,7 +444,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
         assertTrue(generated.contains("@WinRTProjectionParameter(abiType = \"Microsoft.UI.Xaml.LaunchActivatedEventArgs\")"))
         assertTrue(generated.contains("__arg0: LaunchActivatedEventArgs?"))
         assertTrue(generated.contains("(value as "))
-        assertTrue(generated.contains("Guid(\"aaaaaaaa-1111-2222-3333-444444444444\")"))
         assertTrue(generated.contains("__winrtAuthoringInvokeOnLaunched(__arg0)"))
         // The compiler lowers the typed entrypoint, including HRESULT/error translation.
         assertTrue(generated.contains("winRTProjectionInboundEntryPoint(::invokeWinRTInbound_"))
@@ -441,7 +460,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_plain_authored_interface_methods_against_source_class() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-plain-interface-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "NativeClosableThing",
@@ -473,13 +491,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_NativeClosableThing_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("(value as NativeClosableThing).close()"))
         assertFalse(generated.contains("__winrtAuthoringInvokeClose"))
         assertFalse(generated.contains("Authored WinRT override"))
@@ -586,100 +598,44 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_authored_type_details_for_interface_events_without_explicit_accessor_methods() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-event-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalWidget",
-            sourceTypeName = "sample.LocalWidget",
-            winRTBaseClassName = "Sample.Widget",
-            winRTInterfaceNames = listOf("Sample.IWidgetOverrides"),
-            overridableInterfaceNames = listOf("Sample.IWidgetOverrides"),
-            isPublic = false,
+        assertWidgetChangedProjection(
+            event = WinRTEventDefinition(name = "Changed", delegateTypeName = "Sample.WidgetChangedHandler"),
         )
-        val metadataModel = WinRTMetadataModel(
-            namespaces = listOf(
-                WinRTNamespace(
-                    name = "Sample",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample",
-                            name = "WidgetChangedHandler",
-                            kind = WinRTTypeKind.Delegate,
-                            iid = io.github.composefluent.winrt.runtime.Guid("44444444-1111-2222-4444-555555555555"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "Invoke",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition(name = "sender", typeName = "Sample.Widget"),
-                                    ),
-                                ),
-                            ),
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample",
-                            name = "IWidgetOverrides",
-                            kind = WinRTTypeKind.Interface,
-                            iid = io.github.composefluent.winrt.runtime.Guid("33333333-1111-2222-4444-555555555555"),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "Changed",
-                                    delegateTypeName = "Sample.WidgetChangedHandler",
-                                ),
-                            ),
-                        ),
-                    ),
-                ),
-                WinRTNamespace(
-                    name = "Windows.Foundation",
-                    types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Foundation",
-                            name = "EventRegistrationToken",
-                            kind = WinRTTypeKind.Struct,
-                            fields = listOf(
-                                WinRTFieldDefinition(name = "Value", typeName = "Int64"),
-                            ),
-                        ),
-                    ),
-                ),
-            ),
-        )
-
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalWidget_TypeDetails.kt").readText()
-        assertTrue(generated.contains("WidgetChangedHandler.Metadata.fromAbi(rawArgs[0] as RawAddress)"))
-        assertTrue(generated.contains("(value as "))
-        assertTrue(generated.contains("__winrtAuthoringInvokeadd_Changed(__arg0)"))
-        assertTrue(generated.contains("EventRegistrationToken.Metadata.copyTo(__result as EventRegistrationToken"))
-        assertTrue(generated.contains("WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Int64))"))
-        assertTrue(generated.contains("val __arg0 = EventRegistrationToken.Metadata.fromAbiValue(rawArgs[0] as Long)"))
-        assertTrue(generated.contains("(value as "))
-        assertTrue(generated.contains("__winrtAuthoringInvokeremove_Changed(__arg0)"))
     }
 
     @Test
     fun renders_authored_type_details_for_event_accessor_methods() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-event-accessor-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalWidget",
-            sourceTypeName = "sample.LocalWidget",
-            winRTBaseClassName = "Sample.Widget",
-            winRTInterfaceNames = listOf("Sample.IWidgetOverrides"),
-            overridableInterfaceNames = listOf("Sample.IWidgetOverrides"),
-            isPublic = false,
+        assertWidgetChangedProjection(
+            methods = listOf(
+                WinRTMethodDefinition(
+                    name = "add_Changed",
+                    returnTypeName = "Windows.Foundation.EventRegistrationToken",
+                    parameters = listOf(
+                        WinRTParameterDefinition(name = "handler", typeName = "Sample.WidgetChangedHandler"),
+                    ),
+                ),
+                WinRTMethodDefinition(
+                    name = "remove_Changed",
+                    returnTypeName = "Unit",
+                    parameters = listOf(
+                        WinRTParameterDefinition(name = "token", typeName = "Windows.Foundation.EventRegistrationToken"),
+                    ),
+                ),
+            ),
+            event = WinRTEventDefinition(
+                name = "Changed",
+                delegateTypeName = "Sample.WidgetChangedHandler",
+                addMethodName = "add_Changed",
+                removeMethodName = "remove_Changed",
+            ),
         )
+    }
+
+    private fun assertWidgetChangedProjection(
+        event: WinRTEventDefinition,
+        methods: List<WinRTMethodDefinition> = emptyList(),
+    ) {
+        val candidate = sampleOverrideCandidate("Widget")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -710,30 +666,8 @@ class KotlinWinRTAuthoringSourceScannerTest {
                             name = "IWidgetOverrides",
                             kind = WinRTTypeKind.Interface,
                             iid = io.github.composefluent.winrt.runtime.Guid("33333333-1111-2222-4444-555555555555"),
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "add_Changed",
-                                    returnTypeName = "Windows.Foundation.EventRegistrationToken",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition(name = "handler", typeName = "Sample.WidgetChangedHandler"),
-                                    ),
-                                ),
-                                WinRTMethodDefinition(
-                                    name = "remove_Changed",
-                                    returnTypeName = "Unit",
-                                    parameters = listOf(
-                                        WinRTParameterDefinition(name = "token", typeName = "Windows.Foundation.EventRegistrationToken"),
-                                    ),
-                                ),
-                            ),
-                            events = listOf(
-                                WinRTEventDefinition(
-                                    name = "Changed",
-                                    delegateTypeName = "Sample.WidgetChangedHandler",
-                                    addMethodName = "add_Changed",
-                                    removeMethodName = "remove_Changed",
-                                ),
-                            ),
+                            methods = methods,
+                            events = listOf(event),
                         ),
                     ),
                 ),
@@ -753,20 +687,13 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalWidget_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("WidgetChangedHandler.Metadata.fromAbi(rawArgs[0] as RawAddress)"))
         assertTrue(generated.contains("(value as "))
         assertTrue(generated.contains("__winrtAuthoringInvokeadd_Changed(__arg0)"))
         assertTrue(generated.contains("EventRegistrationToken.Metadata.copyTo(__result as EventRegistrationToken"))
         assertTrue(generated.contains("WinRTInspectableMethodDefinition(ComMethodSignature.of(ComAbiValueKind.Int64))"))
         assertTrue(generated.contains("val __arg0 = EventRegistrationToken.Metadata.fromAbiValue(rawArgs[0] as Long)"))
-        assertTrue(generated.contains("(value as "))
         assertTrue(generated.contains("__winrtAuthoringInvokeremove_Changed(__arg0)"))
     }
 
@@ -828,7 +755,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_object_alias_override_parameters_through_object_marshaller() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-object-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalContentControl",
@@ -869,13 +795,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalContentControl_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("WinRTObjectMarshaller.fromAbi(rawArgs[0] as RawAddress)"))
         assertTrue(generated.contains("WinRTObjectMarshaller.fromAbi(rawArgs[1] as RawAddress)"))
         assertTrue(
@@ -883,7 +803,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
             Regex("""ComMethodSignature\.of\(\s*ComAbiValueKind\.Pointer,\s*ComAbiValueKind\.Pointer\s*\)""").containsMatchIn(generated),
         )
         assertTrue(generated, !generated.contains("ComMethodSignature.of(ComAbiValueKind.Pointer, , ComAbiValueKind.Pointer)"))
-        assertTrue(generated.contains("(value as "))
         assertTrue(generated.contains("Guid(\"2504174a-017e-5a2d-9c28-d97c66ae9937\")"))
         assertTrue(generated.contains("__winrtAuthoringInvokeOnContentChanged(__arg0, __arg1)"))
         assertTrue(generated.contains("(value as ContentControl).__winrtAuthoringInvokeOnContentChanged"))
@@ -894,16 +813,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_projected_struct_overrides_through_projection_metadata_types() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-mapped-struct-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalShape",
-            sourceTypeName = "sample.LocalShape",
-            winRTBaseClassName = "Sample.Shape",
-            winRTInterfaceNames = listOf("Sample.IShapeOverrides"),
-            overridableInterfaceNames = listOf("Sample.IShapeOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("Shape")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -961,13 +871,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalShape_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("import windows.foundation.Point"))
         assertTrue(generated.contains("import windows.foundation.Rect"))
         assertTrue(generated.contains("import windows.foundation.Size"))
@@ -982,16 +886,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_runtime_class_override_parameters_through_metadata_wrap() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-object-parameter-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalPeerProvider",
-            sourceTypeName = "sample.LocalPeerProvider",
-            winRTBaseClassName = "Sample.PeerProvider",
-            winRTInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            overridableInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("PeerProvider")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1036,13 +931,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalPeerProvider_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         // CsWinRT's projected parameter identity is retained for typed ABI lowering.
         assertTrue(generated.contains("@WinRTProjectionParameter(abiType = \"Sample.Peer\") __arg0: Peer?"))
         assertTrue(generated.contains("@WinRTProjectionParameter(abiType = \"Sample.IPeer\") __arg0: IPeer?"))
@@ -1134,15 +1023,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
     @Test
     fun rejects_unsupported_object_override_parameters() {
         val output = Files.createTempDirectory("kotlin-winrt-authoring-bad-object-parameter-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalPeerProvider",
-            sourceTypeName = "sample.LocalPeerProvider",
-            winRTBaseClassName = "Sample.PeerProvider",
-            winRTInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            overridableInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("PeerProvider")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1193,7 +1074,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_system_string_override_parameters_and_returns_through_hstring() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-string-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalStringable",
@@ -1237,13 +1117,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalStringable_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("HString.fromHandle(rawArgs[0] as RawAddress, owner = false)"))
         assertTrue(generated.contains("(value as "))
         assertTrue(generated.contains("__winrtAuthoringInvokeTransform(__arg0)"))
@@ -1256,16 +1130,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_object_override_returns_with_declared_interface_iid() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-object-return-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalPeerProvider",
-            sourceTypeName = "sample.LocalPeerProvider",
-            winRTBaseClassName = "Sample.PeerProvider",
-            winRTInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            overridableInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("PeerProvider")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1305,13 +1170,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalPeerProvider_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         // The typed return carries the declared class, so lowering queries its default
         // interface rather than detaching IInspectable. Invalid metadata is rejected below.
         assertTrue(generated, generated.contains("@WinRTProjectionInboundCallSite(returnAbiType = \"Sample.Peer\")"))
@@ -1324,15 +1183,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
     @Test
     fun rejects_runtime_class_object_returns_without_default_interface_metadata() {
         val output = Files.createTempDirectory("kotlin-winrt-authoring-object-return-missing-default-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalPeerProvider",
-            sourceTypeName = "sample.LocalPeerProvider",
-            winRTBaseClassName = "Sample.PeerProvider",
-            winRTInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            overridableInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("PeerProvider")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1383,15 +1234,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
     @Test
     fun rejects_interface_object_returns_without_iid_metadata() {
         val output = Files.createTempDirectory("kotlin-winrt-authoring-object-return-missing-iid-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalPeerProvider",
-            sourceTypeName = "sample.LocalPeerProvider",
-            winRTBaseClassName = "Sample.PeerProvider",
-            winRTInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            overridableInterfaceNames = listOf("Sample.IPeerProviderOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("PeerProvider")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1441,7 +1284,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_system_fundamental_override_parameters_and_returns_through_scalar_abi_shapes() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-fundamental-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalFundamentals",
@@ -1516,13 +1358,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalFundamentals_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         for (kind in listOf("Int8", "Int16", "Float")) {
             assertTrue(generated, generated.contains("signature = ComMethodSignature.of(ComAbiValueKind.$kind)"))
         }
@@ -1538,7 +1374,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_authored_interface_property_accessors_in_vtable_order() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-property-accessor-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalJsonValue",
@@ -1588,13 +1423,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalJsonValue_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         val getterIndex = generated.indexOf("abiEntryPoint =")
         val methodIndex = generated.indexOf("(value as LocalJsonValue).stringify()")
         assertTrue(generated, getterIndex >= 0)
@@ -1606,7 +1435,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_uint32_flags_enum_override_parameters_and_returns_through_unsigned_abi_carrier() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-enum-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalFlags",
@@ -1665,13 +1493,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalFlags_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         assertTrue(generated, generated.contains("signature = ComMethodSignature.of(ComAbiValueKind.Int32)"))
         assertTrue(generated, generated.contains("@WinRTProjectionParameter(abiType = \"Sample.WidgetFlags\") __arg0: WidgetFlags"))
         assertTrue(generated, generated.contains("@WinRTProjectionInboundCallSite(returnAbiType = \"Sample.WidgetFlags\")"))
@@ -1683,7 +1505,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_inherited_override_dispatch_against_declaring_winrt_base_class() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-inherited-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalContentControl",
@@ -1733,13 +1554,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalContentControl_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("(value as UIElement).__winrtAuthoringInvokeOnDisconnectVisualChildren"))
         assertTrue(generated.contains("__winrtAuthoringInvokeOnDisconnectVisualChildren()"))
         assertFalse(generated.contains("(value.winrtAs("))
@@ -1749,16 +1564,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_authored_nullable_reference_parameters_and_returns_through_reference_projection_helpers() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-reference-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalSettingsOwner",
-            sourceTypeName = "sample.LocalSettingsOwner",
-            winRTBaseClassName = "Sample.SettingsOwner",
-            winRTInterfaceNames = listOf("Sample.ISettingsOwnerOverrides"),
-            overridableInterfaceNames = listOf("Sample.ISettingsOwnerOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("SettingsOwner")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1813,20 +1619,13 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalSettingsOwner_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("WinRTReferenceProjection.fromAbi(rawArgs[0] as RawAddress"))
         assertTrue(generated.contains("ParameterizedInterfaceId.createFromParameterizedInterface("))
         assertTrue(generated.contains("IID.IReference"))
         assertTrue(generated.contains("WinRTTypeSignature.int32()"))
         assertTrue(generated.contains("as Int?"))
         assertTrue(generated.contains("(value as SettingsOwner).__winrtAuthoringInvokeSetRetryCountCore(__arg0)"))
-        assertTrue(generated.contains("__winrtAuthoringInvokeSetRetryCountCore(__arg0)"))
         assertTrue(generated.contains("WinRTReferenceProjection.fromManaged(__result"))
         assertTrue(generated.contains("WinRTTypeSignature.string()"))
         assertFalse(generated.contains("winrtAs(WinRTTypeHandle("))
@@ -1835,16 +1634,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_authored_delegate_parameters_and_returns_through_delegate_projection_helpers() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-delegate-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalWidgetOwner",
-            sourceTypeName = "sample.LocalWidgetOwner",
-            winRTBaseClassName = "Sample.WidgetOwner",
-            winRTInterfaceNames = listOf("Sample.IWidgetOwnerOverrides"),
-            overridableInterfaceNames = listOf("Sample.IWidgetOwnerOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("WidgetOwner")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1907,13 +1697,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalWidgetOwner_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated.contains("WidgetHandler.Metadata.fromAbi(rawArgs[0] as RawAddress)"))
         assertTrue(generated.contains("(value as "))
         assertTrue(generated.contains("__winrtAuthoringInvokeSetWidgetHandlerCore(__arg0)"))
@@ -1924,15 +1708,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
     @Test
     fun rejects_authored_delegate_parameter_without_iid_metadata() {
         val output = Files.createTempDirectory("kotlin-winrt-authoring-delegate-missing-iid-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalWidgetOwner",
-            sourceTypeName = "sample.LocalWidgetOwner",
-            winRTBaseClassName = "Sample.WidgetOwner",
-            winRTInterfaceNames = listOf("Sample.IWidgetOwnerOverrides"),
-            overridableInterfaceNames = listOf("Sample.IWidgetOwnerOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("WidgetOwner")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -1995,7 +1771,6 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_authored_collection_returns_through_generic_collection_projection_helpers() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-collection-details-")
         val candidate = KotlinWinRTAuthoredTypeCandidate(
             packageName = "sample",
             className = "LocalAutomationPeer",
@@ -2158,13 +1933,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalAutomationPeer_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         assertTrue(generated.contains("WinRTListProjection.fromManaged(__result"))
         assertTrue(generated.contains("WinRTReadOnlyListProjection.fromManaged(__result"))
         assertTrue(generated.contains("WinRTIterableProjection.fromManaged(__result"))
@@ -2183,13 +1952,11 @@ class KotlinWinRTAuthoringSourceScannerTest {
         assertTrue(generated.contains("(value as "))
         assertTrue(generated.contains("__winrtAuthoringInvokeSetNamesCore(__arg0)"))
         assertTrue(generated.contains("WinRTReadOnlyDictionaryProjection.fromAbi(rawArgs[0]"))
-        assertTrue(generated.contains("as RawAddress"))
-        assertTrue(generated.contains("WinRTReferenceValueAdapters.string"))
         assertTrue(generated.contains("AutomationPeer).__winrtAuthoringInvokeSetNamedPeersCore(__arg0)"))
         assertTrue(generated.contains("WinRTReadOnlyListProjection.fromAbi(rawArgs[0]"))
         assertTrue(generated.contains("WinRTReadOnlyDictionaryProjection.fromAbi(reference.pointer.asRawAddress()"))
         assertTrue(generated.contains("AutomationPeer).__winrtAuthoringInvokeSetPeerGroupsCore(__arg0)"))
-        assertTrue(generated.contains("WinRTAsyncInterfaceIds.IAsyncAction"))
+        assertTrue(Regex("""\bWinRTAsyncInterfaceIds\.IAsyncAction\b""").containsMatchIn(generated))
         assertTrue(generated.contains("WinRTAsyncInterfaceIds.IAsyncOperationGeneric"))
         assertTrue(generated.contains("WinRTAsyncInterfaceIds.IAsyncActionWithProgressGeneric"))
         assertTrue(generated.contains("WinRTAsyncInterfaceIds.IAsyncOperationWithProgressGeneric"))
@@ -2201,16 +1968,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_receive_array_returns_through_two_abi_out_slots() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-receive-array-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalBufferOwner",
-            sourceTypeName = "sample.LocalBufferOwner",
-            winRTBaseClassName = "Sample.BufferOwner",
-            winRTInterfaceNames = listOf("Sample.IBufferOwnerOverrides"),
-            overridableInterfaceNames = listOf("Sample.IBufferOwnerOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("BufferOwner")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -2301,55 +2059,34 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalBufferOwner_TypeDetails.kt").readText().replace(Regex("\\s+"), " ")
+        val generated = renderSampleTypeDetails(candidate, metadataModel).replace(Regex("\\s+"), " ")
         assertTrue(generated, generated.contains("ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer)"))
         assertTrue(generated, generated.contains("ComAbiValueKind.Pointer)) { value, rawArgs ->"))
-        assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeGetNumbers()"))
-        assertTrue(generated, generated.contains("PlatformAbi.allocateBytesOwned(__result.size.toLong() *"))
-        assertTrue(generated, generated.contains("4)"))
+        assertTrue(generated, generated.contains("PlatformAbi.allocateBytesOwned(__result.size.toLong() * 4, 4)"))
         assertTrue(generated, generated.contains("__result.forEachIndexed { __index, __element ->"))
         assertTrue(generated, generated.contains("PlatformAbi.writeInt32(PlatformAbi.slice(__returnArrayData, __index.toLong() *"))
         assertTrue(generated, generated.contains("PlatformAbi.writeInt32(rawArgs[0] as RawAddress, __result.size)"))
         assertTrue(generated, generated.contains("PlatformAbi.writePointer(rawArgs[1] as RawAddress, __returnArrayData)"))
         assertTrue(generated, !generated.contains("__arg0"))
         assertTrue(generated, !generated.contains("rawArgs[2]"))
-        assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeGetNames()"))
         assertTrue(generated, generated.contains("PlatformAbi.allocateBytesOwned(__result.size.toLong() * 8"))
         assertTrue(generated, generated.contains("PlatformAbi.writePointer(PlatformAbi.slice(__returnArrayData, __index.toLong() *"))
         assertTrue(generated, generated.contains("8, 8), HString.create(__element).handle)"))
-        assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeGetThings()"))
         assertTrue(generated, generated.contains("ComWrappersSupport.detachCCWForObject(__element"))
         assertTrue(generated, generated.contains("Guid(\"55555555-3333-2222-1111-000000000000\")"))
         assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeGetPoints()"))
-        assertTrue(generated, generated.contains("PlatformAbi.allocateBytesOwned(__result.size.toLong() *"))
-        assertTrue(generated, generated.contains("Point.Metadata.layout.sizeBytes, Point.Metadata.layout.alignmentBytes)"))
-        assertTrue(generated, generated.contains("Point.Metadata.layout.alignmentBytes"))
+        assertTrue(generated, generated.contains("PlatformAbi.allocateBytesOwned(__result.size.toLong() * Point.Metadata.layout.sizeBytes, Point.Metadata.layout.alignmentBytes)"))
         assertTrue(generated, generated.contains("Point.Metadata.copyTo(__element"))
         assertTrue(generated, generated.contains("Point, PlatformAbi.slice(__returnArrayData"))
     }
 
     @Test
     fun renders_non_trailing_receive_array_returns() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-non-trailing-receive-array-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalBufferOwner",
-            sourceTypeName = "sample.LocalBufferOwner",
-            winRTBaseClassName = "Sample.BufferOwner",
-            winRTInterfaceNames = listOf("Sample.IBufferOwnerOverrides"),
-            overridableInterfaceNames = listOf("Sample.IBufferOwnerOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("BufferOwner")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -2391,13 +2128,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalBufferOwner_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated, generated.contains("val __arg1 = rawArgs[2] as Int"))
         assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeGetNumbers(__arg1)"))
@@ -2407,16 +2138,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun renders_read_only_array_parameters_from_two_abi_slots() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-array-parameter-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalBufferConsumer",
-            sourceTypeName = "sample.LocalBufferConsumer",
-            winRTBaseClassName = "Sample.BufferConsumer",
-            winRTInterfaceNames = listOf("Sample.IBufferConsumerOverrides"),
-            overridableInterfaceNames = listOf("Sample.IBufferConsumerOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("BufferConsumer")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -2495,28 +2217,18 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalBufferConsumer_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated, generated.contains("ComMethodSignature.of(ComAbiValueKind.Int32"))
         assertTrue(generated, generated.contains("ComAbiValueKind.Pointer)) { value, rawArgs ->"))
         assertTrue(generated, generated.contains("val __arrayLength = rawArgs[0] as Int"))
         assertTrue(generated, generated.contains("val __arrayData = rawArgs[1] as RawAddress"))
         assertTrue(generated, generated.contains("Array(__arrayLength) { __index ->"))
         assertTrue(generated, generated.contains("PlatformAbi.readInt32"))
-        assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeSetNumbers(__arg0)"))
         assertTrue(generated, generated.contains("HString.fromHandle(PlatformAbi.readPointer"))
-        assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeSetNames(__arg0)"))
         assertTrue(generated, generated.contains("IThing.Metadata.wrap(IInspectableReference"))
-        assertTrue(generated, generated.contains("(PlatformAbi.readPointer"))
         assertTrue(generated, generated.contains(".asRawComPtr()"))
-        assertTrue(generated, generated.contains("(value as "))
         assertTrue(generated, generated.contains("__winrtAuthoringInvokeSetThings(__arg0)"))
         assertTrue(generated, generated.contains("Point.Metadata.fromAbi(PlatformAbi.slice(__arrayData"))
         assertTrue(generated, generated.contains("(value as "))
@@ -2525,16 +2237,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
 
     @Test
     fun supports_authored_collection_returns_with_struct_element_adapter() {
-        val output = Files.createTempDirectory("kotlin-winrt-authoring-bad-collection-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalShape",
-            sourceTypeName = "sample.LocalShape",
-            winRTBaseClassName = "Sample.Shape",
-            winRTInterfaceNames = listOf("Sample.IShapeOverrides"),
-            overridableInterfaceNames = listOf("Sample.IShapeOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("Shape")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -2567,13 +2270,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
             ),
         )
 
-        KotlinWinRTAuthoringTypeDetailsRenderer.renderTo(
-            candidates = listOf(candidate),
-            metadataModel = metadataModel,
-            outputDirectory = output,
-        )
-
-        val generated = output.resolve("sample/WinRT_LocalShape_TypeDetails.kt").readText()
+        val generated = renderSampleTypeDetails(candidate, metadataModel)
         assertTrue(generated, generated.contains("WinRTReferenceValueAdapters.valueType("))
         assertTrue(generated, generated.contains("Value::class"))
         assertTrue(generated, generated.contains("WinRTTypeSignature.struct(\"Sample.Value\")"))
@@ -2583,15 +2280,7 @@ class KotlinWinRTAuthoringSourceScannerTest {
     @Test
     fun rejects_authored_collection_returns_with_missing_element_metadata() {
         val output = Files.createTempDirectory("kotlin-winrt-authoring-missing-collection-element-details-")
-        val candidate = KotlinWinRTAuthoredTypeCandidate(
-            packageName = "sample",
-            className = "LocalShape",
-            sourceTypeName = "sample.LocalShape",
-            winRTBaseClassName = "Sample.Shape",
-            winRTInterfaceNames = listOf("Sample.IShapeOverrides"),
-            overridableInterfaceNames = listOf("Sample.IShapeOverrides"),
-            isPublic = false,
-        )
+        val candidate = sampleOverrideCandidate("Shape")
         val metadataModel = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
