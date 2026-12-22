@@ -47,22 +47,46 @@ internal open class EventSourceRegistration(private val owner: EventSourceTokenS
  * single-handler path without constructing an iterator on every callback.
  */
 @PublishedApi
-internal class EventSourceHandlerSnapshot<T : Any>(
+internal class EventSourceHandlerSnapshot<T : Any> private constructor(
+    @PublishedApi internal val singleHandler: T?,
+    private val elements: Array<Any?>?,
+) : AbstractList<T>(), RandomAccess {
+    // Older binaries use this constructor and read both accessors. The
+    // multicast snapshot itself is the read-only list seen by those callers.
     @PublishedApi
-    internal val singleHandler: T? = null,
+    internal constructor(singleHandler: T? = null, manyHandlers: List<T>? = null) :
+        this(singleHandler, manyHandlers?.toTypedArray<Any?>())
+
+    // The previous all-default primary constructor also emitted a JVM no-arg access point.
+    internal constructor() : this(singleHandler = null)
+
     @PublishedApi
-    internal val manyHandlers: List<T>? = null,
-)
+    internal val manyHandlers: List<T>? get() = if (elements == null) null else this
 
-// Older inlined callers read manyHandlers as a List. Store both immutable
-// targets in that list itself so a pair does not require a backing array.
-private class EventHandlerPair<T>(private val first: T, private val second: T) : AbstractList<T>(), RandomAccess {
-    override val size: Int get() = 2
+    internal constructor(first: T, second: T) : this(null, arrayOf<Any?>(first, second))
 
-    override fun get(index: Int): T = when (index) {
-        0 -> first
-        1 -> second
-        else -> throw IndexOutOfBoundsException("Index $index in an event handler pair")
+    override val size: Int get() = elements?.size ?: if (singleHandler == null) 0 else 1
+
+    @Suppress("UNCHECKED_CAST")
+    override fun get(index: Int): T {
+        if (elements != null) return elements[index] as T
+        if (index == 0 && singleHandler != null) return singleHandler
+        throw IndexOutOfBoundsException(index.toString())
+    }
+
+    fun append(handler: T): EventSourceHandlerSnapshot<T> {
+        val items = elements ?: return EventSourceHandlerSnapshot(checkNotNull(singleHandler), handler)
+        val next = items.copyOf(items.size + 1)
+        next[items.size] = handler
+        return EventSourceHandlerSnapshot(null, next)
+    }
+
+    fun without(index: Int): EventSourceHandlerSnapshot<T> {
+        val items = checkNotNull(elements)
+        val next = arrayOfNulls<Any>(items.size - 1)
+        items.copyInto(next, endIndex = index)
+        items.copyInto(next, destinationOffset = index, startIndex = index + 1)
+        return EventSourceHandlerSnapshot(null, next)
     }
 }
 
@@ -198,19 +222,8 @@ abstract class EventSourceState<T : Any> private constructor(
             val current = handlerStorage
             handlerStorage = when (current) {
                 null -> storeSingle(handler)
-                is EventSourceHandlerSnapshot<*> -> {
-                    val snapshot = current as EventSourceHandlerSnapshot<T>
-                    val many = snapshot.manyHandlers
-                    val expanded = if (many == null) {
-                        EventHandlerPair(checkNotNull(snapshot.singleHandler), handler)
-                    } else {
-                        // Both representations have indexed access. Copy the immutable
-                        // snapshot without allocating an iterator or intermediate array.
-                        List(many.size + 1) { if (it < many.size) many[it] else handler }
-                    }
-                    EventSourceHandlerSnapshot(manyHandlers = expanded)
-                }
-                else -> EventSourceHandlerSnapshot(manyHandlers = EventHandlerPair(current as T, handler))
+                is EventSourceHandlerSnapshot<*> -> (current as EventSourceHandlerSnapshot<T>).append(handler)
+                else -> EventSourceHandlerSnapshot(current as T, handler)
             }
             if (registration != null) {
                 registration.position = when (current) {
@@ -293,13 +306,11 @@ abstract class EventSourceState<T : Any> private constructor(
     @Suppress("UNCHECKED_CAST")
     private fun removeAt(index: Int, retireLast: Boolean, recordNested: Boolean): Boolean {
         val latest = handlerStorage ?: return false
-        val handlers = (latest as? EventSourceHandlerSnapshot<T>)?.manyHandlers
+        val snapshot = latest as? EventSourceHandlerSnapshot<T>
         val next = when {
-            handlers == null -> null
-            handlers.size == 2 -> storeSingle(handlers[1 - index])
-            else -> EventSourceHandlerSnapshot(manyHandlers = buildList(handlers.size - 1) {
-                handlers.forEachIndexed { i, value -> if (i != index) add(value) }
-            })
+            snapshot?.manyHandlers == null -> null
+            snapshot.size == 2 -> storeSingle(snapshot[1 - index])
+            else -> snapshot.without(index)
         }
         if (recordNested) nestedRemovals = checkNotNull(nestedRemovals) + index
         forgetPosition(index)

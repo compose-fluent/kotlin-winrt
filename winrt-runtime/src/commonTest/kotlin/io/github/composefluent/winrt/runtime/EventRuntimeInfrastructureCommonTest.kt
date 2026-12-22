@@ -1323,7 +1323,12 @@ class EventRuntimeInfrastructureCommonTest {
             assertEquals(listOf("first:3", "third:3"), calls)
 
             state.addHandler(first)
-            assertEquals(true, state.removeHandler(first))
+            state.addHandler(second)
+            val beforeRemoval = state.currentHandlers()
+            assertTrue(state.removeHandler(first))
+            assertEquals(listOf(first, third, second), state.currentHandlers())
+            assertTrue(state.removeHandler(second))
+            assertEquals(listOf(first, third, first, second), beforeRemoval)
             val afterDuplicateRemoval = state.currentHandlers()
             assertEquals(2, afterDuplicateRemoval.size)
             assertSame(first, afterDuplicateRemoval[0])
