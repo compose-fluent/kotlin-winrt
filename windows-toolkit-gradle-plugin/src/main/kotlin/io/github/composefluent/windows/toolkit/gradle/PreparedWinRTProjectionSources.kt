@@ -72,14 +72,17 @@ internal fun preparedProjectionKey(
     return preparedProjectionKey(contract)
 }
 
-internal fun preparedProjectionKey(contract: KotlinProjectionInputContract): String =
-    preparedProjectionImplementationKey(contract.fingerprint,
-        projectionGeneratorFingerprint())
+internal fun preparedProjectionKey(contract: KotlinProjectionInputContract, visibilityOnly: Boolean = false): String =
+    preparedProjectionImplementationKey(contract.fingerprint, projectionGeneratorFingerprint(), visibilityOnly)
 
 internal fun projectionGeneratorFingerprint(): String =
     preparedStaticImplementationFingerprint(preparedStaticImplementationRoots())
 
-internal fun preparedProjectionImplementationKey(contractFingerprint: String, implementationFingerprint: String): String {
+internal fun preparedProjectionImplementationKey(
+    contractFingerprint: String,
+    implementationFingerprint: String,
+    visibilityOnly: Boolean = false,
+): String {
     val digest = MessageDigest.getInstance("SHA-256")
     fun field(value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
@@ -87,6 +90,7 @@ internal fun preparedProjectionImplementationKey(contractFingerprint: String, im
         digest.update(bytes)
     }
     field("task-projection-sources-v2")
+    if (visibilityOnly) field("visibility-only-v1")
     field(contractFingerprint)
     field(implementationFingerprint)
     return java.util.HexFormat.of().formatHex(digest.digest())

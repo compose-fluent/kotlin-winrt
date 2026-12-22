@@ -25,6 +25,7 @@ import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.metadata.filterProjectionSurface
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
+import io.github.composefluent.winrt.projections.generator.KotlinProjectionSupportRenderer
 import io.github.composefluent.winrt.projections.generator.redirectedWinUIXamlProjectionSurfaceTypeReferences
 import io.github.composefluent.winrt.projections.generator.winRTAuthoringHostExportsClassName
 import kotlinx.serialization.json.JsonObject
@@ -85,6 +86,10 @@ abstract class GenerateWinRTProjectionsTask : DefaultTask() {
         prepareMetadataOnly.convention(false)
         generateSdkPreviewSources.convention(false)
         referenceProjection.convention(false)
+        visibilityOnlyTypeDescriptors.convention(
+            project.providers.gradleProperty("kotlinWinRT.projections.visibilityOnlyTypeDescriptors")
+                .map(String::toBooleanStrict).orElse(false),
+        )
         workerEnvironment.convention(emptyMap())
     }
 
@@ -96,6 +101,9 @@ abstract class GenerateWinRTProjectionsTask : DefaultTask() {
 
     @get:Input
     abstract val referenceProjection: Property<Boolean>
+
+    @get:Input
+    abstract val visibilityOnlyTypeDescriptors: Property<Boolean>
 
     @get:OutputDirectory
     abstract val authoringTypeDetailsOutputDirectory: DirectoryProperty
@@ -284,6 +292,7 @@ abstract class GenerateWinRTProjectionsTask : DefaultTask() {
             parameters.prepareMetadataOnly.set(prepareMetadataOnly)
             parameters.generateSdkPreviewSources.set(generateSdkPreviewSources)
             parameters.referenceProjection.set(referenceProjection)
+            parameters.visibilityOnlyTypeDescriptors.set(visibilityOnlyTypeDescriptors)
             parameters.metadataModelCacheDirectory.set(metadataModelCacheDirectory)
             parameters.projectionSourceCacheDirectory.set(projectionSourceCacheDirectory)
             parameters.includeNamespaces.set(includeNamespaces)
@@ -343,6 +352,7 @@ internal interface GenerateWinRTProjectionsWorkParameters : WorkParameters {
     val prepareMetadataOnly: Property<Boolean>
     val generateSdkPreviewSources: Property<Boolean>
     val referenceProjection: Property<Boolean>
+    val visibilityOnlyTypeDescriptors: Property<Boolean>
     val metadataModelCacheDirectory: DirectoryProperty
     val projectionSourceCacheDirectory: DirectoryProperty
     val includeNamespaces: ListProperty<String>
@@ -515,7 +525,9 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
                 dependencyProjectionTypeNames + authoredRuntimeClassNames, dependencySourceAdditionTypeNames,
                 parameters.authoringTargetArtifactName.get(), parameters.emitJvmAuthoringHostExports.get(),
             )
+            val visibilityOnly = parameters.visibilityOnlyTypeDescriptors.get()
             val generator = KotlinProjectionGenerator(
+                supportRenderer = KotlinProjectionSupportRenderer(visibilityOnlyTypeDescriptors = visibilityOnly),
                 referenceProjection = parameters.referenceProjection.get(),
                 emitSupportFiles = true,
                 groupProjectionFilesByPackageOnWrite = true,
@@ -535,7 +547,7 @@ internal abstract class GenerateWinRTProjectionsWorkAction : WorkAction<Generate
             }
             val store = parameters.projectionSourceCacheDirectory.orNull?.asFile?.toPath()
             if (store != null && authoringCandidates.isEmpty()) {
-                val implementationKey = preparedProjectionKey(inputContract)
+                val implementationKey = preparedProjectionKey(inputContract, visibilityOnly)
                 val key = if (parameters.referenceProjection.get()) {
                     preparedProjectionImplementationKey(implementationKey, "reference-declarations-with-recipe-v2")
                 } else implementationKey

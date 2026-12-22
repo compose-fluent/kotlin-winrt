@@ -54,8 +54,11 @@ import kotlin.io.path.extension
 
 class KotlinProjectionSupportRenderer private constructor(
     private val typeRenderer: KotlinProjectionRenderer,
+    private val visibilityOnlyTypeDescriptors: Boolean,
 ) {
-    constructor() : this(KotlinProjectionRenderer())
+    constructor() : this(visibilityOnlyTypeDescriptors = false)
+
+    constructor(visibilityOnlyTypeDescriptors: Boolean) : this(KotlinProjectionRenderer(), visibilityOnlyTypeDescriptors)
 
     private val supportTypeRenderer = KotlinProjectionRenderer(
         useInterfaceProjectionArtifacts = true,
@@ -70,6 +73,7 @@ class KotlinProjectionSupportRenderer private constructor(
     ): KotlinProjectionSupportRenderer =
         KotlinProjectionSupportRenderer(
             typeRenderer.withModulePlatformAbiCalls(calls, ownerIdentity, guidSignatureHelpers = helpers),
+            visibilityOnlyTypeDescriptors,
         )
     private val AUTHORING_ABI_OPERATIONS = listOf(
         "GetAbi",
@@ -468,19 +472,16 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderTypeShapeDescriptorCompilerInput(plans: List<KotlinTypeProjectionPlan>): KotlinProjectionFile? {
-        val rows = buildList {
-            add("projectedTypeName\tkey\tvalue")
-            plans.sortedBy { it.type.qualifiedName }.forEach { plan ->
-                addTypeShapeDescriptorRows(plan)
-            }
-        }
-        if (rows.size == 1) {
-            return null
-        }
+        if (plans.isEmpty()) return null
         return KotlinProjectionFile(
             relativePath = "kotlin-winrt-support/type-shape-descriptors.tsv",
             packageName = "",
-            contents = rows.joinToString(separator = "\n", postfix = "\n"),
+            contents = buildString {
+                append("projectedTypeName\tkey\tvalue\n")
+                plans.sortedBy { it.type.qualifiedName }.forEach { plan ->
+                    appendTypeShapeDescriptor(plan, visibilityOnlyTypeDescriptors)
+                }
+            },
         )
     }
 

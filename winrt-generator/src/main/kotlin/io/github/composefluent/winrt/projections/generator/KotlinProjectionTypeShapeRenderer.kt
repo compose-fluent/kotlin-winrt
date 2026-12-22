@@ -31,13 +31,14 @@ internal fun TypeSpec.Builder.addTypeShapeProperties(plan: KotlinTypeProjectionP
     )
 }
 
-internal fun MutableList<String>.addTypeShapeDescriptorRows(plan: KotlinTypeProjectionPlan) {
+internal fun StringBuilder.appendTypeShapeDescriptor(plan: KotlinTypeProjectionPlan, visibilityOnly: Boolean) {
     val typeName = plan.type.qualifiedName
     fun row(key: String, value: String) {
-        add("$typeName\t$key\t$value")
+        append(typeName).append('\t').append(key).append('\t').append(value).append('\n')
     }
     // Only the compiler input distinguishes internal exclusive interfaces across modules.
     row("PROJECTION_VISIBILITY", plan.visibility.name.lowercase())
+    if (visibilityOnly) return
     plan.writeTypeShape(
         text = ::row,
         flag = { key, value -> row(key, value.toString()) },

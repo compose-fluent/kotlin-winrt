@@ -237,6 +237,7 @@ class ProjectionSourceCacheTest {
     @Test fun implementation_changes_invalidate_only_the_composed_source_cache_key() {
         val contract = "a".repeat(64)
         val original = preparedProjectionImplementationKey(contract, "b".repeat(64))
+        assertNotEquals(original, preparedProjectionImplementationKey(contract, "b".repeat(64), visibilityOnly = true))
         assertNotEquals(original, preparedProjectionImplementationKey(contract, "c".repeat(64)))
         assertNotEquals(original, preparedProjectionImplementationKey("d".repeat(64), "b".repeat(64)))
     }

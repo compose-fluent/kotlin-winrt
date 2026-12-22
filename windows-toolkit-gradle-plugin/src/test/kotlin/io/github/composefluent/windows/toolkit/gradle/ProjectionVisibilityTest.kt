@@ -12,6 +12,7 @@ import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
+import io.github.composefluent.winrt.projections.generator.KotlinProjectionSupportRenderer
 import io.github.composefluent.winrt.runtime.Guid
 import org.gradle.api.GradleException
 import org.gradle.testfixtures.ProjectBuilder
@@ -55,13 +56,22 @@ class ProjectionVisibilityTest {
     @Test
     fun identity_preserves_internal_ownership_and_records_visibility() {
         // CsWinRT code_writers.h write_interface keeps exclusive interfaces internal.
-        val producer = KotlinProjectionGenerator(emitSupportFiles = true).generate(projectionVisibilityModel())
-        val shapes = producer.single { it.relativePath.endsWith("type-shape-descriptors.tsv") }
+        fun descriptors(renderer: KotlinProjectionSupportRenderer) =
+            KotlinProjectionGenerator(emitSupportFiles = true, supportRenderer = renderer)
+                .generate(projectionVisibilityModel())
+                .single { it.relativePath.endsWith("type-shape-descriptors.tsv") }.contents
+
+        val full = descriptors(KotlinProjectionSupportRenderer())
+        val compact = descriptors(KotlinProjectionSupportRenderer(visibilityOnlyTypeDescriptors = true))
+        assertTrue(full.contains("\tWRITES_ABI_DECLARATION\t"))
+        assertEquals(full.lines().filterIndexed { i, line ->
+            i == 0 || line.isEmpty() || line.contains("\tPROJECTION_VISIBILITY\t")
+        }.joinToString("\n"), compact)
         val project = ProjectBuilder.builder().build()
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
         val descriptor = project.layout.buildDirectory.file("shapes.tsv").get().asFile
         descriptor.parentFile.mkdirs()
-        descriptor.writeText(shapes.contents)
+        descriptor.writeText(compact)
         val task = project.tasks.named("generateWinRTIdentity", GenerateWinRTIdentityTask::class.java).get()
         task.typeShapeDescriptorFiles.from(descriptor)
         task.generate()
