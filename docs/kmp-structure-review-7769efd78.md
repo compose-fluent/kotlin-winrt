@@ -1,6 +1,6 @@
 # Kotlin/WinRT 结构复评 · 7769efd78
 
-基线为 `codex/kmp-projection-architecture` 的 `7769efd78`。与[上一轮评审](kmp-structure-review.md)相同，代码行数只统计提交中的文件。下文是建议，未变更 [PLAN.md](../PLAN.md) 或[架构演进计划](kmp-architecture-roadmap.md)。
+基线为 `codex/kmp-projection-architecture` 的 `7769efd78`。与[上一轮评审](kmp-structure-review.md)相同，代码行数只统计提交中的文件。下文记录复评时的行为和建议，代码行号对应基线。实施结果见[架构演进计划](kmp-architecture-roadmap.md)和[定向验证记录](../winrt-benchmarks/results/kmp-review-7769efd78.md)。
 
 **先修复已经复现的两处分歧，再减掉没有调用者的实现和反复搭建的测试环境。** 生产代码中更值得改的是同一条规则有多个实现、同一组输入被反复筛选，以及构建时生成了消费方用不到的明细。
 
