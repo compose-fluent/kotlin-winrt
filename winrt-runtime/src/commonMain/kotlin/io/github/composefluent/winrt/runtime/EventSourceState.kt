@@ -176,12 +176,7 @@ abstract class EventSourceState<T : Any> private constructor(
      * Compatibility view for older hand-written subclasses. New generated/runtime-owned event
      * invokes use [forEachHandler] so the common one-handler branch remains iterator-free.
      */
-    protected fun snapshotHandlers(): List<T> {
-        val snapshot = handlerSnapshot ?: return emptyList()
-        snapshot.manyHandlers?.let { return it }
-        snapshot.singleHandler?.let { return listOf(it) }
-        return emptyList()
-    }
+    protected fun snapshotHandlers(): List<T> = handlerSnapshot ?: emptyList()
 
     /**
      * Traverses one immutable event snapshot. The inline body is intentionally shared by
@@ -195,15 +190,9 @@ abstract class EventSourceState<T : Any> private constructor(
             return
         }
         val snapshot = current as EventSourceHandlerSnapshot<T>
-        val single = snapshot.singleHandler
-        if (single != null) {
-            action(single)
-            return
-        }
-        val many = snapshot.manyHandlers ?: return
         var index = 0
-        val count = many.size
-        while (index < count) action(many[index++])
+        val count = snapshot.size
+        while (index < count) action(snapshot[index++])
     }
 
     // T is unconstrained beyond Any, including a snapshot object passed as a handler.
@@ -228,7 +217,7 @@ abstract class EventSourceState<T : Any> private constructor(
             if (registration != null) {
                 registration.position = when (current) {
                     null -> 0
-                    is EventSourceHandlerSnapshot<*> -> current.manyHandlers?.size ?: 1
+                    is EventSourceHandlerSnapshot<*> -> current.size
                     else -> 1
                 }
                 registration.next = registrations
@@ -276,16 +265,15 @@ abstract class EventSourceState<T : Any> private constructor(
     internal fun removeHandler(handler: T, retireLast: Boolean = false): Boolean = lock.withLock {
         val current = handlerStorage ?: return@withLock false
         val snapshot = current as? EventSourceHandlerSnapshot<T>
-        val many = snapshot?.manyHandlers
         val outer = nestedRemovals
         val start = outer?.size ?: 0
         if (outer == null) nestedRemovals = emptyList()
         try {
-            var index = many?.lastIndex ?: 0
-            if (many == null) {
-                if ((snapshot?.singleHandler ?: current) != handler) return@withLock false
+            var index = snapshot?.lastIndex ?: 0
+            if (snapshot == null) {
+                if (current != handler) return@withLock false
             } else {
-                while (index >= 0 && many[index] != handler) index--
+                while (index >= 0 && snapshot[index] != handler) index--
                 if (index < 0) return@withLock false
             }
 
@@ -308,7 +296,7 @@ abstract class EventSourceState<T : Any> private constructor(
         val latest = handlerStorage ?: return false
         val snapshot = latest as? EventSourceHandlerSnapshot<T>
         val next = when {
-            snapshot?.manyHandlers == null -> null
+            snapshot == null || snapshot.size == 1 -> null
             snapshot.size == 2 -> storeSingle(snapshot[1 - index])
             else -> snapshot.without(index)
         }
