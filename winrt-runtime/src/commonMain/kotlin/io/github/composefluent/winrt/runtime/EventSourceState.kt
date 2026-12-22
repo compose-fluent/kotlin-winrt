@@ -80,7 +80,7 @@ abstract class EventSourceState<T : Any> private constructor(
     abstract class Callback<T : Any> protected constructor(thisPtr: RawAddress, index: Int) :
         EventSourceState<T>(thisPtr, index, true)
 
-    private val lock = PlatformLock()
+    private val lock = EventLock()
     // The cache and the delegate's final Release identify the same registration.
     // Neither holds the state alive after the last handler is released.
     private val cacheEntry = CacheReference(PlatformAbi.pointerKey(thisPtr), index, this)

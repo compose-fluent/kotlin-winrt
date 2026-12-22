@@ -34,15 +34,10 @@ internal actual class PlatformLock actual constructor() {
     private val address = storage.lockAddressOf(0).rawValue.toLong()
 
     actual fun enter() {
-        if (!tryEnter()) enterContended()
-    }
-
-    @kotlin.native.NoInline
-    private fun enterContended() {
-        // A waiting mutator must leave runnable state while GC can run.
-        AcquireSRWLockExclusive(address.toCPointer<SRWLOCK>())
-        markRecursiveLockOwner(address)
-        winRTKeepAlive(storage)
+        if (!tryEnter()) {
+            enterContended(address)
+            winRTKeepAlive(storage)
+        }
     }
 
     internal fun tryEnter(): Boolean {
@@ -55,6 +50,27 @@ internal actual class PlatformLock actual constructor() {
         leaveRecursiveLock(address)
         winRTKeepAlive(storage)
     }
+}
+
+internal actual typealias EventLockStorage = LongArray
+internal actual fun createEventLock(): EventLockStorage = LongArray(2).toNativePinnable()
+
+internal actual inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R {
+    val address = lock.lockAddressOf(0).rawValue.toLong()
+    if (tryEnterRecursiveLock(address) == 0) enterContended(address)
+    return try {
+        block()
+    } finally {
+        leaveRecursiveLock(address)
+        winRTKeepAlive(lock)
+    }
+}
+
+@kotlin.native.NoInline
+private fun enterContended(address: Long) {
+    // A waiting mutator must leave runnable state while GC can run.
+    AcquireSRWLockExclusive(address.toCPointer<SRWLOCK>())
+    markRecursiveLockOwner(address)
 }
 
 @GCUnsafeCall("Kotlin_Arrays_getLongArrayAddressOfElement")

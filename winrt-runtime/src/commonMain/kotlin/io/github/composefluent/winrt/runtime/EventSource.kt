@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlin.jvm.JvmInline
 import windows.foundation.EventRegistrationToken
 
 /**
@@ -15,7 +16,7 @@ abstract class EventSource<T : Any> private constructor(
     private val addHandler: ((ComObjectReference, ComObjectReference) -> EventRegistrationToken)?,
     private val removeHandler: ((ComObjectReference, EventRegistrationToken) -> Unit)?,
 ) {
-    private val lock = PlatformLock()
+    private val lock = EventLock()
     // Match CsWinRT's dormant EventSource shape: an unsubscribed source has no cache probe or
     // weak state yet. The first subscribe/unsubscribe lookup still consults the shared cache.
     private var state: EventSourceState.CacheReference? = null
@@ -188,3 +189,14 @@ abstract class EventSource<T : Any> private constructor(
         return (cached?.get() as? EventSourceState<T>)?.takeUnless { it.retiring }
     }
 }
+
+// Each source and each shared callback state needs its own recursive lock.
+// Keep only the platform storage in these frequently allocated owners.
+@JvmInline
+internal value class EventLock(private val storage: EventLockStorage = createEventLock()) {
+    inline fun <R> withLock(block: () -> R): R = withEventLock(storage, block)
+}
+
+internal expect class EventLockStorage
+internal expect fun createEventLock(): EventLockStorage
+internal expect inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R
