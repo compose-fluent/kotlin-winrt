@@ -75,6 +75,48 @@ class RcwIdentityMapNativeTest {
         assertEquals("value", vector[0])
     }
 
+    private fun publishClosedBurst(cache: ClosedInterfaceRcwIdentityCache, shape: ClosedProjectionShape) {
+        // Keep the whole burst alive through growth, including a promoted reader.
+        val values = List(4096) { ClosedValue() }
+        for (i in values.indices) {
+            assertNull(cache.publishIfAbsent(i.toLong() + 1, shape, values[i]))
+            if (i == 0) assertSame(values[i], cache.getHot(1L, shape))
+        }
+        assertSame(values.first(), cache[1L, shape])
+        assertSame(values.last(), cache[values.size.toLong(), shape])
+        winRTKeepAlive(values)
+    }
+
+    @Test
+    fun closed_bursts_release_temporary_identities_with_and_without_a_live_vector() {
+        val cache = ClosedInterfaceRcwIdentityCache()
+        val shape = ClosedProjectionShape(IID.IUnknown)
+        fun checkBurst(survivors: Int) {
+            publishClosedBurst(cache, shape)
+            val deadline = GetTickCount64() + 5_000uL
+            while (cache.size > survivors && GetTickCount64() < deadline) {
+                GC.collect()
+                Sleep(1u)
+            }
+            assertEquals(survivors, cache.size)
+        }
+
+        val strings = WinRTReferenceValueAdapters.string
+        val pointer = WinRTListProjection.fromManaged(mutableListOf("live"), strings)
+        checkNotNull(WinRTListProjection.fromAbi(pointer, strings)).use { vector ->
+            cache[-1L, shape] = vector
+            assertSame(vector, cache.getHot(-1L, shape))
+            checkBurst(1)
+            assertSame(vector, cache[-1L, shape])
+            assertEquals("live", vector[0])
+            cache.removeIfSame(-1L, shape, vector)
+        }
+        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        checkBurst(0)
+        assertNull(cache[1L, shape])
+        winRTKeepAlive(cache)
+    }
+
     @Test
     fun closed_vector_bare_and_promoted_entries_release_without_cache_traffic_before_address_reuse() {
         val cache = ClosedInterfaceRcwIdentityCache()

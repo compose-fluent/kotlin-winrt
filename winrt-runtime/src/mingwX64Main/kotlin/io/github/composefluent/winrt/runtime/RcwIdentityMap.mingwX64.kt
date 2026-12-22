@@ -43,6 +43,10 @@ private const val RESUME_SWEEP = 2
 // A retained population still has to double before it requests another GC.
 private const val MIN_NEW_DELEGATE_OWNERS = 512
 
+// Closed interfaces share one table. Give it the same initial population
+// budget as all ordinary identity shards together.
+private const val INITIAL_CLOSED_IDENTITIES = MIN_NEW_DELEGATE_OWNERS * RCW_SHARD_COUNT
+
 // GC.schedule() collects the entire process. The requesting shard's live SRW
 // lock address identifies it without retaining its Kotlin storage until the callback.
 private val collectionRequestedBy = atomic(0L)
@@ -62,13 +66,23 @@ internal actual const val supportsConditionalRcwPublication: Boolean = true
 // The initial K/N target precedes the first measurement of the live heap.
 // Allow a fresh process to share its weak entry with the COM owner. After a
 // collection, use the tuned heap target to protect applications with large live sets.
-private object DelegateOwnershipHeap {
-    @OptIn(ExperimentalStdlibApi::class)
+@OptIn(ExperimentalStdlibApi::class)
+private object IdentityHeap {
     @Volatile var awaitingFirstCollection = GC.lastGCInfo == null
+
+    fun requestInitialCollection(owner: Long): Boolean {
+        if (!awaitingFirstCollection || !GC.autotune) return false
+        // A collection may have finished before any table armed its cleanup.
+        if (GC.lastGCInfo != null) {
+            awaitingFirstCollection = false
+            return false
+        }
+        return collectionRequestedBy.compareAndSet(0L, owner)
+    }
 }
 
 internal actual val useTableOwnedDelegateResults: Boolean
-    get() = GC.autotune && (DelegateOwnershipHeap.awaitingFirstCollection || GC.targetHeapBytes <= GC.minHeapBytes)
+    get() = GC.autotune && (IdentityHeap.awaitingFirstCollection || GC.targetHeapBytes <= GC.minHeapBytes)
 
 internal actual class RcwIdentityMap actual constructor() {
     private val shards = Array(RCW_SHARD_COUNT) { NativeRcwIdentityStorage() }
@@ -701,8 +715,8 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         }
     }
 
-    fun publishClosed(key: Long, shape: ClosedProjectionShape, candidate: IWinRTObject, replace: Boolean): IWinRTObject? =
-        withLock {
+    fun publishClosed(key: Long, shape: ClosedProjectionShape, candidate: IWinRTObject, replace: Boolean): IWinRTObject? {
+        val requestCollection = withLock {
             assistGcCleanup()
             val lookup = checkNotNull(closedInterfaces)
             val hash = closedRcwHash(key, shape)
@@ -711,7 +725,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
                 val current = slots.value(found) as IWinRTObject?
                 if (current != null) {
                     lookup.remember(key, shape, slots.reader(found, current))
-                    return@withLock current
+                    return current
                 }
             }
             val index = reserveInsertion(key, hash, found, shape)
@@ -723,8 +737,14 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
                 cleanupArmed = true
                 scheduleCleanup()
             }
-            null
+            // Before the first heap measurement, small wrappers can accumulate
+            // thousands of external weak nodes and COM objects. Only signal new
+            // identities during startup. Leave later cycles to the tuned heap.
+            count == INITIAL_CLOSED_IDENTITIES && found < 0 && IdentityHeap.requestInitialCollection(lockWord)
         }
+        if (requestCollection) GC.schedule()
+        return null
+    }
 
     fun removeClosed(key: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
         withLock {
@@ -946,7 +966,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         // A contended shard can defer its sweep. The callback itself already
         // proves a collection took place, so future growth can request another.
         acknowledgeCollection()
-        DelegateOwnershipHeap.awaitingFirstCollection = false
+        IdentityHeap.awaitingFirstCollection = false
         if (closed) return
         // GC.collect() can wait for cleaners while a mutator owns the map lock.
         // Never wait for that lock. Keep the cursor across attempts, and scan the
