@@ -1548,13 +1548,6 @@ internal inline fun <reified T : CPointed> RawAddress.asCPointer(): CPointer<T> 
 internal fun throwNullNativePointer(): Nothing =
     error("Cannot dereference a null native pointer.")
 
-private fun RawAddress.writeBytes(values: ByteArray) {
-    val bytes = asCPointer<ByteVar>()
-    values.forEachIndexed { index, value ->
-        bytes[index] = value
-    }
-}
-
 actual object WinRTPlatformApi {
     init {
         if (kotlin.native.Platform.isDebugBinary) {

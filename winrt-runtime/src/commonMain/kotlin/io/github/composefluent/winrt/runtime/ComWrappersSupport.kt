@@ -2333,37 +2333,6 @@ object ComWrappersSupport {
         return registration.defaultInspectableDefinition(value)
     }
 
-    private fun ownedReference(
-        host: WinRTInspectableComObject,
-        interfaceId: Guid,
-    ): ComObjectReference =
-        ManagedReferenceHostSupport.wrapOwnedReference(
-            createReference = { host.createReference(interfaceId) },
-            releaseManagedReference = host::releaseManagedReference,
-        ) { inner, cleanup ->
-            OwnedCcwReference(
-                inner = inner,
-                cleanup = cleanup,
-            )
-        }
-
-    private class OwnedCcwReference(
-        private val inner: ComObjectReference,
-        private val cleanup: () -> Unit,
-    ) : ComObjectReference(
-        pointer = inner.pointer,
-        interfaceId = inner.interfaceId,
-        preventReleaseOnDispose = true,
-    ) {
-        override fun close() {
-            try {
-                inner.close()
-            } finally {
-                cleanup()
-            }
-        }
-    }
-
     @OptIn(ExperimentalAtomicApi::class)
     private class CachedCcwHosts(
         initialMetadataKey: CcwMetadataKey,
