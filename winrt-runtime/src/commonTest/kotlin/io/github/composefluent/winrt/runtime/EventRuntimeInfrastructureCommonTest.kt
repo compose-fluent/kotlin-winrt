@@ -740,8 +740,15 @@ class EventRuntimeInfrastructureCommonTest {
                 val invoke = state.eventInvoke as windows.foundation.EventHandler<Int>
                 invoke(null, 0)
                 assertEquals(listOf(2, 3), received)
-                assertTrue(event.remove(second))
+                // Promote the partially drained buffer when an arbitrary handler
+                // joins. Index construction must not bring back removed tokens.
+                val custom = object : windows.foundation.EventHandler<Int> {
+                    override fun invoke(sender: Any?, args: Int) { received += 4 }
+                }
+                event.add(custom)
                 assertFalse(event.remove(first))
+                assertTrue(event.remove(custom))
+                assertTrue(event.remove(second))
                 other.remove(token)
                 assertRegistrationRetired(state)
                 assertEquals(1, host.registrations)

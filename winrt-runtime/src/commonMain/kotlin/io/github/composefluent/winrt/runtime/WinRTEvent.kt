@@ -267,11 +267,11 @@ open class WinRTEvent<T : Any> private constructor(
         // Token order is authoritative and never invokes handler code. A custom
         // subscriber can reuse a token, in which case only its last owner handles
         // unsubscribe, but older registrations remain visible by handler.
-        // A source that only adds and dispatches handlers never needs a hash table.
-        // The first lookup materializes the same ordered map used by custom events.
-        // Consecutive handler/token slots avoid a Pair for every subscription.
-        // Only source-generated, unique tokens reach this append-only buffer.
-        private var pending = if (deferOwners) ArrayList<Any>(8) else null
+        // Only identity adapters and unique, source-generated tokens reach this
+        // buffer. Keep lookups linear while the pairs fit in its initial capacity.
+        // Larger sets and custom equality still use the ordered indexes below.
+        private var pending = if (deferOwners) ArrayList<Any>(INITIAL_REGISTRATION_SLOTS) else null
+        private val smallPending get() = pending?.takeIf { it.size <= INITIAL_REGISTRATION_SLOTS }
         private var byToken: MutableMap<EventRegistrationToken, T>? = null
         private val owners: MutableMap<EventRegistrationToken, T>
             get() = byToken ?: linkedMapOf<EventRegistrationToken, T>().also { map ->
@@ -290,7 +290,7 @@ open class WinRTEvent<T : Any> private constructor(
         private var index: MutableMap<T, HandlerTokens>? = null
         private var revision = 0L
 
-        val isEmpty get() = repeated?.isEmpty() ?: owners.isEmpty()
+        val isEmpty get() = pending?.isEmpty() ?: repeated?.isEmpty() ?: owners.isEmpty()
 
         fun contains(handler: T, token: EventRegistrationToken): Boolean =
             repeated?.any { it.first === handler && it.second == token } ?: (owners[token] === handler)
@@ -373,6 +373,11 @@ open class WinRTEvent<T : Any> private constructor(
         }
 
         fun lastToken(handler: T): EventRegistrationToken? {
+            val entries = smallPending
+            if (entries != null && hasIdentityEventHandlerEquality(handler)) {
+                val position = entries.lastIndexOf(handler)
+                return if (position < 0) null else entries[position + 1] as EventRegistrationToken
+            }
             ensureIndex()
             val map = index
             if (map != null) {
@@ -385,7 +390,14 @@ open class WinRTEvent<T : Any> private constructor(
             return found.second.takeIf { contains(found.first, it) }
         }
 
+        @Suppress("UNCHECKED_CAST")
         fun remove(token: EventRegistrationToken): T? {
+            smallPending?.let { entries ->
+                val position = entries.lastIndexOf(token)
+                if (position < 0) return null
+                entries.removeAt(position)
+                return entries.removeAt(position - 1) as T
+            }
             val handler = owners.remove(token) ?: return null
             revision++
             val map = index
@@ -497,6 +509,8 @@ private fun <T : Any> subscribeSource(
     registration.token = token
     return token
 }
+
+private const val INITIAL_REGISTRATION_SLOTS = 8
 
 // Share only internal bookkeeping. Each token exposed by add() has its own identity.
 private val firstSourceToken = EventRegistrationToken(Long.MIN_VALUE)
