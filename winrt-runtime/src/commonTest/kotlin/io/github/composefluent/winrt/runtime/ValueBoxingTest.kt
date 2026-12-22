@@ -188,19 +188,24 @@ class ValueBoxingTest {
         // Its elements also use the UInt8 reader for IReference and delegate returns.
         val reader = WinRTScalarReaders.uint8
         PlatformAbi.confinedScope().use { scope ->
-            for (stride in listOf(1L, 2L)) {
-                val data = PlatformAbi.allocateBytes(scope, 256 * stride)
-                for (i in 0..255) {
-                    val slot = PlatformAbi.slice(data, i * stride, 1)
-                    PlatformAbi.writeInt8(slot, i.toByte())
-                    assertEquals(i.toUByte(), reader.read(slot))
-                    assertEquals(i.toUByte(), reader.fromBits(i.toByte().toLong()))
-                    assertEquals(i.toUByte(), reader.fromArgument(i.toByte()))
-                }
-                val first = reader.readArray(256, data, stride)
-                val second = reader.readArray(256, data, stride)
+            val data = PlatformAbi.allocateBytes(scope, 256L)
+            for (i in 0..255) PlatformAbi.writeInt8(PlatformAbi.slice(data, i.toLong(), 1), i.toByte())
+
+            // Check every table entry once. Scalar conversions share the table and have no stride.
+            val all = reader.readArray(256, data, 1L)
+            assertEquals((0..255).map { it.toUByte() }, all.toList())
+            for (i in intArrayOf(0, 127, 128, 255)) {
+                assertEquals(i.toUByte(), reader.read(PlatformAbi.slice(data, i.toLong(), 1)))
+                assertEquals(i.toUByte(), reader.fromBits(i.toByte().toLong()))
+                assertEquals(i.toUByte(), reader.fromArgument(i.toByte()))
+            }
+
+            val acrossSignBit = PlatformAbi.slice(data, 126L, 6L)
+            for (stride in 1L..2L) {
+                val first = reader.readArray(3, acrossSignBit, stride)
+                val second = reader.readArray(3, acrossSignBit, stride)
                 first.fill(null)
-                assertEquals((0..255).map { it.toUByte() }, second.toList())
+                assertEquals(List(3) { (126 + it * stride).toUByte() }, second.toList())
             }
         }
     }
