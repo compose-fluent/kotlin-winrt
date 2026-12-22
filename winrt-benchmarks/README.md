@@ -217,6 +217,22 @@ pwsh -File winrt-benchmarks/scripts/Measure-Compilation.ps1 `
 
 Use `:winrt-runtime:compileKotlinJvm` for JVM, or specify a sample's build/link and clean tasks to measure the full projection/application pipeline. The probe must be a new `.kt` file in a compiled source set. The script preserves existing files, changes the probe's function body, and removes it in `finally`. Three rounds measure selected-module clean builds, unchanged builds, and single-file body edits; cleaning is outside the timed build. Build cache and configuration cache are disabled, dependency caches are retained, and Gradle daemon startup can affect the first round. Each result includes task outcomes and a Gradle profile for inspecting compile/link costs. Compare identical tasks, toolchain, arguments, and machine conditions; this is not a cold dependency-download benchmark. `-GradleArguments` passes machine-specific settings or init scripts without changing repository configuration.
 
+### Native projection retention
+
+Use the same build for the [demand explanation](../docs/USAGE.md), implementation and final symbols. This example reads a Release executable before stripping. Run from the repository root with PowerShell 7.2 or later, LLVM and the matching Kotlin/Native distribution on PATH.
+
+```powershell
+.\gradlew.bat :winui-gallery:explainReleaseExecutableWinRTDemand :winui-gallery:linkReleaseExecutableMingwX64
+$build = 'winui-gallery/build'
+llvm-nm --numeric-sort "$build/bin/mingwX64/releaseExecutable/winui-gallery.exe" > "$build/gallery.nm"
+klib.bat dump-ir "$build/classes/kotlin/mingwX64/main/klib/winui-gallery" > "$build/gallery.ir"
+& .\winrt-benchmarks\scripts\Get-NativeProjectionLinkReport.ps1 `
+    -DemandDirectory "$build/kotlin-winrt/native-demand/releaseExecutable" `
+    -Symbols "$build/gallery.nm" -IrDump "$build/gallery.ir" | Export-Csv "$build/retention.csv"
+```
+
+Compare rows by `Type` across runs. `MetadataReads` counts static object reads in the supplied consumer IR dumps. Omit `-IrDump` to leave that column empty. `ClassLinked`, `MetadataLinked`, `IdentityInitializer` and `InternalConstructor` report exact symbols in the final image. A closed descriptor can keep a metadata class without its wrapper constructor. Inlining can remove a symbol while retaining its code. Measure initialization and first-use costs separately. Types with no local registrar have blank observations.
+
 ### Native GC diagnostics
 
 Use `Measure-BenchmarkSnapshot.ps1 -NativeGcDiagnostics -Runners kotlin-native` (or

@@ -262,14 +262,25 @@ closure. Each owner's line counts only the types supplied by that owner.
 Native usage manifests also distinguish construction from type references. Activation and
 composable factories, their constructors and marshaling call sites are emitted only for
 constructed types, exposed inheritance and name-based uses, including the required base chain.
-RCW wrapping, public reference contracts and original ABI slots remain unchanged. Producers
-with older usage manifests must be rebuilt so missing construction data cannot cause unsafe pruning.
+The mandatory Native usage format is v4. Rebuild producers that predate its construction records.
+Each current business producer pairs its `.winrt-uses` with an optional `.winrt-evidence` artifact.
+Both belong to the same Gradle component. The evidence digest covers the canonical v4 data and
+the evidence rows. A mismatched pair fails the build. Publication replaces resolved Kotlin call
+signatures with a conservative `projected-call` marker so private receiver types stay local.
+
+Only a final executable with complete evidence from every business compilation can omit
+dynamic RCW factory registrations. It must have a projected class literal and no projected
+values, calls, construction, external exposure or open boundary. This decision covers the
+whole link. A v4 dependency with no evidence, even an empty one, keeps factories. Shared
+libraries, components and incomplete compiler scans also retain them. Unused generated
+window interop objects have no eager initializer. Referencing one opens the boundary again.
+The implementation compiler checks any local `native-projection-identities.tsv` against its
+producer, registrar and actual companions. Older sources keep their strict layout checks.
 Business inheritance, ABI input interfaces, protected/overridable WinRT
 callbacks, generic and mapped adapters retain their required complete surfaces automatically.
-Factories, metadata and marshaling helpers remain conservative. Type signatures still participate
-in the full metadata closure; original ABI slots are never compacted or renumbered. Full reference
-contracts and published library identities remain unchanged: only the final local implementation
-KLIB is sliced, after merging the usage manifests from every business dependency. These private
+Type signatures still participate in the full metadata closure. ABI slots keep their original
+numbers. Full reference contracts and published library identities remain unchanged. Only
+the final local implementation KLIB is sliced after merging business demand. These private
 KLIBs must not be published as substitutes for the complete reference contracts/recipes.
 Implementation KLIBs compile in owner dependency order against the corresponding sliced dependency
 KLIBs, so cross-owner interface obligations agree at compilation and linking. Business compilations
@@ -277,9 +288,10 @@ continue to use complete references. Registration bookkeeping is injected after 
 so generated type-name literals do not accidentally retain an owner's entire member surface.
 Within one Gradle build, consumers with identical generated sources, support manifests,
 dependency contents, compiler/plugin inputs and compiler options reuse the successful implementation
-compilation. Concurrent consumers wait for that result; different demand inputs compile separately.
-This reuse requires no configuration and adds no persistent cache across builds. Normal Gradle
-up-to-date checks still apply to each consumer's outputs.
+compilation. Concurrent consumers wait for that result. Gradle build caching also permits
+content-verified local reuse across builds, scoped to the project and owner. Both
+`--no-build-cache` and `--rerun-tasks` disable that persistent reuse. A business-only change
+with the same merged v4 demand and factory decision can reuse the generated sources.
 Changing the selected members regenerates the implementation before linking. Stale usage manifests
 fail with a rebuild diagnostic; they are never interpreted as an empty instance demand set.
 An exclusive interface used only as a static factory's ABI retains its declarations, IID and
@@ -288,6 +300,28 @@ omits that proxy only when no business type/member reference, ordinary signature
 edge or non-static factory role requires the projected interface. The original metadata model
 remains intact for static call planning and cross-library contract identity.
 DLLs can still retain more of this bounded graph than executables.
+
+To inspect the decision for a Release executable, run the diagnostic task for its binary.
+
+```powershell
+.\gradlew.bat :winui-gallery:explainReleaseExecutableWinRTDemand --configuration-cache
+```
+
+The task reads the same recipes and business evidence as the implementation task. It writes
+to `build/kotlin-winrt/native-demand-reports/releaseExecutable` in the application module
+and has no dependency on the final linker. Other binaries use their own name, for example
+`explainReleaseSharedWinRTDemand` for a Release shared library.
+
+| File | What to check |
+| --- | --- |
+| `summary.txt` | The aggregate counts also found in the implementation's `demand-report.txt`. |
+| `types.tsv` | A row per retained type with producer, direct uses, shortest parent, root, RCW policy, construction and inbound requirements. A policy describes generation. [Compare it to KLIB references and linked symbols](../winrt-benchmarks/README.md#native-projection-retention). |
+| `edges.tsv` | Every retained dependency, including links between roots. Generic arguments of a default interface have their own edges. |
+| `slots.tsv` | Original interface slots, MethodDef rows and signatures. The final column indicates whether the dependency walk visits that member. |
+| `roots.tsv` | Types attributed once to the first shortest path. A root's count includes the root itself. |
+| `evidence.tsv` | Local call signatures, class literals, values, missing proofs and open boundaries. |
+| `type-name-index.tsv` | Each local projected TypeName lookup, its source offset and the entry count shared by the compilation. Standalone compiler invocations without business outputs use the JDK debug logger `io.github.composefluent.winrt.compiler.TypeName` for module scans. |
+
 The KMP WinUI sample links with `-Xpartial-linkage-loglevel=error` and checks both required
 and unused runtime type names. Missing KLIB symbols must fail validation instead of producing
 runtime traps that make an invalid executable appear smaller.
