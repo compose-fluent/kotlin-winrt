@@ -505,12 +505,16 @@ private fun <T : Any> subscribeSource(
 ): EventRegistrationToken {
     val registration = checkNotNull(source.subscribe(handler, sequence))
     val value = sequence.reserve()
-    val token = if (discardToken && value == Long.MIN_VALUE) firstSourceToken else EventRegistrationToken(value)
+    val token = if (discardToken && value < Long.MIN_VALUE + initialSourceTokens.size) {
+        initialSourceTokens[(value - Long.MIN_VALUE).toInt()]
+    } else EventRegistrationToken(value)
     registration.token = token
     return token
 }
 
 private const val INITIAL_REGISTRATION_SLOTS = 8
 
-// Share only internal bookkeeping. Each token exposed by add() has its own identity.
-private val firstSourceToken = EventRegistrationToken(Long.MIN_VALUE)
+// Only += can share immutable bookkeeping tokens for the initial handler pairs.
+// Each token returned by add() still has its own identity.
+private val initialSourceTokens = Array(INITIAL_REGISTRATION_SLOTS / 2) { EventRegistrationToken(Long.MIN_VALUE + it) }
+private val firstSourceToken get() = initialSourceTokens[0]

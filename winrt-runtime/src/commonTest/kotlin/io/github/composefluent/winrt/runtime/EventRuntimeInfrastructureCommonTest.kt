@@ -233,6 +233,9 @@ class EventRuntimeInfrastructureCommonTest {
                     assertEquals(Long.MIN_VALUE + 1, a.value)
                     assertEquals(a, b)
                     assertTrue(a !== b)
+                    first += handlers[0]
+                    second += handlers[0]
+                    first.remove(windows.foundation.EventRegistrationToken(Long.MIN_VALUE + 2))
                     first.remove(windows.foundation.EventRegistrationToken(Long.MIN_VALUE))
                     assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
                         instance = host.retainedHandler.asRawComPtr(),
@@ -240,7 +243,8 @@ class EventRuntimeInfrastructureCommonTest {
                         signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
                         args = longArrayOf(0L, 7L),
                     ))
-                    assertEquals(listOf(1, 2, 3), observed)
+                    assertEquals(listOf(1, 2, 3, 0), observed)
+                    assertTrue(second.remove(handlers[0]))
                     assertTrue(second.remove(handlers[1]))
                     first.remove(a)
                     second.remove(b)
