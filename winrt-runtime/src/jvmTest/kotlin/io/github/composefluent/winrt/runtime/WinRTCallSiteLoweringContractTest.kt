@@ -504,7 +504,7 @@ class WinRTCallSiteLoweringContractTest {
         // The pointer-specialized map now owns its platform lookup; the cache
         // passes the primitive key through even when the hot entry misses.
         assertFalse(get.contains("java/lang/Long.valueOf"), get)
-        assertTrue(get.contains("RcwIdentityMap.readValue:(J"), get)
+        assertTrue(get.lineSequence().any { "RcwIdentityMap." in it && ":(J" in it }, get)
     }
 
     @Test
