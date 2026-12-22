@@ -637,11 +637,12 @@ internal fun throwOwnedInterfaceResultFailure(hr: Int, pointer: RawAddress, oper
 // The base pointer is valid only while the caller holds the derived object lease.
 internal fun borrowedFastAbiBase(activePointer: RawComPtr, vtableSlot: Int): RawAddress {
     val pointer = ComVtableInvoker.invokePointer(activePointer, vtableSlot)
-    if (PlatformAbi.isNull(pointer)) {
-        throw WinRTUnsupportedOperationException(
-            "Fast ABI default-interface object reference returned a null pointer from vtable slot $vtableSlot",
-            KnownHResults.E_POINTER,
-        )
-    }
+    if (PlatformAbi.isNull(pointer)) throwNullFastAbiBase(vtableSlot)
     return pointer
 }
+
+internal fun throwNullFastAbiBase(vtableSlot: Int): Nothing =
+    throw WinRTUnsupportedOperationException(
+        "Fast ABI default-interface object reference returned a null pointer from vtable slot $vtableSlot",
+        KnownHResults.E_POINTER,
+    )

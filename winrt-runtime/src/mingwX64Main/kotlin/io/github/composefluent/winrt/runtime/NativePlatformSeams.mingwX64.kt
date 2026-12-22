@@ -7,6 +7,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_supports_interface
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_query_interface
@@ -511,8 +512,12 @@ internal fun tryReadFreshFastAbiInt32(receiver: IWinRTObject, baseSlot: Int, get
     val owner = receiver.nativeObject.comPtr
     return owner.withCallPointer { pointer ->
         if (!owner.canUseScopedQueryInterfaceLease) return Long.MIN_VALUE
-        val base = borrowedFastAbiBase(pointer, baseSlot)
-        readScalarGetterBits(base, getterSlot).toInt().toLong()
+        val result = kotlin_winrt_borrowed_base_int32(
+            pointer.value.toULong(), nativeVtableEntryWord(pointer, baseSlot).toULong(), getterSlot,
+        )
+        if (result.getIntAt(3) != 0) throwNullFastAbiBase(baseSlot)
+        WinRTPlatformApi.checkSucceededRaw(result.getIntAt(2))
+        result.getIntAt(0).toLong()
     }
 }
 

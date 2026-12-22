@@ -214,6 +214,18 @@ static inline kotlin_winrt_query_result kotlin_winrt_reference_scalar_result(uin
     return (kotlin_winrt_query_result){ value, (uint32_t)hr };
 }
 
+/* A fresh Fast ABI base pointer is borrowed from the leased receiver. Keep
+ * the two calls in a single ordinary (reentrant) transition. A missing
+ * base is distinct from the getter itself returning E_POINTER. */
+static inline kotlin_winrt_query_result kotlin_winrt_borrowed_base_int32(
+    uint64_t address, uint64_t entry, int32_t slot) {
+    typedef void* (__stdcall *base_fn)(void*);
+    void* base = ((base_fn)(uintptr_t)entry)((void*)(uintptr_t)address);
+    if (!base) return (kotlin_winrt_query_result){ 0, UINT64_C(1) << 32 };
+    void** vtable = *(void***)base;
+    return kotlin_winrt_reference_scalar_result((uintptr_t)base, (uintptr_t)vtable[slot]);
+}
+
 /* A generated no-input getter fixes the Win64 call shape. The interface and
  * the eight-byte output remain live across a reentrant COM call. */
 static inline kotlin_winrt_query_result kotlin_winrt_wide_result_no_args(uint64_t address, int32_t slot) {
