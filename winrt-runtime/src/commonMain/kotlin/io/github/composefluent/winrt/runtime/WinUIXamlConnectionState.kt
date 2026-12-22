@@ -40,8 +40,11 @@ class WinUIXamlConnectionState : AutoCloseable {
     internal var hotReloadBaseline: WinUIXamlCollectionBaseline? = null
 
     private var subscriptions: XamlSubscription? = null
-    private var failure: Throwable? = null
-    private var closed = false
+    // A failed disconnect blocks new subscriptions but leaves other slots to drain.
+    // Permanent close supersedes that failure and releases the publisher it may retain.
+    private var closeState = Result.success(false)
+    private val closed: Boolean get() = closeState.getOrDefault(false)
+    private val failure: Throwable? get() = closeState.exceptionOrNull()
     private var templates: MutableList<ManagedWeakTarget<WinUIXamlBindingScope>>? = null
     internal var owner: WinRTLifetime.Handle? = null
     private val managed: Boolean get() = owner != null
@@ -145,9 +148,14 @@ class WinUIXamlConnectionState : AutoCloseable {
         try {
             remove(source, registration)
         } catch (error: Throwable) {
-            failure = error
-            throw error
+            failRemoval(error)
         }
+    }
+
+    private fun failRemoval(error: Throwable): Nothing {
+        // A remover can re-enter close before it throws. Never reopen the component.
+        if (!closed) closeState = Result.failure(error)
+        throw error
     }
 
     /** A template can realize a connection ID many times. Keep each original publisher weak. */
@@ -175,7 +183,7 @@ class WinUIXamlConnectionState : AutoCloseable {
     /** Permanent exit also drains unaffected slots after a failed temporary disconnect. */
     override fun close() {
         if (closed) return
-        closed = true
+        closeState = Result.success(true)
         subscriptions?.detachReceivers()
         hotReloadBaseline = null
         val children = templates
@@ -198,9 +206,6 @@ class WinUIXamlConnectionState : AutoCloseable {
     }
 
     private fun drain(connectionId: Int?, source: Any? = null) {
-        subscriptions?.drain(connectionId, source) { subscriptions = it }?.let {
-            failure = it
-            throw it
-        }
+        subscriptions?.drain(connectionId, source) { subscriptions = it }?.let { failRemoval(it) }
     }
 }

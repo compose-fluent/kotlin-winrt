@@ -144,6 +144,37 @@ class WinUIXamlConnectionStateTest {
     }
 
     @Test
+    fun closing_during_a_failing_removal_seals_both_pending_and_attached_slots() {
+        for (pending in listOf(false, true)) {
+            val state = WinUIXamlConnectionState()
+            val cause = IllegalStateException("remove")
+            val removed = mutableListOf<Int>()
+            val remove: (String, Int) -> Unit = { _, token ->
+                removed += token
+                state.close()
+                throw cause
+            }
+            state.trackEvent(2, "other", 2) { _, token -> removed += token }
+            val error = assertFailsWith<IllegalStateException> {
+                if (pending) {
+                    state.subscribeEvent(1, "first", Any(), false, false, remove) { _, _, _ ->
+                        state.disconnect(1)
+                        1
+                    }
+                } else {
+                    state.trackEvent(1, "first", 1, remove)
+                    state.disconnect(1)
+                }
+            }
+            assertSame(cause, error)
+            assertFalse(state.acceptConnection(null))
+            state.trackEvent(3, "late", 3) { _, token -> removed += token }
+            state.close()
+            assertEquals(listOf(1, 2, 3), removed)
+        }
+    }
+
+    @Test
     fun earlier_disconnect_failure_does_not_strand_other_slots_at_permanent_exit() {
         val state = WinUIXamlConnectionState()
         val removed = mutableListOf<Int>()
