@@ -170,14 +170,14 @@ tasks.named<ProcessResources>("processResources") {
 // Resolve the real published plugin graph: TestKit's injected classloader otherwise
 // pins KGP or cannot see the consumer's KGP. Keep every publication under build/.
 val compilerCompatibilityRepository = layout.buildDirectory.dir("compiler-compatibility-repository")
+val toolchainLibraries = listOf(project(":winrt-metadata"), project(":winrt-generator")) +
+    project(":winrt-compiler-plugin").allprojects
+tasks.register("publishToolchainLibrariesToIdeToolchainRepository") {
+    dependsOn(toolchainLibraries.map { "${it.path}:publishMavenPublicationToIdeToolchainRepository" })
+}
 val compilerCompatibilityProjects = listOf(
-    project,
-    project(":winrt-runtime:contracts"), project(":winrt-runtime"), project(":winrt-authoring"), project(":winrt-metadata"), project(":winrt-generator"),
-    project(":winrt-compiler-plugin"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-0"), project(":winrt-compiler-plugin:compiler-kotlin-2-4-20"),
-    project(":winrt-compiler-plugin:callsite-contract"), project(":winrt-compiler-plugin:callsite-lowering"),
-    project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0"),
-    project(":winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20"),
-)
+    project, project(":winrt-runtime:contracts"), project(":winrt-runtime"), project(":winrt-authoring"),
+) + toolchainLibraries
 compilerCompatibilityProjects.forEach { library ->
     library.pluginManager.withPlugin("maven-publish") {
         library.extensions.configure<PublishingExtension> {

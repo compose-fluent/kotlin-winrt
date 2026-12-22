@@ -167,12 +167,7 @@ val bundleWinRTToolchain by tasks.registering(Zip::class) {
             dependsOn(producer.task(":$module:publish${publication}PublicationToIdeToolchainRepository"))
         }
     }
-    listOf("winrt-metadata", "winrt-generator", "winrt-compiler-plugin",
-        "winrt-compiler-plugin:callsite-contract", "winrt-compiler-plugin:callsite-lowering",
-        "winrt-compiler-plugin:compiler-kotlin-2-4-0", "winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-0",
-        "winrt-compiler-plugin:compiler-kotlin-2-4-20", "winrt-compiler-plugin:callsite-lowering:lowering-kotlin-2-4-20").forEach {
-        dependsOn(producer.task(":$it:publishMavenPublicationToIdeToolchainRepository"))
-    }
+    dependsOn(producer.task(":publishToolchainLibrariesToIdeToolchainRepository"))
     archiveFileName.set("toolchain.zip")
     destinationDirectory.set(layout.buildDirectory.dir("bundled-toolchain/templates"))
     from(toolchainRepository) {
