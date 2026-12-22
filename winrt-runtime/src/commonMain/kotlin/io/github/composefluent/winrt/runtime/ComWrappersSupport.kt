@@ -372,8 +372,11 @@ object ComWrappersSupport {
                     actualName
                 }
             }
-            return projectOwnedInspectableAfterIdentity(
-                inspected, name, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType, typeId,
+            if (staticallyDeterminedType == null) {
+                return projectOwnedDynamicInspectable(inspected, name, pointerKey, directPointerKey, tryUseCache)
+            }
+            return createOwnedInspectableWrapper(
+                inspected, name, pointerKey, directPointerKey, tryUseCache, staticallyDeterminedType, typeId, dynamicFactory = null,
             )
         }
         val type = staticallyDeterminedType ?: return null
@@ -396,27 +399,12 @@ object ComWrappersSupport {
 
     internal fun projectOwnedInspectable(pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean): Any? {
         if (PlatformAbi.isNull(pointer)) return null
-        var transferred = false
+        var ownsRawPointer = true
         try {
             val directPointerKey = PlatformAbi.pointerKey(pointer)
             if (tryUseCache) findCachedRcw(directPointerKey)?.let { return it }
             if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer)?.let { return it }
-            transferred = true
-            return projectOwnedInspectableAfterDirectMiss(pointer, directPointerKey, tryUseCache)
-        } finally {
-            if (!transferred) WinRTPlatformApi.releaseRaw(pointer)
-        }
-    }
-
-    // Keep Native's class discovery and wrapper construction roots off both hit paths.
-    // A canonical alias still takes precedence over any factory for the runtime class.
-    private fun projectOwnedInspectableAfterDirectMiss(
-        pointer: RawAddress,
-        directPointerKey: Long,
-        tryUseCache: Boolean,
-    ): Any? {
-        var ownsRawPointer = true
-        try {
+            // A canonical alias still takes precedence over any factory for the runtime class.
             ensureInspectableProjectionInteropRegistered()
             var pointerKey = directPointerKey
             val runtimeClassName = readInspectableClassNameAfterIdentity(pointer) { canonical ->
@@ -427,15 +415,34 @@ object ComWrappersSupport {
                 }
             }
             ownsRawPointer = false
-            return projectOwnedInspectableAfterIdentity(pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache, null, null)
+            return projectOwnedDynamicInspectable(pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache)
         } finally {
             if (ownsRawPointer) WinRTPlatformApi.releaseRaw(pointer)
         }
     }
 
-    // A successful borrowed QI and a transferred ABI result each own one IInspectable.
+    // Both a successful borrowed QI and a transferred ABI result own one IInspectable.
+    // Keep the wrapper and static interface paths out of Native's value projection frame.
+    private fun projectOwnedDynamicInspectable(
+        pointer: RawAddress,
+        runtimeClassName: String?,
+        pointerKey: Long,
+        directPointerKey: Long,
+        tryUseCache: Boolean,
+    ): Any {
+        val plan = withProjectionFailureCleanup(pointer) {
+            RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName)
+        }
+        // The plan selects either a factory or a value reader. Only a miss returns ownership.
+        plan?.valuePlan?.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
+        return createOwnedInspectableWrapper(
+            pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache,
+            staticType = null, typeId = null, dynamicFactory = plan?.factory,
+        )
+    }
+
     // Keep the original input's direct and canonical keys across interface tear-offs.
-    private fun projectOwnedInspectableAfterIdentity(
+    private fun createOwnedInspectableWrapper(
         pointer: RawAddress,
         runtimeClassName: String?,
         pointerKey: Long,
@@ -443,13 +450,13 @@ object ComWrappersSupport {
         tryUseCache: Boolean,
         staticType: WinRTTypeHandle?,
         typeId: WinRTTypeId<*>?,
+        dynamicFactory: ((IInspectableReference) -> Any)?,
     ): Any {
         var ownsRawPointer = true
         val factory: ((IInspectableReference) -> Any)?
         try {
-            val plan = if (staticType == null) RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName) else null
             factory = if (staticType == null) {
-                plan?.factory
+                dynamicFactory
             } else {
                 RcwProjectionFactoryRegistry.resolveRuntimeClassFactory(staticType, runtimeClassName, typeId)
             }
@@ -465,9 +472,7 @@ object ComWrappersSupport {
                 withProjectionFailureCleanup(typed) { disposeComAbi(pointer) }
                 return projectOwnedInterface(typed, staticType, pointerKey, directPointerKey, tryUseCache, inspectable = true)
             }
-            // A value plan consumes its owned pointer on success or failure, returning it on a miss.
             ownsRawPointer = false
-            plan?.valuePlan?.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
         } finally {
             if (ownsRawPointer) disposeComAbi(pointer)
         }
