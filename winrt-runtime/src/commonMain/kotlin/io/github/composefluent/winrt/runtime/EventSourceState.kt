@@ -364,7 +364,14 @@ abstract class EventSourceState<T : Any> private constructor(
         private val objectPointerKey: Long,
         val index: Int,
         state: EventSourceState<*>,
-    ) : (Any?) -> Unit {
+    ) : EventSourceShutdownRegistry.Registration(), (Any?) -> Unit {
+        override val cacheRecord: CacheReference get() = this
+        internal var removeHandlerSlot = 0
+
+        override fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>) {
+            StandardDelegates.removeEventHandler(objectReference, removeHandlerSlot, resolvedState.token)
+        }
+
         // Read and written only under the event source cache lock.
         var publisherIdentity: Any? = null
         // Close publishes this before cache eviction. Admission reads it under a different lock.
@@ -388,7 +395,11 @@ abstract class EventSourceState<T : Any> private constructor(
             } else {
                 get()
             }
-            if (state != null) state.close() else removeFromCache()
+            if (state != null) state.close() else {
+                // The native callback can outlive its weak Kotlin state.
+                if (removeHandlerSlot != 0) close()
+                removeFromCache()
+            }
         }
     }
 

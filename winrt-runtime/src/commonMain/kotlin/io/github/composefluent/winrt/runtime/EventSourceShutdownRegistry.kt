@@ -19,19 +19,21 @@ internal object EventSourceShutdownRegistry {
         state: EventSourceState.CacheReference,
         token: EventRegistrationToken,
         removeHandler: (ComObjectReference, EventRegistrationToken) -> Unit,
-    ): AutoCloseable = register(CallbackRegistration(objectReference, state, token, removeHandler))
+    ): AutoCloseable = register(objectReference, CallbackRegistration(state, token, removeHandler))
 
+    // A state is published at most once. Its weak cache record is also
+    // the vtable revoker, so the registry need not allocate a second node.
     fun registerVtable(
         objectReference: ComObjectReference,
         state: EventSourceState.CacheReference,
-        token: EventRegistrationToken,
         removeHandlerSlot: Int,
-    ): AutoCloseable = register(VtableRegistration(objectReference, state, token, removeHandlerSlot))
+    ): AutoCloseable {
+        state.removeHandlerSlot = removeHandlerSlot
+        return register(objectReference, state)
+    }
 
-    private fun register(registration: Registration): AutoCloseable {
-        // C++/WinRT event_revoker keeps the weak publisher, method and token in
-        // one owner. The Kotlin shutdown registry also links that same owner;
-        // no numeric identity, dictionary entry or bound close callback is needed.
+    private fun register(objectReference: ComObjectReference, registration: Registration): AutoCloseable {
+        registration.initialize(objectReference)
         lock.withLock {
             registration.previous = last
             if (last == null) first = registration else last!!.next = registration
@@ -88,17 +90,20 @@ internal object EventSourceShutdownRegistry {
         }
     }
 
-    private abstract class Registration(
-        objectReference: ComObjectReference,
-        private val state: EventSourceState.CacheReference,
-        protected val token: EventRegistrationToken,
-    ) : AutoCloseable {
+    internal abstract class Registration : AutoCloseable {
+        protected abstract val cacheRecord: EventSourceState.CacheReference
         private val closed = atomic(0)
-        // The registry only reads these weak targets. Native can use each target's
-        // GC weak handle directly, just as the projected WeakReference does.
-        private val publisher = ManagedWeakTarget.of(objectReference)
-        private val objectPointerKey = PlatformAbi.pointerKey(objectReference.pointer)
-        private val interfaceId = objectReference.interfaceId
+        private var publisher = ManagedWeakTarget.of<ComObjectReference>(null)
+        private lateinit var interfaceId: Guid
+        private var objectPointerKey = 0L
+
+        fun initialize(reference: ComObjectReference) {
+            check(publisher.handle == null)
+            publisher = ManagedWeakTarget.of(reference)
+            objectPointerKey = PlatformAbi.pointerKey(reference.pointer)
+            interfaceId = reference.interfaceId
+        }
+
         var previous: Registration? = null
         var next: Registration? = null
         var linked = false
@@ -112,6 +117,7 @@ internal object EventSourceShutdownRegistry {
         fun closeForShutdown() {
             if (!closed.compareAndSet(0, 1)) return
             runCatching {
+                val state = cacheRecord
                 val resolvedState = state.get() ?: return@runCatching
                 if (publisher.get()?.takeUnless { it.isDisposed }?.isCallableInCurrentContext == false) return@runCatching
                 val resolved = EventSourceCache.resolveForShutdown(objectPointerKey, state, interfaceId) {
@@ -123,9 +129,9 @@ internal object EventSourceShutdownRegistry {
                 }
                 try {
                     if (resolved != null) {
-                        resolved.use { remove(it) }
+                        resolved.use { remove(it, resolvedState) }
                     } else {
-                        publisher.get()?.takeUnless { it.isDisposed }?.let { remove(it) }
+                        publisher.get()?.takeUnless { it.isDisposed }?.let { remove(it, resolvedState) }
                     }
                 } finally {
                     resolvedState.close()
@@ -133,30 +139,18 @@ internal object EventSourceShutdownRegistry {
             }
         }
 
-        protected abstract fun remove(objectReference: ComObjectReference)
+        protected abstract fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>)
     }
 
     private class CallbackRegistration(
-        objectReference: ComObjectReference,
-        state: EventSourceState.CacheReference,
-        token: EventRegistrationToken,
+        override val cacheRecord: EventSourceState.CacheReference,
+        private val token: EventRegistrationToken,
         removeHandler: (ComObjectReference, EventRegistrationToken) -> Unit,
-    ) : Registration(objectReference, state, token) {
+    ) : Registration() {
         private val removeHandler = ManagedWeakTarget.of(removeHandler)
 
-        override fun remove(objectReference: ComObjectReference) {
+        override fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>) {
             removeHandler.get()?.invoke(objectReference, token)
-        }
-    }
-
-    private class VtableRegistration(
-        objectReference: ComObjectReference,
-        state: EventSourceState.CacheReference,
-        token: EventRegistrationToken,
-        private val removeHandlerSlot: Int,
-    ) : Registration(objectReference, state, token) {
-        override fun remove(objectReference: ComObjectReference) {
-            StandardDelegates.removeEventHandler(objectReference, removeHandlerSlot, token)
         }
     }
 }

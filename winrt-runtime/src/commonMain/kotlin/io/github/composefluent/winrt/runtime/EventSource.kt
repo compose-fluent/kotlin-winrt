@@ -132,7 +132,6 @@ abstract class EventSource<T : Any> private constructor(
                 EventSourceShutdownRegistry.registerVtable(
                     objectReference = objectReference,
                     state = stateReference,
-                    token = state.token,
                     removeHandlerSlot = index + 1,
                 )
             } else EventSourceShutdownRegistry.registerCallback(
