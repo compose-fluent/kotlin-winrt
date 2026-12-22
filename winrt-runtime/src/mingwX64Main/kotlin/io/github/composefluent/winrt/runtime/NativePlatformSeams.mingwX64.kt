@@ -372,6 +372,9 @@ internal actual fun <T : Any> tryConsumeQueriedReferenceScalar(
         throw failure
     }
     // The native call consumed the successful input even if conversion throws.
+    // Box a built-in Int32 in this frame. A custom reader for the same IID must still run.
+    @Suppress("UNCHECKED_CAST")
+    if (reader === WinRTScalarReaders.int32) return result.getIntAt(0) as T
     return reader.fromBits(result.getLongAt(0))
 }
 
