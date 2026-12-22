@@ -3556,7 +3556,32 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                         .filter { it != projection && it != projectionReference }
                 val localBusinessOutputs = project.files(localBusinessCompilations.map { it.output.classesDirs })
                 val localReference = projectionReference.compileTaskProvider.flatMap { it.outputFile }
+                fun configureDemandInputs(task: WinRTNativeDemandTask) {
+                    task.onlyIf { mainOutput.files.any(File::exists) }
+                    task.demandArtifacts.from(implementations.filter {
+                        it.extension == "winrt-recipe" || it.name.endsWith(".winrt-uses")
+                    })
+                    if (hasProjection) task.demandArtifacts.from(project.tasks.named("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java).flatMap { it.outputFile })
+                    task.finalExecutable.set(binary is Executable)
+                    task.dependencyEvidence.set(implementations.incoming.artifacts.resolvedArtifacts.map(::nativeDependencyEvidence))
+                    localBusinessCompilations.forEach { compilation ->
+                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider))
+                        task.localEvidence.from(nativeProjectionEvidence(project, compilation.compileTaskProvider))
+                    }
+                }
+                project.tasks.register("explain${binary.name.replaceFirstChar(Char::uppercaseChar)}WinRTDemand",
+                    ExplainWinRTNativeDemandTask::class.java) { task ->
+                    configureDemandInputs(task)
+                    task.group = "help"
+                    task.description = "Explains retained WinRT types and dependencies for ${binary.name}."
+                    localBusinessCompilations.forEach { compilation ->
+                        task.typeNameTraces.from(nativeProjectionDiagnostic(project, compilation.compileTaskProvider,
+                            io.github.composefluent.winrt.compiler.NativeProjectionEvidence.INDEX_TRACE_FILE))
+                    }
+                    task.outputDirectory.set(project.layout.buildDirectory.dir("kotlin-winrt/native-demand-reports/${binary.name}"))
+                }
                 val demand = project.tasks.register("${binary.name}WinRTDemandImplementation", BuildWinRTNativeDemandTask::class.java) { task ->
+                    configureDemandInputs(task)
                     val reuse = project.gradle.sharedServices.registerIfAbsent(
                         // Sibling projects can load the toolkit in distinct plugin classloaders (for
                         // example, an app with KSP and its background-task library). A build-wide
@@ -3568,20 +3593,6 @@ private fun configureStandaloneWinRTNativeProjectionCompilation(
                     }
                     task.compilationReuse.set(reuse)
                     task.usesService(reuse)
-                    task.onlyIf { mainOutput.files.any(File::exists) }
-                    task.demandArtifacts.from(implementations.filter {
-                        it.extension == "winrt-recipe" || it.name.endsWith(".winrt-uses")
-                    })
-                    if (hasProjection) task.demandArtifacts.from(project.tasks.named("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java).flatMap { it.outputFile })
-                    task.finalExecutable.set(binary is Executable)
-                    localBusinessCompilations.forEach { compilation ->
-                        task.localUses.from(nativeProjectionUses(project, compilation.compileTaskProvider))
-                        val compile = compilation.compileTaskProvider
-                        val outputs = nativeAuthoringOutputDirectory(project, compile.name)
-                        task.localEvidence.from(project.files(outputs).asFileTree.matching {
-                            it.include("kotlin-winrt/${io.github.composefluent.winrt.compiler.NativeProjectionEvidence.FILE_NAME}")
-                        })
-                    }
                     task.referenceLibraries.from(binary.compilation.compileDependencyFiles)
                     if (hasProjection) task.referenceLibraries.from(project.files(localReference).builtBy(projectionReference.compileTaskProvider))
                     task.compilerClasspath.from(compilerHome.map { File(it, "konan/lib/kotlin-native-compiler-embeddable.jar") },
@@ -4021,6 +4032,14 @@ private fun nativeAuthoringOutputDirectory(
 internal fun nativeProjectionUses(project: Project, compileTask: TaskProvider<*>): org.gradle.api.file.FileCollection =
     project.files(nativeAuthoringOutputDirectory(project, compileTask.name)
         .map { it.file("kotlin-winrt/native-projection-uses.tsv") }).builtBy(compileTask)
+
+internal fun nativeProjectionEvidence(project: Project, compileTask: TaskProvider<*>): org.gradle.api.file.FileCollection =
+    nativeProjectionDiagnostic(project, compileTask, io.github.composefluent.winrt.compiler.NativeProjectionEvidence.FILE_NAME)
+
+private fun nativeProjectionDiagnostic(project: Project, compileTask: TaskProvider<*>, file: String): org.gradle.api.file.FileCollection =
+    project.files(nativeAuthoringOutputDirectory(project, compileTask.name)).builtBy(compileTask).asFileTree.matching {
+        it.include("kotlin-winrt/$file")
+    }
 
 private fun compilerAuthoringTypeDetailsOutputDirectory(
     project: Project,

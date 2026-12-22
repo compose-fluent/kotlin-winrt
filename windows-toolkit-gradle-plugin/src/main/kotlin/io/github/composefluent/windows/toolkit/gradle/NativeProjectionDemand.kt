@@ -8,6 +8,7 @@ import kotlinx.serialization.json.*
 import org.gradle.api.DefaultTask
 import org.gradle.api.Project
 import org.gradle.api.artifacts.Configuration
+import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.api.file.*
 import org.gradle.api.provider.*
 import org.gradle.api.tasks.*
@@ -31,20 +32,59 @@ internal fun compileUsesSdkOverlaySources(project: Project, taskName: String): B
 
 internal fun readNativeSemanticDemand(lines: List<String>): ProjectionUsage = ProjectionUsage.decode(lines, native = true)
 
+// Gradle stores Maven artifacts in separate content-addressed directories.
+// Pair them by resolved component even when unrelated libraries have identical v4 rows.
+internal data class NativeDependencyEvidence(
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) val usage: File,
+    @get:InputFile @get:PathSensitive(PathSensitivity.NONE) val proof: File,
+)
+
+internal fun nativeDependencyEvidence(artifacts: Set<ResolvedArtifactResult>): List<NativeDependencyEvidence> =
+    artifacts.filter { it.file.extension == "winrt-uses" || it.file.extension == "winrt-evidence" }
+        .groupBy { it.id.componentIdentifier }.entries.sortedBy { it.key.displayName }
+        .mapNotNull { (component, files) ->
+            val proofs = files.filter { it.file.extension == "winrt-evidence" }
+            if (proofs.isEmpty()) return@mapNotNull null
+            val uses = files.filter { it.file.extension == "winrt-uses" }
+            require(uses.size == 1 && proofs.size == 1) {
+                "Ambiguous Native projection evidence for ${component.displayName}. Rebuild the producer."
+            }
+            NativeDependencyEvidence(uses.single().file, proofs.single().file)
+        }
+
 /** Only a final executable with evidence from every consumer is a closed world.
- * Published v4 libraries and DLL exports remain open, including empty v4 inputs:
- * an erased object result need not mention any projected class directly. */
+ * Even an empty legacy v4 manifest may hide an erased object result. */
 internal fun nativeLinkEvidence(
     executable: Boolean, manifests: Map<File, ProjectionUsage>, proofs: Set<File>,
-): NativeProjectionEvidence? {
-    if (!executable || manifests.isEmpty() || manifests.size != proofs.size) return null
-    val inputs = manifests.map { (manifest, usage) ->
-        if (manifest.name != "native-projection-uses.tsv") return null
-        val proof = manifest.resolveSibling(NativeProjectionEvidence.FILE_NAME)
-        if (proof !in proofs || !proof.isFile) return null
-        NativeProjectionEvidence.decode(proof.readText(), usage)
+    dependencies: List<NativeDependencyEvidence> = emptyList(),
+): NativeProjectionEvidence {
+    // Keep the available facts for diagnostics, but make incomplete evidence
+    // incapable of authorizing factory removal, even with an empty legacy v4.
+    val boundaries = sortedSetOf<String>()
+    if (!executable) boundaries += "non-executable"
+    if (manifests.isEmpty()) boundaries += "no-business-manifest"
+    val published = dependencies.associate { it.usage to it.proof }
+    require(published.size == dependencies.size && manifests.keys.containsAll(published.keys)) {
+        "Duplicate or unidentified Native projection usage producer."
     }
-    return NativeProjectionEvidence.merge(inputs)
+    val remaining = proofs.toMutableSet()
+    val inputs = manifests.mapNotNull { (manifest, usage) ->
+        val local = manifest.name == "native-projection-uses.tsv"
+        val proof = if (local) manifest.resolveSibling(NativeProjectionEvidence.FILE_NAME)
+            .takeIf { remaining.remove(it) && it.isFile } else published[manifest]
+        if (proof == null) {
+            boundaries += if (local) "missing-local-evidence" else "legacy-dependency"
+            return@mapNotNull null
+        }
+        try {
+            NativeProjectionEvidence.decode(proof.readText(), usage)
+        } catch (error: IllegalArgumentException) {
+            throw IllegalArgumentException("$proof: ${error.message}", error)
+        }
+    }
+    if (remaining.isNotEmpty()) boundaries += "unpaired-evidence"
+    val facts = NativeProjectionEvidence.merge(inputs)
+    return if (boundaries.isEmpty()) facts else facts.copy(openBoundaries = facts.openBoundaries + boundaries)
 }
 
 /** A source snapshot belongs to the entire demand graph. A new root may change an inherited
@@ -164,16 +204,25 @@ abstract class PackWinRTNativeUsesTask : DefaultTask() {
     abstract val compilationOutputs: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val semanticUses: ConfigurableFileCollection
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
+    abstract val semanticEvidence: ConfigurableFileCollection
     @get:OutputFile abstract val outputFile: RegularFileProperty
+    @get:OutputFile abstract val evidenceFile: RegularFileProperty
 
     @TaskAction fun pack() {
         val uses = semanticUses.files.singleOrNull { it.isFile }
         check(uses != null || compilationOutputs.files.none { it.exists() }) {
             "Native business KLIB is missing its semantic usage manifest; rebuild its producer."
         }
-        val output = outputFile.get().asFile
-        output.parentFile.mkdirs()
-        output.writeText(uses?.readText() ?: "${ProjectionUsage.NATIVE_HEADER}\n")
+        val text = uses?.readText() ?: "${ProjectionUsage.NATIVE_HEADER}\n"
+        val usage = readNativeSemanticDemand(text.lines())
+        val proof = semanticEvidence.files.filter(File::isFile)
+        require(proof.size <= 1) { "Expected at most one Native projection evidence file." }
+        // A legacy compiler or an empty compilation cannot attest to a complete scan.
+        val facts = if (uses == null || proof.isEmpty()) NativeProjectionEvidence(openBoundaries = setOf("incomplete"))
+            else NativeProjectionEvidence.decode(proof.single().readText(), usage).forPublication()
+        GradleFileOperations.writeStringIfChanged(outputFile.get().asFile.toPath(), text)
+        GradleFileOperations.writeStringIfChanged(evidenceFile.get().asFile.toPath(), facts.encode(usage))
     }
 }
 
@@ -201,14 +250,10 @@ abstract class PackWinRTNativeRecipeTask : DefaultTask() {
 
 internal data class NativeDemandModule(val index: Int, val artifactName: String, val classpath: Set<String>)
 
-/** Release models and declaration plans before launching any external Native compiler. */
-internal fun prepareNativeDemandSources(
-    recipes: List<File>, uses: List<ProjectionUsage>, sourceRoot: Path,
-    dependencies: Map<String, List<String>>, cached: NativeDemandSourceSnapshot?,
-    evidence: NativeProjectionEvidence? = null,
-): Pair<NativeDemandSourceSnapshot, Map<String, NativeDemandModule>> {
-    val owners = sortedMapOf<String, String>()
-    val models = mutableMapOf<String, NativeProjectionRecipe.Recipe>()
+private inline fun <T> readNativeRecipes(
+    recipes: List<File>, read: (String, Path) -> T,
+): Map<String, T> {
+    val owners = sortedMapOf<String, T>()
     for (artifact in recipes) FileSystems.newFileSystem(artifact.toPath(), emptyMap<String, Any>()).use { zip ->
         val directory = zip.getPath("/")
         for (name in listOf("recipe.json", "model.json", "module-name.txt")) {
@@ -216,7 +261,20 @@ internal fun prepareNativeDemandSources(
         }
         val module = Files.readString(directory.resolve("module-name.txt"))
         check(module !in owners) { "Duplicate Native projection module owners" }
-        owners[module] = if (cached == null) NativeProjectionRecipe.read(directory).also { models[module] = it }.owner
+        owners[module] = read(module, directory)
+    }
+    return owners
+}
+
+/** Release models and declaration plans before launching any external Native compiler. */
+internal fun prepareNativeDemandSources(
+    recipes: List<File>, uses: List<ProjectionUsage>, sourceRoot: Path,
+    dependencies: Map<String, List<String>>, cached: NativeDemandSourceSnapshot?,
+    evidence: NativeProjectionEvidence? = null,
+): Pair<NativeDemandSourceSnapshot, Map<String, NativeDemandModule>> {
+    val models = mutableMapOf<String, NativeProjectionRecipe.Recipe>()
+    val owners = readNativeRecipes(recipes) { module, directory ->
+        if (cached == null) NativeProjectionRecipe.read(directory).also { models[module] = it }.owner
         else Json.parseToJsonElement(Files.readString(directory.resolve("recipe.json")))
             .jsonObject.getValue("owner").jsonPrimitive.content
     }
@@ -236,21 +294,74 @@ internal fun prepareNativeDemandSources(
     return NativeDemandSourceSnapshot(sizes, plan.statistics().map { (label, count) -> "$label=$count" }) to modules
 }
 
-/** Discovery runs after business compilation and before implementation generation. No
- * implementation KLIB is an input, so neither a DLL nor the EXE roots the full SDK. */
+internal data class NativeDemandInputs(
+    val recipes: List<File>, val uses: List<ProjectionUsage>, val evidence: NativeProjectionEvidence,
+)
+
+/** Both tasks consume the same complete business demand, independently of implementation KLIBs. */
 @CacheableTask
-abstract class BuildWinRTNativeDemandTask : DefaultTask() {
-    @get:Inject protected abstract val executionStartParameter: org.gradle.StartParameter
-    // A cached configuration must not freeze a previous invocation's --build-cache/--rerun-tasks.
-    @get:Internal val persistentCompilationReuseAllowed: Boolean
-        get() = executionStartParameter.isBuildCacheEnabled && !executionStartParameter.isRerunTasks
+abstract class WinRTNativeDemandTask : DefaultTask() {
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val demandArtifacts: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val localUses: ConfigurableFileCollection
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val localEvidence: ConfigurableFileCollection
+    @get:Nested internal abstract val dependencyEvidence: ListProperty<NativeDependencyEvidence>
     @get:Input abstract val finalExecutable: Property<Boolean>
+    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
+
+    init {
+        // Standalone and legacy task registrations do not identify a final link.
+        finalExecutable.convention(false)
+        dependencyEvidence.convention(emptyList())
+    }
+
+    internal fun readInputs(): NativeDemandInputs {
+        val artifacts = demandArtifacts.files
+        val recipes = artifacts.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }
+        val manifests = (localUses.files + artifacts.filter { it.name.endsWith(".winrt-uses") }).associateWith { file ->
+            check(file.isFile) { "Missing semantic Native usage manifest: $file. Rebuild its producer with the current compiler plugin." }
+            try { readNativeSemanticDemand(file.readLines()) }
+            catch (error: IllegalArgumentException) { throw IllegalArgumentException("$file: ${error.message}", error) }
+        }
+        val evidence = nativeLinkEvidence(finalExecutable.get(), manifests, localEvidence.files, dependencyEvidence.get())
+        return NativeDemandInputs(recipes, manifests.values.toList(), evidence)
+    }
+}
+
+@CacheableTask
+abstract class ExplainWinRTNativeDemandTask : WinRTNativeDemandTask() {
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
+    abstract val typeNameTraces: ConfigurableFileCollection
+
+    @TaskAction fun explain() {
+        val (artifacts, uses, evidence) = readInputs()
+        val recipes = readNativeRecipes(artifacts) { _, directory -> NativeProjectionRecipe.read(directory) }
+        val plan = ProjectionImplementationPlan(recipes.values.toList(), uses, evidence)
+        val output = outputDirectory.get().asFile
+        plan.writeRetentionReport(output.toPath())
+        val traces = typeNameTraces.files.flatMap { file ->
+            val lines = file.readLines()
+            require(lines.firstOrNull() == NativeProjectionEvidence.INDEX_TRACE_HEADER) {
+                "Unsupported Native TypeName index trace: $file"
+            }
+            lines.drop(1)
+        }.sorted()
+        GradleFileOperations.writeStringIfChanged(output.resolve("type-name-index.tsv").toPath(), buildString {
+            appendLine(NativeProjectionEvidence.INDEX_TRACE_HEADER)
+            traces.forEach { appendLine(it) }
+        })
+        logger.lifecycle("Native projection retention report: {}", output)
+    }
+}
+
+@CacheableTask
+abstract class BuildWinRTNativeDemandTask : WinRTNativeDemandTask() {
+    @get:Inject protected abstract val executionStartParameter: org.gradle.StartParameter
+    // A cached configuration must not freeze a previous invocation's --build-cache/--rerun-tasks.
+    @get:Internal val persistentCompilationReuseAllowed: Boolean
+        get() = executionStartParameter.isBuildCacheEnabled && !executionStartParameter.isRerunTasks
     @get:InputFiles @get:PathSensitive(PathSensitivity.NONE)
     abstract val referenceLibraries: ConfigurableFileCollection
     @get:Classpath abstract val compilerClasspath: ConfigurableFileCollection
@@ -260,24 +371,10 @@ abstract class BuildWinRTNativeDemandTask : DefaultTask() {
     @get:Nested abstract val javaLauncher: Property<JavaLauncher>
     @get:Input abstract val compilerJvmArgs: ListProperty<String>
     @get:Internal abstract val compilationReuse: Property<NativeProjectionCompilationService>
-    @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
     @get:Inject protected abstract val execOperations: ExecOperations
 
-    init {
-        // Standalone and legacy task registrations do not identify a final link.
-        finalExecutable.convention(false)
-    }
-
     @TaskAction fun build() {
-        val artifacts = demandArtifacts.files
-        val recipes = artifacts.filter { it.extension == "winrt-recipe" }.sortedBy { it.name }
-        val manifests = (localUses.files + artifacts.filter { it.name.endsWith(".winrt-uses") }).associateWith { file ->
-            check(file.isFile) { "Missing semantic Native usage manifest: $file. Rebuild its producer with the current compiler plugin." }
-            try { readNativeSemanticDemand(file.readLines()) }
-            catch (error: IllegalArgumentException) { throw IllegalArgumentException("$file: ${error.message}", error) }
-        }
-        val manifestsWithUses = manifests.values.toList()
-        val evidence = nativeLinkEvidence(finalExecutable.get(), manifests, localEvidence.files)
+        val (recipes, manifestsWithUses, evidence) = readInputs()
         val output = outputDirectory.get().asFile.apply { mkdirs() }
         val sourceRoot = output.resolve("sources").toPath()
         Files.createDirectories(sourceRoot)
@@ -413,10 +510,13 @@ internal fun configureNativeDemandVariant(
     val hasBusiness = !hasProjection || api.outgoing.artifacts.any { it.file != projectionFile?.get()?.asFile }
     val usageFileName = "${target.name}.winrt-uses"
     val usageOutput = project.layout.buildDirectory.file("kotlin-winrt/native-demand-uses/$usageFileName")
+    val evidenceOutput = project.layout.buildDirectory.file("kotlin-winrt/native-demand-uses/${target.name}.winrt-evidence")
     val usage = if (hasBusiness) project.tasks.register("${target.name}WinRTNativeUses", PackWinRTNativeUsesTask::class.java) {
         it.semanticUses.from(nativeProjectionUses(project, business.compileTaskProvider))
+        it.semanticEvidence.from(nativeProjectionEvidence(project, business.compileTaskProvider))
         it.compilationOutputs.from(business.compileTaskProvider.flatMap { compile -> compile.outputFile })
         it.outputFile.set(usageOutput)
+        it.evidenceFile.set(evidenceOutput)
     } else null
     val recipe = if (hasProjection) project.tasks.register("${target.name}WinRTNativeRecipe", PackWinRTNativeRecipeTask::class.java) {
         // A custom reference producer can still publish the conventional recipe path.
@@ -447,6 +547,7 @@ internal fun configureNativeDemandVariant(
             demand.outgoing.artifact(usageOutput) {
                 it.builtBy(requireNotNull(usage))
             }
+            demand.outgoing.artifact(evidenceOutput) { it.builtBy(requireNotNull(usage)) }
         }
     }
     project.pluginManager.withPlugin("maven-publish") {
@@ -457,9 +558,14 @@ internal fun configureNativeDemandVariant(
                 recipeFile?.let { file -> publication.artifact(file) {
                     it.classifier = "winrt-native-recipe"; it.extension = "winrt-recipe"
                 } }
-                usage?.let { task -> publication.artifact(usageOutput) {
-                    it.classifier = "winrt-native-uses"; it.extension = "winrt-uses"; it.builtBy(task)
-                } }
+                usage?.let { task ->
+                    publication.artifact(usageOutput) {
+                        it.classifier = "winrt-native-uses"; it.extension = "winrt-uses"; it.builtBy(task)
+                    }
+                    publication.artifact(evidenceOutput) {
+                        it.classifier = "winrt-native-evidence"; it.extension = "winrt-evidence"; it.builtBy(task)
+                    }
+                }
                 val base = "${publication.artifactId}-${publication.version}"
                 project.tasks.withType(org.gradle.api.publish.tasks.GenerateModuleMetadata::class.java)
                     .matching { it.name == "generateMetadataFileFor${publication.name.replaceFirstChar(Char::uppercaseChar)}Publication" }
@@ -468,11 +574,15 @@ internal fun configureNativeDemandVariant(
                         recipeFile?.let { task.inputs.file(it).withPropertyName("nativeDemandRecipe") }
                         usage?.let { producer ->
                             task.inputs.file(producer.flatMap { it.outputFile }).withPropertyName("nativeDemandUses")
+                            task.inputs.file(producer.flatMap { it.evidenceFile }).withPropertyName("nativeDemandEvidence")
                         }
                         task.doLast {
                             val artifacts = buildList {
                                 recipeFile?.let { add(it.get().asFile to "$base-winrt-native-recipe.winrt-recipe") }
-                                if (hasBusiness) add(usageOutput.get().asFile to "$base-winrt-native-uses.winrt-uses")
+                                if (hasBusiness) {
+                                    add(usageOutput.get().asFile to "$base-winrt-native-uses.winrt-uses")
+                                    add(evidenceOutput.get().asFile to "$base-winrt-native-evidence.winrt-evidence")
+                                }
                             }
                             addNativeDemandMetadataVariant(output.get().asFile, artifacts, if (hasBusiness) "$base.klib" else null)
                         }

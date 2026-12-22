@@ -1,6 +1,11 @@
 package io.github.composefluent.windows.toolkit.gradle
 
 import com.squareup.kotlinpoet.ClassName
+import io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
+import io.github.composefluent.winrt.compiler.NativeProjectionIdentityLayout
+import io.github.composefluent.winrt.compiler.ProjectionMemberId
+import io.github.composefluent.winrt.compiler.ProjectionUsage
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTMetadataProjectionContext
 import io.github.composefluent.winrt.projections.generator.KotlinProjectionGenerator
@@ -87,12 +92,18 @@ internal fun preparedProjectionImplementationKey(contractFingerprint: String, im
     return java.util.HexFormat.of().formatHex(digest.digest())
 }
 
-private fun preparedStaticImplementationRoots(): List<Path> = listOf(
+// Keep the discovery roots and the class entries in sync for exploded builds
+// and bundled plugins. A codec change can invalidate a generated sidecar alone.
+private val projectionSourceContracts = listOf(
+    KotlinWinRTProjectionRegistrarEntry::class.java, ProjectionMemberId::class.java, ProjectionUsage::class.java,
+    NativeProjectionEvidence::class.java, NativeProjectionIdentityLayout::class.java,
+)
+
+private fun preparedStaticImplementationRoots(): List<Path> = (listOf(
     KotlinProjectionGenerator::class.java, WinRTMetadataModel::class.java,
     Guid::class.java, io.github.composefluent.winrt.runtime.ComObjectReference::class.java, ClassName::class.java,
     io.github.composefluent.winrt.compiler.callsites.WinRTProjectionCallSiteCatalog::class.java,
-    io.github.composefluent.winrt.compiler.KotlinWinRTProjectionRegistrarEntry::class.java,
-).map { Path.of(it.protectionDomain.codeSource.location.toURI()) }.distinct()
+) + projectionSourceContracts).map { Path.of(it.protectionDomain.codeSource.location.toURI()) }.distinct()
 
 // The plugin bundles several tools in one jar. Only projection implementation and its
 // dependencies affect this cache; compiler diagnostics and Gradle configuration do not.
@@ -101,12 +112,11 @@ private val projectionImplementationPrefixes = listOf(
     "io/github/composefluent/winrt/metadata/",
     "io/github/composefluent/winrt/runtime/",
     "io/github/composefluent/winrt/compiler/callsites/",
-    "io/github/composefluent/winrt/compiler/KotlinWinRTProjectionRegistrarEntry",
-    "io/github/composefluent/winrt/compiler/ProjectionMemberId",
-    "io/github/composefluent/winrt/compiler/ProjectionUsage",
-    "io/github/composefluent/winrt/compiler/NativeProjectionEvidence",
     "com/squareup/kotlinpoet/",
-)
+) + projectionSourceContracts.flatMap {
+    val path = it.name.replace('.', '/')
+    listOf("$path.class", "$path\$")
+}
 
 private fun projectionImplementationEntry(name: String): Boolean =
     !name.startsWith("io/github/composefluent/winrt/compiler/callsites/lowering/") &&

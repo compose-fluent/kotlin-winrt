@@ -1,5 +1,7 @@
 package io.github.composefluent.windows.toolkit.gradle
 
+import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
+import io.github.composefluent.winrt.compiler.ProjectionUsage
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -83,6 +85,47 @@ class NativeDemandPublicationTest {
         assertFalse(usage.outputFile.get().asFile.exists())
         assertTrue("Native metadata must wait for its usage manifest producer",
             usage in metadata.taskDependencies.getDependencies(metadata))
+        val demand = project.configurations.getByName("mingwX64WinRTDemandElements")
+        assertTrue(demand.outgoing.artifacts.any { it.file == usage.evidenceFile.get().asFile })
+        val publication = project.extensions.getByType(org.gradle.api.publish.PublishingExtension::class.java)
+            .publications.getByName("mingwX64") as org.gradle.api.publish.maven.MavenPublication
+        val evidence = publication.artifacts.single { it.classifier == "winrt-native-evidence" }
+        assertEquals("winrt-evidence", evidence.extension)
+        assertEquals(usage.evidenceFile.get().asFile, evidence.file)
+        assertTrue(usage in evidence.buildDependencies.getDependencies(null))
+    }
+
+    @Test fun publication_keeps_v4_bytes_and_cannot_promote_a_legacy_or_stale_proof() {
+        val root = Files.createTempDirectory("native-publication-proof").toFile()
+        try {
+            val project = org.gradle.testfixtures.ProjectBuilder.builder().build()
+            val input = root.resolve("native-projection-uses.tsv")
+            val proof = root.resolve(NativeProjectionEvidence.FILE_NAME)
+            val out = root.resolve("library.winrt-uses")
+            val sidecar = root.resolve("library.winrt-evidence")
+            val task = project.tasks.register("packNativeUses", PackWinRTNativeUsesTask::class.java).get().apply {
+                semanticUses.from(input)
+                semanticEvidence.from(proof)
+                outputFile.fileValue(out)
+                evidenceFile.fileValue(sidecar)
+            }
+            val usage = ProjectionUsage(setOf("App.Widget"), emptySet(), emptySet(), emptySet(), emptySet())
+            val facts = NativeProjectionEvidence(classLiterals = usage.types)
+            input.writeText(usage.encode(true).replace("\n", "\r\n"))
+            fun published(): NativeProjectionEvidence {
+                task.pack()
+                assertArrayEquals(input.readBytes(), out.readBytes())
+                return NativeProjectionEvidence.decode(sidecar.readText(), usage)
+            }
+            assertFalse(published().provesIdentityOnly(usage))
+            proof.writeText(facts.encode(usage))
+            assertEquals(facts, published())
+            proof.writeText(facts.copy(calls = setOf("App.Widget#read@private.Receiver()")).encode(usage))
+            assertFalse(published().provesIdentityOnly(usage))
+            assertFalse(sidecar.readText().contains("private.Receiver"))
+            proof.writeText(facts.encode(usage.copy(exposedTypes = usage.types)))
+            assertThrows(IllegalArgumentException::class.java) { task.pack() }
+        } finally { root.deleteRecursively() }
     }
 
     @Test fun sliced_owners_compile_dependencies_first_and_reject_cycles() {
@@ -125,12 +168,14 @@ class NativeDemandPublicationTest {
             """.trimIndent()) }
             val recipe = root.resolve("recipe").apply { writeText("recipe") }
             val uses = root.resolve("uses").apply { writeText("uses") }
-            val artifacts = listOf(recipe to "sdk-1.winrt-recipe", uses to "sdk-1.winrt-uses")
+            val proof = root.resolve("proof").apply { writeText("proof") }
+            val artifacts = listOf(recipe to "sdk-1.winrt-recipe", uses to "sdk-1.winrt-uses",
+                proof to "sdk-1.winrt-evidence")
             repeat(2) { addNativeDemandMetadataVariant(metadata, artifacts, "sdk-1.klib") }
             val variants = Json.parseToJsonElement(metadata.readText()).jsonObject.getValue("variants").jsonArray
             assertEquals(2, variants.size)
             val demand = variants.last().jsonObject
-            assertEquals(setOf("sdk-mingwX64Main-1.klib", "sdk-1.winrt-recipe", "sdk-1.winrt-uses"),
+            assertEquals(setOf("sdk-mingwX64Main-1.klib", "sdk-1.winrt-recipe", "sdk-1.winrt-uses", "sdk-1.winrt-evidence"),
                 demand.getValue("files").jsonArray.map { it.jsonObject.getValue("name").jsonPrimitive.content }.toSet())
             assertEquals(variants.first().jsonObject["dependencies"], demand["dependencies"])
             assertEquals("demand", demand.getValue("attributes").jsonObject.getValue(WINRT_NATIVE_PROJECTION_ARTIFACT.name).jsonPrimitive.content)

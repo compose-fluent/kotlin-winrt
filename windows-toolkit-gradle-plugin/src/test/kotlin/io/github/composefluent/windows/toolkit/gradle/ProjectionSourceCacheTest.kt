@@ -12,7 +12,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectionSourceCacheTest {
-    @Test fun only_complete_local_executable_evidence_can_change_the_native_source_key() {
+    @Test fun only_complete_executable_evidence_can_change_the_native_source_key() {
         val root = Files.createTempDirectory("native-projection-evidence").toFile()
         try {
             val input = root.resolve("native-projection-uses.tsv")
@@ -22,15 +22,62 @@ class ProjectionSourceCacheTest {
             val facts = NativeProjectionEvidence(classLiterals = uses.types)
             input.writeText(uses.encode(true))
             proof.writeText(facts.encode(uses))
-            assertNull(nativeLinkEvidence(false, manifests, setOf(proof)))
-            assertNull(nativeLinkEvidence(true, manifests, emptySet()))
-            assertNull(nativeLinkEvidence(true, manifests + (root.resolve("legacy.winrt-uses") to uses), setOf(proof)))
+            assertEquals(facts.copy(openBoundaries = setOf("non-executable")),
+                nativeLinkEvidence(false, manifests, setOf(proof)))
+            assertEquals(setOf("missing-local-evidence"), nativeLinkEvidence(true, manifests, emptySet()).openBoundaries)
+            assertEquals(facts.copy(openBoundaries = setOf("legacy-dependency")),
+                nativeLinkEvidence(true, manifests + (root.resolve("legacy.winrt-uses") to uses), setOf(proof)))
+            assertEquals(setOf("unpaired-evidence"),
+                nativeLinkEvidence(true, manifests, setOf(proof, root.resolve("extra.tsv"))).openBoundaries)
             assertEquals(facts, nativeLinkEvidence(true, manifests, setOf(proof)))
             fun key(extra: NativeProjectionEvidence?) = nativeDemandSourceKey(emptyList(), listOf(uses), "v1", extra)
             assertNotEquals(key(null), key(facts))
             assertEquals(key(null), key(facts.copy(openBoundaries = setOf("runtime-call"))))
             proof.writeText(facts.encode(uses.copy(exposedTypes = uses.types)))
             assertThrows(IllegalArgumentException::class.java) { nativeLinkEvidence(true, manifests, setOf(proof)) }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun mixed_klibs_need_proof_from_every_producer_and_never_shrink_a_dll() {
+        val root = Files.createTempDirectory("mixed-native-producers").toFile()
+        try {
+            val local = root.resolve("native-projection-uses.tsv")
+            val proof = root.resolve(NativeProjectionEvidence.FILE_NAME)
+            val app = ProjectionUsage(setOf("App.Local"), emptySet(), emptySet(), emptySet(), emptySet())
+            val lib = app.copy(types = setOf("Lib.Remote"))
+            val uses = listOf(app, lib)
+            val all = ProjectionUsage.merge(uses)
+            proof.writeText(NativeProjectionEvidence(classLiterals = app.types).encode(app))
+            val pair = NativeDependencyEvidence(root.resolve("lib.winrt-uses"),
+                root.resolve("other-directory/lib.winrt-evidence"))
+            pair.proof.parentFile.mkdirs()
+            pair.usage.writeText(lib.encode(true))
+            val manifests = mapOf(local to app, pair.usage to lib)
+            val facts = NativeProjectionEvidence(classLiterals = lib.types)
+            pair.proof.writeText(facts.encode(lib))
+            fun merged() = nativeLinkEvidence(true, manifests, setOf(proof), listOf(pair))
+            assertTrue(merged().provesIdentityOnly(all))
+            val dll = nativeLinkEvidence(false, manifests, setOf(proof), listOf(pair))
+            assertEquals(all.types, dll.classLiterals)
+            assertFalse(dll.provesIdentityOnly(all))
+            assertFalse(nativeLinkEvidence(true, manifests, setOf(proof)).provesIdentityOnly(all))
+            assertFalse(nativeLinkEvidence(true, manifests, emptySet(), listOf(pair)).provesIdentityOnly(all))
+            val mixed = nativeLinkEvidence(true, manifests + (root.resolve("old.winrt-uses") to ProjectionUsage.merge(emptyList())),
+                setOf(proof), listOf(pair))
+            assertEquals(all.types, mixed.classLiterals)
+            assertFalse(mixed.provesIdentityOnly(all))
+            assertThrows(IllegalArgumentException::class.java) {
+                nativeLinkEvidence(true, manifests, setOf(proof), listOf(pair, pair))
+            }
+            val optimized = nativeDemandSourceKey(emptyList(), uses, "v1", merged())
+            pair.proof.writeText(facts.copy(openBoundaries = setOf("external-call")).encode(lib))
+            assertFalse(merged().provesIdentityOnly(all))
+            val open = nativeDemandSourceKey(emptyList(), uses, "v1", merged())
+            assertNotEquals(optimized, open)
+            assertEquals(nativeDemandSourceKey(emptyList(), uses, "v1"), open)
+            pair.proof.writeText(facts.encode(app))
+            val failure = assertThrows(IllegalArgumentException::class.java) { merged() }
+            assertTrue(failure.message!!.contains(pair.proof.name))
         } finally { root.deleteRecursively() }
     }
 
@@ -45,6 +92,16 @@ class ProjectionSourceCacheTest {
             Files.writeString(codec, "codec-2")
             Files.setLastModifiedTime(codec, modified)
             assertNotEquals(first, preparedStaticImplementationFingerprint(listOf(root)))
+            // Changing only the encoder can otherwise feed a stale sidecar to
+            // a newer compiler while all generated .kt files still match.
+            val layout = codec.resolveSibling("NativeProjectionIdentityLayout\$Companion.class")
+            Files.writeString(layout, "layout-1")
+            val oldLayout = preparedStaticImplementationFingerprint(listOf(root))
+            Files.writeString(layout, "layout-2")
+            val newLayout = preparedStaticImplementationFingerprint(listOf(root))
+            assertNotEquals(oldLayout, newLayout)
+            Files.writeString(codec.resolveSibling("NativeProjectionEvidenceCollector.class"), "only compiler discovery")
+            assertEquals(newLayout, preparedStaticImplementationFingerprint(listOf(root)))
             val sources = Files.createDirectory(root.resolve("sources")).toFile()
             val state = root.resolve("snapshot").toFile()
             val source = sources.resolve("Probe.kt").apply { writeText("class Probe") }
@@ -57,6 +114,35 @@ class ProjectionSourceCacheTest {
             assertTrue(source.delete())
             assertNull(NativeDemandSourceSnapshot.load(state, first, sources, 1))
         } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun explain_reports_partial_facts_and_clears_stale_local_lookup_sites() {
+        val project = ProjectBuilder.builder().build()
+        val root = project.layout.buildDirectory.get().asFile.apply { mkdirs() }
+        val uses = ProjectionUsage.merge(emptyList())
+        val manifest = root.resolve("native-projection-uses.tsv").apply { writeText(uses.encode(true)) }
+        val proof = root.resolve(NativeProjectionEvidence.FILE_NAME).apply {
+            writeText(NativeProjectionEvidence(openBoundaries = setOf("runtime-call")).encode(uses))
+        }
+        val trace = root.resolve(NativeProjectionEvidence.INDEX_TRACE_FILE)
+        val row = "Lookup.kt\t17\tread\tapp.Reader.current\tsemantic\t42"
+        trace.writeText("${NativeProjectionEvidence.INDEX_TRACE_HEADER}\n$row\n")
+        val output = root.resolve("reports")
+        val task = project.tasks.register("explainDemand", ExplainWinRTNativeDemandTask::class.java).get().apply {
+            localUses.from(manifest)
+            localEvidence.from(proof)
+            typeNameTraces.from(trace)
+            outputDirectory.fileValue(output)
+        }
+        task.explain()
+        assertEquals(listOf("fact\tvalue", "boundary\tnon-executable", "boundary\truntime-call"),
+            output.resolve("evidence.tsv").readLines())
+        val index = output.resolve("type-name-index.tsv")
+        assertEquals(row, index.readLines().last())
+        trace.writeText("${NativeProjectionEvidence.INDEX_TRACE_HEADER}\n")
+        task.explain()
+        assertEquals(listOf(NativeProjectionEvidence.INDEX_TRACE_HEADER), index.readLines())
+        assertTrue(output.walkTopDown().none { it.extension == "kt" || it.extension == "klib" })
     }
 
     @Test fun native_recipe_reuse_keeps_snapshot_indices_independent_of_link_order() {
