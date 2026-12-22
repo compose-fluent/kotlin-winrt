@@ -3,6 +3,7 @@
 package io.github.composefluent.winrt.benchmarks.abi
 
 import benchmarkcomponent.ClassWithMarshalingRoutines
+import benchmarkcomponent.ProvideInt
 import io.github.composefluent.winrt.benchmarks.main as projectedMain
 import io.github.composefluent.winrt.benchmarks.NativeNonAgileObjectPerf
 import io.github.composefluent.winrt.benchmarks.closedPublisherEventScenarios
@@ -96,6 +97,8 @@ fun main(args: Array<String>) {
             },
             control("ReflectionPerf.GetNewIntDelegate", 1) { observe(NEW_DELEGATE) },
             control("ReflectionPerf.GetExistingIntDelegate", 1) { observe(EXISTING_DELEGATE) },
+            delegateInput("PassFreshCapture", 1) { passFreshCapture() },
+            delegateInput("PassHeldNative", 4) { passHeldNative() },
             control("ProjectionDelegatePerf.ObserveFreshResult", 1) { observe(NEW_DELEGATE) },
             control("ProjectionDelegatePerf.InvokeFreshResult", 4) { invokeFresh() },
             control("ProjectionDelegatePerf.RetainFreshResult", 1, retained = true) { retainFresh() },
@@ -128,6 +131,11 @@ fun main(args: Array<String>) {
 private inline fun control(name: String, expected: Long, retained: Boolean = false, crossinline op: AbiCalls.() -> Int) =
     referenceValueScenario(name, ::AbiCalls, invoke = { it.op() }, checksum = Int::toLong,
         cleanup = { it.close(retained) }, expectedSingleChecksum = expected)
+
+private inline fun delegateInput(name: String, expected: Long, crossinline op: AbiCalls.() -> Int) =
+    referenceValueScenario("ProjectionDelegatePerf.$name", ::AbiCalls, setup = { it.prepareDelegateInput() },
+        invoke = { it.op() }, checksum = Int::toLong, cleanup = { it.close(retained = false) },
+        expectedSingleChecksum = expected)
 
 // IClassWithMarshalingRoutines, pinned BenchmarkComponent.0.h, following IInspectable's six slots.
 private const val EXISTING_NULLABLE = 16
@@ -242,7 +250,8 @@ private class AbiCalls {
     // Only setup uses the generated receiver. Keep its default interface open through cleanup.
     private val owner = ClassWithMarshalingRoutines().nativeObject
     private val receiver = owner.pointer.value.toULong()
-    private var previous = 0L
+    private var heldDelegate = 0L
+    private var next = 0
 
     private fun get(slot: Int): Long = kotlin_winrt_pointer_result(receiver, slot).checkedOwnedPointer()
 
@@ -291,6 +300,45 @@ private class AbiCalls {
         }
     }
 
+    // Match DelegateInputPerf. Both controls own one NewIntDelegate through
+    // the loop. CallForInt borrows its argument only through the call.
+    fun prepareDelegateInput() {
+        try {
+            heldDelegate = get(NEW_DELEGATE)
+            check(heldDelegate != 0L)
+        } catch (failure: Throwable) {
+            owner.close()
+            throw failure
+        }
+    }
+
+    fun passFreshCapture(): Int {
+        next = (next + 1) and 255
+        val value = 1000 + next
+        ProvideInt { value }.createWinRTDelegateHandle().use { handle ->
+            handle.createReference().use { callForInt(it.pointer.value) }
+        }
+        check(readIntProperty() == value)
+        return 1
+    }
+
+    fun passHeldNative(): Int {
+        callForInt(heldDelegate)
+        return readIntProperty()
+    }
+
+    private fun callForInt(pointer: Long) {
+        val address = receiver.toLong()
+        val table = address.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
+        checkHr(table[38].toCPointer<CFunction<(Long, Long) -> Int>>()!!(address, pointer))
+    }
+
+    private fun readIntProperty(): Int {
+        val value = kotlin_winrt_packed_result_no_args(receiver, 30)
+        checkHr((value shr 32).toInt())
+        return value.toInt()
+    }
+
     fun observe(slot: Int): Int {
         val pointer = kotlin_winrt_consume_pointer_result(receiver, slot).checkedOwnedPointer()
         return if (pointer == 0L) 0 else 1
@@ -306,9 +354,9 @@ private class AbiCalls {
 
     fun retainFresh(): Int {
         val fresh = get(NEW_DELEGATE)
-        val distinct = fresh != 0L && fresh != previous
-        if (previous != 0L) WinRTPlatformApi.releaseRaw(RawAddress(previous))
-        previous = fresh
+        val distinct = fresh != 0L && fresh != heldDelegate
+        if (heldDelegate != 0L) WinRTPlatformApi.releaseRaw(RawAddress(heldDelegate))
+        heldDelegate = fresh
         return if (distinct) 1 else 0
     }
 
@@ -345,13 +393,13 @@ private class AbiCalls {
     fun close(retained: Boolean) {
         try {
             if (retained) {
-                check(previous != 0L)
-                val value = kotlin_winrt_packed_result_no_args(previous.toULong(), 3)
+                check(heldDelegate != 0L)
+                val value = kotlin_winrt_packed_result_no_args(heldDelegate.toULong(), 3)
                 checkHr((value shr 32).toInt())
                 check(value.toInt() == 4)
             }
         } finally {
-            if (previous != 0L) WinRTPlatformApi.releaseRaw(RawAddress(previous))
+            if (heldDelegate != 0L) WinRTPlatformApi.releaseRaw(RawAddress(heldDelegate))
             owner.close()
         }
     }
