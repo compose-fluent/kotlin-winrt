@@ -3,15 +3,12 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.atomicfu.atomic
 import windows.foundation.EventRegistrationToken
 
-// Only private bookkeeping holds this lock. Hashing and equality may run arbitrary caller code.
-private inline fun <R> PlatformLock.outsideEventBookkeeping(block: () -> R): R {
-    exit()
-    return try {
-        block()
-    } finally {
-        enter()
-    }
-}
+// Hashing and equality can run application code. The registration lock must
+// support dropping and reacquiring just the current recursive entry.
+internal expect class EventFacadeLock
+internal expect fun createEventFacadeLock(): EventFacadeLock
+internal expect inline fun <R> EventFacadeLock.withFacadeLock(block: () -> R): R
+internal expect inline fun <R> EventFacadeLock.outsideEventBookkeeping(block: () -> R): R
 
 open class WinRTEvent<T : Any> private constructor(
     private val subscribe: ((T) -> EventRegistrationToken)?,
@@ -41,7 +38,7 @@ open class WinRTEvent<T : Any> private constructor(
     // CsWinRT 3 EventSourceState<T> stores its target delegate and token directly.
     // Keep the first two tokens with their handlers. Larger sets use both
     // indexes for lookup by token and removal of the last matching handler.
-    private val lockSlot = atomic<PlatformLock?>(null)
+    private val lockSlot = atomic<EventFacadeLock?>(null)
     private val registrations = atomic<Any?>(null)
 
     // A regular source may claim its first occurrence without allocating a
@@ -67,9 +64,9 @@ open class WinRTEvent<T : Any> private constructor(
         return if (registrations.compareAndSet(first, null)) first as T else null
     }
 
-    private fun lockForRegistrations(): PlatformLock {
+    private fun lockForRegistrations(): EventFacadeLock {
         lockSlot.value?.let { return it }
-        val candidate = PlatformLock()
+        val candidate = createEventFacadeLock()
         return if (lockSlot.compareAndSet(null, candidate)) candidate else checkNotNull(lockSlot.value)
     }
 
@@ -88,7 +85,7 @@ open class WinRTEvent<T : Any> private constructor(
         if (this !is XamlSourceEvent) return subscribeHandler(handler)
         val owner = currentWinRTLifetime ?: return subscribeHandler(handler)
         val token = subscribeHandler(handler)
-        val release = lockForRegistrations().withLock {
+        val release = lockForRegistrations().withFacadeLock {
             // Publishing may call handler equality outside the lock. An occurrence
             // removed during that call must never acquire a pending release.
             if (!stillRegistered(handler, token)) return token
@@ -114,11 +111,11 @@ open class WinRTEvent<T : Any> private constructor(
             if (registrations.compareAndSet(null, first)) return token
         }
         val lock = lockForRegistrations()
-        lock.withLock { record(handler, token, lock) }
+        lock.withFacadeLock { record(handler, token, lock) }
         return token
     }
 
-    private fun record(handler: T, token: EventRegistrationToken, lock: PlatformLock) {
+    private fun record(handler: T, token: EventRegistrationToken, lock: EventFacadeLock) {
         while (true) {
             when (val current = currentRegistrations()) {
                 null -> if (!registrations.compareAndSet(null, SmallRegistrations(handler, token))) continue
@@ -152,7 +149,7 @@ open class WinRTEvent<T : Any> private constructor(
     fun remove(token: EventRegistrationToken) {
         if (token.value == 0L) return
         val first = if (token == firstSourceToken) claimFirstSourceHandler() else null
-        val handler = first ?: lockForRegistrations().withLock { takeRegistration(token) }
+        val handler = first ?: lockForRegistrations().withFacadeLock { takeRegistration(token) }
         unsubscribeRegistration(token, handler)
     }
 
@@ -180,7 +177,7 @@ open class WinRTEvent<T : Any> private constructor(
         }
         var owner: T? = null
         val lock = lockForRegistrations()
-        val token = lock.withLock {
+        val token = lock.withFacadeLock {
             val found = when (val current = currentRegistrations()) {
                 null -> null
                 is SmallRegistrations -> {
@@ -264,7 +261,7 @@ open class WinRTEvent<T : Any> private constructor(
     }
 
     private class MultipleRegistrations<T : Any>(
-        private val lock: PlatformLock,
+        private val lock: EventFacadeLock,
         deferOwners: Boolean,
     ) : Registrations<T> {
         // Token order is authoritative and never invokes handler code. A custom

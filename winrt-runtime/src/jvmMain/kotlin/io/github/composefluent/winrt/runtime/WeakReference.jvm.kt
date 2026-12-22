@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 private val idleWeakTargetAccessSlot = ThreadLocal<WeakTargetAccess?>()
 internal actual var idleWeakTargetAccess: WeakTargetAccess?
@@ -30,3 +31,17 @@ internal actual class PlatformLock actual constructor() {
 internal actual class EventLockStorage
 internal actual fun createEventLock(): EventLockStorage = EventLockStorage()
 internal actual inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R = synchronized(lock, block)
+
+internal actual class EventFacadeLock : ReentrantLock()
+internal actual fun createEventFacadeLock(): EventFacadeLock = EventFacadeLock()
+
+internal actual inline fun <R> EventFacadeLock.withFacadeLock(block: () -> R): R = withLock(block)
+
+internal actual inline fun <R> EventFacadeLock.outsideEventBookkeeping(block: () -> R): R {
+    unlock()
+    return try {
+        block()
+    } finally {
+        lock()
+    }
+}

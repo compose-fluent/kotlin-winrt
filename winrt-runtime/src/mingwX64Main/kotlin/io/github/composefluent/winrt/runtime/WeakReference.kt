@@ -66,6 +66,22 @@ internal actual inline fun <R> withEventLock(lock: EventLockStorage, block: () -
     }
 }
 
+internal actual typealias EventFacadeLock = LongArray
+internal actual fun createEventFacadeLock(): EventFacadeLock = createEventLock()
+
+internal actual inline fun <R> EventFacadeLock.withFacadeLock(block: () -> R): R = withEventLock(this, block)
+
+internal actual inline fun <R> EventFacadeLock.outsideEventBookkeeping(block: () -> R): R {
+    val address = lockAddressOf(0).rawValue.toLong()
+    leaveRecursiveLock(address)
+    return try {
+        block()
+    } finally {
+        if (tryEnterRecursiveLock(address) == 0) enterContended(address)
+        winRTKeepAlive(this)
+    }
+}
+
 @kotlin.native.NoInline
 private fun enterContended(address: Long) {
     // A waiting mutator must leave runnable state while GC can run.
