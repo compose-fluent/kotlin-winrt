@@ -1258,14 +1258,6 @@ class WinRTMetadataSemanticHelpers(model: WinRTMetadataModel) {
         return WinRTGenericInstantiationWorklistDescriptor(pending)
     }
 
-    private fun WinRTPropertyDefinition.getterMethod(methods: List<WinRTMethodDefinition>): WinRTMethodDefinition? =
-        getterMethodRowId?.let { rowId -> methods.firstOrNull { it.methodRowId == rowId } }
-            ?: getterMethodName?.let { name -> methods.firstOrNull { it.name == name } }
-
-    private fun WinRTPropertyDefinition.setterMethod(methods: List<WinRTMethodDefinition>): WinRTMethodDefinition? =
-        setterMethodRowId?.let { rowId -> methods.firstOrNull { it.methodRowId == rowId } }
-            ?: setterMethodName?.let { name -> methods.firstOrNull { it.name == name } }
-
     fun projectedMethodSignature(method: WinRTMethodDefinition): WinRTProjectedMethodSignatureDescriptor =
         WinRTProjectedMethodSignatureDescriptor(
             methodName = method.name,

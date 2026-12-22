@@ -2906,67 +2906,9 @@ private fun ByteArray.readSerializedString(offset: Int): Pair<String, Int>? {
     return copyOfRange(cursor, cursor + length).decodeToString() to (cursor + length)
 }
 
-private fun ByteArray.findAsciiAttributeStrings(): List<String> {
-    val values = mutableListOf<String>()
-    var cursor = 0
-    while (cursor < size) {
-        while (cursor < size && !this[cursor].isAttributeStringByte()) {
-            cursor++
-        }
-        val start = cursor
-        while (cursor < size && this[cursor].isAttributeStringByte()) {
-            cursor++
-        }
-        if (cursor - start >= 8) {
-            values += copyOfRange(start, cursor).decodeToString()
-        }
-    }
-    return values
-}
-
-private fun ByteArray.readGuidAttributeValue(): String? {
-    if (size < 18) {
-        return null
-    }
-    val data1 = readUInt32Le(2)
-    val data2 = readUInt16Le(6)
-    val data3 = readUInt16Le(8)
-    val data4 = copyOfRange(10, 18)
-    return "%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X".format(
-        data1,
-        data2,
-        data3,
-        data4[0].toInt() and 0xFF,
-        data4[1].toInt() and 0xFF,
-        data4[2].toInt() and 0xFF,
-        data4[3].toInt() and 0xFF,
-        data4[4].toInt() and 0xFF,
-        data4[5].toInt() and 0xFF,
-        data4[6].toInt() and 0xFF,
-        data4[7].toInt() and 0xFF,
-    )
-}
-
 private fun ByteArray.readUInt16Le(offset: Int): Int =
     (this[offset].toInt() and 0xFF) or
         ((this[offset + 1].toInt() and 0xFF) shl 8)
-
-private fun ByteArray.readUInt32Le(offset: Int): Long =
-    (this[offset].toLong() and 0xFF) or
-        ((this[offset + 1].toLong() and 0xFF) shl 8) or
-        ((this[offset + 2].toLong() and 0xFF) shl 16) or
-        ((this[offset + 3].toLong() and 0xFF) shl 24)
-
-private fun Byte.isAttributeStringByte(): Boolean {
-    val value = toInt() and 0xFF
-    return value in 0x30..0x39 ||
-        value in 0x41..0x5A ||
-        value in 0x61..0x7A ||
-        value == '.'.code ||
-        value == '_'.code ||
-        value == '-'.code ||
-        value == '`'.code
-}
 
 private fun ByteBuffer.readCompressedUnsignedInt(offset: Int): Pair<Int, Int> {
     val first = get(offset).toInt() and 0xFF
