@@ -167,12 +167,14 @@ internal fun lowerNativeProjectionRegistrations(
     entries: List<KotlinWinRTProjectionRegistrarEntry>,
     uses: ProjectionUseCollector = ProjectionUseCollector(entries),
     typeNameEntries: List<KotlinWinRTProjectionRegistrarEntry>? = null,
+    onTypeNameLookup: ((String) -> Unit)? = null,
+    identityLayouts: Map<String, NativeProjectionIdentityLayout>? = null,
 ) {
     if (entries.isEmpty()) return
     val lookupFile = module.files.firstOrNull() ?: return
     val byClass = entries.groupBy { it.kotlinClassName }
     val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
-    val split = splitNativeProjectionIdentities(module, context, byClass)
+    val split = splitNativeProjectionIdentities(module, context, byClass, identityLayouts)
     val identities = split.holders
     val byIdentity = identities.entries.associate { (entry, identity) -> identity to entry }
     val resolved = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, Pair<IrClassSymbol, IrClassSymbol?>>()
@@ -315,16 +317,19 @@ internal fun lowerNativeProjectionRegistrations(
         val metadata = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
             it.kind == ClassKind.OBJECT && it.fqNameWhenAvailable?.asString() == entry.metadataClassName
         } ?: continue
-        val constructor = (identities[entry] ?: metadata).constructors.singleOrNull() ?: continue
+        val identity = identities[entry]
+        val constructor = (identity ?: metadata).constructors.singleOrNull() ?: continue
         val body = constructor.body as? IrBlockBody ?: continue
         val delegation = body.statements.firstOrNull() as? IrDelegatingConstructorCall ?: continue
-        if (delegation.symbol.owner.parent != context.irBuiltIns.anyClass.owner ||
-            !constructorsReadMetadata(owner, metadata)) continue
+        // Extracted identities delegate to compiler-owned storage that only assigns
+        // its arguments. An arbitrary superclass could reenter the projection.
+        if (identity == null && delegation.symbol.owner.parent != context.irBuiltIns.anyClass.owner) continue
+        if (!constructorsReadMetadata(owner, metadata)) continue
         receiverInterfaces[owner] = interfaces
         metadataInterfaces[entry] = interfaces
         initializeReceiverInterfaces += {
             val builder = DeclarationIrBuilder(context, constructor.symbol)
-            // Before field initializers or authored code can reenter construction.
+            // Publish the inherited interfaces before the factory or authored code runs.
             body.statements.addAll(1, interfaces.map { registration(it, builder) })
         }
     }
@@ -364,6 +369,17 @@ internal fun lowerNativeProjectionRegistrations(
             }
             val selected = dependencies.filterNot { it in covered }
             val initializeTypeNames = bodyUses.needsTypeNameIndex && indexEntries.isNotEmpty()
+            if (onTypeNameLookup != null && bodyUses.needsTypeNameIndex) {
+                // Never evaluate the lazy declaration scan for a diagnostic alone.
+                val file = (enclosing as? IrFile)?.fileEntry?.name?.substringAfterLast('/')?.substringAfterLast('\\')
+                val caller = (scope.owner as? IrDeclarationWithName)?.name?.asString()
+                val origin = if (typeNameEntries == null) "module" else "semantic"
+                for (call in bodyUses.typeNameLookups) {
+                    val lookup = call.symbol.owner.fqNameWhenAvailable?.asString()
+                    onTypeNameLookup(listOf(file, call.startOffset, caller, lookup, origin, indexEntries.size)
+                        .joinToString("\t") { it?.toString()?.replace('\t', ' ')?.replace('\r', ' ')?.replace('\n', ' ') ?: "" })
+                }
+            }
             registrationsByBody[result] = dependencies
             val returned = (result as? IrBlockBody)?.statements?.singleOrNull() as? IrReturn
             val fieldRead = returned?.value as? IrGetField

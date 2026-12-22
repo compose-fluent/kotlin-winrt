@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.compiler
 
+import org.jetbrains.kotlin.descriptors.ClassKind
+import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.*
 import org.jetbrains.kotlin.ir.expressions.*
@@ -16,8 +18,22 @@ import org.jetbrains.kotlin.ir.util.isNullable
 @OptIn(UnsafeDuringIrConstructionAPI::class)
 internal class NativeProjectionEvidenceCollector(
     private val projections: Map<String, List<KotlinWinRTProjectionRegistrarEntry>>,
-    private val localFiles: Set<IrFile>,
+    files: List<IrFile>,
 ) {
+    // These two rules must agree. Code in a deferred file contributes no eager
+    // effects, and a reference to it from ANY other file crosses an open boundary.
+    // Ordinary discovery (including v4 member and name demand) still visits it.
+    private val localFiles = files.filterNotTo(hashSetOf()) { file ->
+        file.hasWinRTFileMarker(NativeProjectionEvidence.LAZY_OBJECT_MARKER) &&
+            file.annotations.size == 1 &&
+            (file.declarations.singleOrNull() as? IrClass)?.let { owner ->
+                owner.kind == ClassKind.OBJECT && owner.annotations.isEmpty() &&
+                    owner.superTypes.all { it.isAny() }
+            } == true
+    }
+
+    fun inspects(file: IrFile) = file in localFiles
+
     private val classes = mutableMapOf<IrClass, List<KotlinWinRTProjectionRegistrarEntry>>()
     private val literals = sortedSetOf<String>()
     private val values = sortedSetOf<String>()
@@ -89,9 +105,10 @@ internal class NativeProjectionEvidenceCollector(
         } else if (inspected.add(target)) {
             val name = target.fqNameWhenAvailable?.asString()
             when {
-                // Top-level functions cannot be overridden. All their bodies
-                // contribute to the proof, including helpers in another file.
-                target.parent is IrFile && target.isLocal() && target.body != null && !target.isExternal -> Unit
+                // Neither top-level nor private helpers can be overridden. Their
+                // bodies (including an empty registrar) are inspected in full.
+                (target.parent is IrFile || target.visibility == DescriptorVisibilities.PRIVATE) &&
+                    target.isLocal() && target.body != null && !target.isExternal -> Unit
                 name == null -> boundaries += "unresolved"
                 name.startsWith("kotlin.") && !name.startsWith("kotlin.native.") -> Unit
                 name in identityQueries -> Unit

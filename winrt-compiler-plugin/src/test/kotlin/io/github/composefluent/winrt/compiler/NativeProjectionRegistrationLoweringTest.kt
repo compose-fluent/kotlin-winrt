@@ -22,6 +22,8 @@ import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI
+import org.jetbrains.kotlin.ir.types.classOrNull
+import org.jetbrains.kotlin.ir.types.isAny
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -34,7 +36,12 @@ import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 
 class NativeProjectionRegistrationLoweringTest {
-    @Test fun registration_edges_follow_executed_bodies_and_concrete_type_arguments() {
+    @Test fun registration_edges_follow_executed_bodies_and_concrete_type_arguments() = exercise(false)
+
+    @Test fun validated_layout_accepts_an_independent_policy_before_the_handle_and_keeps_custom_initializers() =
+        exercise(true)
+
+    private fun exercise(withLayout: Boolean) {
         // Exercise the Native IR pass with the JVM backend for fast, observable execution.
         // Actual Native optimized linking is additionally covered by the KMP WinUI fixture.
         val root = Files.createTempDirectory("native-demand-registration").toFile()
@@ -152,7 +159,7 @@ class NativeProjectionRegistrationLoweringTest {
                 fun staticOnly(): Int = StaticOnly.answer()
                 fun concurrentUse() = ConcurrentOnly()
                 fun constructedElsewhere() = Late()
-                fun lookupTypeName(): String? = NameReader().type()?.simpleName
+                fun lookupTypeName(): String? = NameReader().type()?.simpleName ?: NameReader().type()?.simpleName
                 private fun sdkDevelopmentMetadata() {
                     StaticOnly.unused()
                     // Native must retain these SDK accessors for live XAML updates.
@@ -201,18 +208,35 @@ class NativeProjectionRegistrationLoweringTest {
                     return registrations.toSet()
                 }
             """.trimIndent()) }
-            val runtime = File(root, "Registry.kt").apply { writeText("""
+            val runtime = File(root, if (withLayout) "LayoutRegistry.kt" else "Registry.kt").apply { writeText("""
                 package io.github.composefluent.winrt.runtime
                 annotation class WinRTMetadataType(val name: String, val kind: Kind) {
                     enum class Kind { Interface, RuntimeClass }
                 }
-                class Guid(val text: String)
+                class Guid(val text: String) {
+                    constructor(low: Long, high: Long, canonical: String) : this(canonical)
+                }
+                enum class WinRTObjectReferenceMarshalingType { Agile }
                 class WinRTTypeHandle(val name: String, val interfaceId: Guid)
                 fun acquireInterfaceReference(value: String, iid: Guid) = value + iid.text
                 object ComWrappersSupport {
                     var factory: ((String) -> Any)? = null
+                    fun registerSealedRuntimeClassFactory(handle: WinRTTypeHandle, wrap: (String) -> Any) {
+                        check(handle.name == "Demand.Constructed")
+                        check("ReceiverContract" in demand.registrations)
+                        demand.mark("sealedFactory")
+                    }
                     fun registerInterfaceProjectionFactory(handle: WinRTTypeHandle, wrap: (String) -> Any): Boolean {
-                        check(handle.name == "demand.Generated" && handle.interfaceId.text == "iid")
+                        if (handle.name == "demand.Annotated") {
+                            demand.mark("annotatedFactory")
+                            return true
+                        }
+                        if (handle.name == "demand.Sibling") {
+                            check(handle.interfaceId.text == "00000002-0000-0000-0000-000000000000")
+                            demand.mark("siblingFactory")
+                            return true
+                        }
+                        check(handle.name == "demand.Generated" && handle.interfaceId.text == "00000001-0000-0000-0000-000000000000")
                         check(factory == null)
                         factory = wrap
                         return true
@@ -224,7 +248,7 @@ class NativeProjectionRegistrationLoweringTest {
                 object Projections {
                     fun registerGeneratedRuntimeClass(type: kotlin.reflect.KClass<*>, handle: WinRTTypeHandle, base: String,
                         defaultType: kotlin.reflect.KClass<*>, name: String, signature: String) {
-                        check(handle.name == "Demand.Descriptor" && defaultType == String::class && base.isEmpty())
+                        check(handle.name == "Demand." + type.simpleName && defaultType == String::class && base.isEmpty())
                         demand.mark(type.simpleName!!)
                         demand.mark("typed")
                     }
@@ -260,28 +284,46 @@ class NativeProjectionRegistrationLoweringTest {
                 package demand
                 import io.github.composefluent.winrt.runtime.*
                 import io.github.composefluent.winrt.projections.support.*
+                open class HandleBase(val handle: WinRTTypeHandle)
+                @WinRTMetadataType("Demand.Constructed", WinRTMetadataType.Kind.RuntimeClass)
+                class Constructed : HandleBase(Metadata.TYPE_HANDLE), ReceiverContract {
+                    fun read() = this.hashCode()
+                    companion object Metadata {
+                        const val TYPE_NAME = "Demand.Constructed"
+                        val DEFAULT_INTERFACE_IID = Guid("00000001-0000-0000-0000-000000000000")
+                        val TYPE_HANDLE = WinRTTypeHandle(TYPE_NAME, DEFAULT_INTERFACE_IID)
+                        val MARSHALING_TYPE = WinRTObjectReferenceMarshalingType.Agile
+                        init {
+                            ComWrappersSupport.registerSealedRuntimeClassFactory(TYPE_HANDLE) { it }
+                            registerRuntimeClass_current(Constructed::class, TYPE_HANDLE, "", String::class, "I", "{00000001-0000-0000-0000-000000000000}")
+                        }
+                    }
+                }
+                fun policy() = Constructed.MARSHALING_TYPE
                 @WinRTMetadataType("Demand.Descriptor", WinRTMetadataType.Kind.RuntimeClass)
                 class Descriptor {
                     companion object Metadata {
                         const val TYPE_NAME = "Demand.Descriptor"
-                        val DEFAULT_INTERFACE_IID = Guid("iid")
+                        ${if (withLayout) "val MARSHALING_TYPE = WinRTObjectReferenceMarshalingType.Agile" else ""}
+                        val DEFAULT_INTERFACE_IID = Guid("00000001-0000-0000-0000-000000000000")
                         val TYPE_HANDLE = WinRTTypeHandle(TYPE_NAME, DEFAULT_INTERFACE_IID)
-                        init { registerRuntimeClass_current(Descriptor::class, TYPE_HANDLE, "", String::class, "I", "{iid}") }
+                        init { registerRuntimeClass_current(Descriptor::class, TYPE_HANDLE, "", String::class, "I", "{00000001-0000-0000-0000-000000000000}") }
                     }
                 }
                 @WinRTMetadataType("Demand.Legacy", WinRTMetadataType.Kind.RuntimeClass)
                 class Legacy {
                     companion object Metadata {
-                        val DEFAULT_INTERFACE_IID = Guid("iid")
+                        val DEFAULT_INTERFACE_IID = Guid("00000001-0000-0000-0000-000000000000")
                         val TYPE_HANDLE = WinRTTypeHandle("Demand.Legacy", DEFAULT_INTERFACE_IID)
-                        init { registerRuntimeClass_legacy(Legacy::class, TYPE_HANDLE, "", String::class, "I", "{iid}") }
+                        init { registerRuntimeClass_legacy(Legacy::class, TYPE_HANDLE, "", String::class, "I", "{00000001-0000-0000-0000-000000000000}") }
                     }
                 }
                 fun descriptorTypes() = listOf(Descriptor::class, Legacy::class)
                 @WinRTMetadataType("Demand.Generated", WinRTMetadataType.Kind.Interface)
                 interface Generated {
                     companion object Metadata {
-                        val IID = Guid("iid")
+                        // The normal call-site pass has already prepared metadata GUIDs before identity lowering.
+                        val IID = Guid(1L, 0L, "00000001-0000-0000-0000-000000000000")
                         val TYPE_HANDLE = WinRTTypeHandle("demand.Generated", IID)
                         init { ComWrappersSupport.registerInterfaceProjectionFactory(TYPE_HANDLE) { wrap(it) } }
                         internal fun acquireInterface(value: String, iid: Guid) = acquireInterfaceReference(value, iid)
@@ -290,6 +332,8 @@ class NativeProjectionRegistrationLoweringTest {
                 }
                 fun identityOnly() = Generated::class
                 fun localIdentity() = identityOnly()
+                fun useDeferred() = Deferred.call()
+                fun useDeferredValue() = Deferred
                 fun loadForeignObject() = sdk.Published
                 fun directHandle() = Generated.TYPE_HANDLE
                 fun directIid() = Generated.IID
@@ -298,6 +342,53 @@ class NativeProjectionRegistrationLoweringTest {
                 fun computedHandle() = run { mark("computed"); Generated.Metadata }.TYPE_HANDLE
                 fun dynamicWrap(): String = ComWrappersSupport.factory!!("wrapped:") as String
                 fun external() = sdk.Widget::class
+            """.trimIndent()) }
+            val sibling = File(root, "Sibling.kt").apply { writeText("""
+                @file:Suppress("KOTLIN_WINRT_GENERATED")
+                package demand
+                import io.github.composefluent.winrt.runtime.*
+                @WinRTMetadataType("Demand.Sibling", WinRTMetadataType.Kind.Interface)
+                interface Sibling {
+                    companion object Metadata {
+                        val IID = Guid("00000002-0000-0000-0000-000000000000")
+                        val TYPE_HANDLE = WinRTTypeHandle("demand.Sibling", IID)
+                        init { ComWrappersSupport.registerInterfaceProjectionFactory(TYPE_HANDLE) { it } }
+                    }
+                }
+                fun siblingHandle() = Sibling.TYPE_HANDLE
+                fun otherFileHandle() = Generated.TYPE_HANDLE
+
+                @Target(AnnotationTarget.FIELD)
+                annotation class KeepField
+                @WinRTMetadataType("Demand.Annotated", WinRTMetadataType.Kind.Interface)
+                interface Annotated {
+                    companion object Metadata {
+                        @field:KeepField val IID = Guid("00000003-0000-0000-0000-000000000000")
+                        val TYPE_HANDLE = WinRTTypeHandle("demand.Annotated", IID)
+                        init { ComWrappersSupport.registerInterfaceProjectionFactory(TYPE_HANDLE) { it } }
+                    }
+                }
+            """.trimIndent()) }
+            val deferred = File(root, "Deferred.kt").apply { writeText("""
+                @file:Suppress("${NativeProjectionEvidence.LAZY_OBJECT_MARKER}")
+                package demand
+                object Deferred {
+                    fun call() = sdk.Published
+                    fun name() = "Demand.NamedOnly"
+                }
+            """.trimIndent()) }
+            val eager = File(root, "Eager.kt").apply { writeText("""
+                @file:Suppress("${NativeProjectionEvidence.LAZY_OBJECT_MARKER}")
+                package demand
+                object Eager
+                val initialized = sdk.Published
+            """.trimIndent()) }
+            val registrar = File(root, "Registrar.kt").apply { writeText("""
+                package demand
+                object Registrar {
+                    private val token = registerOnce()
+                    private fun registerOnce() {}
+                }
             """.trimIndent()) }
             val output = File(root, "classes")
             val messages = ByteArrayOutputStream()
@@ -323,11 +414,24 @@ class NativeProjectionRegistrationLoweringTest {
             val exit = PrintStream(messages).use { K2JVMCompiler().exec(it,
                 "-no-stdlib", "-no-reflect", "-Xverify-ir=error", "-classpath", listOf(stdlib, sdk).joinToString(File.pathSeparator),
                 "-Xplugin=${plugins.joinToString(",")}", "-d", output.absolutePath,
-                input.absolutePath, calls.absolutePath, runtime.absolutePath, support.absolutePath, identities.absolutePath) }
+                input.absolutePath, calls.absolutePath, runtime.absolutePath, support.absolutePath, identities.absolutePath,
+                sibling.absolutePath, deferred.absolutePath, eager.absolutePath, registrar.absolutePath) }
             assertEquals(messages.toString(), ExitCode.OK, exit)
             // Isolate the generated registry from the real runtime on the test classpath.
             fun isolated() = URLClassLoader(arrayOf(output.toURI().toURL(), sdk.toURI().toURL(), stdlib.toURI().toURL()),
                 ClassLoader.getPlatformClassLoader())
+            isolated().use { loader ->
+                // Simulate an external consumer that references only the public companion.
+                // No call in the lowered module may trigger registration on its behalf.
+                val metadata = loader.loadClass("demand.Generated").getField("Metadata").get(null)
+                val support = loader.loadClass("io.github.composefluent.winrt.runtime.ComWrappersSupport")
+                assertNotNull(support.getMethod("getFactory").invoke(support.getField("INSTANCE").get(null)))
+                val handle = metadata.javaClass.getMethod("getTYPE_HANDLE").invoke(metadata)
+                val iid = metadata.javaClass.getMethod("getIID").invoke(metadata)
+                val fixture = loader.loadClass("demand.IdentitiesKt")
+                assertSame(handle, fixture.getMethod("directHandle").invoke(null))
+                assertSame(iid, fixture.getMethod("storedIid").invoke(null))
+            }
             isolated().use { loader ->
                 val fixture = loader.loadClass("demand.IdentitiesKt")
                 val counts = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts")
@@ -336,15 +440,38 @@ class NativeProjectionRegistrationLoweringTest {
                 assertSame(handle, fixture.getMethod("directHandle").invoke(null))
                 val iid = fixture.getMethod("storedIid").invoke(null)
                 assertSame(iid, fixture.getMethod("directIid").invoke(null))
-                assertEquals("query:iid", fixture.getMethod("query").invoke(null))
+                assertEquals("query:00000001-0000-0000-0000-000000000000", fixture.getMethod("query").invoke(null))
                 assertEquals(mapOf("Generated" to 1), counts.invoke(null))
-                assertEquals("wrapped:iid", fixture.getMethod("dynamicWrap").invoke(null))
+                assertEquals("wrapped:00000001-0000-0000-0000-000000000000", fixture.getMethod("dynamicWrap").invoke(null))
                 assertEquals(mapOf("Generated" to 1, "full" to 1), counts.invoke(null))
                 assertSame(handle, fixture.getMethod("computedHandle").invoke(null))
                 assertSame(iid, fixture.getMethod("directIid").invoke(null))
                 assertEquals(mapOf("Generated" to 1, "full" to 1, "computed" to 1), counts.invoke(null))
+                val siblingFile = loader.loadClass("demand.SiblingKt")
+                assertSame(handle, siblingFile.getMethod("otherFileHandle").invoke(null))
+                assertFalse("siblingFactory" in (counts.invoke(null) as Map<*, *>))
+                val other = siblingFile.getMethod("siblingHandle")
+                val second = other.invoke(null)
+                assertNotSame(handle, second)
+                assertSame(second, other.invoke(null))
+                assertEquals(1, (counts.invoke(null) as Map<*, *>)["siblingFactory"])
+                val annotated = loader.loadClass("demand.Annotated").getField("Metadata")
+                repeat(2) { annotated.get(null) }
+                assertEquals(1, (counts.invoke(null) as Map<*, *>)["annotatedFactory"])
                 repeat(2) { fixture.getMethod("external").invoke(null) }
                 assertEquals(1, (counts.invoke(null) as Map<*, *>)["Hidden"])
+            }
+            isolated().use { loader ->
+                val instance = loader.loadClass("demand.Constructed").getConstructor().newInstance()
+                repeat(2) { assertEquals(instance.hashCode(), instance.javaClass.getMethod("read").invoke(instance)) }
+                val metadata = instance.javaClass.getField("Metadata").get(null)
+                assertSame(instance.javaClass.getMethod("getHandle").invoke(instance),
+                    metadata.javaClass.getMethod("getTYPE_HANDLE").invoke(metadata))
+                val policy = loader.loadClass("demand.IdentitiesKt").getMethod("policy").invoke(null)
+                assertEquals("Agile", policy.toString())
+                assertSame(policy, metadata.javaClass.getMethod("getMARSHALING_TYPE").invoke(metadata))
+                val counts = loader.loadClass("demand.UseKt").getMethod("getRegistrationCounts").invoke(null)
+                assertEquals(mapOf("ReceiverContract" to 1, "sealedFactory" to 1, "Constructed" to 1, "typed" to 1), counts)
             }
             isolated().use { loader ->
                 val types = loader.loadClass("demand.IdentitiesKt").getMethod("descriptorTypes")
@@ -412,10 +539,15 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 val entries = listOf("Base", "Used", "GenericOnly", "NamedOnly", "Unused", "Choice", "SignatureOnly", "StaticOnly", "Instance", "InstanceBase", "XamlOnly", "MetadataOnly", "ConcurrentOnly", "Late", "NameReader", "GetterOnly").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", if (it == "Choice") "Enum" else "RuntimeClass", "",
                         if (it in listOf("Used", "Choice", "XamlOnly", "Late", "GetterOnly")) "demand.$it.Metadata" else "", "")
-                } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver", "Descriptor", "Legacy").map {
+                } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver", "Descriptor", "Legacy", "Constructed").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "RuntimeClass", "", "demand.$it.Metadata", "")
                 } + KotlinWinRTProjectionRegistrarEntry("demand.LayeredReceiver", "Demand.LayeredReceiver", "RuntimeClass", "", "", "") +
-                    KotlinWinRTProjectionRegistrarEntry("demand.Generated", "Demand.Generated", "Interface", "", "demand.Generated.Metadata", "iid") +
+                    KotlinWinRTProjectionRegistrarEntry("demand.Generated", "Demand.Generated", "Interface", "", "demand.Generated.Metadata",
+                        "00000001-0000-0000-0000-000000000000") +
+                    KotlinWinRTProjectionRegistrarEntry("demand.Sibling", "Demand.Sibling", "Interface", "", "demand.Sibling.Metadata",
+                        "00000002-0000-0000-0000-000000000000") +
+                    KotlinWinRTProjectionRegistrarEntry("demand.Annotated", "Demand.Annotated", "Interface", "", "demand.Annotated.Metadata",
+                        "00000003-0000-0000-0000-000000000000") +
                     KotlinWinRTProjectionRegistrarEntry("sdk.Hidden", "Sdk.Hidden", "Interface", "", "", "a11") +
                     KotlinWinRTProjectionRegistrarEntry("sdk.Widget", "Sdk.Widget", "RuntimeClass", "",
                         "sdk.Widget.Metadata", "", "rc(Sdk.Widget;{A11})") +
@@ -430,6 +562,19 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 check(!facts.provesIdentityOnly(initial))
                 check("external-object" in facts.openBoundaries) { facts }
                 val local = collector.nativeEvidence(moduleFragment)
+                fun source(name: String) = moduleFragment.files.single { it.fileEntry.name.endsWith(name) }
+                check("Demand.NamedOnly" in collector.collectNameBasedTypes(source("Deferred.kt"), local))
+                collector.collectNameBasedTypes(source("Registrar.kt"), local)
+                val eager = collector.nativeEvidence(moduleFragment)
+                collector.collectNameBasedTypes(source("Eager.kt"), eager)
+                check("external-object" in eager.finish(false).openBoundaries)
+                for (name in listOf("useDeferred", "useDeferredValue")) {
+                    val use = collector.nativeEvidence(moduleFragment)
+                    val method = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrSimpleFunction>()
+                        .single { it.name.asString() == name }
+                    collector.collectNameBasedTypes(method, use)
+                    check("external-object" in use.finish(false).openBoundaries) { use.finish(false) }
+                }
                 val identityUses = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrSimpleFunction>()
                     .filter { it.name.asString() in setOf("identityOnly", "localIdentity") }
                     .map { collector.discover(it, collector.collectNameBasedTypes(it, local)).usage }
@@ -481,17 +626,62 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 check("Demand.GenericOnly" in constructed) { "Factory object references must retain factories: $constructed" }
                 check("Demand.SignatureOnly" !in constructed) { "Ordinary type-only uses must not construct: $constructed" }
                 check("Demand.XamlOnly" !in constructed) { "XAML type identity must not retain activation factories: $constructed" }
-                lowerNativeProjectionRegistrations(moduleFragment, pluginContext, entries)
+                val lookups = mutableListOf<List<String>>()
+                val layouts = if (moduleFragment.files.any { it.fileEntry.name.endsWith("LayoutRegistry.kt") }) {
+                    fun entry(name: String) = entries.single { it.kotlinClassName == "demand.$name" }
+                    val iid = "00000001-0000-0000-0000-000000000000"
+                    listOf(
+                        NativeProjectionIdentityLayout(entry("Generated"), NativeProjectionIdentityLayout.Factory.Interface, iid),
+                        NativeProjectionIdentityLayout(entry("Sibling"), NativeProjectionIdentityLayout.Factory.Interface,
+                            "00000002-0000-0000-0000-000000000000"),
+                        NativeProjectionIdentityLayout(entry("Annotated"), NativeProjectionIdentityLayout.Factory.Interface,
+                            "00000003-0000-0000-0000-000000000000"),
+                        NativeProjectionIdentityLayout(entry("Descriptor"), NativeProjectionIdentityLayout.Factory.None,
+                            iid, "I", "kotlin.String", "{$iid}", "Agile"),
+                        NativeProjectionIdentityLayout(entry("Constructed"), NativeProjectionIdentityLayout.Factory.SealedRuntimeClass,
+                            iid, "I", "kotlin.String", "{$iid}", "Agile"),
+                        NativeProjectionIdentityLayout(entry("Legacy"), NativeProjectionIdentityLayout.Factory.None,
+                            iid, "I", "kotlin.String", "{$iid}"),
+                    ).associateBy { it.entry.kotlinClassName }
+                } else null
+                lowerNativeProjectionRegistrations(moduleFragment, pluginContext, entries,
+                    onTypeNameLookup = { lookups.add(it.split('\t')) }, identityLayouts = layouts)
+                check(lookups.size == 2 && lookups.map { it[1] }.distinct().size == 2) { lookups }
+                check(lookups.all { row ->
+                    row.size == 6 && row[0] == "Calls.kt" && row[2] == "lookupTypeName" &&
+                        row[3] == "demand.NameReader.type" && row[4] == "module" && row[5].toInt() > 0
+                } && lookups.map { it.last() }.distinct().size == 1) { lookups }
                 // The benchmark C++/WinRT consume_ shim uses its receiver without
                 // a type lookup. Only a proven constructor path can cover that edge.
                 val classes = moduleFragment.files.flatMap { it.declarations }.filterIsInstance<IrClass>()
                     .associateBy { it.name.asString() }
+                val holders = listOf("Generated", "Sibling").map { classes.getValue("WinRTId\$$it") }
+                val storage = holders.first().superTypes.single()
+                check(!storage.isAny() && holders.last().superTypes.single() == storage) {
+                    "Identical handle layouts must share storage code across files"
+                }
+                val sharedFields = storage.classOrNull!!.owner.declarations.filterIsInstance<IrProperty>()
+                check(sharedFields.map { it.name.asString() } == listOf("TYPE_HANDLE"))
+                val companion = classes.getValue("Generated").declarations.filterIsInstance<IrClass>().single { it.isCompanion }
+                check(companion.declarations.none { it is IrAnonymousInitializer })
+                val identityProperties = companion.declarations.filterIsInstance<IrProperty>()
+                check(identityProperties.map { it.name.asString() } == listOf("IID", "TYPE_HANDLE"))
+                check(identityProperties.all { it.backingField == null && it.getter != null })
+                // A field annotation is observable even when its getter is a plain read.
+                check("WinRTId\$Annotated" !in classes)
+                val annotated = classes.getValue("Annotated").declarations.filterIsInstance<IrClass>().single { it.isCompanion }
+                check(annotated.declarations.filterIsInstance<IrProperty>().single { it.name.asString() == "IID" }
+                    .backingField!!.annotations.isNotEmpty())
+                val withPolicy = classes.getValue("WinRTId\$Constructed").superTypes.single()
+                check(withPolicy != storage && withPolicy.classOrNull!!.owner.declarations.filterIsInstance<IrProperty>()
+                    .map { it.name.asString() } == listOf("TYPE_HANDLE", "MARSHALING_TYPE"))
                 fun roots(owner: String, method: String) = (classes.getValue(owner).declarations
                     .filterIsInstance<IrSimpleFunction>().single { it.name.asString() == method }.body as IrBlockBody)
                     .statements.filterIsInstance<IrGetObjectValue>().map { it.symbol }
                 val inherited = roots("ConstantReceiver", "read").single()
                 check(roots("UnprovenReceiver", "read").single() == inherited)
                 check(roots("PreparedReceiver", "read").isEmpty())
+                check(roots("Constructed", "read").isEmpty()) { "The identity constructor must cover the receiver interface" }
                 val layered = classes.getValue("LayeredReceiver").declarations.filterIsInstance<IrSimpleFunction>()
                 fun shared(method: String) = ((layered.single { it.name.asString() == method }.body as IrBlockBody)
                     .statements.first() as IrCall).symbol.owner

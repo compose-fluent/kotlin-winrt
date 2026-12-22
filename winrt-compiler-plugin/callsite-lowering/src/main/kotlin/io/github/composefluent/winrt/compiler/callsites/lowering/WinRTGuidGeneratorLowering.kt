@@ -281,6 +281,9 @@ internal fun org.jetbrains.kotlin.ir.declarations.IrClass.winRTGuidSignature(
     return declared ?: fqNameWhenAvailable?.asString()?.let(signatures::get)?.takeIf(String::isNotBlank)
 }
 
+/** Identity lowering runs after this pass and must check the prepared ABI words as well as the text. */
+fun IrConstructorCall.constantWinRTGuid(): String? = constantGuid()
+
 private fun IrExpression.constantGuid(): String? = when (this) {
     is IrConstructorCall -> {
         if (symbol.owner.parentClassOrNull?.fqNameWhenAvailable?.asString() != GUID_FQ_NAME) return null

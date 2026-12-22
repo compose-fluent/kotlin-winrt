@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.compiler
 
+import io.github.composefluent.winrt.compiler.callsites.lowering.constantWinRTGuid
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
 import org.jetbrains.kotlin.descriptors.ClassKind
@@ -33,13 +34,16 @@ internal fun splitNativeProjectionIdentities(
     module: IrModuleFragment,
     context: IrPluginContext,
     byClass: Map<String, List<KotlinWinRTProjectionRegistrarEntry>>,
+    layouts: Map<String, NativeProjectionIdentityLayout>? = null,
 ): NativeProjectionIdentities {
     val split = NativeProjectionIdentities()
     val metadataMarker = FqName("io.github.composefluent.winrt.runtime.WinRTMetadataType")
+    val storageByShape = mutableMapOf<List<IrType>, IdentityStorage>()
     val generatedFiles = module.files.filter { it.isKotlinWinRTGeneratedFile() }
     for (file in generatedFiles) for (owner in file.declarations.filterIsInstance<IrClass>()) {
         val entry = byClass[owner.fqNameWhenAvailable?.asString()]?.singleOrNull() ?: continue
         if (entry.metadataClassName.isEmpty() || owner.typeParameters.isNotEmpty()) continue
+        val layout = if (layouts == null) null else layouts[entry.kotlinClassName]?.takeIf { it.entry == entry } ?: continue
         val marker = owner.getAnnotation(metadataMarker) ?: continue
         if ((marker.arguments.getOrNull(0) as? IrConst)?.value != entry.projectedTypeName ||
             (marker.arguments.getOrNull(1) as? IrGetEnumValue)?.symbol?.owner?.name?.asString() != entry.kind) continue
@@ -53,25 +57,35 @@ internal fun splitNativeProjectionIdentities(
         } ?: continue
         if (!metadata.isCompanion || metadata.superTypes.any { !it.isAny() }) continue
         val properties = metadata.declarations.filterIsInstance<IrProperty>()
-        val fields = properties.filterNot { it.isConst }.mapNotNull { it.backingField }
+        val declared = properties.filterNot { it.isConst }.mapNotNull { it.backingField }
+        // Old sources have no layout. Keep their exact order check. A current
+        // producer can reorder only the recognized, independently checked fields.
+        val fields = if (layout == null) declared else layout.resolveFields(declared) ?: continue
         if (fields.size !in 2..3 || fields[0].name.asString() != iid || fields[1].name.asString() != "TYPE_HANDLE") continue
-        if (fields.size == 3 && (fields[2].name.asString() != "MARSHALING_TYPE" ||
-            fields[2].initializer?.expression !is IrGetEnumValue)) continue
-        if (!fields.all { it.isFinal && it.correspondingPropertySymbol?.owner?.getter?.origin ==
-                IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR }) continue
+        if (fields.size == 3) {
+            val policy = fields[2].initializer?.expression as? IrGetEnumValue ?: continue
+            if (fields[2].name.asString() != "MARSHALING_TYPE" ||
+                policy.type.classFqName?.asString() != "io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType" ||
+                (layout != null && policy.symbol.owner.name.asString() != layout.marshaling)) continue
+        }
+        if (!fields.all { it.isPrivateIdentityField() }) continue
         val guid = fields[0].initializer?.expression as? IrConstructorCall ?: continue
         if (guid.type.classFqName?.asString() != "io.github.composefluent.winrt.runtime.Guid" ||
             guid.arguments.any { it != null && it !is IrConst }) continue
+        if (layout != null && !layout.iid.equals(guid.constantWinRTGuid(), ignoreCase = true)) continue
         val handle = fields[1].initializer?.expression as? IrConstructorCall ?: continue
-        if (handle.type.classFqName?.asString() != "io.github.composefluent.winrt.runtime.WinRTTypeHandle") continue
+        if (handle.type.classFqName?.asString() != "io.github.composefluent.winrt.runtime.WinRTTypeHandle" ||
+            handle.arguments.size != 2) continue
         val typeName = handle.arguments.getOrNull(0)
         if (typeName !is IrConst && (typeName as? IrCall)?.symbol?.owner?.correspondingPropertySymbol?.owner?.isConst != true) continue
+        if (layout != null && typeName.constantString() !=
+            (if (entry.kind == "Interface") entry.kotlinClassName else entry.projectedTypeName)) continue
         if ((handle.arguments.getOrNull(1) as? IrCall)?.symbol != fields[0].correspondingPropertySymbol?.owner?.getter?.symbol) continue
         val interfaceId = handle.type.classOrNull?.owner?.properties?.singleOrNull {
             it.name.asString() == "interfaceId" && !it.isVar
         }?.getter?.takeIf { it.returnType == guid.type } ?: continue
         val initializer = metadata.declarations.filterIsInstance<IrAnonymousInitializer>().singleOrNull() ?: continue
-        when (initializer.registrationKind(entry, fields[1])) {
+        when (initializer.registrationKind(entry, fields[1], layout)) {
             null -> continue
             ProjectionRegistration.Descriptor -> {
                 // A closed identity-only implementation already registers the
@@ -83,11 +97,104 @@ internal fun splitNativeProjectionIdentities(
             ProjectionRegistration.Factory -> Unit
         }
 
+        // Fold the sole initializer into a normal object constructor. A plugin
+        // may already have changed its control flow, in which case keep it intact.
+        val constructor = metadata.constructors.singleOrNull() ?: continue
+        val body = constructor.body as? IrBlockBody ?: continue
+        if (body.statements.size != 2 || body.statements.first() !is IrDelegatingConstructorCall ||
+            body.statements.last() !is IrInstanceInitializerCall) continue
         val name = Name.identifier("WinRTId\$" + owner.name.asString())
         if (file.declarations.any { it is IrClass && it.name == name }) continue
-        split.extract(context, file, name, entry, metadata, fields, initializer, interfaceId)
+        // IID is already part of the handle. Only the optional marshaling policy varies.
+        val values = fields.drop(1)
+        val storage = storageByShape.getOrPut(values.map { it.type }) {
+            IdentityStorage(context, module, file, values)
+        }
+        val identity = split.extract(context, file, name, metadata, fields, initializer, interfaceId, storage)
+        split.holders[entry] = identity
+        // An external KLIB may reference just the public companion.
+        body.statements += DeclarationIrBuilder(context, constructor.symbol).irGetObject(identity.symbol)
     }
     return split
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun IrField.isPrivateIdentityField(): Boolean =
+    isFinal && visibility == DescriptorVisibilities.PRIVATE && annotations.isEmpty() &&
+        correspondingPropertySymbol?.owner?.getter?.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun NativeProjectionIdentityLayout.resolveFields(fields: List<IrField>): List<IrField>? {
+    val expectedSize = if (marshaling.isEmpty()) 2 else 3
+    if (fields.size != expectedSize) return null
+    val iid = fields.singleOrNull { it.name.asString() == iidField } ?: return null
+    val handle = fields.singleOrNull { it.name.asString() == "TYPE_HANDLE" } ?: return null
+    if (marshaling.isEmpty()) return listOf(iid, handle)
+    val policy = fields.singleOrNull { it.name.asString() == "MARSHALING_TYPE" } ?: return null
+    return listOf(iid, handle, policy)
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun IrExpression?.constantString(): String? {
+    val literal = (this as? IrCall)?.symbol?.owner?.correspondingPropertySymbol?.owner
+        ?.takeIf { it.isConst }?.backingField?.initializer?.expression ?: this
+    return (literal as? IrConst)?.value as? String
+}
+
+/**
+ * The base stores only constructor arguments. Each identity object still owns
+ * its handle creation, factory and registration. No reference from this class
+ * can initialize an unrelated projection.
+ */
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private class IdentityStorage(
+    context: IrPluginContext,
+    module: IrModuleFragment,
+    file: IrFile,
+    fields: List<IrField>,
+) {
+    val owner = context.irFactory.buildClass {
+        val key = fields.joinToString(prefix = "${module.name}|") { it.type.classFqName.toString() }
+        name = Name.identifier("WinRTIdentityFields_" + key.projectionSymbolSuffix(12))
+        kind = ClassKind.CLASS
+        visibility = DescriptorVisibilities.INTERNAL
+        modality = Modality.ABSTRACT
+    }.apply {
+        parent = file
+        superTypes = listOf(context.irBuiltIns.anyType)
+        createThisReceiverParameter()
+    }
+    val constructor = owner.addConstructor {
+        isPrimary = true
+        visibility = DescriptorVisibilities.PROTECTED
+    }
+    private val properties = fields.associate { source ->
+        val property = owner.addProperty {
+            name = source.name
+            visibility = DescriptorVisibilities.INTERNAL
+        }
+        property.addBackingField {
+            type = source.type
+            visibility = DescriptorVisibilities.PRIVATE
+            isFinal = true
+        }
+        property.addDefaultGetter(owner, context.irBuiltIns)
+        source.name to property
+    }
+
+    fun getter(field: IrField) = requireNotNull(properties.getValue(field.name).getter)
+
+    init {
+        constructor.body = DeclarationIrBuilder(context, constructor.symbol).irBlockBody {
+            +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
+            for (property in properties.values) {
+                val field = requireNotNull(property.backingField)
+                val value = constructor.addValueParameter(field.name.asString(), field.type)
+                +irSetField(irGet(owner.thisReceiver!!), field, irGet(value))
+            }
+        }
+        file.declarations += owner
+    }
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)
@@ -95,12 +202,12 @@ private fun NativeProjectionIdentities.extract(
     context: IrPluginContext,
     file: IrFile,
     identityName: Name,
-    entry: KotlinWinRTProjectionRegistrarEntry,
     metadata: IrClass,
     fields: List<IrField>,
     initializer: IrAnonymousInitializer,
     interfaceId: IrSimpleFunction,
-) {
+    storage: IdentityStorage,
+): IrClass {
     val identity = context.irFactory.buildClass {
         name = identityName
         kind = ClassKind.OBJECT
@@ -108,7 +215,7 @@ private fun NativeProjectionIdentities.extract(
         modality = Modality.FINAL
     }.apply {
         parent = file
-        superTypes = listOf(context.irBuiltIns.anyType)
+        superTypes = listOf(storage.owner.defaultType)
         createThisReceiverParameter()
     }
     val ctor = identity.addConstructor {
@@ -121,36 +228,28 @@ private fun NativeProjectionIdentities.extract(
     val (iid, handle) = fields
     val newHandle = requireNotNull(handle.initializer).expression as IrConstructorCall
     newHandle.arguments[1] = requireNotNull(iid.initializer).expression
-    val moved = fields.drop(1).associateWith { original ->
-        val property = identity.addProperty {
-            name = original.name
-            visibility = DescriptorVisibilities.INTERNAL
+    val initializers = fields.drop(1).map { requireNotNull(it.initializer).expression }
+    val getters = fields.associate { field ->
+        val property = requireNotNull(field.correspondingPropertySymbol).owner
+        val source = requireNotNull(property.getter)
+        val read = if (field === iid) {
+            NativeProjectionIdentities.Read(identity, storage.getter(handle), interfaceId)
+        } else {
+            NativeProjectionIdentities.Read(identity, storage.getter(field))
         }
-        val field = property.addBackingField {
-            type = original.type
-            visibility = DescriptorVisibilities.PRIVATE
-            isFinal = true
-        }
-        property.addDefaultGetter(identity, context.irBuiltIns)
-        val source = requireNotNull(original.correspondingPropertySymbol?.owner?.getter)
-        reads[source.symbol] = NativeProjectionIdentities.Read(requireNotNull(property.getter))
-        field
+        // Keep the original getter symbol and its visibility for external consumers.
+        // Both access paths return the same object, even for a computed receiver.
+        property.backingField = null
+        source.origin = IrDeclarationOrigin.DEFINED
+        source.body = DeclarationIrBuilder(context, source.symbol).irBlockBody { +irReturn(read.build(this)) }
+        source.symbol to read
     }
-    val handleGetter = requireNotNull(moved.getValue(handle).correspondingPropertySymbol?.owner?.getter)
-    val iidRead = NativeProjectionIdentities.Read(handleGetter, interfaceId)
-    reads[requireNotNull(iid.correspondingPropertySymbol?.owner?.getter).symbol] = iidRead
-    iid.initializer = DeclarationIrBuilder(context, iid.symbol).run { irExprBody(iidRead.build(this)) }
+    reads.putAll(getters)
     val constants = metadata.declarations.filterIsInstance<IrProperty>().filter { it.isConst }
         .associate { it.getter?.symbol to it.backingField?.initializer?.expression }
-    val getters = fields.associateBy { it.correspondingPropertySymbol?.owner?.getter?.symbol }
     val redirect = object : IrElementTransformerVoid() {
         override fun visitCall(expression: IrCall): IrExpression {
-            getters[expression.symbol]?.let { field ->
-                if (field === iid) return builder.irCall(interfaceId.symbol).apply {
-                    dispatchReceiver = builder.irGetField(builder.irGet(identity.thisReceiver!!), moved.getValue(handle))
-                }
-                return builder.irGetField(builder.irGet(identity.thisReceiver!!), moved.getValue(field))
-            }
+            getters[expression.symbol]?.let { return it.build(builder, builder.irGet(identity.thisReceiver!!)) }
             val constant = (constants[expression.symbol] as? IrConst)?.value as? String
             if (constant != null) return builder.irString(constant)
             return super.visitCall(expression)
@@ -164,14 +263,10 @@ private fun NativeProjectionIdentities.extract(
         }
     }
     ctor.body = builder.irBlockBody {
-        +irDelegatingConstructorCall(context.irBuiltIns.anyClass.owner.constructors.single())
-        for ((source, destination) in moved) {
-            val expression = requireNotNull(source.initializer).expression
-            expression.transformChildrenVoid(redirect)
-            +irSetField(irGet(identity.thisReceiver!!), destination, expression)
-            source.initializer = DeclarationIrBuilder(context, source.symbol).run {
-                val getter = requireNotNull(destination.correspondingPropertySymbol?.owner?.getter)
-                irExprBody(irCall(getter.symbol).apply { dispatchReceiver = irGetObject(identity.symbol) })
+        +irDelegatingConstructorCall(storage.constructor).also { call ->
+            initializers.forEachIndexed { index, argument ->
+                argument.transformChildrenVoid(redirect)
+                call.arguments[index] = argument
             }
         }
         initializer.body.transformChildrenVoid(redirect)
@@ -180,10 +275,10 @@ private fun NativeProjectionIdentities.extract(
     metadata.declarations.remove(initializer)
     ctor.body!!.patchDeclarationParents(ctor)
     file.declarations += identity
-    holders[entry] = identity
     for (function in metadata.declarations.filterIsInstance<IrSimpleFunction>()) {
         function.interfaceForwarder()?.let { forwarders[function.symbol] = it }
     }
+    return identity
 }
 
 // Only bypass a generated forwarding method with two unchanged arguments. This
@@ -203,9 +298,16 @@ private fun IrSimpleFunction.interfaceForwarder(): IrSimpleFunctionSymbol? {
 
 internal class NativeProjectionIdentities {
     @OptIn(UnsafeDuringIrConstructionAPI::class)
-    class Read(val getter: IrSimpleFunction, private val member: IrSimpleFunction? = null) {
-        fun build(builder: IrBuilderWithScope): IrExpression = with(builder) {
-            val value = irCall(getter.symbol).apply { dispatchReceiver = irGetObject((getter.parent as IrClass).symbol) }
+    class Read(
+        private val owner: IrClass,
+        val getter: IrSimpleFunction,
+        private val member: IrSimpleFunction? = null,
+    ) {
+        fun build(
+            builder: IrBuilderWithScope,
+            receiver: IrExpression = builder.irGetObject(owner.symbol),
+        ): IrExpression = with(builder) {
+            val value = irCall(getter.symbol).apply { dispatchReceiver = receiver }
             if (member == null) value else irCall(member.symbol).apply { dispatchReceiver = value }
         }
     }
@@ -244,6 +346,7 @@ private enum class ProjectionRegistration { Factory, Descriptor }
 private fun IrAnonymousInitializer.registrationKind(
     entry: KotlinWinRTProjectionRegistrarEntry,
     handle: IrField,
+    layout: NativeProjectionIdentityLayout?,
 ): ProjectionRegistration? {
     val calls = mutableListOf<IrCall>()
     fun IrCall.callee() = symbol.owner.fqNameWhenAvailable?.asString().orEmpty()
@@ -260,8 +363,12 @@ private fun IrAnonymousInitializer.registrationKind(
     }
     if (!body.statements.all(::collect)) return null
     val support = "io.github.composefluent.winrt.runtime.ComWrappersSupport."
+    val getter = handle.correspondingPropertySymbol?.owner?.getter?.symbol
+    fun IrExpression?.readsHandle() = (this as? IrCall)?.symbol == getter
     if (entry.kind == "Interface") return ProjectionRegistration.Factory.takeIf {
-        calls.singleOrNull()?.callee() == support + "registerInterfaceProjectionFactory"
+        calls.singleOrNull()?.callee() == support + "registerInterfaceProjectionFactory" &&
+            (layout == null || (layout.factory == NativeProjectionIdentityLayout.Factory.Interface &&
+                calls.single().arguments.getOrNull(1).readsHandle()))
     }
     val operations = calls.filterNot {
         it.callee() == "io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic.ensureInitialized"
@@ -275,18 +382,32 @@ private fun IrAnonymousInitializer.registrationKind(
     if (arguments.size != 6 ||
         (arguments[0] as? IrClassReference)?.classType?.classFqName?.asString() != entry.kotlinClassName ||
         (arguments[2] as? IrConst)?.value != entry.baseTypeName) return null
+    if (layout != null) {
+        if (!arguments[1].readsHandle() ||
+            (arguments[3] as? IrClassReference)?.classType?.classFqName?.asString() != layout.defaultClass ||
+            arguments[4].constantString() != layout.defaultInterface ||
+            arguments[5].constantString() != layout.defaultSignature) return null
+        val factory = operations.first()
+        val input = factory.arguments.getOrNull(1)
+        val matches = when (layout.factory) {
+            NativeProjectionIdentityLayout.Factory.None -> operations.size == 1
+            NativeProjectionIdentityLayout.Factory.SealedRuntimeClass ->
+                factory.callee() == support + "registerSealedRuntimeClassFactory" && input.readsHandle()
+            NativeProjectionIdentityLayout.Factory.RuntimeClass ->
+                factory.callee() == support + "registerRuntimeClassFactory" && input.constantString() == entry.projectedTypeName
+            NativeProjectionIdentityLayout.Factory.Interface -> false
+        }
+        if (!matches) return null
+    }
     if (operations.size == 2) {
         val factory = operations.first().callee()
         return ProjectionRegistration.Factory.takeIf {
             factory == support + "registerRuntimeClassFactory" || factory == support + "registerSealedRuntimeClassFactory"
         }
     }
-    if (entry.interfaceIid.isNotEmpty() ||
-        (arguments[1] as? IrCall)?.symbol != handle.correspondingPropertySymbol?.owner?.getter?.symbol) return null
+    if (entry.interfaceIid.isNotEmpty() || !arguments[1].readsHandle()) return null
     val name = (handle.initializer?.expression as? IrConstructorCall)?.arguments?.getOrNull(0)
-    val constant = (name as? IrCall)?.symbol?.owner?.correspondingPropertySymbol?.owner
-        ?.takeIf { it.isConst }?.backingField?.initializer?.expression ?: name
-    if ((constant as? IrConst)?.value != entry.projectedTypeName) return null
+    if (name.constantString() != entry.projectedTypeName) return null
 
     // Older runtimes select a compatibility extension with the same simple
     // name. It does not register the owner, so the index is still required.

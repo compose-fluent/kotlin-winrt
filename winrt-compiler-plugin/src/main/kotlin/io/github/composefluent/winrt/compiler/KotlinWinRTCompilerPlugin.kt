@@ -489,15 +489,37 @@ class KotlinWinRTIrGenerationExtension(
                     ?.let(Path::of),
             )
         }
+        if (nativeTarget) {
+            val trace = usagePath?.resolveSibling(NativeProjectionEvidence.INDEX_TRACE_FILE)
+            val rows = mutableListOf<String>()
+            // A standalone implementation compile has no business output directory.
+            // Its module fallback can still be inspected with JDK debug logging.
+            val log = if (trace == null) System.getLogger("io.github.composefluent.winrt.compiler.TypeName") else null
+            val record: ((String) -> Unit)? = when {
+                trace != null -> { row -> rows.add(row) }
+                log != null && log.isLoggable(System.Logger.Level.DEBUG) ->
+                    { row -> log.log(System.Logger.Level.DEBUG, row) }
+                else -> null
+            }
+            lowerNativeProjectionRegistrations(moduleFragment, pluginContext, projectionRegistrarEntries,
+                collector, if (usagePath == null) null else discoveries.values.flatMap { it.entries }
+                    .distinct().sortedBy { it.kotlinClassName },
+                onTypeNameLookup = record,
+                identityLayouts = if (emitProjectionSupport && usagePath == null)
+                    nativeIdentityLayouts(compilerSupportEntries, projectionRegistrarEntries, projectionSupportOwnerIdentity)
+                    else null)
+            if (trace != null) {
+                writeStringIfChanged(trace, buildString {
+                    appendLine(NativeProjectionEvidence.INDEX_TRACE_HEADER)
+                    rows.sorted().forEach { appendLine(it) }
+                })
+            }
+        }
         if (moduleFragment.files.isEmpty()) {
             writeAuthoring()
             return
         }
-        if (nativeTarget) {
-            lowerNativeProjectionRegistrations(moduleFragment, pluginContext, projectionRegistrarEntries,
-                collector, if (usagePath == null) null else discoveries.values.flatMap { it.entries }
-                    .distinct().sortedBy { it.kotlinClassName })
-        } else {
+        if (!nativeTarget) {
             val projectionSupportInitialize = if (emitProjectionSupport) {
                 jvmInitializer ?: addProjectionSupportInitializerFunction(
                     moduleFragment = moduleFragment,
@@ -650,6 +672,19 @@ class KotlinWinRTIrGenerationExtension(
             description = "projection registrar input",
             read = ::readProjectionRegistrarEntries,
         )
+    }
+
+    private fun nativeIdentityLayouts(
+        manifest: List<KotlinWinRTCompilerSupportManifestEntry>,
+        registrations: List<KotlinWinRTProjectionRegistrarEntry>,
+        owner: String,
+    ): Map<String, NativeProjectionIdentityLayout>? {
+        val path = compilerSupportManifestPath?.takeIf(String::isNotBlank)?.let(Path::of)
+            ?.resolveSibling(NativeProjectionIdentityLayout.FILE_NAME) ?: return null
+        if (!Files.exists(path)) return null
+        val registrar = manifest.singleOrNull { it.kind == "projection-registrar" }
+        require(registrar?.owner == owner) { "Native identity layout $path has no unique registrar for $owner" }
+        return NativeProjectionIdentityLayout.decode(Files.readAllLines(path), owner, registrations)
     }
 
     private fun guidSignaturesForLowering(
@@ -1606,13 +1641,15 @@ class KotlinWinRTIrGenerationExtension(
     }
 }
 
-@OptIn(UnsafeDuringIrConstructionAPI::class)
 internal fun IrFile.isKotlinWinRTGeneratedFile(): Boolean =
+    hasWinRTFileMarker(KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER)
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+internal fun IrFile.hasWinRTFileMarker(marker: String): Boolean =
     annotations.any { annotation ->
         annotation.symbol.owner.parentClassOrNull?.fqNameWhenAvailable?.asString() == "kotlin.Suppress" &&
             annotation.arguments.any { argument ->
-                argument.stringConstantValue() == KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER ||
-                    KOTLIN_WINRT_GENERATED_SUPPRESS_MARKER in argument.stringArrayConstantValue()
+                argument.stringConstantValue() == marker || marker in argument.stringArrayConstantValue()
             }
     }
 

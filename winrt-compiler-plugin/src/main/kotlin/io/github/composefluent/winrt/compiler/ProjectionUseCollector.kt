@@ -43,7 +43,7 @@ internal class ProjectionUseCollector(
     private val byMetadata = entries.filter { it.metadataClassName.isNotBlank() }.groupBy { it.metadataClassName }
     private val byName = entries.groupBy { it.projectedTypeName }
 
-    fun nativeEvidence(module: IrModuleFragment) = NativeProjectionEvidenceCollector(byClass, module.files.toSet())
+    fun nativeEvidence(module: IrModuleFragment) = NativeProjectionEvidenceCollector(byClass, module.files)
 
     /** These runtime definitions carry type identity beside KClass and typed callbacks.
      * Their literal labels do not perform name-based activation/member lookup. CsWinRT
@@ -76,9 +76,14 @@ internal class ProjectionUseCollector(
     ): Set<String> = buildSet {
         if (byName.isEmpty()) return@buildSet
         element.acceptChildrenVoid(object : IrVisitorVoid() {
-            override fun visitFile(declaration: IrFile) { if (includeFile(declaration)) declaration.acceptChildrenVoid(this) }
+            private var currentEvidence = evidence?.takeIf { element !is IrFile || it.inspects(element) }
+            override fun visitFile(declaration: IrFile) {
+                if (!includeFile(declaration)) return
+                currentEvidence = evidence?.takeIf { it.inspects(declaration) }
+                declaration.acceptChildrenVoid(this)
+            }
             override fun visitElement(element: IrElement) {
-                evidence?.visit(element)
+                currentEvidence?.visit(element)
                 if (element is IrConst) (element.value as? String)?.let { name ->
                     byName[name]?.forEach { add(it.projectedTypeName) }
                 }
@@ -89,8 +94,10 @@ internal class ProjectionUseCollector(
 
     class RegistrationUses(
         val entries: List<KotlinWinRTProjectionRegistrarEntry>,
-        val needsTypeNameIndex: Boolean,
-    )
+        val typeNameLookups: List<IrCall>,
+    ) {
+        val needsTypeNameIndex get() = typeNameLookups.isNotEmpty()
+    }
 
     fun registrations(body: IrBody): RegistrationUses = scan(body, false, null) { true }
 
@@ -240,18 +247,21 @@ internal class ProjectionUseCollector(
             klass.superTypes.forEach(::type)
         }
         val visitor = object : IrVisitorVoid() {
-            var needsTypeNameIndex = false
+            var typeNameLookups: MutableList<IrCall>? = null
 
             override fun visitFile(declaration: IrFile) { if (includeFile(declaration)) declaration.acceptChildrenVoid(this) }
             override fun visitElement(element: IrElement) {
                 demand?.visit(element)
                 // A projected TypeName result needs the local name directory.
                 // Check it on the same walk that owns this body's dependencies.
-                if (!includeDeclarations && !needsTypeNameIndex && element is IrCall &&
+                if (!includeDeclarations && element is IrCall &&
                     element.type.classOrNull?.owner?.fqNameWhenAvailable?.asString() == "kotlin.reflect.KClass"
                 ) {
                     val owner = element.symbol.owner.parent as? IrClass
-                    needsTypeNameIndex = owner?.fqNameWhenAvailable?.asString() in byClass
+                    if (owner?.fqNameWhenAvailable?.asString() in byClass) {
+                        val calls = typeNameLookups ?: mutableListOf<IrCall>().also { typeNameLookups = it }
+                        calls.add(element)
+                    }
                 }
                 when (element) {
                     is IrExpression -> type(element.type)
@@ -294,6 +304,6 @@ internal class ProjectionUseCollector(
             }
         }
         element.acceptChildrenVoid(visitor)
-        return RegistrationUses(selected.sortedBy { it.kotlinClassName }, visitor.needsTypeNameIndex)
+        return RegistrationUses(selected.sortedBy { it.kotlinClassName }, visitor.typeNameLookups.orEmpty())
     }
 }
