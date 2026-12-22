@@ -3,7 +3,6 @@ package windows.foundation
 import io.github.composefluent.winrt.runtime.ComObjectReference
 import io.github.composefluent.winrt.runtime.ComVtableInvoker
 import io.github.composefluent.winrt.runtime.ComWrappersSupport
-import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.IID
 import io.github.composefluent.winrt.runtime.IInspectableReference
 import io.github.composefluent.winrt.runtime.IWinRTObject
@@ -55,12 +54,6 @@ internal object FoundationBuiltInProjectionRuntimeHooks {
             WinRTClosableObject(inspectable)
         }
     }
-
-    fun tryCreateProjectedReference(
-        value: Any,
-        interfaceId: Guid?,
-    ): ComObjectReference? =
-        null
 }
 
 class WinRTClosableObject(

@@ -346,7 +346,7 @@ internal class CcwRegistrationResolution internal constructor(
     private fun unregisteredLayout(value: Any): WinRTCcwDefinition {
         // Interface implementations follow the concrete Kotlin type. A late
         // projection mapping can still change the name reported by GetRuntimeClassName.
-        val name = platformRuntimeClassNameFor(value)
+        val name = defaultInspectableRuntimeClassNameFor(value)
         val current = unregisteredInterfaceLayout
         if (current != null && current.runtimeClassName == name) return current
         val interfaces = syntheticInterfaces.ifEmpty { defaultInspectableInterfaces }
@@ -456,6 +456,6 @@ internal object RuntimeRegistryResetSupport {
         TypeNameSupport.clearRegistriesForTests()
         Projections.clearRegistriesForTests()
         WinRTBuiltInProjectionRuntimeHooks.clearForTests()
-        platformEnsureInspectableProjectionInteropRegistered()
+        ensureInspectableProjectionInteropRegistered()
     }
 }

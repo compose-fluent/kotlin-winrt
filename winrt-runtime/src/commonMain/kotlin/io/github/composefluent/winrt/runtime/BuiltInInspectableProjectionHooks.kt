@@ -29,16 +29,9 @@ internal object WinRTBuiltInProjectionRuntimeHooks {
             registered = false
         }
     }
+}
 
-    fun tryCreateProjectedReference(
-        value: Any,
-        interfaceId: Guid?,
-    ): ComObjectReference? =
-        FoundationBuiltInProjectionRuntimeHooks.tryCreateProjectedReference(value, interfaceId)
-
-    fun createSyntheticCcwDefinition(value: Any): WinRTCcwDefinition? =
-        platformCreateSyntheticCcwDefinition(value)
-
-    fun runtimeClassNameFor(value: Any): String? =
-        platformRuntimeClassNameFor(value)
+internal fun ensureInspectableProjectionInteropRegistered() {
+    ensureProjectionMappingsRegistered()
+    WinRTBuiltInProjectionRuntimeHooks.ensureRegistered()
 }

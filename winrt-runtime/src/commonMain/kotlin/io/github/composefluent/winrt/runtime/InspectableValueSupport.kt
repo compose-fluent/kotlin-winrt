@@ -42,15 +42,10 @@ internal fun syntheticValueHostDefinition(
 internal fun createSyntheticInspectableCcwDefinition(
     value: Any,
     declaredReferenceArrayElementType: KClass<*>? = null,
-    registration: CcwRegistrationResolution? = null,
-): WinRTCcwDefinition? {
-    val type = registration?.implementationType ?: value::class
-    createSyntheticValueCcwDefinition(value, declaredReferenceArrayElementType, type)?.let { return it }
-    if (registration != null) return registration.unregisteredInterfaceLayoutFor(value)
-    val interfaces = syntheticInterfaceDefinitions(value)
-    if (interfaces.isEmpty()) return null
-    return syntheticInterfaceCcwDefinition(interfaces, defaultInspectableRuntimeClassNameFor(value))
-}
+    registration: CcwRegistrationResolution,
+): WinRTCcwDefinition? =
+    createSyntheticValueCcwDefinition(value, declaredReferenceArrayElementType, registration.implementationType)
+        ?: registration.unregisteredInterfaceLayoutFor(value)
 
 /** CsWinRT GetInterfaceTableEntries includes projected interfaces alongside authored ones.
  * Keep interface adaptation separate from value boxing so notification registrations

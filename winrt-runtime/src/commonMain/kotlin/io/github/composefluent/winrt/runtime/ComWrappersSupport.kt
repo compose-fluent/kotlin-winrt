@@ -106,7 +106,7 @@ object ComWrappersSupport {
     private val closedInterfaceRcwCache = ClosedInterfaceRcwIdentityCache()
 
     init {
-        platformEnsureInspectableProjectionInteropRegistered()
+        ensureInspectableProjectionInteropRegistered()
     }
 
     fun registerTypedRcwFactory(
@@ -330,7 +330,7 @@ object ComWrappersSupport {
         staticallyDeterminedType: WinRTTypeHandle? = null,
         tryUseCache: Boolean = true,
     ): Any? {
-        platformEnsureInspectableProjectionInteropRegistered()
+        ensureInspectableProjectionInteropRegistered()
         if (PlatformAbi.isNull(pointer)) {
             return null
         }
@@ -417,7 +417,7 @@ object ComWrappersSupport {
     ): Any? {
         var ownsRawPointer = true
         try {
-            platformEnsureInspectableProjectionInteropRegistered()
+            ensureInspectableProjectionInteropRegistered()
             var pointerKey = directPointerKey
             val runtimeClassName = readInspectableClassNameAfterIdentity(pointer) { canonical ->
                 pointerKey = canonical
@@ -1501,7 +1501,7 @@ object ComWrappersSupport {
         interfaceId: Guid? = null,
         declaredReferenceArrayElementType: KClass<*>? = null,
     ): ComObjectReference {
-        platformEnsureInspectableProjectionInteropRegistered()
+        ensureInspectableProjectionInteropRegistered()
         WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let { reference ->
             return copyComReference(reference, interfaceId ?: reference.interfaceId)
         }
@@ -1519,7 +1519,7 @@ object ComWrappersSupport {
         WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)?.let { reference ->
             return reference.acquireOwnedInterfaceAbi(interfaceId ?: reference.interfaceId)
         }
-        platformEnsureInspectableProjectionInteropRegistered()
+        ensureInspectableProjectionInteropRegistered()
         return withProjectedOrCachedCcw(value, interfaceId, declaredReferenceArrayElementType, { it.useAndGetRef() }) { cache, key ->
             cache.acquireOwnedAbi(key, interfaceId, value)
         }
@@ -1532,7 +1532,6 @@ object ComWrappersSupport {
         projected: (ComObjectReference) -> T,
         cached: (CachedCcwHosts, CcwMetadataKey) -> T,
     ): T {
-        platformTryCreateProjectedReference(value, interfaceId)?.let { return projected(it) }
         tryCreateComposableCCWForObject(value, interfaceId)?.let { return projected(it) }
         val key = ccwMetadataKey(declaredReferenceArrayElementType.takeIf { value is Array<*> })
         return cached(cachedCcwHosts(value, key, allowCompact = true), key)
@@ -1615,9 +1614,8 @@ object ComWrappersSupport {
             if (cache.contains(metadataKey)) return fromCache(cache, metadataKey)
         }
         val interfaceId = requestedId()
-        platformEnsureInspectableProjectionInteropRegistered()
-        val projected = platformTryCreateProjectedReference(value, interfaceId)
-            ?: tryCreateComposableCCWForObject(value, interfaceId)
+        ensureInspectableProjectionInteropRegistered()
+        val projected = tryCreateComposableCCWForObject(value, interfaceId)
         if (projected != null) return fromMarshaler(WinRTProjectionMarshaler.owned(projected))
         return fromCache(cachedCcwHosts(value, metadataKey, allowCompact, interfaceId), metadataKey)
     }
@@ -2003,7 +2001,7 @@ object ComWrappersSupport {
         instanceInterfaceId: Guid? = null,
         createInstance: (baseInterface: RawAddress) -> WinRTComposableFactoryResult,
     ): WinRTComposableObjectReference {
-        platformEnsureInspectableProjectionInteropRegistered()
+        ensureInspectableProjectionInteropRegistered()
         val definition = createCcwDefinition(value)
         var innerReference: IInspectableReference? = null
         var composedReference: IInspectableReference? = null
