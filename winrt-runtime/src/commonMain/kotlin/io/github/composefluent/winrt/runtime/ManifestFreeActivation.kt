@@ -30,10 +30,6 @@ internal object ManifestFreeActivation {
         return failure()
     }
 
-    internal fun candidateDllNames(runtimeClassName: String): List<String> {
-        return manifestFreeActivationCandidateDllNames(runtimeClassName)
-    }
-
     private fun failure(): ActivationResult =
         ActivationResult(KnownHResults.REGDB_E_CLASSNOTREG, PlatformAbi.nullPointer)
 }

@@ -1773,18 +1773,7 @@ class WinRTCollectionProjectionTest {
                 vectorInterfaceIdFor(adapter),
                 preventReleaseOnDispose = true,
             ).use { reference ->
-                listOf(
-                    IID.IStringable,
-                    IID.IWeakReferenceSource,
-                    IID.IMarshal,
-                    IID.IAgileObject,
-                    IID.IInspectable,
-                    IID.IReferenceTrackerTarget,
-                ).forEach { iid ->
-                    reference.queryInterface(iid).getOrThrow().use { queried ->
-                        assertTrue(queried.sameIdentity(reference))
-                    }
-                }
+                reference.assertReferenceCcwInterfaces()
             }
         } finally {
             IUnknownReference(abi.asRawComPtr(), vectorInterfaceIdFor(adapter)).close()
