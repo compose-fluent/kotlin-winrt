@@ -115,6 +115,59 @@ internal actual class RcwIdentityMap actual constructor() {
     }
 }
 
+// Closed collections and ordinary RCWs have independent identities. Use
+// the same Native weak-handle table and GC sweep, with a second key in the
+// collection table only. A table entry never owns the collection's COM ref.
+internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
+    private val lookup = ClosedInterfaceRcwLookup()
+    private val storage = NativeRcwIdentityStorage(lookup)
+
+    @Suppress("unused")
+    private val cleanup = createCleaner(storage) { it.close() }
+
+    actual fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
+        val hot = lookup.reader
+        if (hot != null) {
+            return if (hot.reference.key == pointerKey && hot.shape == shape) {
+                hot.reference.getHotValue() as IWinRTObject?
+            } else null
+        }
+        if (pointerKey != lookup.pointerKey) return null
+        return useStorage { it.readClosed(pointerKey, shape, hotOnly = true) }
+    }
+
+    actual operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
+        getHot(pointerKey, shape) ?: readEntry(pointerKey, shape)
+
+    actual fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
+        useStorage { it.readClosed(pointerKey, shape, hotOnly = false) }
+
+    actual fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject? =
+        useStorage { it.publishClosed(pointerKey, shape, candidate, replace = false) }
+
+    actual operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject) {
+        useStorage { it.publishClosed(pointerKey, shape, value, replace = true) }
+    }
+
+    actual fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
+        useStorage { it.removeClosed(pointerKey, shape, expected) }
+    }
+
+    actual fun clear() = useStorage { it.clearClosed() }
+
+    internal val size: Int get() = useStorage { it.closedSize }
+
+    private inline fun <T> useStorage(action: (NativeRcwIdentityStorage) -> T): T =
+        try {
+            action(storage)
+        } finally {
+            winRTKeepAlive(this)
+        }
+}
+
+private fun closedRcwHash(key: Long, shape: ClosedProjectionShape): Long =
+    rcwIdentityHash(key xor shape.hashCode().toUInt().toLong())
+
 // A shard serializes all writers. Unlocked readers acquire the published key or
 // control word before consulting the entry under the shard lock. A release store
 // publishes the initialized entry without a full exchange on Win64.
@@ -145,7 +198,7 @@ private external fun releaseRcwStorageLock(pointer: Long)
 // recursively enters its lock or invokes a user factory/COM callback while held.
 // Generic PlatformLock users retain their recursive synchronization contract.
 @Suppress("NOTHING_TO_INLINE")
-private class NativeRcwIdentityStorage {
+private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInterfaceRcwLookup? = null) {
     private val lockStorage = nativeHeap.alloc<SRWLOCK>().ptr
     // Keep the leaf acquire/release calls primitive. NativePtr conversion would
     // otherwise repeat its global-initialization check on every cache operation.
@@ -218,6 +271,14 @@ private class NativeRcwIdentityStorage {
     // Under the map lock a live slot holds either an external weak handle or a
     // published reader. The sign bit tracks delegate ownership in either form.
     private inner class Slots(val size: Int) {
+        // Only the separate closed table needs the immutable shape in addition
+        // to the pointer. Ordinary RCWs retain the pointer-only representation.
+        private val shapes = if (closedInterfaces != null) arrayOfNulls<ClosedProjectionShape>(size) else null
+
+        fun setShape(index: Int, shape: ClosedProjectionShape) {
+            checkNotNull(shapes)[index] = shape
+        }
+
         // Bare weak handles need no managed reader storage until the first promotion.
         private var readerPages: Array<Array<RcwIdentityReference?>?>? = null
 
@@ -319,7 +380,10 @@ private class NativeRcwIdentityStorage {
         // C++/WinRT adopts a typed pointer directly. The projection's weak
         // identity lookup checks all key bits before returning a live wrapper.
         // Deleted tags continue the probe, empty tags terminate the group.
-        fun locate(key: Long, hash: Long = rcwIdentityHash(key), inserting: Boolean = false): Int {
+        fun locate(
+            key: Long, hash: Long = rcwIdentityHash(key), inserting: Boolean = false,
+            shape: ClosedProjectionShape? = null,
+        ): Int {
             val wanted = fingerprint(hash) * BYTE_ONES
             val mask = groupCount - 1
             var group = (hash ushr homeShift).toInt()
@@ -331,12 +395,12 @@ private class NativeRcwIdentityStorage {
                 val word = groups.atomicGet(base)
                 var matches = zeroByteBits(word xor wanted) and SEVEN_LIVE_BITS
                 if ((matches and homeBit) != 0L) {
-                    if (groups[base + home + 1] == key) return base + home
+                    if (groups[base + home + 1] == key && (shape == null || shapes!![base + home] == shape)) return base + home
                     matches = matches xor homeBit
                 }
                 while (matches != 0L) {
                     val lane = matches.countTrailingZeroBits() ushr 3
-                    if (groups[base + lane + 1] == key) return base + lane
+                    if (groups[base + lane + 1] == key && (shape == null || shapes!![base + lane] == shape)) return base + lane
                     matches = matches and (matches - 1)
                 }
                 if (!inserting && word and overflowBit(home) == 0L) return -1
@@ -363,7 +427,8 @@ private class NativeRcwIdentityStorage {
         fun copyLiveFrom(source: Slots) {
             source.forEachLive { oldIndex ->
                 val key = source.key(oldIndex)
-                val hash = rcwIdentityHash(key)
+                val shape = source.shapes?.get(oldIndex)
+                val hash = if (shape == null) rcwIdentityHash(key) else closedRcwHash(key, shape)
                 val home = (hash ushr 16).toInt() and 7
                 val homeBit = 0x80L shl (home * 8)
                 var base = (hash ushr homeShift).toInt() * 8
@@ -375,6 +440,7 @@ private class NativeRcwIdentityStorage {
                 }
                 val lane = freeLane(control.inv() and SEVEN_LIVE_BITS, home, homeBit)
                 val index = base + lane
+                if (shape != null) setShape(index, shape)
                 source.existingReader(oldIndex)?.let { writablePage(index)[index and 63] = it }
                 groups[index + 1] = key
                 setHandle(index, source.handle(oldIndex))
@@ -432,6 +498,10 @@ private class NativeRcwIdentityStorage {
         // An empty lane or a group that no key ever crossed ends all probes.
         // An erased lane there can be reused without leaving a tombstone.
         fun retire(index: Int): Boolean {
+            if (shapes != null) {
+                if (closedInterfaces!!.matches(key(index), shapes[index]!!)) closedInterfaces.clear()
+                shapes[index] = null
+            }
             val control = groups.atomicGet(index and 7.inv())
             val canErase = control ushr 56 == 0L || zeroByteBits(control) and SEVEN_LIVE_BITS != 0L
             setTag(index, if (canErase) 0L else 1L, control)
@@ -613,6 +683,60 @@ private class NativeRcwIdentityStorage {
         null
     }
 
+    // A negative fingerprint check needs no lock. Positive probes always
+    // recheck the address and both mapping keys under the storage lock.
+    fun readClosed(key: Long, shape: ClosedProjectionShape, hotOnly: Boolean): IWinRTObject? {
+        val hash = closedRcwHash(key, shape)
+        if (!lookupSlots.mayContain(hash) && cooperativeSweepRequest.value == NO_SWEEP_REQUEST) return null
+        return withLock {
+            assistGcCleanup()
+            val lookup = checkNotNull(closedInterfaces)
+            if (hotOnly && !lookup.matches(key, shape)) return@withLock null
+            val index = slots.locate(key, hash, shape = shape)
+            if (index < 0) return@withLock null
+            val value = slots.value(index) as IWinRTObject?
+            if (value == null) retireClearedLookup(index)
+            else lookup.remember(key, shape, slots.reader(index, value))
+            value
+        }
+    }
+
+    fun publishClosed(key: Long, shape: ClosedProjectionShape, candidate: IWinRTObject, replace: Boolean): IWinRTObject? =
+        withLock {
+            assistGcCleanup()
+            val lookup = checkNotNull(closedInterfaces)
+            val hash = closedRcwHash(key, shape)
+            val found = slots.locate(key, hash, inserting = true, shape = shape)
+            if (found >= 0 && !replace) {
+                val current = slots.value(found) as IWinRTObject?
+                if (current != null) {
+                    lookup.remember(key, shape, slots.reader(found, current))
+                    return@withLock current
+                }
+            }
+            val index = reserveInsertion(key, hash, found, shape)
+            val handle = createUnretainedExternalRCRef(candidate).toLong()
+            slots.setShape(index, shape)
+            storeEntry(index, key, hash, handle, replacing = found >= 0)
+            lookup.remember(key, shape)
+            if (!cleanupArmed) {
+                cleanupArmed = true
+                scheduleCleanup()
+            }
+            null
+        }
+
+    fun removeClosed(key: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
+        withLock {
+            val index = slots.locate(key, closedRcwHash(key, shape), shape = shape)
+            if (index >= 0 && slots.value(index) === expected) retireEntry(slots, index)
+        }
+    }
+
+    fun clearClosed() = withLock { reset() }
+
+    val closedSize: Int get() = withLock { count }
+
     fun tryPublishOwnedDelegate(key: Long, hash: Long, target: WinRTGeneratedDelegateReference): Boolean {
         val requestCollection = withLock {
             assistGcCleanup()
@@ -743,12 +867,12 @@ private class NativeRcwIdentityStorage {
 
     // With the shard locked, a negative location identifies a free lane. Rebuilding
     // can move that lane, but cannot introduce the missing key.
-    private fun reserveInsertion(key: Long, hash: Long, found: Int): Int {
+    private fun reserveInsertion(key: Long, hash: Long, found: Int, shape: ClosedProjectionShape? = null): Int {
         if (found >= 0) return found
         val index = found.inv()
         if ((occupied + 1) * 4 < slots.size * 3 || !slots.unused(index)) return index
         rebuild()
-        return slots.locate(key, hash, inserting = true).inv()
+        return slots.locate(key, hash, inserting = true, shape = shape).inv()
     }
 
     private fun storeEntry(index: Int, key: Long, hash: Long, handle: Long, replacing: Boolean) {

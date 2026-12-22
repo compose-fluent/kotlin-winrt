@@ -23,6 +23,78 @@ import platform.windows.GetTickCount64
 import platform.windows.Sleep
 
 class RcwIdentityMapNativeTest {
+    private class ClosedValue : IWinRTObject {
+        override val nativeObject: ComObjectReference get() = error("Identity lookup must not invoke COM")
+    }
+
+    private data class Mapping(val id: Int) {
+        override fun hashCode(): Int = 13
+    }
+
+    @Test
+    fun closed_mappings_with_the_same_hash_and_address_survive_growth_and_replacement() {
+        val cache = ClosedInterfaceRcwIdentityCache()
+        val shapes = List(2) { ClosedProjectionShape(IID.IUnknown, Mapping(it)) }
+        assertEquals(shapes[0].hashCode(), shapes[1].hashCode())
+        val owners = List(256) { ClosedValue() }
+        owners.forEachIndexed { i, owner ->
+            val key = (i / 2 + 1).toLong()
+            val shape = shapes[i % 2]
+            assertNull(cache.publishIfAbsent(key, shape, owner))
+            assertNull(cache.getHot(key, shapes[1 - i % 2]))
+            if (i % 3 == 0) assertSame(owner, cache.getHot(key, shape))
+        }
+        assertEquals(owners.size, cache.size)
+        owners.forEachIndexed { i, owner ->
+            assertSame(owner, cache[(i / 2 + 1).toLong(), shapes[i % 2].copy()])
+        }
+        val replacement = ClosedValue()
+        assertSame(owners[0], cache.publishIfAbsent(1L, shapes[0], replacement))
+        cache[1L, shapes[0]] = replacement
+        cache.removeIfSame(1L, shapes[0], owners[0])
+        assertSame(replacement, cache.getHot(1L, shapes[0]))
+        cache.removeIfSame(1L, shapes[0], replacement)
+        assertNull(cache[1L, shapes[0]])
+        assertSame(owners[1], cache[1L, shapes[1]])
+        cache.clear()
+        assertNull(cache.getHot(1L, shapes[1]))
+        assertEquals(0, cache.size)
+        winRTKeepAlive(owners)
+    }
+
+    private fun abandonClosedVector(cache: ClosedInterfaceRcwIdentityCache, shape: ClosedProjectionShape, releases: AtomicInt) {
+        val strings = WinRTReferenceValueAdapters.string
+        val pointer = WinRTListProjection.fromManaged(mutableListOf("value"), strings)
+        checkNotNull(WinRTInspectableComObject.findRegisteredInboundBinding(pointer)).host.addCleanupAction {
+            releases.fetchAndAdd(1)
+        }
+        val vector = checkNotNull(WinRTListProjection.fromAbi(pointer, strings))
+        cache[1L, shape] = vector
+        assertSame(vector, cache.getHot(1L, shape))
+        cache[2L, shape] = vector
+        assertEquals("value", vector[0])
+    }
+
+    @Test
+    fun closed_vector_bare_and_promoted_entries_release_without_cache_traffic_before_address_reuse() {
+        val cache = ClosedInterfaceRcwIdentityCache()
+        val shape = ClosedProjectionShape(IID.IUnknown)
+        val releases = AtomicInt(0)
+        abandonClosedVector(cache, shape, releases)
+        val deadline = GetTickCount64() + 5_000uL
+        while ((releases.load() == 0 || cache.size > 0) && GetTickCount64() < deadline) {
+            GC.collect()
+            Sleep(1u)
+        }
+        assertEquals(0, cache.size)
+        assertEquals(1, releases.load())
+        val replacement = ClosedValue()
+        assertNull(cache.publishIfAbsent(1L, shape, replacement))
+        assertSame(replacement, cache.getHot(1L, shape))
+        cache.clear()
+        winRTKeepAlive(cache)
+    }
+
     @WindowsRuntimeType("rc(Tests.WeakLoopValue;{AF86E2E0-B12D-4C6A-9C5A-D7AA65101E90})")
     private class WeakLoopValue(reference: IInspectableReference, type: WinRTTypeHandle) :
         WinRTObjectBase<IInspectableReference>(reference, type)

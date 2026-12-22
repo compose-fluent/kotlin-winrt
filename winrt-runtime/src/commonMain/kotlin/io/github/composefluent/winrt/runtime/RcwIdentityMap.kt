@@ -79,5 +79,14 @@ internal expect class RcwIdentityReference {
 internal expect inline fun RcwIdentityReference.getHotValue(): Any?
 internal expect inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any?
 
-/** Transient key for a synchronous lookup or removal. Publication always owns its key. */
-internal expect fun closedInterfaceRcwLookupKey(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey
+// The key is the full (COM address, closed mapping) pair. A null publish
+// result means the candidate won. Validation and COM calls stay in the caller.
+internal expect class ClosedInterfaceRcwIdentityCache() {
+    fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
+    operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
+    fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
+    fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject?
+    operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject)
+    fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject)
+    fun clear()
+}

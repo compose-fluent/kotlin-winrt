@@ -5,6 +5,7 @@ package io.github.composefluent.winrt.runtime
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.atomics.AtomicReference
 
 internal actual const val supportsConditionalRcwPublication: Boolean = false
 internal actual const val useTableOwnedDelegateResults: Boolean = false
@@ -99,8 +100,49 @@ internal actual class RcwIdentityReference(
 @Suppress("NOTHING_TO_INLINE")
 internal actual inline fun RcwIdentityReference.getHotValue(): Any? = get()
 
-internal actual fun closedInterfaceRcwLookupKey(pointerKey: Long, shape: ClosedProjectionShape): ClosedInterfaceRcwIdentityKey =
-    ClosedInterfaceRcwIdentityKey(pointerKey, shape)
+internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
+    private val entries = WeakValueCache<ClosedInterfaceRcwIdentityKey, IWinRTObject>()
+        .also { it.enableGcReclamation() }
+    private val hotEntry = AtomicReference<WeakValueCacheReference<ClosedInterfaceRcwIdentityKey, IWinRTObject>?>(null)
+
+    actual fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
+        val hot = hotEntry.load()
+        return if (hot != null && hot.key.pointerKey == pointerKey && hot.key.shape == shape) {
+            hot.getHotValue()
+        } else {
+            null
+        }
+    }
+
+    actual operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
+        getHot(pointerKey, shape) ?: readEntry(pointerKey, shape)
+
+    actual fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
+        entries.readValue(ClosedInterfaceRcwIdentityKey(pointerKey, shape), hotEntry)
+
+    actual fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject? =
+        entries.publishIfAbsent(ClosedInterfaceRcwIdentityKey(pointerKey, shape), candidate, hotEntry)
+
+    actual operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject) {
+        val key = ClosedInterfaceRcwIdentityKey(pointerKey, shape)
+        hotEntry.store(entries.put(key, value))
+    }
+
+    actual fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
+        entries.removeIfSame(ClosedInterfaceRcwIdentityKey(pointerKey, shape), expected)
+        val hot = hotEntry.load() ?: return
+        if (hot.key.pointerKey == pointerKey && hot.key.shape == shape && hot.get() === expected) {
+            hotEntry.compareAndSet(hot, null)
+        }
+    }
+
+    actual fun clear() {
+        hotEntry.store(null)
+        entries.clear()
+    }
+}
+
+private data class ClosedInterfaceRcwIdentityKey(val pointerKey: Long, val shape: ClosedProjectionShape)
 
 @Suppress("NOTHING_TO_INLINE")
 internal actual inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any? = getHotValue()
