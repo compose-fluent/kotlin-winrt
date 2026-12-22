@@ -3,6 +3,22 @@ package io.github.composefluent.winrt.compiler
 import kotlin.test.*
 
 class NativeProjectionEvidenceTest {
+    @Test fun native_layout_is_bound_to_the_exact_producer_and_registrar() {
+        val registration = KotlinWinRTProjectionRegistrarEntry("app.Widget", "App.Widget", "RuntimeClass",
+            "App.Base", "app.Widget.Metadata", "", "rc(App.Widget;{iid})")
+        val layout = NativeProjectionIdentityLayout(registration, NativeProjectionIdentityLayout.Factory.RuntimeClass,
+            "IID", "App.IWidget", "app.IWidget", "{iid}")
+        val text = NativeProjectionIdentityLayout.encode("app.dll", listOf(layout))
+        fun read(document: String, owner: String = "app.dll", entry: KotlinWinRTProjectionRegistrarEntry = registration) =
+            NativeProjectionIdentityLayout.decode(document.lines(), owner, listOf(entry))
+        assertEquals(mapOf("app.Widget" to layout), read(text.replace("\n", "\r\n")))
+        assertFailsWith<IllegalArgumentException> { read(text, "other.dll") }
+        assertFailsWith<IllegalArgumentException> { read(text.substringBefore('\n')) }
+        assertFailsWith<IllegalArgumentException> { read(text, entry = registration.copy(baseTypeName = "Other.Base")) }
+        assertFailsWith<IllegalArgumentException> { read(text + text.substringAfter('\n')) }
+        assertFailsWith<IllegalArgumentException> { read(text.replace("identities-v1", "identities-v2")) }
+    }
+
     private val uses = ProjectionUsage(setOf("App.Widget", "App.IWidget"), emptySet(), emptySet(), emptySet(), emptySet())
     private val literal = NativeProjectionEvidence(classLiterals = setOf("App.Widget"))
 
@@ -30,5 +46,16 @@ class NativeProjectionEvidenceTest {
         assertFalse(literal.provesIdentityOnly(uses.copy(exposedTypes = uses.types)))
         assertFalse(literal.provesIdentityOnly(uses.copy(instanceMembers = setOf("App.Widget\tread"))))
         assertFalse(literal.provesIdentityOnly(uses.copy(staticMembers = setOf("App.Widget\t*"))))
+    }
+
+    @Test fun publishing_preserves_the_decision_without_exporting_call_signatures() {
+        val local = literal.copy(calls = setOf("App.Widget#read@internal.Owner(kotlin.Int)"))
+        val text = local.forPublication().encode(uses)
+        assertFalse("internal.Owner" in text)
+        val published = NativeProjectionEvidence.decode(text, uses)
+        assertFalse(published.provesIdentityOnly(uses))
+        assertEquals(setOf("projected-call"), published.openBoundaries)
+        assertEquals(published, published.forPublication())
+        assertEquals(literal, literal.forPublication())
     }
 }

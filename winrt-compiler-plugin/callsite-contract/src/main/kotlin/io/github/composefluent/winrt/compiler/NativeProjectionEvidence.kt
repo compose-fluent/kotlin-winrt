@@ -20,6 +20,11 @@ data class NativeProjectionEvidence(
             usage.staticMembers.isEmpty() && usage.instanceMembers.isEmpty() &&
             usage.exposedTypes.isEmpty() && usage.constructionTypes.isEmpty()
 
+    /** A consumer only needs to know that a projected call exists. Its signature
+     * can contain private Kotlin receiver and argument types from the producer. */
+    fun forPublication(): NativeProjectionEvidence = if (calls.isEmpty()) this else
+        copy(calls = emptySet(), openBoundaries = openBoundaries + "projected-call")
+
     // Bind both documents, including absence of rows. A truncated proof must not
     // silently become a stronger one. Signatures and paths never enter a KLIB.
     fun encode(usage: ProjectionUsage): String {
@@ -40,6 +45,12 @@ data class NativeProjectionEvidence(
 
     companion object {
         const val FILE_NAME = "native-projection-evidence.tsv"
+        // A compiler diagnostic local to the consuming build. Never publish
+        // filenames or Kotlin call sites as part of the dependency proof.
+        const val INDEX_TRACE_FILE = "native-projection-type-name-index.tsv"
+        const val INDEX_TRACE_HEADER = "file\toffset\tcaller\tlookup\tindex-source\tentries"
+        /** A generated file containing one opt-in, lazily initialized interop object. */
+        const val LAZY_OBJECT_MARKER = "KOTLIN_WINRT_LAZY_OBJECT_V1"
         private const val HEADER = "kotlin-winrt-native-evidence-v1"
 
         private fun digest(usage: ProjectionUsage, rows: String): String {
