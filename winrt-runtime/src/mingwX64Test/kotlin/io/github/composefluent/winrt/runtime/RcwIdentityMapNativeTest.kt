@@ -106,10 +106,22 @@ class RcwIdentityMapNativeTest {
         checkNotNull(WinRTListProjection.fromAbi(pointer, strings)).use { vector ->
             cache[-1L, shape] = vector
             assertSame(vector, cache.getHot(-1L, shape))
-            checkBurst(1)
+            val bare = ClosedValue()
+            cache[-2L, shape] = bare
+            checkBurst(2)
+            // Both the promoted reader and untouched handle must migrate. No
+            // further publication should be needed to retire the large table.
+            val deadline = GetTickCount64() + 5_000uL
+            while (cache.capacity >= 8192 && GetTickCount64() < deadline) {
+                GC.collect()
+                Sleep(1u)
+            }
+            assertTrue(cache.capacity < 8192)
             assertSame(vector, cache[-1L, shape])
+            assertSame(bare, cache[-2L, shape])
             assertEquals("live", vector[0])
             cache.removeIfSame(-1L, shape, vector)
+            cache.removeIfSame(-2L, shape, bare)
         }
         assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
         checkBurst(0)

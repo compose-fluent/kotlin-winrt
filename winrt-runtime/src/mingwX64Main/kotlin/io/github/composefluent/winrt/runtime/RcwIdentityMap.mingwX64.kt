@@ -170,6 +170,7 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     actual fun clear() = useStorage { it.clearClosed() }
 
     internal val size: Int get() = useStorage { it.closedSize }
+    internal val capacity: Int get() = useStorage { it.capacity }
 
     private inline fun <T> useStorage(action: (NativeRcwIdentityStorage) -> T): T =
         try {
@@ -285,6 +286,9 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     // Under the map lock a live slot holds either an external weak handle or a
     // published reader. The sign bit tracks delegate ownership in either form.
     private inner class Slots(val size: Int) {
+        // Under the storage lock, only between complete sweeps of this table.
+        var sparseSurvivors = 0
+
         // Only the separate closed table needs the immutable shape in addition
         // to the pointer. Ordinary RCWs retain the pointer-only representation.
         private val shapes = if (closedInterfaces != null) arrayOfNulls<ClosedProjectionShape>(size) else null
@@ -756,6 +760,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     fun clearClosed() = withLock { reset() }
 
     val closedSize: Int get() = withLock { count }
+    val capacity: Int get() = lookupSlots.size
 
     fun tryPublishOwnedDelegate(key: Long, hash: Long, target: WinRTGeneratedDelegateReference): Boolean {
         val requestCollection = withLock {
@@ -891,7 +896,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         if (found >= 0) return found
         val index = found.inv()
         if ((occupied + 1) * 4 < slots.size * 3 || !slots.unused(index)) return index
-        rebuild()
+        rebuild(if (count * 2 < slots.size) slots.size else slots.size * 2)
         return slots.locate(key, hash, inserting = true, shape = shape).inv()
     }
 
@@ -904,14 +909,13 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         }
     }
 
-    private fun rebuild() {
+    private fun rebuild(capacity: Int) {
         // ComWrappers leaves weak identity reclamation to the GC. A Native weak
         // read during concurrent marking can mark its target alive: resolving
         // every target on growth can repeatedly retain otherwise dead RCWs and
         // their finalizer roots. Rehash only the records; post-GC cleanup (with
         // bounded mutator assistance when needed) retires cleared targets.
         val old = slots
-        val capacity = if (count * 2 < old.size) old.size else old.size * 2
         // Build in a local table. A failed page allocation cannot invalidate
         // the old table or transfer ownership of only part of its weak handles.
         val next = Slots(capacity)
@@ -981,6 +985,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             try {
                 if (closed) return
                 if (firstChunk) {
+                    if (slots.sparseSurvivors != 0 && count > slots.sparseSurvivors) slots.sparseSurvivors = 0
                     remainingSweepGroups = slots.groupCount
                     cooperativeSweepRequest.value = NO_SWEEP_REQUEST
                     firstChunk = false
@@ -994,6 +999,13 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
                     } else {
                         budgetOwnershipGrowth()
                         scheduleCleanup(action)
+                        // Active bursts can leave few survivors after every GC. Shrink only
+                        // if the previous sparse table was still quiet at the next sweep.
+                        // Keep headroom for another burst and migrate handles, never targets.
+                        if (closedInterfaces != null && slots.size >= 8192 && count <= slots.size / 16) {
+                            if (count <= slots.sparseSurvivors) rebuild(maxOf(4096, slots.size / 4))
+                            else slots.sparseSurvivors = count
+                        }
                     }
                     return
                 }
