@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.projections.generator
 import io.github.composefluent.winrt.compiler.NativeProjectionEvidence
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
 import io.github.composefluent.winrt.metadata.winRTEventHandlerKindForTypeName
+import io.github.composefluent.winrt.metadata.WinRTAuthoredMetadataTypeMapping
 import io.github.composefluent.winrt.metadata.WinRTEventHandlerKind
 import io.github.composefluent.winrt.metadata.xamlComponentResourceDictionaryTypes
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
@@ -160,42 +161,46 @@ class KotlinProjectionSupportRenderer private constructor(
         val projectionTypes = model.typesByQualifiedName
         typeRenderer.projectionTypesByQualifiedName = projectionTypes
         supportTypeRenderer.projectionTypesByQualifiedName = projectionTypes
-        validateAuthoringMetadataProjectionPlans(inventory, plans)
         val implementation = output == ProjectionOutput.NativeImplementation
-        val authoringFiles = if (implementation) emptyList() else listOfNotNull(
-            renderAuthoringMetadataTypeMappingHelper(inventory, authoredRuntimeClassNames),
-            renderAuthoringWrapperPlan(inventory, plans, authoredRuntimeClassNames),
-            renderAuthoringAbiClassPlan(inventory, plans, semanticHelpers, authoredRuntimeClassNames),
-            renderAuthoringWrappers(inventory, plans, authoredRuntimeClassNames),
-            renderAuthoringAbiClasses(inventory, plans, semanticHelpers, authoredRuntimeClassNames),
-            renderAuthoringCustomQueryInterfacePlan(inventory, plans, semanticHelpers, authoredRuntimeClassNames),
-            renderAuthoringActivationFactoryPlan(inventory, plans, semanticHelpers, authoredRuntimeClassNames),
-            renderAuthoringModuleActivationFactoryPlan(inventory, plans, semanticHelpers, authoringModuleActivationFactoryPlanClassName, authoredRuntimeClassNames),
-            renderAuthoringServerActivationFactories(
-                inventory,
-                plans,
-                semanticHelpers,
-                authoringServerActivationFactoriesClassName,
-                authoringModuleActivationFactoryPlanClassName,
-                authoredRuntimeClassNames,
-            ),
-            renderAuthoringHostExports(
-                inventory,
-                plans,
-                semanticHelpers,
-                authoringHostExportsClassName,
-                authoringServerActivationFactoriesClassName,
-                authoredRuntimeClassNames,
+        val authoringFiles = if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
+            emptyList()
+        } else buildList {
+            val plansByName = plans.associateBy { it.type.qualifiedName }
+            val mappings = inventory.authoredMetadataTypeMappings.associateBy { it.projectedTypeName }
+            for (name in mappings.keys) {
+                require(name in plansByName) {
+                    "Support renderer requires authored metadata type $name to have a projection plan before rendering authoring support files."
+                }
+            }
+            if (implementation) return@buildList
+            add(renderAuthoringMetadataTypeMappingHelper(inventory))
+            // Mappings are already scoped to this component. Keep SDK plans available for
+            // referenced signatures, but never emit host factories for those dependencies.
+            val wrappers = mappings.values.sortedBy { it.projectedTypeName }.map { mapping ->
+                plansByName.getValue(mapping.projectedTypeName) to mapping
+            }
+            if (wrappers.isEmpty()) return@buildList
+            add(renderAuthoringWrapperPlan(wrappers))
+            val instances = wrappers.mapNotNull { (plan, _) ->
+                plan.takeIf { it.type.kind == WinRTTypeKind.RuntimeClass && !semanticHelpers.isStatic(it.type) }
+            }
+            if (instances.isEmpty()) return@buildList
+            add(renderAuthoringAbiClassPlan(instances, semanticHelpers))
+            add(renderAuthoringWrappers(instances))
+            add(renderAuthoringAbiClasses(instances))
+            add(renderAuthoringCustomQueryInterfacePlan(instances, semanticHelpers))
+            add(renderAuthoringActivationFactoryPlan(instances, semanticHelpers))
+            add(renderAuthoringModuleActivationFactoryPlan(instances, authoringModuleActivationFactoryPlanClassName))
+            add(renderAuthoringServerActivationFactories(
+                instances, plansByName, semanticHelpers,
+                authoringServerActivationFactoriesClassName, authoringModuleActivationFactoryPlanClassName,
+            ))
+            add(renderAuthoringHostExports(
+                authoringHostExportsClassName, authoringServerActivationFactoriesClassName,
                 emitJvmAddressWrappers = emitJvmAuthoringHostExports,
-            ),
-            renderAuthoringCcwFactories(
-                inventory,
-                plans,
-                semanticHelpers,
-                authoredRuntimeClassNames,
-                supportOwnerIdentity,
-            ),
-        )
+            ))
+            add(renderAuthoringCcwFactories(instances, plansByName, semanticHelpers, supportOwnerIdentity))
+        }
         if (output == ProjectionOutput.Authoring) return authoringFiles
         val registrations = if (emitProjectionRegistrar) {
             ProjectionRegistrationPlan(plans, inventory, excludedProjectionTypeNames, typeRenderer)
@@ -462,21 +467,6 @@ class KotlinProjectionSupportRenderer private constructor(
         return model.xamlComponentResourceDictionaryTypes(plans.mapTo(mutableSetOf()) { it.type.qualifiedName })
     }
 
-    private fun validateAuthoringMetadataProjectionPlans(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
-    ) {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return
-        }
-        val plansByType = plans.associateBy { it.type.qualifiedName }
-        inventory.authoredMetadataTypeMappings.forEach { mapping ->
-            require(mapping.projectedTypeName in plansByType) {
-                "Support renderer requires authored metadata type ${mapping.projectedTypeName} to have a projection plan before rendering authoring support files."
-            }
-        }
-    }
-
     private fun renderTypeShapeDescriptorCompilerInput(plans: List<KotlinTypeProjectionPlan>): KotlinProjectionFile? {
         val rows = buildList {
             add("projectedTypeName\tkey\tvalue")
@@ -653,12 +643,7 @@ class KotlinProjectionSupportRenderer private constructor(
 
     private fun renderAuthoringMetadataTypeMappingHelper(
         inventory: WinRTMetadataProjectionInventory,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
+    ): KotlinProjectionFile {
         val fileSpec = authoringSupportFileSpec("AuthoringMetadataTypeMappingHelper")
             .addImport("io.github.composefluent.winrt.runtime", "ComWrappersSupport")
             .addType(
@@ -668,7 +653,6 @@ class KotlinProjectionSupportRenderer private constructor(
                         stringListProperty(
                             "AUTHORING_METADATA_MAPPINGS",
                             inventory.authoredMetadataTypeMappings
-                                .filter { it.projectedTypeName in authoredTypeNames }
                                 .map { "${it.projectedTypeName}->${it.metadataTypeName}" },
                         ),
                     )
@@ -702,24 +686,8 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringWrapperPlan(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val mappingsByProjectedName = inventory.authoredMetadataTypeMappings
-            .filter { it.projectedTypeName in authoredTypeNames }
-            .associateBy { it.projectedTypeName }
-        val entries = plans.mapNotNull { plan ->
-            val mapping = mappingsByProjectedName[plan.type.qualifiedName] ?: return@mapNotNull null
-            plan to mapping
-        }
-        if (entries.isEmpty()) {
-            return null
-        }
+        entries: List<Pair<KotlinTypeProjectionPlan, WinRTAuthoredMetadataTypeMapping>>,
+    ): KotlinProjectionFile {
         val entryClass = ClassName(SUPPORT_PACKAGE, "AuthoringWrapperEntry")
         val objectBuilder = TypeSpec.objectBuilder("WinRTAuthoringWrapperPlan")
             .addModifiers(KModifier.INTERNAL)
@@ -762,33 +730,10 @@ class KotlinProjectionSupportRenderer private constructor(
         return supportFile("WinRTAuthoringWrapperPlan.kt", fileSpec)
     }
 
-    private fun authoringEntryTypeNames(
-        inventory: WinRTMetadataProjectionInventory,
-        authoredRuntimeClassNames: Set<String>,
-    ): Set<String> {
-        val metadataTypeNames = inventory.authoredMetadataTypeMappings.mapTo(mutableSetOf()) { it.projectedTypeName }
-        return authoredRuntimeClassNames
-            .takeIf(Set<String>::isNotEmpty)
-            ?.intersect(metadataTypeNames)
-            ?: metadataTypeNames
-    }
-
     private fun renderAuthoringAbiClassPlan(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
+        entries: List<KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && !semanticHelpers.isStatic(it.type) }
-            .filter { plan -> plan.type.qualifiedName in authoredTypeNames }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val entryClass = ClassName(SUPPORT_PACKAGE, "AuthoringAbiClassEntry")
         val fileSpec = authoringSupportFileSpec("WinRTAuthoringAbiClassPlan")
             .addType(
@@ -840,22 +785,10 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringWrappers(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { KotlinProjectionSpecializationKind.StaticClass in it.specializationKinds }
-        if (entries.isEmpty()) {
-            return null
-        }
+        entries: List<KotlinTypeProjectionPlan>,
+    ): KotlinProjectionFile {
         val fileBuilder = authoringSupportFileSpec("WinRTAuthoringWrappers")
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             fileBuilder.addType(authoringWrapperObject(plan))
         }
         fileBuilder.addType(
@@ -868,23 +801,10 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringAbiClasses(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+        entries: List<KotlinTypeProjectionPlan>,
+    ): KotlinProjectionFile {
         val fileBuilder = authoringSupportFileSpec("WinRTAuthoringAbiClasses")
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             fileBuilder.addType(authoringAbiClassObject(plan))
         }
         fileBuilder.addType(
@@ -897,21 +817,9 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringCustomQueryInterfacePlan(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
+        entries: List<KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val entryClass = ClassName(SUPPORT_PACKAGE, "AuthoringCustomQueryInterfaceEntry")
         val fileSpec = authoringSupportFileSpec("WinRTAuthoringCustomQueryInterfacePlan")
             .addType(
@@ -963,21 +871,9 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringActivationFactoryPlan(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
+        entries: List<KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val entryClass = ClassName(SUPPORT_PACKAGE, "AuthoringActivationFactoryEntry")
         val fileSpec = authoringSupportFileSpec("WinRTAuthoringActivationFactoryPlan")
             .addType(
@@ -1193,22 +1089,9 @@ class KotlinProjectionSupportRenderer private constructor(
         }
 
     private fun renderAuthoringModuleActivationFactoryPlan(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
+        entries: List<KotlinTypeProjectionPlan>,
         authoringModuleActivationFactoryPlanClassName: ClassName,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val entryClass = ClassName(SUPPORT_PACKAGE, "AuthoringModuleActivationFactoryEntry")
         val fileSpec = authoringSupportFileSpec(authoringModuleActivationFactoryPlanClassName.simpleName)
             .addType(
@@ -1285,26 +1168,14 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringServerActivationFactories(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
+        entries: List<KotlinTypeProjectionPlan>,
+        plansByQualifiedName: Map<String, KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
         authoringServerActivationFactoriesClassName: ClassName,
         authoringModuleActivationFactoryPlanClassName: ClassName,
-        authoredRuntimeClassNames: Set<String>,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val fileBuilder = authoringSupportFileSpec(authoringServerActivationFactoriesClassName.simpleName)
-        val plansByQualifiedName = plans.associateBy { it.type.qualifiedName }
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             fileBuilder.addType(authoringServerActivationFactoryClass(plan, semanticHelpers, plansByQualifiedName))
         }
         fileBuilder.addType(
@@ -1317,24 +1188,10 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringHostExports(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
-        semanticHelpers: WinRTMetadataSemanticHelpers,
         authoringHostExportsClassName: ClassName,
         authoringServerActivationFactoriesClassName: ClassName,
-        authoredRuntimeClassNames: Set<String>,
         emitJvmAddressWrappers: Boolean,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val authoredTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in authoredTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val hostBridgeClass = ClassName("io.github.composefluent.winrt.authoring", "WinRTAuthoringHostBridge")
         val hostExportsInterface = ClassName("io.github.composefluent.winrt.authoring", "WinRTAuthoringHostExports")
         val hostExportRegistryClass = ClassName("io.github.composefluent.winrt.authoring", "WinRTAuthoringHostExportRegistry")
@@ -1692,7 +1549,7 @@ class KotlinProjectionSupportRenderer private constructor(
         code.indent()
         code.add("when (entry.runtimeClassName) {\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             code.add(
                 "%S -> run {\n",
                 plan.type.qualifiedName,
@@ -1802,7 +1659,7 @@ class KotlinProjectionSupportRenderer private constructor(
         val code = CodeBlock.builder()
         code.add("return when (runtimeClassName) {\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             code.add("%S -> %T.fromAbi(pointer)\n", plan.type.qualifiedName, ClassName(SUPPORT_PACKAGE, authoringWrapperClassName(plan)))
         }
         code.add("else -> null\n")
@@ -2025,7 +1882,7 @@ class KotlinProjectionSupportRenderer private constructor(
         val code = CodeBlock.builder()
         code.add("return when (runtimeClassName) {\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             code.add("%S -> %T.FromAbi(pointer)\n", plan.type.qualifiedName, ClassName(SUPPORT_PACKAGE, authoringAbiClassName(plan)))
         }
         code.add("else -> null\n")
@@ -2292,28 +2149,16 @@ class KotlinProjectionSupportRenderer private constructor(
     }
 
     private fun renderAuthoringCcwFactories(
-        inventory: WinRTMetadataProjectionInventory,
-        plans: List<KotlinTypeProjectionPlan>,
+        entries: List<KotlinTypeProjectionPlan>,
+        plansByQualifiedName: Map<String, KotlinTypeProjectionPlan>,
         semanticHelpers: WinRTMetadataSemanticHelpers,
-        authoredRuntimeClassNames: Set<String>,
         supportOwnerIdentity: String?,
-    ): KotlinProjectionFile? {
-        if (!inventory.helperOutputs.authoringMetadataTypeMappingHelperRequired) {
-            return null
-        }
-        val ccwEntryTypeNames = authoringEntryTypeNames(inventory, authoredRuntimeClassNames)
-        val entries = plans
-            .filter { it.type.kind == WinRTTypeKind.RuntimeClass && it.type.qualifiedName in ccwEntryTypeNames }
-            .filterNot { semanticHelpers.isStatic(it.type) }
-        if (entries.isEmpty()) {
-            return null
-        }
+    ): KotlinProjectionFile {
         val fileBuilder = authoringSupportFileSpec("WinRTAuthoringCcwFactories")
             .addImport("io.github.composefluent.winrt.runtime", "abiLayout")
             .addImport("io.github.composefluent.winrt.runtime", "RawAddress")
         return renderCcwFile(fileBuilder) {
-            val plansByQualifiedName = plans.associateBy { it.type.qualifiedName }
-            entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+            entries.forEach { plan ->
                 val holder = authoringCcwDefinitionHolder(fileBuilder, plan, plansByQualifiedName, semanticHelpers, supportOwnerIdentity)
                 fileBuilder.addFunction(authoringCcwQueryInterfaceFunction(plan))
                 fileBuilder.addType(holder)
@@ -3514,7 +3359,7 @@ class KotlinProjectionSupportRenderer private constructor(
         supportOwnerIdentity: String?,
     ): FunSpec {
         val code = CodeBlock.builder()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             val projectedType = projectionClassNameForQualifiedName(plan.type.qualifiedName)
             code.add(
                 "%T.registerStaticCcwDefinition(\n",
@@ -4312,13 +4157,13 @@ ${invocation.toString().prependIndent("                        ")}
     }
 
     private fun authoringWrapperEntriesCode(
-        entries: List<Pair<KotlinTypeProjectionPlan, io.github.composefluent.winrt.metadata.WinRTAuthoredMetadataTypeMapping>>,
+        entries: List<Pair<KotlinTypeProjectionPlan, WinRTAuthoredMetadataTypeMapping>>,
         entryClass: ClassName,
     ): CodeBlock {
         val code = CodeBlock.builder()
         code.add("listOf(\n")
         code.indent()
-        entries.sortedBy { it.first.type.qualifiedName }.forEach { (plan, mapping) ->
+        entries.forEach { (plan, mapping) ->
             code.add("%T(\n", entryClass)
             code.indent()
             code.add("projectedTypeName = %S,\n", mapping.projectedTypeName)
@@ -4344,7 +4189,7 @@ ${invocation.toString().prependIndent("                        ")}
         val code = CodeBlock.builder()
         code.add("listOf(\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             val defaultInterface = plan.type.defaultInterfaceName?.let { semanticHelpers.resolveType(WinRTTypeRef.fromDisplayName(it), plan.type.namespace) }
             val defaultInterfaceIsExclusiveTo = defaultInterface?.isExclusiveTo == true
             code.add("%T(\n", entryClass)
@@ -4372,7 +4217,7 @@ ${invocation.toString().prependIndent("                        ")}
         val code = CodeBlock.builder()
         code.add("listOf(\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             val descriptor = semanticHelpers.customQueryInterfaceDescriptor(plan.type)
             code.add("%T(\n", entryClass)
             code.indent()
@@ -4399,7 +4244,7 @@ ${invocation.toString().prependIndent("                        ")}
         val code = CodeBlock.builder()
         code.add("listOf(\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             val factory = plan.factorySurfaceDescriptor ?: semanticHelpers.factorySurfaceDescriptor(plan.type)
             val isActivatable = authoredRuntimeClassHasDefaultActivation(plan, semanticHelpers)
             val activatableInterfaces = factory.constructorFactories
@@ -4463,7 +4308,7 @@ ${invocation.toString().prependIndent("                        ")}
         val code = CodeBlock.builder()
         code.add("listOf(\n")
         code.indent()
-        entries.sortedBy { it.type.qualifiedName }.forEach { plan ->
+        entries.forEach { plan ->
             code.add("%T(\n", entryClass)
             code.indent()
             code.add("runtimeClassName = %S,\n", plan.type.qualifiedName)
