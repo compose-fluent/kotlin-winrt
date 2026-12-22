@@ -49,7 +49,15 @@ internal fun configureWinUIXamlPipeline(
     // Keep them in the same root selection used by metadata, local projection
     // ownership, identity and caching, including consumers of prebuilt SDKs.
     extension.packageReferences.compilerRequiredTypes.addAll(project.provider {
-        requiredXamlProjectionTypes(xamlSourceRoots.get(), extension.xaml.framework.get(), extension.applicationEnabled.get())
+        val framework = extension.xaml.framework.get()
+        val previewHost = extension.applicationEnabled.get()
+        // A source producer can run after metadata preparation. Honor the
+        // explicit switch without consulting the previous build's output.
+        when (extension.xaml.enabled.orNull) {
+            true -> xamlCompilerSupportTypeNames(framework, previewHost)
+            false -> emptyList()
+            null -> requiredXamlProjectionTypes(xamlSourceRoots.get(), framework, previewHost)
+        }
     })
     project.extensions.extraProperties.set("kotlinWinRTXamlSourcesPresent", hasXaml)
     val exportsLibrarySchema = project.provider { !extension.applicationEnabled.get() && !hasXaml.get() &&
