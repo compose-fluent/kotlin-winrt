@@ -80,7 +80,7 @@ abstract class EventSource<T : Any> private constructor(
                         host.addCleanupAction(stateReference)
                         val pointer = host.initialPrimaryReference()
                         state.initializeReferenceTracking(pointer, host)
-                        state.token = StandardDelegates.addEventHandler(objectReference, index, pointer)
+                        state.abiToken = StandardDelegates.addEventHandlerAbi(objectReference, index, pointer)
                         publishRegistration(state, knownPublisher)
                     } finally {
                         host.releaseKnownLocalReference()
@@ -112,7 +112,7 @@ abstract class EventSource<T : Any> private constructor(
             }
             try {
                 state.initializeReferenceTracking(pointer)
-                state.token = StandardDelegates.addEventHandler(objectReference, index, pointer)
+                state.abiToken = StandardDelegates.addEventHandlerAbi(objectReference, index, pointer)
             } finally {
                 disposeComAbi(pointer)
                 winRTKeepAlive(eventInvokeHandle)
@@ -165,7 +165,7 @@ abstract class EventSource<T : Any> private constructor(
     private fun unregisterNative(resolvedState: EventSourceState<T>) {
         try {
             if (addHandler == null) {
-                StandardDelegates.removeEventHandler(objectReference, index + 1, resolvedState.token)
+                StandardDelegates.removeEventHandlerAbi(objectReference, index + 1, resolvedState.abiToken)
             } else {
                 requireNotNull(removeHandler)(objectReference, resolvedState.token)
             }

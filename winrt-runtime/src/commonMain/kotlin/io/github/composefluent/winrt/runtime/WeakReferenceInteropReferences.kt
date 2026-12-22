@@ -80,7 +80,7 @@ internal class WeakReferenceReference internal constructor(
 }
 
 // consumeOwned must consume the successful owned output, including on exceptional paths.
-private inline fun <T> ComObjectReference.withResolvedWeakReference(
+internal inline fun <T> ComObjectReference.withResolvedWeakReference(
     interfaceId: Guid,
     lease: RawComObjectReferenceSupport?,
     consumeOwned: (RawAddress) -> T,

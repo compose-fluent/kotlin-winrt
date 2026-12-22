@@ -22,7 +22,14 @@ internal object StandardDelegates {
         objectReference: ComObjectReference,
         addHandlerSlot: Int,
         handler: RawAddress,
-    ): EventRegistrationToken = try {
+    ): EventRegistrationToken =
+        EventRegistrationToken.fromAbiValue(addEventHandlerAbi(objectReference, addHandlerSlot, handler))
+
+    fun addEventHandlerAbi(
+        objectReference: ComObjectReference,
+        addHandlerSlot: Int,
+        handler: RawAddress,
+    ): Long = try {
         acquireNativeScalarScratchFrame().use { tokenOut ->
             HResult(
                 objectReference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
@@ -32,7 +39,7 @@ internal object StandardDelegates {
                     arg1 = tokenOut.pointer,
                 ) },
             ).requireSuccess("WinRT event add handler")
-            EventRegistrationToken.fromAbiValue(tokenOut.readInt64())
+            tokenOut.readInt64()
         }
     } finally {
         winRTKeepAlive(objectReference)
@@ -42,13 +49,20 @@ internal object StandardDelegates {
         objectReference: ComObjectReference,
         removeHandlerSlot: Int,
         token: EventRegistrationToken,
+    ) = removeEventHandlerAbi(objectReference, removeHandlerSlot, token.value)
+
+    fun removeEventHandlerAbi(
+        objectReference: ComObjectReference,
+        removeHandlerSlot: Int,
+        token: Long,
     ) {
-        HResult(
-            objectReference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                instance = leasedPointer,
-                slot = removeHandlerSlot,
-                arg0 = token.value,
-            ) },
-        ).requireSuccess("WinRT event remove handler")
+        objectReference.comPtr.withCallPointer { pointer ->
+            removeEventHandlerAbi(pointer, removeHandlerSlot, token)
+        }
+    }
+
+    fun removeEventHandlerAbi(pointer: RawComPtr, removeHandlerSlot: Int, token: Long) {
+        HResult(ComVtableInvoker.invokeArgs(pointer, removeHandlerSlot, token))
+            .requireSuccess("WinRT event remove handler")
     }
 }

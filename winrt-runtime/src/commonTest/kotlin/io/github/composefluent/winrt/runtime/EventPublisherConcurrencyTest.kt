@@ -110,9 +110,10 @@ class EventPublisherConcurrencyTest {
                                     state.close()
                                 } else if (call == Call.Shutdown) {
                                     val key = PlatformAbi.pointerKey(owner.pointer)
-                                    assertNull(EventSourceCache.resolveForShutdown(key, registration, IID.IUnknown) {
+                                    val target = EventSourceCache.resolveOwnedForShutdown(key, registration, IID.IUnknown) {
                                         error("Expected both callers in the MTA")
-                                    })
+                                    }
+                                    assertTrue(PlatformAbi.isNull(target))
                                 } else {
                                     assertNull(EventSourceCache.getState(owner, 41))
                                 }

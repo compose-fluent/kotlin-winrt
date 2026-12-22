@@ -127,6 +127,9 @@ abstract class EventSourceState<T : Any> private constructor(
     private var managedReferenceCount = 1u
     private var shutdownRegistration: AutoCloseable? = null
 
+    // A vtable subscription only passes the token back to COM. Custom
+    // callbacks get their original Kotlin token object back on removal.
+    internal var abiToken: Long = 0
     internal var token: EventRegistrationToken = emptyToken
     internal var eventInvokeHandle: WinRTDelegateHandle? = null
     // CsWinRT stores the invoke delegate directly. Defer its factory until after derived
@@ -369,7 +372,7 @@ abstract class EventSourceState<T : Any> private constructor(
         internal var removeHandlerSlot = 0
 
         override fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>) {
-            StandardDelegates.removeEventHandler(objectReference, removeHandlerSlot, resolvedState.token)
+            StandardDelegates.removeEventHandlerAbi(objectReference, removeHandlerSlot, resolvedState.abiToken)
         }
 
         // Read and written only under the event source cache lock.

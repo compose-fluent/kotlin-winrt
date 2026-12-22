@@ -101,18 +101,18 @@ internal object EventSourceCache {
     // Check identity and apartment on the same entry before resolving its weak
     // reference. A missing target allows fallback to the original wrapper. A
     // foreign apartment must skip cleanup because it may no longer pump calls.
-    inline fun resolveForShutdown(
+    inline fun resolveOwnedForShutdown(
         objectPointerKey: Long,
         state: EventSourceState.CacheReference,
         interfaceId: Guid,
         onForeignApartment: () -> Nothing,
-    ): ComObjectReference? {
+    ): RawAddress {
         val entry: CacheEntry
         val lease: RawComObjectReferenceSupport?
         lock.enter()
         try {
-            entry = caches[objectPointerKey] ?: return null
-            if (entry.identity !== state.publisherIdentity) return null
+            entry = caches[objectPointerKey] ?: return RawAddress.Null
+            if (entry.identity !== state.publisherIdentity) return RawAddress.Null
             if (!entry.isTargetCallableInCurrentContext) onForeignApartment()
             lease = entry.beginResolve()
         } finally {
@@ -120,7 +120,7 @@ internal object EventSourceCache {
         }
         // The lease belongs to the original weak interface even if its address
         // is republished. The caller claims the old token only if still active.
-        return entry.resolveTarget(interfaceId, lease)
+        return entry.resolveOwnedTarget(interfaceId, lease)
     }
 
     fun remove(
@@ -241,8 +241,12 @@ internal object EventSourceCache {
 
         fun isTargetAlive(lease: RawComObjectReferenceSupport?): Boolean = target.isTargetAlive(lease)
 
-        fun resolveTarget(interfaceId: Guid, lease: RawComObjectReferenceSupport?): ComObjectReference? =
-            runCatching { target.resolve(interfaceId, lease) }.getOrNull()
+        fun resolveOwnedTarget(interfaceId: Guid, lease: RawComObjectReferenceSupport?): RawAddress =
+            try {
+                target.withResolvedWeakReference(interfaceId, lease) { it }
+            } catch (_: Throwable) {
+                RawAddress.Null
+            }
 
         override fun close() {
             target.close()

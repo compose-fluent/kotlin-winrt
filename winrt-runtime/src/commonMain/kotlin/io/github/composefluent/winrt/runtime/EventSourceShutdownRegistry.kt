@@ -120,22 +120,42 @@ internal object EventSourceShutdownRegistry {
                 val state = cacheRecord
                 val resolvedState = state.get() ?: return@runCatching
                 if (publisher.get()?.takeUnless { it.isDisposed }?.isCallableInCurrentContext == false) return@runCatching
-                val resolved = EventSourceCache.resolveForShutdown(objectPointerKey, state, interfaceId) {
+                val pointer = EventSourceCache.resolveOwnedForShutdown(objectPointerKey, state, interfaceId) {
                     return@runCatching
                 }
-                if (!resolvedState.beginShutdownRemoval()) {
-                    resolved?.close()
-                    return@runCatching
-                }
-                try {
-                    if (resolved != null) {
-                        resolved.use { remove(it, resolvedState) }
-                    } else {
-                        publisher.get()?.takeUnless { it.isDisposed }?.let { remove(it, resolvedState) }
+                if (!PlatformAbi.isNull(pointer) && this === state) {
+                    // Resolve gave this apartment an owned pointer to the requested
+                    // interface. No wrapper or agility query is needed for one call.
+                    removeAndClose(resolvedState, release = { disposeComAbi(pointer) }) {
+                        StandardDelegates.removeEventHandlerAbi(
+                            pointer.asRawComPtr(), state.removeHandlerSlot, resolvedState.abiToken,
+                        )
                     }
-                } finally {
-                    resolvedState.close()
+                } else {
+                    // Custom callbacks may keep the reference or inspect its context.
+                    val resolved = if (PlatformAbi.isNull(pointer)) null else runCatching {
+                        createReferenceForOwnedInterfaceResult(pointer, interfaceId) { IUnknownReference(it) }
+                    }.getOrNull()
+                    removeAndClose(resolvedState, release = { resolved?.close() }) {
+                        val target = resolved ?: publisher.get()?.takeUnless { it.isDisposed }
+                        if (target != null) remove(target, resolvedState)
+                    }
                 }
+            }
+        }
+
+        private inline fun removeAndClose(state: EventSourceState<*>, release: () -> Unit, remove: () -> Unit) {
+            var claimed = false
+            try {
+                try {
+                    claimed = state.beginShutdownRemoval()
+                    if (claimed) remove()
+                } finally {
+                    // A concurrent removal can win while Resolve is running.
+                    release()
+                }
+            } finally {
+                if (claimed) state.close()
             }
         }
 
