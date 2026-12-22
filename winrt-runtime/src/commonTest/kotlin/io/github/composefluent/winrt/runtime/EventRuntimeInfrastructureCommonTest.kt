@@ -225,7 +225,9 @@ class EventRuntimeInfrastructureCommonTest {
                     val first = WinRTEvent.fromEventSource(source)
                     val second = WinRTEvent.fromEventSource(source)
                     val observed = mutableListOf<Int>()
-                    val handlers = List(4) { id -> windows.foundation.EventHandler<Int> { _, _ -> observed += id } }
+                    val handlers = List(4) { id ->
+                        adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> observed += id }, testIntEventDescriptor)
+                    }
                     first += handlers[0]
                     second += handlers[1]
                     val a = first.add(handlers[2])
@@ -245,6 +247,9 @@ class EventRuntimeInfrastructureCommonTest {
                     ))
                     assertEquals(listOf(1, 2, 3, 0), observed)
                     assertTrue(second.remove(handlers[0]))
+                    // Refill after removal, then promote five active registrations to the token index.
+                    repeat(3) { second += handlers[3] }
+                    repeat(3) { assertTrue(second.remove(handlers[3])) }
                     assertTrue(second.remove(handlers[1]))
                     first.remove(a)
                     second.remove(b)
