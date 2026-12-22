@@ -754,6 +754,30 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun shutdown_releases_the_resolved_vtable_owner_when_removal_fails_after_the_original_wrapper_closed() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                // A native publisher can outlive the wrapper that installed the handler.
+                host.createReference().use {
+                    val count = host.referenceCount
+                    val state = host.createReference().use { owner ->
+                        preparedIntSource(owner).subscribe { _, _ -> }
+                        currentRegistration(host.retainedHandler)
+                    }
+                    assertNotNull(state.getWeakReferenceForCache().publisherIdentity)
+                    assertEquals(count, host.referenceCount)
+                    host.failRemove = true
+                    EventSourceShutdownRegistry.closeAllForTests()
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertRegistrationRetired(state)
+                    assertEquals(count, host.referenceCount)
+                }
+            }
+        }
+    }
+
+    @Test
     fun prepared_registration_handles_retained_failure_and_close_inside_add() {
         if (!PlatformRuntime.isWindows) return
         TestEventHost(retainHandler = true).use { host ->
@@ -2006,11 +2030,16 @@ class EventRuntimeInfrastructureCommonTest {
         }
     }
 
-    private class TestEventHost(private val retainHandler: Boolean = false) : AutoCloseable {
+    private class TestEventHost(
+        private val retainHandler: Boolean = false,
+        weakPublisher: Boolean = false,
+    ) : AutoCloseable {
         var retainedHandler: RawAddress = PlatformAbi.nullPointer
             private set
         var failNextAdd = false
         var failAfterRetaining = false
+        var failRemove = false
+        val referenceCount: Int get() = host.currentReferenceCount()
         var registrations = 0
             private set
 
@@ -2067,13 +2096,25 @@ class EventRuntimeInfrastructureCommonTest {
                                     WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int64) { args ->
                                         lastRemovedToken = EventRegistrationToken(args[0] as Long)
                                         releaseHandler()
-                                        KnownHResults.S_OK.value
+                                        if (failRemove) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
                                     },
                                 ),
                         ),
                     ),
+                hiddenInterfaceDefinitions = if (weakPublisher) listOf(weakSource()) else emptyList(),
                 runtimeClassName = "test.EventHost",
             )
+
+        private fun weakSource(): WinRTInspectableInterfaceDefinition = WinRTInspectableInterfaceDefinition(
+            interfaceId = IID.IWeakReferenceSource,
+            baseKind = WinRTComInterfaceBaseKind.IUnknown,
+            methods = listOf(
+                WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                    PlatformAbi.writePointer(args[0] as RawAddress, createManagedWeakReferencePointer(host))
+                    KnownHResults.S_OK.value
+                },
+            ),
+        )
 
         fun createReference(): ComObjectReference = host.createPrimaryReference()
 
