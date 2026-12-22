@@ -17,6 +17,13 @@ internal class EventSourceTokenSequence : EventSourceRegistration(null) {
         return this
     }
 
+    // Only token removal can prove the subscribing call has published this occurrence.
+    // Run under the same source lock, after unlinking it, before native remove can reenter.
+    fun recycleRegistration() {
+        token = null
+        claimed = false
+    }
+
     fun reserve(): Long = nextToken.getAndIncrement()
 }
 
@@ -223,7 +230,9 @@ abstract class EventSourceState<T : Any> private constructor(
         var entry = registrations
         while (entry != null) {
             if (entry.belongsTo(sequence) && entry.token == token) {
-                return@withLock removeAt(entry.position, retireLast = true, recordNested = nestedRemovals != null)
+                val last = removeAt(entry.position, retireLast = true, recordNested = nestedRemovals != null)
+                if (entry === sequence) sequence.recycleRegistration()
+                return@withLock last
             }
             entry = entry.next
         }

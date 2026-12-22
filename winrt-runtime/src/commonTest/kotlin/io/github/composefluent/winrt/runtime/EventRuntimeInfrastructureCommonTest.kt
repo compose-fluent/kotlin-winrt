@@ -514,7 +514,7 @@ class EventRuntimeInfrastructureCommonTest {
         var next = 0L
         val first: (Any?, Int) -> Unit = { _, _ -> error("removed handler") }
         val replacement: (Any?, Int) -> Unit = { _, value -> received += value }
-        lateinit var subscriber: TestIntEventSource
+        lateinit var subscriber: WinRTEvent<(Any?, Int) -> Unit>
         fun source() = TestIntEventSource(owner, { _, reference ->
             val token = ++next
             delegates[token] = requireNotNull(
@@ -530,27 +530,30 @@ class EventRuntimeInfrastructureCommonTest {
             if (failFirst && removed.size == 1) error("native remove failed")
             val previous = delegates.getValue(token.value)
             if (releaseFirst) previous.close()
-            if (!failFirst && token.value == 1L) subscriber.subscribe(replacement)
+            if (!failFirst && token.value == 1L) subscriber.add(replacement)
             if (!releaseFirst) previous.close()
             delegates.remove(token.value)
         })
         try {
             val original = source()
-            subscriber = if (shared) source() else original
-            original.subscribe(first)
+            val event = WinRTEvent.fromEventSource(original)
+            subscriber = if (shared) WinRTEvent.fromEventSource(source()) else event
+            val token = event.add(first)
             if (failFirst) {
-                kotlin.test.assertFailsWith<IllegalStateException> { original.unsubscribe(first) }
-                original.subscribe(replacement)
+                kotlin.test.assertFailsWith<IllegalStateException> { event.remove(token) }
+                event.add(replacement)
             } else if (shutdown == Shutdown.INSTEAD_OF_REMOVE) {
                 EventSourceShutdownRegistry.closeAllForTests()
             } else {
-                original.unsubscribe(first)
+                event.remove(token)
             }
+            // A nested add can reuse the detached registration, never its public token.
+            event.remove(token)
             val expectedToken = if (failFirst) 1L else 2L
             assertEquals(listOf(expectedToken), delegates.keys.toList())
             delegates.getValue(expectedToken).invoke(listOf("sender", 17))
             assertEquals(listOf(17), received)
-            original.unsubscribe(replacement)
+            if (shared) original.unsubscribe(replacement) else assertTrue(event.remove(replacement))
             assertEquals(listOf(1L, expectedToken), removed)
             assertTrue(delegates.isEmpty())
         } finally {
@@ -1826,11 +1829,11 @@ class EventRuntimeInfrastructureCommonTest {
             val calls = mutableListOf<Int>()
             val first: (Int) -> Unit = { calls += 1 }
             val replacement: (Int) -> Unit = { calls += 2 }
-            val pending = EventSourceRegistration(sequence)
+            val pending = sequence.firstRegistration()
             assertTrue(state.addHandler(first, pending))
             assertTrue(state.removeHandler(first, retireLast = true))
             state.cancelRemoval()
-            val live = EventSourceRegistration(sequence)
+            val live = sequence.firstRegistration()
             assertTrue(state.addHandler(replacement, live))
             val liveToken = EventRegistrationToken(sequence.reserve())
             live.token = liveToken
