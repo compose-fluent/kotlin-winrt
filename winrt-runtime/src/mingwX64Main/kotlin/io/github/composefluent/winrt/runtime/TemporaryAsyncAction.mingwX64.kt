@@ -50,8 +50,9 @@ internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
  */
 private suspend inline fun <T : Any> consumeTemporaryAsync(
     pointer: RawAddress,
-    status: (RawComPtr, Job?) -> WinRTAsyncStatus?,
-    completed: (RawComPtr, Job?) -> T,
+    scalar: Boolean,
+    decode: (Long) -> T,
+    fallback: (RawComPtr) -> T,
     adoptStandard: (RawComPtr) -> T,
     adoptAgile: (RawComPtr, Job?, Boolean, WinRTAsyncStatus?) -> T,
 ): T {
@@ -61,13 +62,14 @@ private suspend inline fun <T : Any> consumeTemporaryAsync(
     if (!agile) return adoptStandard(raw)
     val job: Job?
     val active: Boolean
-    val seen: WinRTAsyncStatus?
+    var seen: WinRTAsyncStatus? = null
     val result: T?
     try {
         job = currentCoroutineContext()[Job]
         active = job?.isActive ?: true
-        seen = if (active) status(raw, job) else null
-        result = if (seen == WinRTAsyncStatus.Completed) completed(raw, job) else null
+        result = if (!active) null else consumeAgileAsyncIfCompleted(
+            raw, scalar, { job?.ensureActive() }, decode, fallback, { seen = it },
+        )
     } catch (failure: Throwable) {
         releaseOwnedAsyncAfterTracking(pointer)
         throw failure
@@ -81,8 +83,9 @@ private suspend inline fun <T : Any> consumeTemporaryAsync(
 
 private suspend fun awaitOwnedAction(pointer: RawAddress) = consumeTemporaryAsync(
     pointer,
-    status = { raw, job -> consumeAgileActionIfCompleted(raw) { job?.ensureActive() } },
-    completed = { _, _ -> Unit }, // The fused action status call already consumed GetResults.
+    scalar = false,
+    decode = { Unit },
+    fallback = { raw -> WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(raw, WinRTAsyncActionVftblSlots.GetResults)) },
     adoptStandard = { raw -> adoptAction(raw, WinRTObjectReferenceMarshalingType.Standard).await() },
     adoptAgile = { raw, job, active, seen -> awaitAdoptedAgileAction(raw, job, active, seen) },
 )
@@ -90,8 +93,9 @@ private suspend fun awaitOwnedAction(pointer: RawAddress) = consumeTemporaryAsyn
 private suspend fun <T : Any> awaitOwnedOperation(pointer: RawAddress, reader: TemporaryOperationReader<T>): T =
     consumeTemporaryAsync(
         pointer,
-        status = { raw, _ -> readTemporaryOperationStatus(raw) },
-        completed = { raw, job -> consumeCompletedAsync({ job?.ensureActive() }) { reader.read(raw) } },
+        scalar = true,
+        decode = reader::fromBits,
+        fallback = reader::read,
         adoptStandard = { raw -> reader.adopt(raw, WinRTObjectReferenceMarshalingType.Standard).await() },
         adoptAgile = { raw, job, active, seen -> awaitAdoptedAgileOperation(raw, reader, job, active, seen) },
     )

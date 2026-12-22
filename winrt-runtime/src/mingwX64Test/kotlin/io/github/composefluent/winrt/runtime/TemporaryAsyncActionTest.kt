@@ -58,6 +58,56 @@ class TemporaryAsyncActionTest {
     }
 
     @Test
+    fun completed_scalar_preserves_all_bits_and_cancellation_precedes_get_results_failure() {
+        val iid = WinRTAsyncOperationReference.interfaceId(WinRTTypeSignature.Int64Type)
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { error("unexpected slot") }
+        val status = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, WinRTAsyncStatus.Completed.abiValue)
+            KnownHResults.S_FALSE.value
+        }
+        val expected = Long.MIN_VALUE + 0x1234_5678_9abcL
+        var calls = 0
+        var cancel: Job? = null
+        var hr = KnownHResults.S_FALSE
+        val results = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            calls++
+            PlatformAbi.writeInt64(args.single() as RawAddress, expected)
+            cancel?.cancel()
+            hr.value
+        }
+        val operation = WinRTInspectableInterfaceDefinition(iid, listOf(unused, unused, results))
+        val info = WinRTInspectableInterfaceDefinition(WinRTAsyncInterfaceIds.IAsyncInfo, listOf(unused, status))
+        val agile = WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown)
+        WinRTInspectableComObject(listOf(operation, info, agile), defaultInterfaceId = iid).use { host ->
+            val method = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                PlatformAbi.writePointer(args.single() as RawAddress, checkNotNull(host.tryCreateDetachedReference(iid)))
+                KnownHResults.S_OK.value
+            }
+            val sourceId = Guid("636769bd-dacf-44f5-808c-b3dff37be5f5")
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(sourceId, listOf(method)))).use { source ->
+                source.createReference(sourceId).use { reference ->
+                    val receiver = object : IWinRTObject { override val nativeObject = reference }
+                    val base = host.currentReferenceCount()
+                    fun read() = consumeSynchronous(cancel) {
+                        awaitTemporaryAsyncOperation(receiver, 6, TemporaryOperationReaders.int64)
+                    }
+                    assertEquals(expected, read().getOrThrow())
+                    assertEquals(1, calls)
+                    assertEquals(base, host.currentReferenceCount())
+                    hr = KnownHResults.E_NOINTERFACE
+                    assertEquals(hr, assertFailsWith<WinRTInvalidCastException> { read().getOrThrow() }.hResult)
+                    assertEquals(2, calls)
+                    assertEquals(base, host.currentReferenceCount())
+                    cancel = Job()
+                    assertFailsWith<CancellationException> { read().getOrThrow() }
+                    assertEquals(3, calls)
+                    assertEquals(base, host.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
     fun pending_action_resumes_or_cancels_through_the_installed_native_callback() = runBlocking {
         withTimeout(10_000) {
             for (cancel in listOf(false, true)) {
@@ -345,8 +395,11 @@ class TemporaryAsyncActionTest {
         }
     }
 
+    private fun consumeWithJob(receiver: IWinRTObject, job: Job?) =
+        consumeSynchronous(job) { awaitTemporaryAsyncAction(receiver, 6) }
+
     // Drive the synchronous path without runBlocking installing a Job.
-    private fun consumeWithJob(receiver: IWinRTObject, job: Job?): Result<Unit> {
+    private fun <T> consumeSynchronous(job: Job?, await: suspend () -> T): Result<T> {
         var lookups = 0
         val observedContext = object : CoroutineContext by EmptyCoroutineContext {
             override fun <E : CoroutineContext.Element> get(key: CoroutineContext.Key<E>): E? {
@@ -354,11 +407,10 @@ class TemporaryAsyncActionTest {
                 return job?.get(key)
             }
         }
-        var outcome: Result<Unit>? = null
-        val await: suspend () -> Unit = { awaitTemporaryAsyncAction(receiver, 6) }
-        await.startCoroutine(object : Continuation<Unit> {
+        var outcome: Result<T>? = null
+        await.startCoroutine(object : Continuation<T> {
             override val context: CoroutineContext = observedContext
-            override fun resumeWith(result: Result<Unit>) { outcome = result }
+            override fun resumeWith(result: Result<T>) { outcome = result }
         })
         assertEquals(1, lookups)
         return checkNotNull(outcome)

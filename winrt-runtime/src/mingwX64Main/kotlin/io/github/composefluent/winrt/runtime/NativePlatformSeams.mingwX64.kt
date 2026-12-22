@@ -21,9 +21,9 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_interface_re
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_consume_queried_reference_scalar
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_value
-import io.github.composefluent.winrt.runtime.nativeapi.KOTLIN_WINRT_ACTION_RESULTS_CALLED
+import io.github.composefluent.winrt.runtime.nativeapi.KOTLIN_WINRT_ASYNC_RESULTS_CALLED
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_optional_queried_int32
-import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_complete_action
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_complete_async
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_int32_getter
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_array_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_scalar_array
@@ -332,35 +332,33 @@ internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int
     decodeOptionalQueriedInt32(result) { it }
 }
 
-internal fun readTemporaryOperationStatus(active: RawComPtr): WinRTAsyncStatus? {
-    val iid = WinRTAsyncInterfaceIds.IAsyncInfo
-    val result = kotlin_winrt_optional_queried_int32(
-        active.value.toULong(), iid.abiLowBits.toULong(), iid.abiHighBits.toULong(), WinRTAsyncInfoVftblSlots.Status,
-    )
-    return decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
-}
-
-// The caller owns this agile action until after the second cancellation check.
-internal inline fun consumeAgileActionIfCompleted(
+// Only GetResults (including its decoding) is subject to the second cancellation
+// check. A failed Status must still be translated before releasing IAsyncInfo.
+internal inline fun <T : Any> consumeAgileAsyncIfCompleted(
     active: RawComPtr,
+    scalar: Boolean,
     checkCancellation: () -> Unit,
-): WinRTAsyncStatus? {
+    decode: (Long) -> T,
+    fallback: (RawComPtr) -> T,
+    incomplete: (WinRTAsyncStatus?) -> Unit,
+): T? {
     val iid = WinRTAsyncInterfaceIds.IAsyncInfo
-    val result = kotlin_winrt_try_complete_action(
+    val result = kotlin_winrt_try_complete_async(
         active.value.toULong(), iid.abiLowBits.toULong(), iid.abiHighBits.toULong(),
-        WinRTAsyncInfoVftblSlots.Status, WinRTAsyncStatus.Completed.abiValue, WinRTAsyncActionVftblSlots.GetResults,
+        WinRTAsyncInfoVftblSlots.Status, WinRTAsyncStatus.Completed.abiValue,
+        if (scalar) WinRTAsyncOperationVftblSlots.GetResults else WinRTAsyncActionVftblSlots.GetResults,
+        if (scalar) 1 else 0,
     )
-    val called = result.getIntAt(3) == KOTLIN_WINRT_ACTION_RESULTS_CALLED
-    if (!called) {
-        val status = decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
-        if (status != WinRTAsyncStatus.Completed) return status
+    if (result.getIntAt(3) == KOTLIN_WINRT_ASYNC_RESULTS_CALLED) {
+        return consumeCompletedAsync(checkCancellation) {
+            WinRTPlatformApi.checkSucceededRaw(result.getIntAt(2))
+            decode(result.getLongAt(0))
+        }
     }
-    consumeCompletedAsync(checkCancellation) {
-        val hr = if (called) result.getIntAt(2)
-        else ComVtableInvoker.invoke(active, WinRTAsyncActionVftblSlots.GetResults)
-        WinRTPlatformApi.checkSucceededRaw(hr)
-    }
-    return WinRTAsyncStatus.Completed
+    val status = decodeOptionalQueriedInt32(result) { WinRTAsyncStatus.fromAbi(it) }
+    if (status == WinRTAsyncStatus.Completed) return consumeCompletedAsync(checkCancellation) { fallback(active) }
+    incomplete(status)
+    return null
 }
 
 private inline fun <T : Any> decodeOptionalQueriedInt32(result: Vector128, decode: (Int) -> T): T? {

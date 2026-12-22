@@ -587,22 +587,29 @@ static inline kotlin_winrt_query_result kotlin_winrt_optional_queried_int32(
 /* The optional query leaves the upper DWORD clear on a getter result and sets
  * it to 1 on a missing interface. Mark an executed GetResults separately so
  * Kotlin can give cancellation precedence only for that call. */
-#define KOTLIN_WINRT_ACTION_RESULTS_CALLED 2
-static inline kotlin_winrt_query_result kotlin_winrt_try_complete_action(
+#define KOTLIN_WINRT_ASYNC_RESULTS_CALLED 2
+static inline kotlin_winrt_query_result kotlin_winrt_try_complete_async(
         uint64_t address, uint64_t iid_low, uint64_t iid_high,
-        int32_t status_slot, int32_t completed, int32_t results_slot) {
+        int32_t status_slot, int32_t completed, int32_t results_slot, int32_t scalar) {
     kotlin_winrt_query_result status =
         kotlin_winrt_optional_queried_int32(address, iid_low, iid_high, status_slot);
     if ((status[1] >> 32) || (int32_t)status[1] < 0 || (int32_t)status[0] != completed) return status;
 
-    /* The status reference was released by the query. The caller still owns
-     * the action. Leave malformed vtable diagnostics to the Kotlin invoker. */
-    void *action = (void *)(uintptr_t)address;
-    void **vtable = *(void ***)action;
+    /* The status query released IAsyncInfo. Only a closed scalar operation
+     * can use the eight-byte out slot. Kotlin still owns the original result. */
+    void *object = (void *)(uintptr_t)address;
+    void **vtable = *(void ***)object;
     if (!vtable || !vtable[results_slot]) return status;
-    typedef int32_t (__stdcall *results_fn)(void *);
-    int32_t hr = ((results_fn)vtable[results_slot])(action);
-    return (kotlin_winrt_query_result){status[0], ((uint64_t)KOTLIN_WINRT_ACTION_RESULTS_CALLED << 32) | (uint32_t)hr};
+    kotlin_winrt_query_result result;
+    if (scalar) {
+        result = kotlin_winrt_reference_scalar_result(address, (uint64_t)(uintptr_t)vtable[results_slot]);
+    } else {
+        typedef int32_t (__stdcall *results_fn)(void *);
+        int32_t hr = ((results_fn)vtable[results_slot])(object);
+        result = (kotlin_winrt_query_result){0, (uint32_t)hr};
+    }
+    result[1] |= (uint64_t)KOTLIN_WINRT_ASYNC_RESULTS_CALLED << 32;
+    return result;
 }
 
 /* The generated getter fixes both IID and slot. Keep QI, call and successful

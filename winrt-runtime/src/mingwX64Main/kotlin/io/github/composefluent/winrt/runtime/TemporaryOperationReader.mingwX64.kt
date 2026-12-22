@@ -16,8 +16,10 @@ internal class TemporaryOperationReader<T : Any>(
         WinRTAsyncOperationReference.interfaceId(signature) to
             WinRTAsyncOperationReference.completedHandlerInterfaceId(signature)
 
+    fun fromBits(bits: Long): T = scalar.fromBits(bits)
+
     fun read(raw: RawComPtr): T =
-        scalar.fromBits(readScalarGetterBits(raw.asRawAddress(), WinRTAsyncOperationVftblSlots.GetResults))
+        fromBits(readScalarGetterBits(raw.asRawAddress(), WinRTAsyncOperationVftblSlots.GetResults))
 
     override fun invoke(operation: WinRTAsyncOperationReference<T>): T =
         operation.comPtr.withCallPointer { read(it) }
