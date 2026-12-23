@@ -220,6 +220,18 @@ class ReferenceTrackerInteropTest {
                         assertEquals(4, host.objectReleaseCalls)
                         assertEquals(1, host.trackerDisconnectCalls)
                         assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+
+                        // A failed QI can leave the activated address in its out slot without an AddRef.
+                        host.forcedQueryOutput = host.objectPointer
+                        for (hr in listOf(KnownHResults.E_NOINTERFACE, KnownHResults.E_FAIL)) {
+                            val before = host.objectReleaseCalls
+                            host.forcedQueryHResult = hr.value
+                            val failed = assertFailsWith<WinRTRuntimeException> {
+                                factory.activateDefaultInstance(IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile)
+                            }
+                            assertEquals(hr, failed.hResult)
+                            assertEquals(before + 1, host.objectReleaseCalls)
+                        }
                     }
                 }
             }

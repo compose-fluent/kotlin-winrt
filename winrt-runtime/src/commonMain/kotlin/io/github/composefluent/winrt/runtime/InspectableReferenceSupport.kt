@@ -12,7 +12,12 @@ internal object ActivationFactoryReferenceSupport {
         val activated = activateOwnedInspectable(factory)
         try {
             return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->
-                if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IUnknown.QueryInterface")
+                if (hr < 0) {
+                    // A failed query may echo the borrowed activation pointer. The finally
+                    // block already owns its release. Keep rollback for a distinct output.
+                    val output = if (pointer == activated) RawAddress.Null else pointer
+                    throwOwnedInterfaceResultFailure(hr, output, "IUnknown.QueryInterface")
+                }
                 wrapActivatedInstance(pointer, interfaceId, marshalingType)
             }
         } finally {
