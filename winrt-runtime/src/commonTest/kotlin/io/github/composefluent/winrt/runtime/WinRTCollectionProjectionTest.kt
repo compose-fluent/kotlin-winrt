@@ -1599,8 +1599,10 @@ class WinRTCollectionProjectionTest {
             "String", WinRTTypeSignature.string(), { error("unused") }, { error("unused") },
         ) {
             override val abiValueIsComReference = false
+            override fun projectAbi(pointer: RawAddress): String = NativeStringMarshaller.fromAbi(pointer)
+
             override fun createOutputMarshaler(value: String): WinRTObjectMarshaler {
-                val handle = NativeStringMarshaller.getAbi(NativeStringMarshaller.fromManaged(value))
+                val handle = NativeStringMarshaller.toOwnedAbi(value)
                 return WinRTObjectMarshaler(handle) { if (value == "second") error("carrier close") }
             }
             override fun disposeAbi(pointer: RawAddress) {
@@ -1618,6 +1620,21 @@ class WinRTCollectionProjectionTest {
                 repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
             }
         }
+
+        val marshaler = Marshaler.referenceValueAdapter(adapter)
+        released.clear()
+        assertEquals("", marshaler.fromAbi(RawAddress.Null))
+        val failure = assertFailsWith<IllegalStateException> { marshaler.fromManaged("second") }
+        assertEquals("carrier close", failure.message)
+        assertEquals(listOf("second"), released)
+        released.clear()
+        assertFailsWith<IllegalStateException> { marshaler.fromManagedArray(arrayOf("first", "second")) }
+        assertEquals(listOf("second", "first"), released)
+        released.clear()
+        marshaler.fromManagedArray(arrayOf("ok"))!!.use { array ->
+            assertEquals(listOf("ok"), marshaler.fromAbiArray(array.length, array.data))
+        }
+        assertEquals(listOf("ok"), released)
     }
 
     @Test

@@ -619,7 +619,10 @@ object MarshalReferenceValueAdapter {
     fun <T> of(adapter: WinRTReferenceValueAdapter<T>): Marshaler<T> =
         if (adapter.valueAbi != null) valueElementMarshaler(adapter) else pointerMarshaler(
             category = WinRTAbiCategory.INTERFACE,
-            nullFromAbi = { adapter.projector(null) },
+            // Only the built-in string adapter can use the shared HSTRING buffer.
+            // Its scalar input borrows a stack frame, but arrays can close in any order.
+            hstringInputs = adapter === WinRTReferenceValueAdapters.string,
+            nullFromAbi = { adapter.projectAbi(RawAddress.Null) },
             // CsWinRT Marshaler<T>.CreateMarshaler2 owns only a scoped input; FromManaged
             // below independently detaches the reference transferred to an ABI caller.
             createMarshaler = { value -> value?.let(adapter::createInputMarshaler) },
@@ -632,15 +635,12 @@ object MarshalReferenceValueAdapter {
                     else -> error("Expected reference-value adapter marshaler, got '${abiTypeName(value)}'.")
                 }
             },
-            fromAbiPointer = { pointer ->
-                adapter.projector(IUnknownReference(pointer.asRawComPtr(), preventReleaseOnDispose = true))
-            },
-            fromManagedPointer = { value ->
-                value?.let { adapter.createOutputMarshaler(it).use { marshaler -> marshaler.abi } }
-                    ?: PlatformAbi.nullPointer
-            },
+            // An adapter can carry HSTRING or another non-COM pointer. Only it
+            // knows how to read, detach and release that representation.
+            fromAbiPointer = adapter::projectAbi,
+            fromManagedPointer = { value -> if (value == null) PlatformAbi.nullPointer else adapter.detachOutputAbi(value) },
             disposeMarshaler = { value -> (value as? AutoCloseable)?.close() },
-            disposeAbiPointer = ::disposeComAbi,
+            disposeAbiPointer = adapter::disposeAbi,
         )
 }
 
@@ -802,6 +802,7 @@ object MarshalDelegate {
 
 private fun <T> pointerMarshaler(
     category: WinRTAbiCategory,
+    hstringInputs: Boolean = category == WinRTAbiCategory.STRING,
     nullFromAbi: () -> T? = { null },
     createMarshaler: (T?) -> Any?,
     getAbiPointer: (Any?) -> RawAddress,
@@ -831,7 +832,7 @@ private fun <T> pointerMarshaler(
         override fun disposeAbi(value: Any?) = disposeAbiPointer(abiPointer(value))
 
         override fun createInputArray(values: Array<out T?>?): WinRTAbiArray? {
-            if (category == WinRTAbiCategory.STRING && PlatformRuntime.isWindows && !values.isNullOrEmpty()) {
+            if (hstringInputs && PlatformRuntime.isWindows && !values.isNullOrEmpty()) {
                 return createHStringInputArray(values)
             }
             return createPointerArrayFromMarshallers(values, createMarshaler, getAbiPointer, disposeMarshaler)

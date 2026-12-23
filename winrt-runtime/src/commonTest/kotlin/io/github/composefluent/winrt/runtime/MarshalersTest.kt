@@ -219,12 +219,15 @@ class MarshalersTest {
 
         // Input arrays can overlap and close in either order. The second array
         // must stay readable even after the first and its storage are gone.
-        val first = assertNotNull(stringMarshaler.createMarshalerArray(arrayOf("one", null, "", "two")))
-        first.use {
-            assertEquals(listOf("one", "", "", "two"), stringMarshaler.fromAbiArray(it.length, it.data))
-            assertNotNull(stringMarshaler.createMarshalerArray(arrayOf("a\u0000b", "😀"))).use { second ->
-                first.close()
-                assertEquals(listOf("a\u0000b", "😀"), stringMarshaler.fromAbiArray(second.length, second.data))
+        val adapter = Marshaler.referenceValueAdapter(WinRTReferenceValueAdapters.string)
+        for (input in listOf(stringMarshaler, adapter)) {
+            val first = assertNotNull(input.createMarshalerArray(arrayOf("one", null, "", "two")))
+            first.use {
+                assertEquals(listOf("one", "", "", "two"), input.fromAbiArray(it.length, it.data))
+                assertNotNull(input.createMarshalerArray(arrayOf("a\u0000b", "😀"))).use { second ->
+                    first.close()
+                    assertEquals(listOf("a\u0000b", "😀"), input.fromAbiArray(second.length, second.data))
+                }
             }
         }
     }

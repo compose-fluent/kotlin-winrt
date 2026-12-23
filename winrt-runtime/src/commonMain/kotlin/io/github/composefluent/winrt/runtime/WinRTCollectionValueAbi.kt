@@ -42,6 +42,19 @@ internal fun WinRTReferenceValueAdapter<*>.rollbackElements(data: RawAddress, wr
     throw failure
 }
 
+// Do not publish the detached reference if the temporary carrier fails to close.
+internal fun <T> WinRTReferenceValueAdapter<T>.detachOutputAbi(value: T): RawAddress {
+    val carrier = createOutputMarshaler(value)
+    val abi = carrier.abi
+    try {
+        carrier.close()
+    } catch (error: Throwable) {
+        error.attemptRelease { disposeAbi(abi) }
+        throw error
+    }
+    return abi
+}
+
 internal fun <T> WinRTReferenceValueAdapter<T>.writeElement(value: T, destination: RawAddress) {
     val nativeValue = valueAbi
     if (nativeValue != null) {
@@ -53,11 +66,8 @@ internal fun <T> WinRTReferenceValueAdapter<T>.writeElement(value: T, destinatio
         }
         return
     }
-    val marshaler = createOutputMarshaler(value)
-    val abi = marshaler.abi
+    val abi = detachOutputAbi(value)
     try {
-        // The detached result outlives its transfer carrier. Publish only after close succeeds.
-        marshaler.close()
         PlatformAbi.writePointer(destination, abi)
     } catch (error: Throwable) {
         error.attemptRelease { disposeAbi(abi) }
