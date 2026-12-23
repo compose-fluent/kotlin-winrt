@@ -73,7 +73,7 @@ class ManagedComHostStateJvmTest {
         val primaryInterfaceId = Guid("c2332430-428b-4dc7-92f2-5e970a47fc82")
         val managedValue = Any()
 
-        WinRTInspectableComObject(
+        val primaryWord = WinRTInspectableComObject(
             interfaceDefinitions = listOf(
                 WinRTInspectableInterfaceDefinition(
                     interfaceId = secondaryInterfaceId,
@@ -118,9 +118,12 @@ class ManagedComHostStateJvmTest {
 
                 assertNull(platformTryWinRTProjectionInboundBinding(externalObject.value))
             }
+            primaryPointer.value
         }
 
         assertEquals(initialBindingCount, managedComInboundBindings.size)
+        // Only probe the registry. The ABI storage is no longer readable here.
+        assertNull(registeredManagedBinding(primaryWord))
     }
 
     @Test

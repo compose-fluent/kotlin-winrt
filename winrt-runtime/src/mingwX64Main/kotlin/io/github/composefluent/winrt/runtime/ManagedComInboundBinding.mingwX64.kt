@@ -39,6 +39,9 @@ internal actual class PlatformManagedComInboundWeakReference private constructor
     }
 }
 
+// nativeOwnerKind already identifies the producer layout at the ABI boundary.
+internal actual fun platformRegisterManagedVtable(pointer: RawAddress) = Unit
+
 internal actual fun platformCreateManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
     @Suppress("UNUSED_PARAMETER") canonicalObjectMemory: RawAddress,

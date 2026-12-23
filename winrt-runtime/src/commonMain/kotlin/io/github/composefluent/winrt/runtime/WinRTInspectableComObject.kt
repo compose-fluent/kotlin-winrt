@@ -1335,9 +1335,6 @@ internal class WinRTInspectableComObject private constructor(
             platformTryWinRTProjectionInboundBinding(pointer.value)
                 ?: findRegisteredExternalAliasBinding(pointer)
 
-        internal fun isManagedVtablePointer(pointer: RawAddress): Boolean =
-            SharedInspectableVtables.contains(pointer)
-
         private fun findRegisteredExternalAliasBinding(pointer: RawAddress): ManagedComInboundBinding? =
             if (externalPointerAliasCount.load() == 0) {
                 null
@@ -1448,7 +1445,6 @@ internal class WinRTInspectableComObject private constructor(
     private object SharedInspectableVtables {
         private val scope = PlatformAbi.sharedScope()
         private val vtables = ConcurrentCacheMap<SharedVtableKey, RawAddress>()
-        private val vtablePointers = ConcurrentCacheSet<Long>()
         private val methodCallbacks = ConcurrentCacheMap<SharedMethodCallbackKey, NativeCallbackHandle>()
 
         private val queryInterfaceCallback = platformCreateInspectableQueryInterfaceCallback()
@@ -1495,10 +1491,8 @@ internal class WinRTInspectableComObject private constructor(
                         key.methodEntryPoints[index] ?: methodEntry(index, signature),
                     )
                 }
-                vtable.also { pointer -> vtablePointers.add(pointer.value) }
+                vtable.also(::platformRegisterManagedVtable)
             }
-
-        fun contains(pointer: RawAddress): Boolean = pointer.value in vtablePointers
 
         private fun methodEntry(index: Int, signature: ComMethodSignature): RawAddress {
             val entry = platformManagedComPointerMethodEntry(index, signature)

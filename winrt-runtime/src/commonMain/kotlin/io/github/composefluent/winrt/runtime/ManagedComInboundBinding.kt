@@ -217,6 +217,9 @@ internal expect class PlatformManagedComInboundWeakReference(value: Any) : AutoC
     override fun close()
 }
 
+// Register the completed layout before exposing an interface that uses it.
+internal expect fun platformRegisterManagedVtable(pointer: RawAddress)
+
 internal expect fun platformCreateManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
     canonicalObjectMemory: RawAddress,
