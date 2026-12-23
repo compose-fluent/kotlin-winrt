@@ -546,11 +546,16 @@ actual object PlatformAbi {
             scope.arena.allocateFrom(ValueLayout.JAVA_CHAR, *value.toCharArray()).asRawAddress()
         }
 
-    actual fun slice(pointer: RawAddress, offsetBytes: Long, sizeBytes: Long): RawAddress =
-        pointer.asMemorySegment()
-            .reinterpret(offsetBytes + sizeBytes)
+    actual fun slice(pointer: RawAddress, offsetBytes: Long, sizeBytes: Long): RawAddress {
+        // RawAddress carries no segment bounds. Compute a valid subaddress directly
+        // and keep FFM's exception behavior for a negative or overflowing range.
+        val end = offsetBytes + sizeBytes
+        if (offsetBytes >= 0L && sizeBytes >= 0L && end >= 0L) return RawAddress(pointer.value + offsetBytes)
+        return pointer.asMemorySegment()
+            .reinterpret(end)
             .asSlice(offsetBytes, sizeBytes)
             .asRawAddress()
+    }
 
     // Win64 pointer slots carry raw words, just like OwnedNativeAllocation.
     // Only callers that dereference the result need a segment for the pointee.
