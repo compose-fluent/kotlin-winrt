@@ -685,7 +685,9 @@ internal class EncodedDelegateArguments(
     private var size = 0
 
     operator fun plusAssign(value: AutoCloseable) {
-        owned[size++] = value
+        // On a failed write, release the new owner and leave the registered prefix intact.
+        ComWrappersSupport.withProjectionFailureCleanup(owner = value) { owned[size] = value }
+        size++
     }
 
     fun writeStruct(value: Any?, adapter: NativeStructAdapter<*>): RawAddress {

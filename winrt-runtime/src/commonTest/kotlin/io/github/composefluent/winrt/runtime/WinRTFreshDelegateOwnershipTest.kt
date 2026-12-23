@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 
@@ -75,6 +76,29 @@ class WinRTFreshDelegateOwnershipTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun rejected_argument_owner_is_released_before_the_registered_prefix() {
+        val order = StringBuilder()
+        val first = IllegalStateException("first")
+        val rejected = IllegalStateException("rejected")
+        val arguments = EncodedDelegateArguments(1, scoped = true)
+        val failure = assertFailsWith<IndexOutOfBoundsException> {
+            arguments.use {
+                it += AutoCloseable {
+                    order.append('a')
+                    throw first
+                }
+                it += AutoCloseable {
+                    order.append('b')
+                    throw rejected
+                }
+            }
+        }
+        arguments.close()
+        assertEquals("ba", order.toString())
+        assertEquals(listOf(rejected, first), failure.suppressedExceptions)
     }
 
     @Test
