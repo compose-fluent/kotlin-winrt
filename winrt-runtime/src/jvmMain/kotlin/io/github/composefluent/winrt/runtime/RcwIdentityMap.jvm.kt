@@ -2,7 +2,7 @@
 
 package io.github.composefluent.winrt.runtime
 
-import java.lang.ref.ReferenceQueue
+import java.lang.ref.Reference
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.concurrent.atomics.AtomicReference
@@ -11,8 +11,9 @@ internal actual const val supportsConditionalRcwPublication: Boolean = false
 internal actual const val useTableOwnedDelegateResults: Boolean = false
 
 internal actual class RcwIdentityMap actual constructor() {
-    private val queue = ReferenceQueue<Any>()
     private val entries = ConcurrentHashMap<Long, RcwIdentityReference>()
+    private val owner = WeakReference(entries)
+    internal val size: Int get() = entries.size
 
     actual fun reference(key: Long): RcwIdentityReference? = readEntry(key) { entry, _ -> entry }
 
@@ -36,14 +37,16 @@ internal actual class RcwIdentityMap actual constructor() {
     }
 
     actual fun put(key: Long, value: Any): RcwIdentityReference {
-        drain()
         val current = entries[key]
         if (current != null && current.get() === value) return current
-        return RcwIdentityReference(key, value, queue).also { entries[key] = it }
+        return RcwIdentityReference(key, value, owner).also {
+            entries[key] = it
+            // The queue worker can run as soon as the wrapper becomes unreachable.
+            Reference.reachabilityFence(value)
+        }
     }
 
     actual fun compareAndPublish(key: Long, expected: Any?, value: Any, publication: RcwIdentityReaders?): Any? {
-        drain()
         var proposed: RcwIdentityReference? = null
         while (true) {
             val current = entries[key]
@@ -52,11 +55,12 @@ internal actual class RcwIdentityMap actual constructor() {
                 publication?.publish(rcwIdentityHash(key), current)
                 return target
             }
-            val replacement = proposed ?: RcwIdentityReference(key, value, queue).also { proposed = it }
+            val replacement = proposed ?: RcwIdentityReference(key, value, owner).also { proposed = it }
             val stored = if (current == null) entries.putIfAbsent(key, replacement) == null
                 else entries.replace(key, current, replacement)
             if (stored) {
                 publication?.publish(rcwIdentityHash(key), replacement)
+                Reference.reachabilityFence(value)
                 return null
             }
         }
@@ -69,35 +73,27 @@ internal actual class RcwIdentityMap actual constructor() {
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean = false
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) = Unit
     actual fun removeIfSame(key: Long, expected: Any): Boolean {
-        drain()
         val current = entries[key] ?: return false
         return current.get() === expected && entries.remove(key, current)
     }
 
-    actual fun remove(key: Long): Any? {
-        drain()
-        return entries.remove(key)?.get()
-    }
+    actual fun remove(key: Long): Any? = entries.remove(key)?.get()
 
-    actual fun clear() {
-        entries.clear()
-        while (queue.poll() != null) { }
-    }
-
-    private fun drain() {
-        while (true) {
-            val entry = queue.poll() as? RcwIdentityReference ?: return
-            entries.remove(entry.key, entry)
-        }
-    }
+    actual fun clear() = entries.clear()
 }
 
 internal actual class RcwIdentityReference(
     actual val key: Long,
     value: Any,
-    queue: ReferenceQueue<Any>,
-) : WeakReference<Any>(value, queue) {
+    private val owner: WeakReference<ConcurrentHashMap<Long, RcwIdentityReference>>,
+) : WeakReference<Any>(value, JvmReferenceReclaimer.queue), JvmReclaimableReference {
     actual override fun get(): Any? = super.get()
+
+    // A collected wrapper can be replaced before its notification arrives.
+    // Never retain the table through the queue or evict a newer owner.
+    override fun reclaim() {
+        owner.get()?.remove(key, this)
+    }
 }
 
 @Suppress("NOTHING_TO_INLINE")

@@ -345,13 +345,13 @@ private class JvmWeakKeyStateEntry<K : Any, V : Any>(
     }
 }
 
-private interface JvmReclaimableReference {
+internal interface JvmReclaimableReference {
     fun reclaim()
 }
 
-// CLR ComWrappers owns identity reclamation. CCW weak keys and RCW phantom
-// registrations share one queue; neither needs a thread per cache or shard.
-private object JvmReferenceReclaimer {
+// RCW identity entries, CCW weak keys and COM pointer registrations share
+// one queue. Idle maps do not depend on a later write to retire stale entries.
+internal object JvmReferenceReclaimer {
     val queue = ReferenceQueue<Any>()
     private val workerLimit = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
     @Volatile private var helpersStarted = false

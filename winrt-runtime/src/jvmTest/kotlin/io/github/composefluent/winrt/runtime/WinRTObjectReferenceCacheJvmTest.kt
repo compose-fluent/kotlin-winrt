@@ -14,6 +14,25 @@ import kotlin.test.assertTrue
 
 class WinRTObjectReferenceCacheJvmTest {
     @Test
+    fun an_idle_rcw_cache_reclaims_cleared_entries_without_evicting_a_replacement() {
+        val cache = RcwIdentityMap()
+        val first = Any()
+        val replacement = Any()
+        val old = cache.put(1L, first)
+        cache.put(1L, replacement)
+        val idle = cache.put(2L, first)
+        assertTrue(old.enqueue())
+        assertTrue(idle.enqueue())
+        // A lookup can also remove a cleared entry. Wait without looking up either key.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (cache.size != 1 && System.nanoTime() < deadline) Thread.sleep(1)
+        assertEquals(1, cache.size)
+        old.reclaim()
+        assertSame(replacement, cache.reference(1L)?.get())
+        java.lang.ref.Reference.reachabilityFence(first)
+    }
+
+    @Test
     fun independent_rcw_caches_publish_one_instance_under_concurrent_first_access() {
         // CsWinRT 3.0 code_writers.h publishes each RCW cache independently with
         // CompareExchange. Kotlin's shared cold lock must preserve the same identity.
