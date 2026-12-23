@@ -1000,6 +1000,13 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         if (collectionRequestedBy.value == lockWord) collectionRequestedBy.compareAndSet(lockWord, 0L)
     }
 
+    // A short publication often overlaps one attempt. Keep retries bounded:
+    // the collector cannot wait for a caller that may itself be waiting for GC.
+    private fun tryEnterForSweep(): Boolean {
+        repeat(3) { if (tryEnter()) return true }
+        return false
+    }
+
     private fun collectDeadEntries(action: CleanupAction) {
         // A contended shard can defer its sweep. The callback itself already
         // proves a collection took place, so future growth can request another.
@@ -1011,7 +1018,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         // table itself instead of retaining another queue of replaced entries.
         var firstChunk = true
         while (true) {
-            if (!tryEnter()) {
+            if (!tryEnterForSweep()) {
                 cooperativeSweepRequest.value = if (firstChunk) START_SWEEP else RESUME_SWEEP
                 scheduleCleanup(action)
                 return
