@@ -1184,9 +1184,9 @@ internal actual inline fun <T> readVtableArrayResult(
     alignmentBytes = NativeAbiLayout.ADDRESS.byteAlignment,
 ).use { frame ->
     val countOut = frame.pointer
-    val dataOut = PlatformAbi.slice(frame.pointer, NativeAbiLayout.ADDRESS.byteSize, NativeAbiLayout.ADDRESS.byteSize)
+    val dataOut = PlatformAbi.slice(countOut, NativeAbiLayout.ADDRESS.byteSize, NativeAbiLayout.ADDRESS.byteSize)
     WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, countOut, dataOut))
-    consume(PlatformAbi.readInt32(countOut), PlatformAbi.readPointer(dataOut))
+    consume(frame.readInt32Carrier(), frame.readPointerAt(NativeAbiLayout.ADDRESS.byteSize))
 }
 
 internal actual inline fun <T> withVtablePointerResult(
