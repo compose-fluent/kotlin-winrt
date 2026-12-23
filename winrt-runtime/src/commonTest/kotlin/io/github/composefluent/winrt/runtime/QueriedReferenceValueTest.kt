@@ -362,7 +362,7 @@ class QueriedReferenceValueTest {
         val iid = IID.IReferenceArrayOfInt32
         var hr = KnownHResults.S_OK
         var returnNullArray = false
-        var value = 1729
+        var values = intArrayOf(1729)
         val getter = WinRTInspectableMethodDefinition(
             ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Pointer),
         ) { args ->
@@ -370,9 +370,9 @@ class QueriedReferenceValueTest {
                 PlatformAbi.writeInt32(args[0] as RawAddress, 0)
                 PlatformAbi.writePointer(args[1] as RawAddress, PlatformAbi.nullPointer)
             } else if (hr == KnownHResults.S_OK) {
-                val data = WinRTPlatformApi.coTaskMemAllocRaw(4)
-                PlatformAbi.writeInt32(data, value)
-                PlatformAbi.writeInt32(args[0] as RawAddress, 1)
+                val data = WinRTPlatformApi.coTaskMemAllocRaw(4L * values.size)
+                values.forEachIndexed { i, value -> PlatformAbi.writeInt32(PlatformAbi.slice(data, i * 4L, 4L), value) }
+                PlatformAbi.writeInt32(args[0] as RawAddress, values.size)
                 PlatformAbi.writePointer(args[1] as RawAddress, data)
             }
             hr.value
@@ -396,13 +396,23 @@ class QueriedReferenceValueTest {
                 val first = readOwned()
                 first[0] = null
                 for (next in listOf(1729, Int.MIN_VALUE, -129, -128, 0, 127, 128, Int.MAX_VALUE, 1729)) {
-                    value = next
+                    values[0] = next
                     val previous = readOwned()
                     assertEquals(next, previous.single())
                     assertEquals(next, readOwned().single())
                     assertNull(first.single())
                     assertEquals(count, host.currentReferenceCount())
                 }
+                // The first zero pair has no predecessor. Preserve both signed lanes on
+                // a repeated word, the odd tail and independent ownership of the slots.
+                values = intArrayOf(0, 0, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE, -129)
+                val repeated = readOwned()
+                assertEquals(values.toList(), repeated.toList())
+                repeated[2] = null
+                assertEquals(Int.MIN_VALUE, repeated[4])
+                assertEquals(values.toList(), readOwned().toList())
+                assertEquals(count, host.currentReferenceCount())
+
                 hr = KnownHResults.E_NOINTERFACE
                 assertEquals(hr, assertFailsWith<WinRTRuntimeException> { plan.project(raw) }.hResult)
                 assertEquals(count, host.currentReferenceCount())

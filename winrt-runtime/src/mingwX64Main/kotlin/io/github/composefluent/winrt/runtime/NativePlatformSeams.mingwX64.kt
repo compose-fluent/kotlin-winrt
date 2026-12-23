@@ -188,12 +188,20 @@ private fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
     val result = arrayOfNulls<Any?>(length)
     if (length == 0) return result
     val small = SmallArrayInts.values
+    var previous = 0L
     var index = 0
     var address = data.value
     while (index < length - 1) {
         val pair = readNativeWord(address)
-        result[index] = small.boxArrayInt32(pair.toInt())
-        result[index + 1] = small.boxArrayInt32((pair shr 32).toInt())
+        // Only share immutable boxes already in this result. The first word can be zero.
+        if (index != 0 && pair == previous) {
+            result[index] = result[index - 2]
+            result[index + 1] = result[index - 1]
+        } else {
+            result[index] = small.boxArrayInt32(pair.toInt())
+            result[index + 1] = small.boxArrayInt32((pair shr 32).toInt())
+            previous = pair
+        }
         index += 2
         address += Long.SIZE_BYTES
     }
