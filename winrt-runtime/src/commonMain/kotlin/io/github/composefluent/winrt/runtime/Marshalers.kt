@@ -839,7 +839,7 @@ private fun <T> pointerMarshaler(
             disposePointerArray(length, data, disposeAbiPointer)
     })
 
-private inline fun releasePointerElements(
+internal inline fun releaseAbiElements(
     count: Int,
     cause: Throwable?,
     releaseBuffer: () -> Unit = {},
@@ -861,7 +861,7 @@ private fun <T> createPointerArrayFromMarshallers(
     val owners = arrayOfNulls<Any>(values.size)
     val scope = PlatformAbi.confinedScope()
     fun release(count: Int, cause: Throwable?) =
-        releasePointerElements(count, cause, { scope.close() }) { disposeMarshaler(owners[it]) }
+        releaseAbiElements(count, cause, { scope.close() }) { disposeMarshaler(owners[it]) }
     var initialized = 0
     return try {
         val data = PlatformAbi.allocatePointerArray(scope, values.size)
@@ -890,7 +890,7 @@ private fun <T> writeManagedPointers(
     // A non-Windows JVM can still marshal locally without a COM allocator.
     val local = if (destination == null && !PlatformRuntime.isWindows) PlatformAbi.confinedScope() else null
     fun release(count: Int, buffer: RawAddress, cause: Throwable?) =
-        releasePointerElements(count, cause, {
+        releaseAbiElements(count, cause, {
             if (local != null) local.close()
             else if (!PlatformAbi.isNull(buffer)) WinRTPlatformApi.coTaskMemFreeRaw(buffer)
         }) { disposeAbiPointer(RawAddress(owned[it])) }
@@ -948,7 +948,7 @@ private fun disposePointerArray(
         return
     }
 
-    releasePointerElements(length, cause = null) { index ->
+    releaseAbiElements(length, cause = null) { index ->
         val pointer = PlatformAbi.readPointerAt(data, index)
         if (!PlatformAbi.isNull(pointer)) {
             disposeAbiPointer(pointer)

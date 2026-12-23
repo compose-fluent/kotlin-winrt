@@ -57,16 +57,18 @@ class WinRTCollectionValueAbiTest {
     @Test
     fun registered_struct_elements_share_layout_and_owned_field_cleanup_with_arrays() {
         var disposed = 0
+        var failDisposal = false
         val struct = object : NativeStructAdapter<TextRecord> {
             override val layout = NativeStructLayout.sequential(NativeScalarFieldSpec("Text", NativeStructScalarKind.ADDRESS))
             override fun read(source: RawAddress) = TextRecord(NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(source)))
             override fun write(value: TextRecord, destination: RawAddress) {
-                PlatformAbi.writePointer(destination, NativeStringMarshaller.getAbi(NativeStringMarshaller.fromManaged(value.text)))
+                PlatformAbi.writePointer(destination, NativeStringMarshaller.toOwnedAbi(value.text))
                 if (value.text == "partial") error("failed after writing an owned field")
             }
             override fun disposeAbi(source: RawAddress) {
                 disposed++
                 NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(source))
+                if (failDisposal) error("release $disposed")
             }
         }
         val signature = WinRTTypeSignature.struct("Test.CollectionTextRecord", WinRTTypeSignature.string())
@@ -103,6 +105,14 @@ class WinRTCollectionValueAbiTest {
             assertEquals(8, disposed)
             repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(data, it))) }
         }
+        val owned = marshaler.createMarshalerArray(arrayOf(TextRecord("x"), TextRecord("y")))!!
+        failDisposal = true
+        val first = assertFailsWith<IllegalStateException> { owned.close() }
+        failDisposal = false
+        owned.close()
+        assertEquals(10, disposed)
+        assertEquals("release 9", first.message)
+        assertEquals("release 10", first.suppressedExceptions.single().message)
     }
 
     @Test

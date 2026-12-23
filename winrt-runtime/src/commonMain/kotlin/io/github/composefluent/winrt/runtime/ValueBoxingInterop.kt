@@ -327,21 +327,12 @@ internal class WinRTValueAdapter<T : Any>(
 
     fun disposeOwnedArray(length: Int, data: RawAddress) {
         if (PlatformAbi.isNull(data)) return
-        // Mirrors CsWinRT Marshalers.DisposeAbiArray: release elements, then the buffer,
-        // including buffers originating from external WinRT components.
-        try {
-            // CsWinRT WindowsRuntimeBlittableValueTypeArrayMarshaller.Free releases
-            // only the buffer. Absence of element ownership is an adapter fact, not
-            // a reason to visit every element and invoke a boxed no-op callback.
-            val disposeElement = disposeTransferredValue
-            if (disposeElement != null) {
-                repeat(length) { index ->
-                    val slice = PlatformAbi.slice(data, index.toLong() * abiLayout.byteSize, abiLayout.byteSize)
-                    disposeElement.dispose(slice)
-                }
-            }
-        } finally {
-            WinRTPlatformApi.coTaskMemFreeRaw(data)
+        // Blittable values have no owned elements. A failed field release must
+        // still leave every later element and the COM task buffer accounted for.
+        val disposer = disposeTransferredValue ?: return WinRTPlatformApi.coTaskMemFreeRaw(data)
+        releaseAbiElements(length, null, { WinRTPlatformApi.coTaskMemFreeRaw(data) }) { index ->
+            val stride = abiLayout.byteSize
+            disposer.dispose(PlatformAbi.slice(data, index.toLong() * stride, stride))
         }
     }
 }
