@@ -57,10 +57,17 @@ private fun consumeScopedAndTrackedInput(
 class InspectableInputConvergenceTest {
     @Test
     fun scoped_inspectable_outlives_reentrant_close_and_unwinds_on_later_preparation_failure() {
+        checkScopedInput(explicit = false)
+        checkScopedInput(explicit = true)
+    }
+
+    private fun checkScopedInput(explicit: Boolean) {
         // C++/WinRT passes IInspectable const&, and the callee AddRefs a pointer it retains.
         WinRTInspectableComObject.inspectableBox(Any()).use { argumentHost ->
             argumentHost.createPrimaryReference().use { reference ->
-                val value = object : WinRTNativeProjectionInput { override val nativeObject = reference }
+                val value: Any = if (explicit) reference else object : WinRTNativeProjectionInput {
+                    override val nativeObject = reference
+                }
                 val inspectable = reference.asInspectable().use { it.pointer.asRawAddress() }
                 val before = requireNotNull(WinRTInspectableComObject.tryProbeReferenceCount(inspectable))
                 var escaped = RawAddress.Null

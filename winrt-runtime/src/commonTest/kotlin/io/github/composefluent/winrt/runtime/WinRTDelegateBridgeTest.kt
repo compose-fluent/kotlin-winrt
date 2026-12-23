@@ -222,11 +222,14 @@ class WinRTDelegateBridgeTest {
     fun delegate_handle_decodes_object_argument_through_object_marshaller() {
         val payload = DelegateObjectPayload("argument")
         var captured: Any? = null
+        var observed = RawAddress.Null
+        var during = 0u
         val handle = WinRTDelegateBridge.createUnitDelegate(
             iid = Guid("9de1c534-6ae1-11e0-84e1-18a905bcc53f"),
             parameterKinds = listOf(WinRTDelegateValueKind.OBJECT),
         ) { args ->
             captured = args.single()
+            if (!PlatformAbi.isNull(observed)) during = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(observed))
         }
 
         ComWrappersSupport.createCCWForObject(payload, IID.IInspectable).use { objectReference ->
@@ -236,6 +239,13 @@ class WinRTDelegateBridgeTest {
                         KnownHResults.S_OK,
                         reference.invokeAbi(listOf(objectReference.pointer.asRawAddress())),
                     )
+                    assertSame(payload, captured)
+                    captured = null
+                    observed = objectReference.pointer.asRawAddress()
+                    val before = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(observed))
+                    assertEquals(KnownHResults.S_OK, reference.invokeAbi(listOf(objectReference)))
+                    assertEquals(before + 1u, during)
+                    assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(observed))
                 }
             }
         }

@@ -414,12 +414,29 @@ private fun ComObjectReference.copyMarshalingType(): WinRTObjectReferenceMarshal
     } else WinRTObjectReferenceMarshalingType.Unknown
 }
 
-// A synchronous copy needs the same native +1, apartment and tracking barrier as
-// copyComReference. Only this scope can close it, so it needs no wrapper or Cleaner.
-internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinline action: (RawAddress) -> R): R {
-    val iid = IID.IInspectable
+// A synchronous copy needs the same independent +1, apartment and tracking
+// barrier as copyComReference. Its caller must close it. No Cleaner is installed.
+internal fun ComObjectReference.copyScopedInspectableInput(): RawComObjectReferenceSupport {
     val threading = copyMarshalingType()
-    val owned = acquireOwnedInterfaceAbi(iid)
+    return adoptScopedInspectableInput(acquireOwnedInterfaceAbi(IID.IInspectable), threading)
+}
+
+private fun adoptScopedInspectableInput(
+    owned: RawAddress, threading: WinRTObjectReferenceMarshalingType,
+): RawComObjectReferenceSupport = ComWrappersSupport.withProjectionFailureCleanup(owned) {
+    val iid = IID.IInspectable
+    RawComObjectReferenceSupport.create(
+        pointer = owned.asRawComPtr(),
+        interfaceIdLowBits = iid.abiLowBits,
+        interfaceIdHighBits = iid.abiHighBits,
+        knownInterfaceId = iid,
+        marshalingType = threading,
+    )
+}
+
+internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinline action: (RawAddress) -> R): R {
+    val threading = copyMarshalingType()
+    val owned = acquireOwnedInterfaceAbi(IID.IInspectable)
     if (threading == WinRTObjectReferenceMarshalingType.Agile) {
         val result = ComWrappersSupport.withProjectionFailureCleanup(cleanup = { releaseAgileInput(owned) }) {
             action(owned)
@@ -427,20 +444,7 @@ internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinlin
         releaseAgileInput(owned)
         return result
     }
-    val support = ComWrappersSupport.withProjectionFailureCleanup(owned) {
-        RawComObjectReferenceSupport.create(
-            pointer = owned.asRawComPtr(),
-            interfaceIdLowBits = iid.abiLowBits,
-            interfaceIdHighBits = iid.abiHighBits,
-            knownInterfaceId = iid,
-            marshalingType = threading,
-        )
-    }
-    val result = ComWrappersSupport.withProjectionFailureCleanup(cleanup = { support.close() }) {
-        action(support.pointerForCurrentContext().asRawAddress())
-    }
-    support.close()
-    return result
+    return adoptScopedInspectableInput(owned, threading).use { action(it.pointerForCurrentContext().asRawAddress()) }
 }
 
 private fun releaseAgileInput(pointer: RawAddress) =

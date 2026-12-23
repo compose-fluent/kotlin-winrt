@@ -348,6 +348,11 @@ internal object WinRTDelegateAbiMarshaller {
 
     private fun encodeObject(abiValue: Any?, cleanup: EncodedDelegateArguments): RawAddress {
         if (abiValue == null) return RawAddress.Null
+        if (cleanup.scoped && abiValue is ComObjectReference && abiValue !is WinRTProjectedDelegate) {
+            val copy = abiValue.copyScopedInspectableInput()
+            cleanup += copy
+            return copy.pointerForCurrentContext().asRawAddress()
+        }
         val marshaler = WinRTObjectMarshaller.createMarshaler(abiValue)
         cleanup += marshaler
         return marshaler.abi

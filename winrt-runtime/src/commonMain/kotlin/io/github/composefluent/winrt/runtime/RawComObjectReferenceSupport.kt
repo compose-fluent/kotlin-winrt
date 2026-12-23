@@ -13,7 +13,7 @@ internal open class RawComObjectReferenceSupport(
     trackContext: Boolean,
     knownFreeThreaded: Boolean,
     marshalingType: WinRTObjectReferenceMarshalingType,
-) : ComFinalizationOwner(), () -> Unit, FinalizerRelease, ApartmentRelease {
+) : ComFinalizationOwner(), () -> Unit, FinalizerRelease, ApartmentRelease, AutoCloseable {
     // The full Native Cleaner retains this action, never its owning ComPtr.
     // Pointer-only ownership keeps a separate registration, detached on promotion.
     // Match createCleanerImpl's exception policy at the finalizer boundary.
@@ -221,6 +221,8 @@ internal open class RawComObjectReferenceSupport(
             endCall()
         }
     }
+
+    final override fun close() = close(ComReleaseOrigin.Explicit)
 
     fun close(origin: ComReleaseOrigin = ComReleaseOrigin.Explicit) {
         closeIfIdle(origin) { requestRelease(origin) }

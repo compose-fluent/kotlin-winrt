@@ -78,6 +78,13 @@ object WinRTObjectMarshaller {
             value = value,
             interfaceType = null,
         ) ?: return null
+        // Projected delegates have already selected their own marshaling path.
+        if (scopedCall && value is ComObjectReference) {
+            val copy = value.copyScopedInspectableInput()
+            return ComWrappersSupport.withProjectionFailureCleanup(owner = copy) {
+                WinRTObjectMarshaler(copy.pointerForCurrentContext().asRawAddress(), owner = copy)
+            }
+        }
         if (value is ComObjectReference || value is WinRTComposableObject) return createInspectableMarshaler(reference)
         if (scopedCall) {
             val pointer = reference.comPtr.tryAcquireScopedQueryInterfaceAbi(IID.IInspectable)
