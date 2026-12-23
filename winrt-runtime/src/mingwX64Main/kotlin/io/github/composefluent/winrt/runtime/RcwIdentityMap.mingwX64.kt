@@ -644,7 +644,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     // Erased values often miss twice (direct address and canonical identity).
     // Check the active call and table fingerprint before loading a weak reader.
     // A pending GC sweep must still reach the locked path on a miss.
-    private fun needsLookup(key: Long, hash: Long): Boolean =
+    private inline fun needsLookup(key: Long, hash: Long): Boolean =
         callKeys.atomicGet(rcwReaderIndex(hash)) == key || lookupSlots.mayContain(hash) ||
             cooperativeSweepRequest.value != NO_SWEEP_REQUEST
 
@@ -656,7 +656,8 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         return publication.get(key)?.getHotValue() ?: readPresentValue(key, hash, publication)
     }
 
-    fun readValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? =
+    // Fold the negative probe into the map's GC frame before Native lowering.
+    inline fun readValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? =
         if (needsLookup(key, hash)) readPresentValue(key, hash, publication) else null
 
     @kotlin.native.NoInline
@@ -1061,13 +1062,17 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
     // The caller owns the storage lock. Ordinary traffic does no unrelated weak
     // reads unless a completed collection could not finish its cleanup.
-    private fun assistGcCleanup() {
-        when (cooperativeSweepRequest.value) {
-            NO_SWEEP_REQUEST -> return
-            START_SWEEP -> {
-                remainingSweepGroups = slots.groupCount
-                cooperativeSweepRequest.value = RESUME_SWEEP
-            }
+    private inline fun assistGcCleanup() {
+        val request = cooperativeSweepRequest.value
+        if (request != NO_SWEEP_REQUEST) assistRequestedSweep(request)
+    }
+
+    // Keep the sweep's managed references and GC frame off idle lookups and publications.
+    @kotlin.native.NoInline
+    private fun assistRequestedSweep(request: Int) {
+        if (request == START_SWEEP) {
+            remainingSweepGroups = slots.groupCount
+            cooperativeSweepRequest.value = RESUME_SWEEP
         }
         if (advanceSweep(2)) {
             // A newer GC may have requested a fresh scan while this chunk held the lock.
