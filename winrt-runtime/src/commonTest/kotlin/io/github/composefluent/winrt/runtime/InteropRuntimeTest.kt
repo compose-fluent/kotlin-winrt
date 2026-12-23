@@ -204,6 +204,51 @@ class InteropRuntimeTest {
     }
 
     @Test
+    @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+    fun foreign_release_does_not_retry_an_action_that_entered_and_failed() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val original = Context.getContextToken()
+            WinRTInspectableComObject.inspectableBox(Any()).use { host ->
+                host.createPrimaryReference().use { source ->
+                    val iid = IID.IInspectable
+                    val calls = kotlin.concurrent.atomics.AtomicInt(0)
+                    val failure = IllegalStateException("release failed after returning the pointer")
+                    // Borrow to make a second release observable without freeing native storage twice.
+                    val owner = RawComObjectReferenceSupport.create(
+                        source.pointer, iid.abiLowBits, iid.abiHighBits, iid,
+                        preventReleaseOnDispose = true, marshalingType = WinRTObjectReferenceMarshalingType.Standard,
+                        afterRelease = {
+                            if (calls.fetchAndAdd(1) == 0) assertEquals(original, Context.getContextToken())
+                            throw failure
+                        },
+                    )
+                    val closed = checkNotNull(Context.getContextCallback()).also { it.close() }
+                    try {
+                        runReferenceContentionWorkers(1) {
+                            RuntimeScope.initializeSingleThreaded().use {
+                                assertFalse(owner.isCallableInCurrentContext)
+                                assertTrue(failure === assertFailsWith<IllegalStateException> { owner.close() })
+
+                                // If dispatch failed before entry, cleanup still belongs to the caller.
+                                var fallbacks = 0
+                                val result = Context.callInContext(
+                                    closed, original, { error("closed callback entered") }, { fallbacks++ }, Unit,
+                                )
+                                assertTrue(result.isFailure)
+                                assertEquals(1, fallbacks)
+                            }
+                        }
+                        assertEquals(1, calls.load())
+                    } finally {
+                        owner.close()
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun synchronous_context_callback_keeps_nested_state_separate_and_reports_failure() {
         if (!PlatformRuntime.isWindows) return
         // CsWinRT ContextCallback.CallInContextUnsafe passes per-call state through

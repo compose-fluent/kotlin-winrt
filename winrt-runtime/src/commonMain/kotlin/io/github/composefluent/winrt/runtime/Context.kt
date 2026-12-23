@@ -113,9 +113,34 @@ internal object Context {
             return KnownHResults.S_OK
         }
 
-        val result = dispatchForeignContextCallbackResult(contextCallback) { callback(state) }
-        if (result < 0) onFail?.invoke(state)
+        if (onFail == null) return HResult(dispatchForeignContextCallbackResult(contextCallback) { callback(state) })
+        val release = ReleaseDispatch(state, callback)
+        val result = dispatchForeignContextCallbackResult(contextCallback, release)
+        release.failure?.let { throw it }
+        if (result < 0 && !release.entered) onFail(state)
         return HResult(result)
+    }
+
+    // A failed ContextCallback can mean that the action itself threw after
+    // releasing the pointer. Only a dispatch that never entered may retry.
+    private class ReleaseDispatch<T>(private val state: T, private val callback: (T) -> Unit) : () -> Unit {
+        @kotlin.concurrent.Volatile
+        var entered = false
+            private set
+
+        @kotlin.concurrent.Volatile
+        var failure: Throwable? = null
+            private set
+
+        override fun invoke() {
+            entered = true
+            try {
+                callback(state)
+            } catch (error: Throwable) {
+                failure = error
+                throw error
+            }
+        }
     }
 
     fun disposeContextCallback(contextCallback: ContextCallbackReference?) {
