@@ -127,6 +127,12 @@ actual object WinRTPlatformApi {
         )
     }
 
+    // Keep the segment overload's FFM scope checks for JVM callers. A raw
+    // Win64 handle already carries exactly the word expected by combase.
+    private val windowsDeleteStringWordHandle: MethodHandle by lazy {
+        downcall(combaseLookup, "WindowsDeleteString", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG))
+    }
+
     private val windowsDeleteStringHandle: MethodHandle by lazy {
         downcall(
             combaseLookup,
@@ -271,10 +277,7 @@ actual object WinRTPlatformApi {
         downcall(
             ole32Lookup,
             "CoTaskMemAlloc",
-            FunctionDescriptor.of(
-                ValueLayout.ADDRESS,
-                ValueLayout.JAVA_LONG,
-            ),
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
         )
     }
 
@@ -282,7 +285,7 @@ actual object WinRTPlatformApi {
         downcall(
             ole32Lookup,
             "CoTaskMemFree",
-            FunctionDescriptor.ofVoid(ValueLayout.ADDRESS),
+            FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG),
         )
     }
 
@@ -575,12 +578,12 @@ actual object WinRTPlatformApi {
 
     actual fun coTaskMemAllocRaw(sizeBytes: Long): RawAddress {
         ensureWindows()
-        return (coTaskMemAllocHandle.invokeExact(sizeBytes) as MemorySegment).asRawAddress()
+        return RawAddress(coTaskMemAllocHandle.invokeExact(sizeBytes) as Long)
     }
 
     actual fun coTaskMemFreeRaw(pointer: RawAddress) {
         ensureWindows()
-        coTaskMemFreeHandle.invoke(pointer.asMemorySegment())
+        coTaskMemFreeHandle.invokeExact(pointer.value)
     }
 
     actual fun windowsCreateStringRaw(
@@ -604,7 +607,8 @@ actual object WinRTPlatformApi {
         )
 
     actual fun windowsDeleteStringRaw(handle: RawAddress) {
-        windowsDeleteString(handle.asMemorySegment())
+        ensureWindows()
+        windowsDeleteStringWordHandle.invokeExact(handle.value) as Int
     }
 
     actual fun windowsGetStringRawBufferRaw(

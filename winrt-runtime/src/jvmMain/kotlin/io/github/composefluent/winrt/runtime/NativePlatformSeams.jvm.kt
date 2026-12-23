@@ -104,14 +104,14 @@ internal actual class NativeScalarScratchFrame internal constructor(
 
     internal fun consumeOwnedRuntimeClassName(): String? = consumeOwnedHStringOrNull(PlatformAbi::readRuntimeClassName)
 
-    private inline fun consumeOwnedHStringOrNull(decode: (MemorySegment) -> String): String? {
-        val handle = segment.get(ValueLayout.ADDRESS, 0)
-        if (handle.address() == 0L) return null
+    private inline fun consumeOwnedHStringOrNull(decode: (RawAddress) -> String): String? {
+        val handle = readPointer()
+        if (PlatformAbi.isNull(handle)) return null
         try {
             return decode(handle)
         } finally {
             try {
-                WinRTPlatformApi.windowsDeleteString(handle)
+                WinRTPlatformApi.windowsDeleteStringRaw(handle)
             } finally {
                 segment.set(ValueLayout.JAVA_LONG, 0, 0L)
             }
@@ -590,12 +590,10 @@ actual object PlatformAbi {
         return String(sized.toArray(char16Layout))
     }
 
-    actual fun readHString(handle: RawAddress): String = readHString(handle.asMemorySegment())
-
-    internal fun readHString(handle: MemorySegment): String =
+    actual fun readHString(handle: RawAddress): String =
         readHString(handle) { utf16, _ -> String(utf16.toArray(char16Layout)) }
 
-    internal fun readRuntimeClassName(handle: MemorySegment): String = readHString(handle) { utf16, length ->
+    internal fun readRuntimeClassName(handle: RawAddress): String = readHString(handle) { utf16, length ->
         if (length > maxCachedClassNameLength) return String(utf16.toArray(char16Layout))
         // A nested COM call may have changed the name. Read the current text only after the call.
         val pool = nativeScalarScratchFrames.get()
@@ -603,11 +601,11 @@ actual object PlatformAbi {
         name.decode(utf16, length)
     }
 
-    private inline fun readHString(handle: MemorySegment, decode: (MemorySegment, Int) -> String): String {
-        if (handle.address() == 0L) {
+    private inline fun readHString(handle: RawAddress, decode: (MemorySegment, Int) -> String): String {
+        if (isNull(handle)) {
             return ""
         }
-        val header = handle.reinterpret(hStringHeaderSizeBytes)
+        val header = MemorySegment.ofAddress(handle.value).reinterpret(hStringHeaderSizeBytes)
         val length = header.get(ValueLayout.JAVA_INT, hStringLengthOffsetBytes)
         require(length >= 0) { "HSTRING length exceeds the supported Kotlin String size." }
         if (length == 0) {
