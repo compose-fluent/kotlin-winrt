@@ -284,12 +284,17 @@ internal class WinRTValueAdapter<T : Any>(
 
     fun createCoercedArray(elements: Array<*>): RawAddress = createTransferredArray(elements, writeCoerced)
 
-    private fun createTransferredArray(elements: Array<*>, writer: WinRTValueWriter<Any>): RawAddress {
+    fun allocateZeroedArray(length: Int): RawAddress {
         // WinRT array out parameters transfer a COM task-allocator buffer to the caller.
         // A private allocation registry cannot be consulted by a C++/CsWinRT consumer.
-        val sizeBytes = abiLayout.byteSize * elements.size.toLong()
+        val sizeBytes = abiLayout.byteSize * length.toLong()
         val data = allocateTransferredArrayBuffer(sizeBytes)
         PlatformAbi.zeroBytes(data, sizeBytes)
+        return data
+    }
+
+    private fun createTransferredArray(elements: Array<*>, writer: WinRTValueWriter<Any>): RawAddress {
+        val data = allocateZeroedArray(elements.size)
         return try {
             elements.forEachIndexed { index, element ->
                 if (element != null) {

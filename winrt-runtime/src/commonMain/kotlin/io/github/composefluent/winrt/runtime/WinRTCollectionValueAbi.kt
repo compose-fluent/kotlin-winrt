@@ -420,12 +420,14 @@ internal fun <T> valueElementMarshaler(adapter: WinRTReferenceValueAdapter<T>): 
             if (value is RawAddress) abi.disposeOwnedArray(1, value)
         }
 
-        override fun createInputArray(values: Array<out T?>?): WinRTAbiArray? {
-            if (values == null) return null
-            val length = values.size
-            val data = abi.createTransferredArray(values)
-            return WinRTAbiArray(length, data, AutoCloseable { abi.disposeOwnedArray(length, data) })
-        }
+        override fun createInputArray(values: Array<out T?>?): WinRTAbiArray? =
+            values?.let { ownedArray(it.size, abi.createTransferredArray(it)) }
+
+        override fun createFillArray(length: Int): WinRTAbiArray =
+            ownedArray(length, abi.allocateZeroedArray(length))
+
+        private fun ownedArray(length: Int, data: RawAddress): WinRTAbiArray =
+            WinRTAbiArray(length, data, AutoCloseable { abi.disposeOwnedArray(length, data) })
 
         override fun fromAbiArray(length: Int, data: RawAddress): List<T?>? =
             abi.readOwnedList(length, data) as List<T?>?

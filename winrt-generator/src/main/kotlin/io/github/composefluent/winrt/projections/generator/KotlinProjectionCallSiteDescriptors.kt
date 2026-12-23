@@ -4,6 +4,7 @@ import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.TypeName
+import com.squareup.kotlinpoet.INT
 import com.squareup.kotlinpoet.UNIT
 import com.squareup.kotlinpoet.asClassName
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
@@ -352,12 +353,19 @@ private fun KotlinProjectionRenderer.materializeParameterCallSiteRecipe(
         val projectedType = projectedCallSiteType(binding.typeBinding)
         val abiTypeName = binding.typeBinding.callSiteAbiMetadataName(projectedType)
         val signature = "${binding.category}|${recipe.typeSignature}|${factory.returnType}|${factory.carrierProperties}"
+        // A write-only array needs its capacity, never its old Kotlin elements.
+        // The typed signature also distinguishes pass and fill for the same closed array.
+        val input = if (binding.category == WinRTMetadataParameterCategory.FillArray) {
+            KotlinProjectionCallSiteCodecParameter("__length", INT)
+        } else {
+            KotlinProjectionCallSiteCodecParameter("__value", projectedType)
+        }
         val factoryName = support.registerCodec(
             operation = "create",
             role = KotlinProjectionAbiCodecRole.CREATE_MARSHALER,
             abiTypeName = abiTypeName,
             signature = signature,
-            parameters = listOf(KotlinProjectionCallSiteCodecParameter("__value", projectedType)),
+            parameters = listOf(input),
             returnType = factory.returnType,
             body = factory.body,
         )

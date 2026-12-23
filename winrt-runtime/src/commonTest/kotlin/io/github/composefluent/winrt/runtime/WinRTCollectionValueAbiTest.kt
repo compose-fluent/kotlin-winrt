@@ -55,6 +55,7 @@ class WinRTCollectionValueAbiTest {
     }
 
     @Test
+    @OptIn(InternalWinRTApi::class)
     fun registered_struct_elements_share_layout_and_owned_field_cleanup_with_arrays() {
         var disposed = 0
         var failDisposal = false
@@ -113,6 +114,13 @@ class WinRTCollectionValueAbiTest {
         assertEquals(10, disposed)
         assertEquals("release 9", first.message)
         assertEquals("release 10", first.suppressedExceptions.single().message)
+        assertFailsWith<IllegalStateException> {
+            marshaler.createFillArray(2).use { array ->
+                repeat(2) { assertTrue(PlatformAbi.isNull(PlatformAbi.readPointerAt(array.data, it))) }
+                struct.write(TextRecord("partial"), array.data)
+            }
+        }
+        assertEquals(12, disposed)
     }
 
     @Test

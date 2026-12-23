@@ -2521,11 +2521,17 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         pluginContext: IrPluginContext,
         continuation: (PreparedInput) -> IrExpression?,
     ): IrExpression? {
+        val argument = if (recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY &&
+            callables.createMarshalerSymbol?.owner?.regularParameters()?.singleOrNull()?.type == pluginContext.irBuiltIns.intType
+        ) {
+            val size = value.type.classOrNull?.propertyGetter("size") ?: return null
+            resolver.memberCall(builder, size, value, emptyList())
+        } else value
         val factoryCall = resolver.codecCall(
             builder,
             callables.ownerFqName,
             callables.createMarshaler, callables.createMarshalerSymbol,
-            listOf(value),
+            listOf(argument),
         ) ?: return null
         val factoryClass = factoryCall.type.classOrNull ?: return null
         val propertyNames = listOf(callables.carrierProperty) + callables.extraCarrierProperties

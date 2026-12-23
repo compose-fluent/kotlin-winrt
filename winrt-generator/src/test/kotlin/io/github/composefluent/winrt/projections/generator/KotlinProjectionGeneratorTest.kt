@@ -11253,8 +11253,8 @@ class KotlinProjectionGeneratorTest {
         val callSiteSupport = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
         assertTrue(delegateContents, delegateContents.contains("operator fun invoke(tokens: Iterable<String>?, payload: Array<UByte>)"))
-        assertTrue(callSiteSupport, callSiteSupport.contains("fromUInt8Array(__value)"))
-        assertTrue(callSiteSupport, callSiteSupport.contains("__abi?.copyUInt8To(__value)"))
+        assertTrue(callSiteSupport, callSiteSupport.contains("WinRTAbiArray.allocateInput(__length, 1, 1)"))
+        assertTrue(callSiteSupport, callSiteSupport.contains("__abi.copyUInt8To(__value)"))
         assertTrue(delegateContents, delegateContents.contains("WinRTDelegateValueKind.IUNKNOWN"))
         assertTrue(delegateContents, delegateContents.contains("WinRTDelegateValueKind.UINT8_ARRAY"))
         assertTrue(delegateContents, delegateContents.projectionCallSiteCount() > 0)
@@ -19621,6 +19621,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(ccwFactories.contains("val __arrayMarshaler = Marshaler.string()"))
         assertTrue(ccwFactories.contains("__arrayMarshaler.fromAbiArray(__arrayLength, __arrayData)"))
         assertTrue(ccwFactories.contains("value.roundTripNames(__arg0)"))
+        assertTrue(ccwFactories.normalizedSource().contains("PlatformAbi.zeroBytes(__arrayData, __arrayLength.toLong() * NativeAbiLayout.ADDRESS.byteSize)"))
+        assertTrue(ccwFactories.contains("Array(__arrayLength) { \"\" }"))
         assertTrue(ccwFactories.contains("value.fillNames(__arg0)"))
         assertTrue(ccwFactories.contains("__arrayMarshaler.copyManagedArray(__arg0, rawArgs[1] as RawAddress)"))
         assertTrue(ccwFactories.contains("val __returnArrayMarshaler = Marshaler.string()"))

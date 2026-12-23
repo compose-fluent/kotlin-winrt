@@ -101,16 +101,17 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
     if (recipe.kind == WinRTProjectionCallSiteRecipeKind.ARRAY) {
         val elementRecipe = recipe.children.singleOrNull()
             ?: error("Closed WinMD array '${binding.typeName}' has no element recipe.")
+        val fill = category == WinRTMetadataParameterCategory.FillArray
         if (elementRecipe.kind == WinRTProjectionCallSiteRecipeKind.VALUE &&
             elementRecipe.valueTransform == WinRTProjectionCallSiteValueTransform.UNSIGNED &&
             elementRecipe.valueCarrier == WinRTProjectionCallSiteAbiCarrier.INT8
         ) {
             return KotlinProjectionCallSiteFactory(
-                returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
-                body = CodeBlock.of("return %T.fromUInt8Array(__value)\n", WINRT_ABI_ARRAY_CLASS_NAME),
+                returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = !fill),
+                body = if (fill) CodeBlock.of("return %T.allocateInput(__length, 1, 1)\n", WINRT_ABI_ARRAY_CLASS_NAME)
+                    else CodeBlock.of("return %T.fromUInt8Array(__value)\n", WINRT_ABI_ARRAY_CLASS_NAME),
                 carrierProperties = listOf("length", "data"),
-                copyFromAbiBody = if (category == WinRTMetadataParameterCategory.FillArray)
-                    CodeBlock.of("__abi?.copyUInt8To(__value)\n") else null,
+                copyFromAbiBody = if (fill) CodeBlock.of("__abi.copyUInt8To(__value)\n") else null,
             )
         }
         val element = requireNotNull(binding.typeArguments.singleOrNull()) {
@@ -118,20 +119,23 @@ private fun KotlinProjectionRenderer.buildCallSiteInputFactory(
         }
         val elementMarshaler = arrayElementMarshalerFromRecipe(elementRecipe, element)
         return KotlinProjectionCallSiteFactory(
-            returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = true),
-            body = CodeBlock.of(
+            returnType = WINRT_ABI_ARRAY_CLASS_NAME.copy(nullable = !fill),
+            body = if (fill) CodeBlock.of(
+                "@OptIn(%T::class)\nval __array = %L.createFillArray(__length)\nreturn __array\n",
+                ClassName(MARSHALER_CLASS_NAME.packageName, "InternalWinRTApi"),
+                elementMarshaler,
+            ) else CodeBlock.of(
                 "val __elementMarshaler = %L\nreturn __elementMarshaler.createMarshalerArray(__value)\n",
                 elementMarshaler,
             ),
             carrierProperties = listOf("length", "data"),
-            copyFromAbiBody = if (category == WinRTMetadataParameterCategory.FillArray) {
+            copyFromAbiBody = if (fill) {
                 CodeBlock.of(
                     "val __elementMarshaler = %L\n" +
-                        "__elementMarshaler.fromAbiArray(__value.size, __abi?.data ?: %T.nullPointer)" +
+                        "__elementMarshaler.fromAbiArray(__value.size, __abi.data)" +
                         "?.forEachIndexed { __index, __element -> " +
                         "(__value as Array<Any?>)[__index] = __element }\n",
                     elementMarshaler,
-                    PLATFORM_ABI_CLASS_NAME,
                 )
             } else {
                 null

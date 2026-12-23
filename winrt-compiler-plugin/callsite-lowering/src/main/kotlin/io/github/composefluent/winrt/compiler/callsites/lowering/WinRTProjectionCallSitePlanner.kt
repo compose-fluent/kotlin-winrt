@@ -323,7 +323,7 @@ internal class WinRTProjectionCallSitePlanner(
             codec.role == AbiCodecRole.FROM_BORROWED_ABI ||
                 codec.role == AbiCodecRole.FROM_ABI && !codec.consumesOwnedAbi
         }
-        RecipeUsage.INPUT -> false
+        RecipeUsage.INPUT, RecipeUsage.FILL_ARRAY -> false
     }
 
     /**
@@ -990,12 +990,23 @@ internal class WinRTProjectionCallSitePlanner(
                 callables = callables(projectedName, fromAbi = fromAbi, disposeAbi = disposeAbi),
             )
         }
-        val create = exactCodec(abiTypeName, projectedName, AbiCodecRole.CREATE_MARSHALER) { codec ->
-            codec.parameterTypes == listOf(projectedName)
-        } ?: error("array $projectedName has no typed input marshaler")
-        val copyFrom = exactCodec(abiTypeName, projectedName, AbiCodecRole.COPY_FROM_ABI) { codec ->
-            codec.parameterTypes.size == 2 && codec.parameterTypes[1] == projectedName
+        // Two methods may take the same Array<T> in opposite directions. A
+        // length-only factory and copy-back belong exclusively to FillArray.
+        val fill = usage == RecipeUsage.FILL_ARRAY
+        val capacityFactory = if (fill) exactCodec(abiTypeName, projectedName, AbiCodecRole.CREATE_MARSHALER) {
+            it.parameterTypes == listOf("kotlin.Int")
+        } else null
+        // Older generated fill factories also took the projected array.
+        val create = capacityFactory ?: exactCodec(abiTypeName, projectedName, AbiCodecRole.CREATE_MARSHALER) {
+            it.parameterTypes == listOf(projectedName)
         }
+        if (create == null) {
+            if (!fill) directArrayRecipe(type, abiTypeName, projectedName)?.let { return it }
+            error("array $projectedName has no typed input marshaler")
+        }
+        val copyFrom = if (fill) exactCodec(abiTypeName, projectedName, AbiCodecRole.COPY_FROM_ABI) {
+            it.parameterTypes == listOf(create.returnType, projectedName)
+        } else null
         val (carrierProperty, extraCarrierProperties) = create.factoryCarrierProperties()
         return WinRTProjectionCallSiteRecipe(
             kind = WinRTProjectionCallSiteRecipeKind.PROJECTION,
@@ -1506,6 +1517,7 @@ private fun isCallerOwnedResultAnnotation(annotation: IrFunctionAccessExpression
 
 internal enum class RecipeUsage {
     INPUT,
+    FILL_ARRAY,
     OUTPUT,
     BORROWED_OUTPUT,
 }
@@ -1636,8 +1648,8 @@ private fun WinRTProjectionCallSiteSlotDirection.recipeUsage(): RecipeUsage =
         WinRTProjectionCallSiteSlotDirection.RETURN -> RecipeUsage.OUTPUT
         WinRTProjectionCallSiteSlotDirection.IN,
         WinRTProjectionCallSiteSlotDirection.REF,
-        WinRTProjectionCallSiteSlotDirection.PASS_ARRAY,
-        WinRTProjectionCallSiteSlotDirection.FILL_ARRAY -> RecipeUsage.INPUT
+        WinRTProjectionCallSiteSlotDirection.PASS_ARRAY -> RecipeUsage.INPUT
+        WinRTProjectionCallSiteSlotDirection.FILL_ARRAY -> RecipeUsage.FILL_ARRAY
     }
 
 private fun IrSimpleFunction.regularParameters() =

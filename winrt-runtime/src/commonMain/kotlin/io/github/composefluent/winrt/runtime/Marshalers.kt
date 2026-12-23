@@ -93,6 +93,7 @@ internal abstract class MarshalerCodec<T> {
     abstract fun disposeAbi(value: Any?)
 
     abstract fun createInputArray(values: Array<out T?>?): WinRTAbiArray?
+    abstract fun createFillArray(length: Int): WinRTAbiArray
     abstract fun fromAbiArray(length: Int, data: RawAddress): List<T?>?
     open fun fromManagedArray(values: Array<out T?>?): WinRTAbiArray? = createInputArray(values)
     abstract fun copyManagedArray(values: Array<out T?>?, destination: RawAddress)
@@ -120,6 +121,14 @@ class Marshaler<T> internal constructor(
     fun disposeAbi(value: Any?) = codec.disposeAbi(value)
 
     fun createMarshalerArray(values: Array<out T?>?): WinRTAbiArray? = codec.createInputArray(values)
+
+    /** Write-only ABI arguments own the values left by the callee, including on failure. */
+    @InternalWinRTApi
+    fun createFillArray(length: Int): WinRTAbiArray {
+        require(length >= 0)
+        if (length == 0) return WinRTAbiArray(0, PlatformAbi.nullPointer)
+        return codec.createFillArray(length)
+    }
 
     fun fromAbiArray(length: Int, data: RawAddress): List<T?>? = codec.fromAbiArray(length, data)
 
@@ -367,9 +376,12 @@ object MarshalBlittable {
         override fun disposeAbi(value: Any?) = Unit
         override fun disposeAbiArray(length: Int, data: RawAddress) = Unit
 
+        override fun createFillArray(length: Int): WinRTAbiArray =
+            WinRTAbiArray.allocateInput(length, kind.sizeBytes.toInt(), kind.alignmentBytes.toInt())
+
         override fun createInputArray(values: Array<out T?>?): WinRTAbiArray? {
             if (values == null) return null
-            val array = WinRTAbiArray.allocateInput(values.size, kind.sizeBytes.toInt(), kind.alignmentBytes.toInt())
+            val array = createFillArray(values.size)
             try {
                 copyManagedArray(values, array.data)
                 return array
@@ -823,6 +835,19 @@ private fun <T> pointerMarshaler(
                 return createHStringInputArray(values)
             }
             return createPointerArrayFromMarshallers(values, createMarshaler, getAbiPointer, disposeMarshaler)
+        }
+
+        override fun createFillArray(length: Int): WinRTAbiArray {
+            val layout = NativeAbiLayout.ADDRESS
+            val owner = PlatformAbi.allocateBytesOwned(length * layout.byteSize, layout.byteAlignment)
+            return try {
+                WinRTAbiArray(length, owner.pointer, AutoCloseable {
+                    owner.use { disposeAbiArray(length, it.pointer) }
+                })
+            } catch (failure: Throwable) {
+                failure.attemptRelease { owner.close() }
+                throw failure
+            }
         }
 
         override fun fromAbiArray(length: Int, data: RawAddress): List<T?>? =

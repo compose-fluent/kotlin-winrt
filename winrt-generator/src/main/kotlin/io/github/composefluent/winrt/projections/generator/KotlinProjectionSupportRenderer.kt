@@ -3042,33 +3042,40 @@ class KotlinProjectionSupportRenderer private constructor(
         val binding = parameter.typeBinding
         val elementBinding = binding.typeArguments.singleOrNull()
             ?: return CodeBlock.of("error(%S)", "Authored array parameter ${parameter.name} is missing an element binding.")
-        if (elementBinding.kind == KotlinProjectionAbiValueKind.UInt8) {
-            return CodeBlock.of("%T.readUInt8Array(rawArgs[%L] as Int, rawArgs[%L] as %T)",
-                WINRT_ABI_ARRAY_CLASS_NAME, rawIndex, rawIndex + 1, RAW_ADDRESS_CLASS_NAME)
+        val fill = parameter.category == WinRTMetadataParameterCategory.FillArray
+        val marshaler = typeRenderer.nonBlittableArrayElementMarshalerExpression(elementBinding)
+        val arrayType = typeRenderer.resolveValueTypeName(binding)
+        val code = CodeBlock.builder().beginControlFlow("run")
+            .add("val __arrayLength = rawArgs[%L] as Int\n", rawIndex)
+            .add("val __arrayData = rawArgs[%L] as %T\n", rawIndex + 1, RAW_ADDRESS_CLASS_NAME)
+        if (fill) {
+            // A WinMD FillArray is write-only. Neither decode nor release the caller's old slots.
+            val width = if (marshaler != null) CodeBlock.of("%T.ADDRESS.byteSize", NATIVE_ABI_LAYOUT_CLASS_NAME)
+                else typeRenderer.nativeValueSizeExpression(elementBinding)
+                    ?: return CodeBlock.of("error(%S)", "Unsupported authored fill array ${binding.describeAbiKind()}")
+            code.add("require(__arrayLength >= 0)\n")
+                .beginControlFlow("if (__arrayLength > 0)")
+                .add("require(!%T.isNull(__arrayData))\n", PLATFORM_ABI_CLASS_NAME)
+                .add("%T.zeroBytes(__arrayData, __arrayLength.toLong() * %L)\n", PLATFORM_ABI_CLASS_NAME, width)
+                .endControlFlow()
         }
-        typeRenderer.nonBlittableArrayElementMarshalerExpression(elementBinding)?.let { elementMarshaler ->
-            return CodeBlock.of(
-                "run {\n·val __arrayLength = rawArgs[%L] as Int\n·val __arrayData = rawArgs[%L] as %T\n·val __arrayMarshaler = %L\n·(__arrayMarshaler.fromAbiArray(__arrayLength, __arrayData)?.toTypedArray() ?: emptyArray()) as %T\n}",
-                rawIndex,
-                rawIndex + 1,
-                RAW_ADDRESS_CLASS_NAME,
-                elementMarshaler,
-                typeRenderer.resolveValueTypeName(binding),
-            )
+        when {
+            fill && elementBinding.kind == KotlinProjectionAbiValueKind.String ->
+                code.add("Array(__arrayLength) { %S }\n", "")
+            fill && marshaler != null ->
+                code.add("arrayOfNulls<%T>(__arrayLength) as %T\n", typeRenderer.resolveValueTypeName(elementBinding), arrayType)
+            elementBinding.kind == KotlinProjectionAbiValueKind.UInt8 ->
+                code.add("%T.readUInt8Array(__arrayLength, __arrayData)\n", WINRT_ABI_ARRAY_CLASS_NAME)
+            marshaler != null -> code.add("val __arrayMarshaler = %L\n", marshaler)
+                .add("(__arrayMarshaler.fromAbiArray(__arrayLength, __arrayData)?.toTypedArray() ?: emptyArray()) as %T\n", arrayType)
+            else -> {
+                val read = typeRenderer.nativeArrayElementReadCode(
+                    elementBinding, CodeBlock.of("__arrayData"), CodeBlock.of("__index"),
+                ) ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI array argument ${binding.describeAbiKind()}")
+                code.add("Array(__arrayLength) { __index -> %L } as %T\n", read, arrayType)
+            }
         }
-        val elementRead = typeRenderer.nativeArrayElementReadCode(
-            elementBinding = elementBinding,
-            dataExpression = CodeBlock.of("__arrayData"),
-            indexExpression = CodeBlock.of("__index"),
-        ) ?: return CodeBlock.of("error(%S)", "Unsupported authored ABI array argument ${binding.describeAbiKind()}")
-        return CodeBlock.of(
-            "run {\n·val __arrayLength = rawArgs[%L] as Int\n·val __arrayData = rawArgs[%L] as %T\n·Array(__arrayLength) { __index -> %L } as %T\n}",
-            rawIndex,
-            rawIndex + 1,
-            RAW_ADDRESS_CLASS_NAME,
-            elementRead,
-            typeRenderer.resolveValueTypeName(binding),
-        )
+        return code.endControlFlow().build()
     }
 
     private fun authoringCcwPostInvocationParameterCode(
