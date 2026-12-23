@@ -223,12 +223,26 @@ internal open class RawComObjectReferenceSupport(
     }
 
     fun close(origin: ComReleaseOrigin = ComReleaseOrigin.Explicit) {
+        closeIfIdle(origin) { requestRelease(origin) }
+    }
+
+    // A tracked disconnect may clear the registration and hand release to the
+    // host. Only the first, synchronous and untracked close can disarm a Cleaner.
+    internal fun closeAndReportDirectRelease(): Boolean {
+        closeIfIdle(ComReleaseOrigin.Explicit) {
+            val untracked = trackerRegistration == null
+            return requestRelease(ComReleaseOrigin.Explicit) && untracked
+        }
+        return false
+    }
+
+    private inline fun closeIfIdle(origin: ComReleaseOrigin, release: () -> Unit) {
         val closing = if (origin == ComReleaseOrigin.Finalizer) Int.MIN_VALUE or FINALIZER_CLOSE else Int.MIN_VALUE
         while (true) {
             val current = lifetime.value
             if (current < 0) return
             if (lifetime.compareAndSet(current, current or closing)) {
-                if (current == 0) requestRelease(origin)
+                if (current == 0) release()
                 return
             }
         }
@@ -240,8 +254,10 @@ internal open class RawComObjectReferenceSupport(
         requestRelease(if (fromFinalizer) ComReleaseOrigin.Finalizer else ComReleaseOrigin.Explicit)
     }
 
-    private fun requestRelease(origin: ComReleaseOrigin) {
-        if (!ReferenceTrackerManager.deferOwnerRelease(this, origin)) releaseInContext(origin)
+    private fun requestRelease(origin: ComReleaseOrigin): Boolean {
+        if (ReferenceTrackerManager.deferOwnerRelease(this, origin)) return false
+        releaseInContext(origin)
+        return true
     }
 
     // Context-free owners do not allocate a callback. A cleaner must never synchronously

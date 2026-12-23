@@ -3,7 +3,7 @@ headers = kotlin_winrt_com.h kotlin_winrt_development.h kotlin_winrt_debug.h
 headerFilter = kotlin_winrt_com.h kotlin_winrt_development.h kotlin_winrt_debug.h
 compilerOpts = -Isrc/nativeInterop/cinterop
 linkerOpts = -lole32 -lws2_32 -lbcrypt -ladvapi32
-excludedFunctions = kotlin_winrt_capture_create kotlin_winrt_capture_acquire_slot kotlin_winrt_capture_try_release_native kotlin_winrt_capture_try_release_slot kotlin_winrt_native_capture_return_entry kotlin_winrt_capture_return_1 kotlin_winrt_capture_return_2 kotlin_winrt_capture_return_4 kotlin_winrt_capture_return_8 kotlin_winrt_read_native_capture_payload kotlin_winrt_compare_exchange_managed_com_reference_count kotlin_winrt_initialize_managed_com_interface_records kotlin_winrt_address_bits kotlin_winrt_numeric_reference_entry kotlin_winrt_read_guid_word kotlin_winrt_write_guid_words kotlin_winrt_com_cleaner_type kotlin_winrt_create_com_cleaner AllocInstance kotlin_winrt_initialize_pointer_finalizers kotlin_winrt_pointer_finalizer_type kotlin_winrt_create_pointer_cleaner kotlin_winrt_pointer_cleaner_record kotlin_winrt_promote_pointer_cleaner kotlin_winrt_claim_pointer_cleaner kotlin_winrt_begin_pointer_finalizer kotlin_winrt_take_pointer_finalizer_state kotlin_winrt_take_pointer_finalizer_pointer kotlin_winrt_retire_pointer_finalizer kotlin_winrt_try_enter_recursive_lock kotlin_winrt_mark_recursive_lock_owner kotlin_winrt_leave_recursive_lock kotlin_winrt_publish_identity_word kotlin_winrt_cleared_identity_lanes Kotlin_native_internal_ref_dereferenceExternalRCRefOrNull kotlin_winrt_map_char_reference
+excludedFunctions = kotlin_winrt_capture_create kotlin_winrt_capture_acquire_slot kotlin_winrt_capture_try_release_native kotlin_winrt_capture_try_release_slot kotlin_winrt_native_capture_return_entry kotlin_winrt_capture_return_1 kotlin_winrt_capture_return_2 kotlin_winrt_capture_return_4 kotlin_winrt_capture_return_8 kotlin_winrt_read_native_capture_payload kotlin_winrt_compare_exchange_managed_com_reference_count kotlin_winrt_initialize_managed_com_interface_records kotlin_winrt_address_bits kotlin_winrt_numeric_reference_entry kotlin_winrt_read_guid_word kotlin_winrt_write_guid_words kotlin_winrt_com_cleaner_type kotlin_winrt_create_com_cleaner kotlin_winrt_disarm_context_cleaner AllocInstance kotlin_winrt_initialize_pointer_finalizers kotlin_winrt_pointer_finalizer_type kotlin_winrt_create_pointer_cleaner kotlin_winrt_pointer_cleaner_record kotlin_winrt_promote_pointer_cleaner kotlin_winrt_claim_pointer_cleaner kotlin_winrt_begin_pointer_finalizer kotlin_winrt_take_pointer_finalizer_state kotlin_winrt_take_pointer_finalizer_pointer kotlin_winrt_retire_pointer_finalizer kotlin_winrt_try_enter_recursive_lock kotlin_winrt_mark_recursive_lock_owner kotlin_winrt_leave_recursive_lock kotlin_winrt_publish_identity_word kotlin_winrt_cleared_identity_lanes Kotlin_native_internal_ref_dereferenceExternalRCRefOrNull kotlin_winrt_map_char_reference
 
 ---
 /* Private bitcode leaf for ManagedComReferenceCounter.mingwX64.kt. NativePtr
@@ -168,6 +168,21 @@ void *kotlin_winrt_create_com_cleaner(void *type, void *action, void **result) {
         (kotlin_winrt_cleaner_record *)AllocInstance(type, result);
     cleaner->action = action;
     return cleaner;
+}
+
+/* A reachable Cleaner has no worker reading its action. Never replace a
+ * tagged pointer action, including a promoted one, or install a heap/stack
+ * lambda into an untraced field. The original handle passes to the winner. */
+__attribute__((used))
+void *kotlin_winrt_disarm_context_cleaner(kotlin_winrt_cleaner_record *cleaner, void *type, void *empty) {
+    if (kotlin_winrt_com_cleaner_type(cleaner) != type) return NULL;
+    uintptr_t header = __atomic_load_n((uintptr_t *)empty, __ATOMIC_ACQUIRE);
+    if ((header & 3u) != 1u) return NULL;
+    void *old = __atomic_load_n(&cleaner->action, __ATOMIC_ACQUIRE);
+    if (!old || ((uintptr_t)old & 1u)) return NULL;
+    void *replacement = (void *)((uintptr_t)empty | 1u);
+    return __atomic_compare_exchange_n(&cleaner->action, &old, replacement, 0,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? old : NULL;
 }
 
 /* Win64 is little endian. memcpy permits GUIDs at byte or 4-byte alignment;

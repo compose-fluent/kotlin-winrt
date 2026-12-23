@@ -226,6 +226,25 @@ class NativePointerFinalizationTest {
     }
 
     @Test
+    fun explicit_context_close_drops_the_cleanup_roots_while_the_owners_are_still_held() = withPointer { pointer ->
+        RuntimeScope.initializeMultithreaded().use {
+            val held = List(64) {
+                ComPtr.createForOwnedAbi(
+                    pointer.asRawComPtr(), IID.IUnknown, marshalingType = WinRTObjectReferenceMarshalingType.Standard,
+                )
+            }
+            drain()
+            val open = requireNotNull(GC.lastGCInfo).rootSet.stableReferences
+            held.forEach { it.close() }
+            drain()
+            val closed = requireNotNull(GC.lastGCInfo).rootSet.stableReferences
+            winRTKeepAlive(held)
+            assertTrue(open - closed >= held.size)
+            assertEquals(held.size, pointerReleases.load())
+        }
+    }
+
+    @Test
     fun repeated_abandoned_and_closed_owners_release_exactly_once() = withPointer { pointer ->
         repeat(8) {
             abandon(pointer, 4096, close = false)

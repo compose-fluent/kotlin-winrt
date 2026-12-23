@@ -159,6 +159,8 @@ private external fun nativePointerFinalizerType(prototype: Any): NativePtr
 private external fun nativeInitializePointerFinalizers(): Boolean
 @GCUnsafeCall("kotlin_winrt_create_pointer_cleaner")
 private external fun nativeCreatePointerCleaner(cleanerType: NativePtr, actionType: NativePtr, pointer: NativePtr): Any
+@GCUnsafeCall("kotlin_winrt_disarm_context_cleaner")
+private external fun nativeDisarmContextCleaner(cleaner: Any, type: NativePtr, empty: () -> Unit): NativePtr
 @GCUnsafeCall("kotlin_winrt_pointer_cleaner_record")
 private external fun nativePointerCleanerRecord(cleaner: Any): NativePtr
 @GCUnsafeCall("kotlin_winrt_promote_pointer_cleaner")
@@ -241,8 +243,17 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     }
 
     protected actual fun closeRegistration(support: RawComObjectReferenceSupport) {
-        // Native closes through the support's dispose-once state.
-        closeComPtrSupport(support)
+        if (!support.closeAndReportDirectRelease()) return
+        if (support.objectContext == null) return
+        val cleaner = pointerRegistration() ?: return
+        // The stdlib Cleaner must still receive a callable action. A non-capturing
+        // function can replace its external root only when permanently allocated.
+        val retained = nativeDisarmContextCleaner(cleaner, comPtrCleanerType) {}
+        winRTKeepAlive(cleaner)
+        if (retained.toLong() != 0L) {
+            releaseExternalRCRef(retained)
+            disposeExternalRCRef(retained)
+        }
     }
 }
 
