@@ -378,6 +378,29 @@ class WinRTEventTest {
     }
 
     @Test
+    fun equality_removing_the_first_registration_cannot_match_its_replacement() {
+        var next = 0L
+        val removed = mutableListOf<Long>()
+        val event = WinRTEvent<Any>({ EventRegistrationToken(++next) }, { removed += it.value })
+        val first = event.add(Any())
+        val second = Any()
+        event.add(second)
+        val match = object {
+            var compared = false
+            override fun hashCode() = 0
+            override fun equals(other: Any?): Boolean {
+                if (compared) return other === second
+                compared = true
+                event.remove(first)
+                return false
+            }
+        }
+        assertFalse(event.remove(match))
+        assertTrue(event.remove(second))
+        assertEquals(listOf(1L, 2L), removed)
+    }
+
+    @Test
     fun reentrant_removal_preserves_the_new_subscription_for_single_and_multiple_handlers() {
         for (multiple in listOf(false, true)) {
             var nextToken = 1L

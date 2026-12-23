@@ -158,8 +158,9 @@ open class WinRTEvent<T : Any> private constructor(
             null -> null
             is SmallRegistrations -> when (token) {
                 current.token -> {
-                    registrations.value = current.secondHandler?.let { SmallRegistrations(it, current.secondToken) }
-                    current.handler
+                    val first = current.handler
+                    if (!current.shiftSecond()) registrations.value = null
+                    first
                 }
                 current.secondToken -> current.removeSecond()
                 else -> null
@@ -181,17 +182,21 @@ open class WinRTEvent<T : Any> private constructor(
             val found = when (val current = currentRegistrations()) {
                 null -> null
                 is SmallRegistrations -> {
+                    // Equality can remove the first subscription and shift the second
+                    // into its place while the bookkeeping lock is released.
+                    val first = current.handler
+                    val firstToken = current.token
                     val second = current.secondHandler
                     val secondToken = current.secondToken
                     val match = lock.outsideEventBookkeeping {
                         when {
                             handler == second -> secondToken
-                            handler == current.handler -> current.token
+                            handler == first -> firstToken
                             else -> null
                         }
                     }
                     // A nested or concurrent removal may have consumed this registration while comparing.
-                    val original = if (second != null && match === secondToken) second else current.handler
+                    val original = if (second != null && match === secondToken) second else first
                     match?.takeIf { stillRegistered(original, it) }
                 }
                 is MultipleRegistrations -> current.lastToken(handler).takeIf { registrations.value === current }
@@ -219,9 +224,13 @@ open class WinRTEvent<T : Any> private constructor(
     private sealed interface Registrations<T : Any>
 
     private class SmallRegistrations<T : Any>(
-        val handler: T,
-        val token: EventRegistrationToken,
+        handler: T,
+        token: EventRegistrationToken,
     ) : Registrations<T> {
+        var handler = handler
+            private set
+        var token = token
+            private set
         var secondHandler: T? = null
             private set
         var secondToken = token
@@ -231,6 +240,13 @@ open class WinRTEvent<T : Any> private constructor(
             if (secondHandler != null || token == this.token) return false
             secondHandler = handler
             secondToken = token
+            return true
+        }
+
+        fun shiftSecond(): Boolean {
+            handler = secondHandler ?: return false
+            token = secondToken
+            secondHandler = null
             return true
         }
 
