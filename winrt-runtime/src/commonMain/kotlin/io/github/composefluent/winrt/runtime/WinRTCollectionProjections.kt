@@ -380,6 +380,19 @@ object WinRTReferenceValueAdapters {
             override fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
                 WinRTObjectMarshaller.createMarshaler(value)
 
+            // Map lookup initializes its own output. Pass both addresses without boxing them.
+            override fun <R> withInputAbiAndPointerOutRaw(
+                value: Any?,
+                action: RawAddressPairAction<R>,
+            ): R {
+                val key = if (value == null) null else createInputMarshaler(value)
+                return key.use {
+                    acquireNativeScalarScratchFrame().use { frame ->
+                        action.invoke(if (key == null) RawAddress.Null else key.abi, frame.pointer)
+                    }
+                }
+            }
+
             override fun detachOutputAbi(value: Any?): RawAddress =
                 WinRTObjectMarshaller.fromManaged(value)
 
