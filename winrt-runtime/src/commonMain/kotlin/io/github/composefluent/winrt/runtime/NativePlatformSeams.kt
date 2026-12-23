@@ -248,6 +248,9 @@ internal const val hStringReferenceFlag: Int = 1
 internal expect val preferDirectVectorSlots: Boolean
 internal expect fun ComPtr.appendProjectedString(value: String)
 
+/** Signed values share immutable boxes on Native. Each returned array is independent. */
+internal expect fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?>
+
 /** Reads the contiguous ABI words of an Int32, UInt32, or Single array. */
 internal expect inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,

@@ -406,7 +406,8 @@ class QueriedReferenceValueTest {
                 // The first zero pair has no predecessor. Preserve both signed lanes on
                 // a repeated word, the odd tail and independent ownership of the slots.
                 values = intArrayOf(0, 0, Int.MIN_VALUE, Int.MAX_VALUE, Int.MIN_VALUE, Int.MAX_VALUE, -129)
-                val repeated = readOwned()
+                @Suppress("UNCHECKED_CAST")
+                val repeated = plan.project(raw) as Array<Any?>
                 assertEquals(values.toList(), repeated.toList())
                 repeated[2] = null
                 assertEquals(Int.MIN_VALUE, repeated[4])

@@ -451,6 +451,9 @@ internal actual inline val preferDirectVectorSlots: Boolean get() = false
 internal actual fun ComPtr.appendProjectedString(value: String) =
     WinRTProjectionIntrinsic.setString(WinRTVectorReference(this), WinRTCollectionSlots.VectorAppend, value)
 
+internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> =
+    readPackedInt32Array(data, length) { it }
+
 internal actual inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,
 ): Array<Any?> {

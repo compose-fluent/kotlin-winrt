@@ -88,6 +88,14 @@ private inline fun <T : Any> int16Reader(crossinline project: (Short) -> T) =
 private inline fun <T : Any> int32Reader(
     crossinline argumentBits: (Any?) -> Int = { it as Int },
     crossinline project: (Int) -> T,
+) = int32Reader(argumentBits, project) { data, length ->
+    readPackedInt32Array(data, length) { project(it) }
+}
+
+private inline fun <T : Any> int32Reader(
+    crossinline argumentBits: (Any?) -> Int,
+    crossinline project: (Int) -> T,
+    crossinline readPacked: (RawAddress, Int) -> Array<Any?>,
 ) = object : WinRTScalarValueReader<T> {
     override fun read(source: RawAddress): T = project(PlatformAbi.readInt32(source))
     override fun fromBits(bits: Long): T = project(bits.toInt())
@@ -95,7 +103,7 @@ private inline fun <T : Any> int32Reader(
 
     override fun readArray(length: Int, data: RawAddress, stride: Long): Array<Any?> =
         if (stride == Int.SIZE_BYTES.toLong()) {
-            readPackedInt32Array(data, length) { project(it) }
+            readPacked(data, length)
         } else {
             super.readArray(length, data, stride)
         }
@@ -113,7 +121,7 @@ internal object WinRTScalarReaders {
     val uint8 = IndexedByteReader { BoxedUnsignedBytes.values }
     val int16 = int16Reader { it }
     val uint16 = int16Reader { it.toUShort() }
-    val int32 = int32Reader { it }
+    val int32 = int32Reader({ it as Int }, { it }, ::readBoxedInt32Array)
     val uint32 = int32Reader { it.toUInt() }
     val int64 = int64Reader { it }
     val uint64 = int64Reader { it.toULong() }

@@ -172,41 +172,57 @@ internal actual fun tryConsumeQueriedScalarArray(
     val data = RawAddress(result.getLongAt(0))
     if (PlatformAbi.isNull(data)) return null
     try {
-        val length = result.getIntAt(3)
-        if (adapter.queriedScalarReader === WinRTScalarReaders.int32 && adapter.abiLayout.byteSize == 4L) {
-            return readBoxedInt32Array(data, length)
-        }
-        return adapter.readOwnedArray(length, data)
+        return adapter.readOwnedArray(result.getIntAt(3), data)
     } finally {
         kotlin_winrt_release_scalar_array_result(data.value.toULong(), pointer.value.toULong())
     }
 }
 
-// Win64 stores the first Int32 in the low half of an unaligned word.
-// Only fetch complete pairs. A final scalar occupies exactly four bytes.
-private fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
+// Reuse immutable boxes without retaining the array or a COM address. Keep
+// changing values local to this decode instead of updating thread-local state per element.
+internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
     val result = arrayOfNulls<Any?>(length)
     if (length == 0) return result
     val small = SmallArrayInts.values
+    val saved = ArrayInt32Box.last
+    val savedValue = saved as Int
+    var recent: Any = saved
+    readInt32Pairs(data, result) { value ->
+        val index = value - Byte.MIN_VALUE
+        if (index in small.indices) {
+            small[index]
+        } else {
+            if (value == savedValue) recent = saved
+            else if (value != (recent as Int)) recent = value
+            recent
+        }
+    }
+    if (recent !== saved) ArrayInt32Box.last = recent
+    return result
+}
+
+// Win64 stores the first Int32 in the low half of an unaligned word.
+// Only fetch complete pairs. A final scalar occupies exactly four bytes.
+private inline fun readInt32Pairs(data: RawAddress, result: Array<Any?>, box: (Int) -> Any) {
+    val length = result.size
     var previous = 0L
     var index = 0
     var address = data.value
     while (index < length - 1) {
         val pair = readNativeWord(address)
-        // Only share immutable boxes already in this result. The first word can be zero.
+        // The first word can be zero. It has no preceding pair to reuse.
         if (index != 0 && pair == previous) {
             result[index] = result[index - 2]
             result[index + 1] = result[index - 1]
         } else {
-            result[index] = small.boxArrayInt32(pair.toInt())
-            result[index + 1] = small.boxArrayInt32((pair shr 32).toInt())
+            result[index] = box(pair.toInt())
+            result[index + 1] = box((pair shr 32).toInt())
             previous = pair
         }
         index += 2
         address += Long.SIZE_BYTES
     }
-    if (index < length) result[index] = small.boxArrayInt32(PlatformAbi.readInt32(RawAddress(address)))
-    return result
+    if (index < length) result[index] = box(PlatformAbi.readInt32(RawAddress(address)))
 }
 
 // Keep the already interned Native boxes erased when they are stored in
@@ -215,26 +231,9 @@ private object SmallArrayInts {
     val values = Array<Any>(Byte.MAX_VALUE - Byte.MIN_VALUE + 1) { it + Byte.MIN_VALUE }
 }
 
-@Suppress("NOTHING_TO_INLINE")
-private inline fun Array<Any>.boxArrayInt32(value: Int): Any {
-    val index = value - Byte.MIN_VALUE
-    return if (index in indices) this[index] else ArrayInt32Box.get(value)
-}
-
-// Kotlin/Native already interns signed byte-sized Ints. Across repeated reads
-// remember one additional immutable box per thread, never a caller's mutable
-// array, an ABI address or a COM identity. Keep the box erased on a hit.
 @ThreadLocal
 private object ArrayInt32Box {
-    private var last: Any = 0
-
-    fun get(value: Int): Any {
-        val previous = last
-        if (previous as Int == value) return previous
-        val boxed: Any = value
-        last = boxed
-        return boxed
-    }
+    var last: Any = 0
 }
 
 private fun queriedScalarArrayResult(pointer: RawAddress, interfaceId: Guid): Vector128 {
