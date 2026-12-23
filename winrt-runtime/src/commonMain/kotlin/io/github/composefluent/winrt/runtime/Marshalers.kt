@@ -902,7 +902,13 @@ private fun <T> pointerMarshaler(
         disposeMarshalerImpl = disposeMarshaler,
         disposeAbiImpl = { abi -> disposeAbiPointer(abiPointer(abi)) },
         createMarshalerArrayImpl = { values ->
-            createPointerArrayFromMarshallers(values, createMarshaler, getAbiPointer, disposeMarshaler)
+            // An input array can outlive other calls and close in any order.
+            // Borrowed HSTRING frames are thread-local and strictly LIFO.
+            if (category == WinRTAbiCategory.STRING) {
+                writeManagedPointers(values, fromManagedPointer, disposeAbiPointer)
+            } else {
+                createPointerArrayFromMarshallers(values, createMarshaler, getAbiPointer, disposeMarshaler)
+            }
         },
         fromAbiArrayImpl = { length, data ->
             decodePointerArray(length, data, fromAbiPointer, nullFromAbi)
