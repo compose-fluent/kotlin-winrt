@@ -119,16 +119,10 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         }
 
     protected fun invokeNullableAbiMethodWithUInt32Arg(slot: Int, value: UInt): RawAddress? =
-        withIndexedPointer(slot, value) { if (PlatformAbi.isNull(it)) null else it }
-
-    internal fun invokeAbiMethodWithUInt32Arg(slot: Int, value: UInt): RawAddress =
-        withIndexedPointer(slot, value) { it }
-
-    private inline fun <T> withIndexedPointer(slot: Int, value: UInt, read: (RawAddress) -> T): T =
         comPtr.withCallPointer { active ->
             withVtablePointerResult(active, slot, value) { hr, pointer ->
                 WinRTPlatformApi.checkSucceededRaw(hr)
-                read(pointer)
+                if (PlatformAbi.isNull(pointer)) null else pointer
             }
         }
 
@@ -292,6 +286,28 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
     protected fun invokeSlot(slot: Int, arg0: UInt, arg1: Int, arg2: RawAddress, arg3: RawAddress): Int {
         throwIfDisposed()
         return comPtr.withCallPointer { activePointer -> ComVtableInvoker.invokeArgs(activePointer, slot, arg0, arg1, arg2, arg3) }
+    }
+}
+
+private fun WinRTCollectionReferenceBase.readLookupInterface(key: RawAddress): RawAddress =
+    readOwnedAbiResult { active ->
+        readOwnedInterfaceOut(allowMissing = true) { out ->
+            ComVtableInvoker.invokeArgs(active, WinRTCollectionSlots.MapLookup, key, out)
+        }
+    }
+
+// The key can be the map itself. A final disconnect then occurs after Lookup has
+// already returned a wrapper, and only that unpublished wrapper should be closed.
+private inline fun ComObjectReference.withLookupKey(
+    crossinline lookup: (RawAddress) -> IUnknownReference?,
+): IUnknownReference? {
+    val state = beginCallWithState()
+    val result = ComWrappersSupport.withProjectionFailureCleanup({ endCallWithState(state) }) {
+        lookup(pointerForCallState(state).asRawAddress())
+    }
+    return ComWrappersSupport.withProjectionFailureCleanup({ result?.close() }) {
+        endCallWithState(state)
+        result
     }
 }
 
@@ -599,12 +615,10 @@ open class WinRTMapViewReference : WinRTCollectionReferenceBase {
             )
 
     open fun lookupOrNull(key: ComObjectReference): IUnknownReference? =
-        key.comPtr.withCallPointer { pointer -> lookupOrNull(pointer.asRawAddress()) }
+        key.withLookupKey(::lookupOrNull)
 
     open fun lookupOrNull(key: RawAddress): IUnknownReference? =
-        invokeLookupAbiMethodWithObjectArg(WinRTCollectionSlots.MapViewLookup, key)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+        readLookupInterface(key).wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun lookupAbiOrNull(key: RawAddress): RawAddress? =
         invokeLookupAbiMethodWithObjectArg(WinRTCollectionSlots.MapViewLookup, key)
@@ -713,12 +727,10 @@ open class WinRTMapReference : WinRTCollectionReferenceBase {
             )
 
     open fun lookupOrNull(key: ComObjectReference): IUnknownReference? =
-        key.comPtr.withCallPointer { pointer -> lookupOrNull(pointer.asRawAddress()) }
+        key.withLookupKey(::lookupOrNull)
 
     open fun lookupOrNull(key: RawAddress): IUnknownReference? =
-        invokeLookupAbiMethodWithObjectArg(WinRTCollectionSlots.MapLookup, key)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+        readLookupInterface(key).wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun lookupAbiOrNull(key: RawAddress): RawAddress? =
         invokeLookupAbiMethodWithObjectArg(WinRTCollectionSlots.MapLookup, key)

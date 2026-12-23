@@ -942,7 +942,7 @@ object WinRTReadOnlyListProjection {
         override val nativeObject: ComObjectReference get() = vectorView
         override val size: Int get() = vectorView.listSize()
         override fun get(index: Int): T =
-            if (preferDirectVectorSlots && directSlots) vectorView.projectedListGet(index, elementAdapter)
+            if (directSlots) vectorView.projectedListGet(index, elementAdapter)
             else vectorView.listGet(index, elementAdapter)
         override fun indexOf(element: T): Int = vectorView.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
@@ -1109,7 +1109,7 @@ object WinRTListProjection {
         @Suppress("UNCHECKED_CAST")
         override fun get(index: Int): T = when {
             directStrings -> owner.projectedStringGet(index) as T
-            preferDirectVectorSlots && layout.directSlots -> vector.projectedListGet(index, elementAdapter)
+            layout.directSlots -> vector.projectedListGet(index, elementAdapter)
             else -> vector.listGet(index, elementAdapter)
         }
         override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter)

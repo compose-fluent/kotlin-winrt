@@ -182,6 +182,28 @@ class ReferenceTrackerInteropTest {
         checkOwnedResultOnDisconnect(iid, { WinRTVectorViewReference(it, iid) }, ComMethodSignatures.HResult_Int32_Ptr) {
             it.getAt(0u).close()
         }
+        checkOwnedResultOnDisconnect(iid, { WinRTVectorViewReference(it, iid) }, ComMethodSignatures.HResult_Int32_Ptr) {
+            val element = WinRTReferenceValueAdapters.object_
+            WinRTReadOnlyListProjection.FromAbiHelper(it.comPtr, element, element.collections.viewType)[0]
+        }
+    }
+
+    @Test
+    fun failed_disconnect_after_lookup_returns_the_unpublished_interface() {
+        val type = WinRTTypeSignature.object_()
+        val view = WinRTCollectionInterfaceIds.mapView(type, type)
+        checkOwnedResultOnDisconnect(view, { WinRTMapViewReference(it, view) }, ComMethodSignatures.HResult_Ptr_Ptr) {
+            it.lookupOrNull(RawAddress.Null)?.close()
+        }
+    }
+
+    @Test
+    fun failed_disconnect_after_lookup_with_the_map_as_key_closes_the_unpublished_wrapper() {
+        val type = WinRTTypeSignature.object_()
+        val map = WinRTCollectionInterfaceIds.map(type, type)
+        checkOwnedResultOnDisconnect(map, { WinRTMapReference(it, map) }, ComMethodSignatures.HResult_Ptr_Ptr) {
+            it.lookupOrNull(it)?.close()
+        }
     }
 
     @Test

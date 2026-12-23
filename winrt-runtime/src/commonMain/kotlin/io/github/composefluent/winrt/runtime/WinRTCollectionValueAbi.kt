@@ -176,7 +176,26 @@ private fun WinRTCollectionReferenceBase.invokeElements(slot: Int, call: Prepare
 // Only helpers built directly from a COM owner can bypass the overridable
 // nullable accessors. Keep the zero address in its raw carrier until projection.
 internal fun <T> WinRTCollectionReferenceBase.projectedListGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T =
-    readListElement(index.toListIndex(), adapter) { invokeAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, it) }
+    readListElement(index.toListIndex(), adapter) { position ->
+        readLeasedAddress(beginCallWithState(), adapter::failElementRead) { active ->
+            withVtablePointerResult(active, WinRTCollectionSlots.VectorGetAt, position) { hr, pointer ->
+                if (hr < 0) adapter.failElementRead(pointer, hr)
+                pointer
+            }
+        }
+    }
+
+private fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, hr: Int): Nothing =
+    try {
+        throwHResultFailure(HResult(hr), "WinRT call")
+    } catch (failure: Throwable) {
+        failElementRead(pointer, failure)
+    }
+
+private fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, failure: Throwable): Nothing {
+    if (PlatformAbi.isNull(pointer)) throw failure
+    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { disposeAbi(pointer) }
+}
 
 internal fun ComPtr.projectedStringGet(index: Int): String {
     val position = index.toListIndex()

@@ -582,8 +582,19 @@ internal inline fun ComObjectReference.readOwnedAbiResult(crossinline read: (Raw
 internal inline fun ComObjectReference.readReservedOwnedAbiResult(
     state: RawComObjectReferenceSupport?,
     crossinline read: (RawComPtr) -> RawAddress,
+): RawAddress = readLeasedAddress(state, { owned, failure ->
+    if (owned.value != 0L) ComWrappersSupport.failOwnedProjection(owned, failure)
+    throw failure
+}, read)
+
+// Keep RawAddress concrete. Returning a generic result from this try block boxes it on Native.
+// A collection reader may own an HSTRING instead of the usual interface reference.
+internal inline fun ComObjectReference.readLeasedAddress(
+    state: RawComObjectReferenceSupport?,
+    discard: (RawAddress, Throwable) -> Nothing,
+    crossinline read: (RawComPtr) -> RawAddress,
 ): RawAddress {
-    val owned = try {
+    val result = try {
         read(pointerForCallState(state))
     } catch (failure: Throwable) {
         ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(state) }
@@ -591,10 +602,9 @@ internal inline fun ComObjectReference.readReservedOwnedAbiResult(
     try {
         endCallWithState(state)
     } catch (failure: Throwable) {
-        if (owned.value != 0L) ComWrappersSupport.failOwnedProjection(owned, failure)
-        throw failure
+        discard(result, failure)
     }
-    return owned
+    return result
 }
 
 /** Adopts the reference supplied by a typed ABI slot, including a retained callback argument. */

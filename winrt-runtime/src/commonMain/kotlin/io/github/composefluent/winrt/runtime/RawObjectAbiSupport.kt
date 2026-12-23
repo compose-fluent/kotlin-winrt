@@ -12,11 +12,20 @@ internal fun ComObjectReference.readOwnedInterfaceResult(slot: Int, first: RawAd
         readOwnedInterfaceOut { out -> ComVtableInvoker.invokeArgs(receiver, slot, first, second, out) }
     }
 
-private inline fun readOwnedInterfaceOut(invoke: (RawAddress) -> Int): RawAddress =
+internal inline fun readOwnedInterfaceOut(
+    allowMissing: Boolean = false,
+    invoke: (RawAddress) -> Int,
+): RawAddress =
     acquireNativeScalarScratchFrame().use { frame ->
         val hr = invoke(frame.pointer)
         val result = frame.readPointer()
-        if (hr < 0) throwOwnedInterfaceResultFailure(hr, result, "WinRT call")
+        if (hr < 0) {
+            if (!allowMissing || hr != KnownHResults.E_BOUNDS.value) {
+                throwOwnedInterfaceResultFailure(hr, result, "WinRT call")
+            }
+            if (!PlatformAbi.isNull(result)) WinRTPlatformApi.releaseRaw(result)
+            return RawAddress.Null
+        }
         result
     }
 

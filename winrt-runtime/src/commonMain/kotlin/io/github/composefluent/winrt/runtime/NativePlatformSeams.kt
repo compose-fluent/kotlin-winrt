@@ -244,7 +244,7 @@ internal const val hStringBufferOffsetBytes: Long = 16L
 @PublishedApi
 internal const val hStringReferenceFlag: Int = 1
 
-/** Native avoids nullable address boxes and input callbacks. JVM uses the virtual vector accessors. */
+/** Native can read and append built-in strings through the vector owner itself. */
 internal expect val preferDirectVectorSlots: Boolean
 internal expect fun ComPtr.appendProjectedString(value: String)
 
