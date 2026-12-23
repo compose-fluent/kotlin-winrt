@@ -25,20 +25,30 @@ internal actual fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean
 internal actual fun createEventIndex(): EventIndexTable<EventSourceState.CacheReference> = EventIndexTable()
 
 internal actual class EventPublisherTable actual constructor() {
-    private val entries = MutableLongObjectMap<EventSourceCache.CacheEntry>()
+    private var entries: MutableLongObjectMap<EventSourceCache.CacheEntry>? = null
 
-    actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
+    actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries?.get(key)
 
-    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? =
-        entries.put(key, value)
+    actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? {
+        val table = entries ?: MutableLongObjectMap<EventSourceCache.CacheEntry>().also { entries = it }
+        return table.put(key, value)
+    }
 
     actual fun afterPublication() = Unit
 
-    actual fun remove(key: Long): EventSourceCache.CacheEntry? = entries.remove(key)
+    actual fun remove(key: Long): EventSourceCache.CacheEntry? {
+        val table = entries ?: return null
+        val removed = table.remove(key)
+        // Keep small tables for repeated subscribe/remove. Once a burst has
+        // drained, drop the arrays without scanning them under the cache lock.
+        if (table.capacity > 4096 && table.isEmpty()) entries = null
+        return removed
+    }
 
     actual fun drain(): List<EventSourceCache.CacheEntry> {
-        val snapshot = buildList(entries.size) { entries.forEachValue { add(it) } }
-        entries.clear()
+        val table = entries ?: return emptyList()
+        val snapshot = buildList(table.size) { table.forEachValue { add(it) } }
+        entries = null
         return snapshot
     }
 }
