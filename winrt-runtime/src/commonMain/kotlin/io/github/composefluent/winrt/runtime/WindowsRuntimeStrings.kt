@@ -8,6 +8,9 @@ internal expect fun consumeOwnedHString(
 /** Returns an owned HSTRING; the ABI recipient must release it. */
 internal expect fun createOwnedHString(value: String): RawAddress
 
+/** Transfers one owned HSTRING into an output slot, retaining none on a failed write. */
+internal expect fun writeOwnedHString(slot: RawAddress, value: String)
+
 internal expect fun OwnedNativeAllocation.writeTerminatedUtf16(offset: Long, value: String)
 
 // The table, reference headers and terminated UTF-16 contents share one owner.

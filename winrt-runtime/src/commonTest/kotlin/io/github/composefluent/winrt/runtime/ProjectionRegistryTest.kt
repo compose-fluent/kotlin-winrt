@@ -480,7 +480,7 @@ class ProjectionRegistryTest {
             WinRTReferenceTypeNames.boxedReference("Windows.UI.Xaml.Interop.TypeName"),
             WinRTValueBoxing.boxedRuntimeClassNameForType(KClass::class),
         )
-        assertEquals(WinRTTypeKind.Metadata.ordinal, TypeProjection.fromManaged(KClass::class).kind)
+        assertEquals(WinRTTypeKind.Metadata, TypeProjection.resolveManagedTypeName(KClass::class).kind)
         assertEquals(
             "Windows.Foundation.IReference`1<Int32>",
             TypeNameSupport.getNameForType(Int::class, setOf(TypeNameGenerationFlag.GenerateBoxedName)),

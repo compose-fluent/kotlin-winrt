@@ -18,6 +18,17 @@ internal actual inline fun tryConsumeOwnedRuntimeClassRcw(
 @PublishedApi
 internal actual inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any? = null
 
+internal actual fun writeOwnedHString(slot: RawAddress, value: String) {
+    check(!PlatformAbi.isNull(slot)) { "Cannot write an HSTRING to a null pointer." }
+    val handle = createOwnedHString(value)
+    try {
+        PlatformAbi.writePointer(slot, handle)
+    } catch (failure: Throwable) {
+        // FFM can reject the store even with a non-null destination (e.g. alignment).
+        ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { NativeStringMarshaller.disposeAbi(handle) }
+    }
+}
+
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (!PlatformRuntime.isWindows) error("HSTRING is only available on Windows.")
     if (value.isEmpty()) return RawAddress.Null

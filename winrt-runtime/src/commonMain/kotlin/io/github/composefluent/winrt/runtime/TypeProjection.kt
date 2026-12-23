@@ -65,21 +65,6 @@ internal object TypeProjection {
     private val nameOffsetBytes = LAYOUT.field("name").offsetBytes
     private val kindOffsetBytes = LAYOUT.field("kind").offsetBytes
 
-    fun fromAbi(value: TypeAbi): KClass<*>? = TypeNameSupport.findKClassByAbiName(value.name)
-
-    fun fromManaged(value: KClass<*>?): TypeAbi {
-        if (value == null) {
-            return TypeAbi()
-        }
-        return resolveManagedTypeName(value).let { reference ->
-            TypeAbi(
-                name = NativeStringMarshaller.toOwnedAbi(reference.name),
-                kind = reference.kind.ordinal,
-            )
-        }
-    }
-
-    // Non-null classification follows ABI.System.Type.ToAbi; nullable Kotlin input keeps a cleared TypeAbi.
     internal fun resolveManagedTypeName(value: KClass<*>?): ManagedTypeName {
         if (value == null) {
             return emptyManagedTypeName
@@ -173,46 +158,45 @@ internal object TypeProjection {
         }
     }
 
-    fun copyTo(
-        value: KClass<*>?,
-        destination: RawAddress,
-    ) {
-        val abi = fromManaged(value)
-        PlatformAbi.writePointer(destination, nameOffsetBytes, abi.name)
-        PlatformAbi.writeInt32(destination, kindOffsetBytes, abi.kind)
+    fun copyTo(value: KClass<*>?, destination: RawAddress) {
+        checkDestination(destination)
+        if (value == null) {
+            PlatformAbi.writePointer(destination, nameOffsetBytes, PlatformAbi.nullPointer)
+            PlatformAbi.writeInt32(destination, kindOffsetBytes, WinRTTypeKind.Primitive.ordinal)
+            return
+        }
+        val reference = resolveManagedTypeName(value)
+        writeName(destination, reference.name, reference.kind)
     }
 
     /** Generated XAML schema can retain a closed generic identity after KClass erasure. */
-    fun copyMetadataNameTo(name: String, destination: RawAddress) {
-        PlatformAbi.writePointer(destination, nameOffsetBytes, NativeStringMarshaller.toOwnedAbi(name))
-        PlatformAbi.writeInt32(destination, kindOffsetBytes, WinRTTypeKind.Metadata.ordinal)
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun copyMetadataNameTo(name: String, destination: RawAddress) {
+        checkDestination(destination)
+        writeName(destination, name, WinRTTypeKind.Metadata)
     }
 
-    fun fromAbi(source: RawAddress): KClass<*>? =
-        fromAbi(
-            TypeAbi(
-                name = PlatformAbi.readPointer(
-                    PlatformAbi.slice(source, nameOffsetBytes, NativeStructScalarKind.ADDRESS.sizeBytes),
-                ),
-                kind = PlatformAbi.readInt32(
-                    PlatformAbi.slice(source, kindOffsetBytes, NativeStructScalarKind.INT32.sizeBytes),
-                ),
-            ),
-        )
+    // Validate the base before applying the nonzero field offset on Native.
+    private fun checkDestination(destination: RawAddress) {
+        check(!PlatformAbi.isNull(destination)) { "Cannot write a TypeName to a null pointer." }
+    }
+
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun writeName(destination: RawAddress, text: String, kind: WinRTTypeKind) {
+        // Only the final field transfers ownership.
+        PlatformAbi.writeInt32(destination, kindOffsetBytes, kind.ordinal)
+        writeOwnedHString(PlatformAbi.slice(destination, nameOffsetBytes, NativeStructScalarKind.ADDRESS.sizeBytes), text)
+    }
+
+    fun fromAbi(source: RawAddress): KClass<*>? = TypeNameSupport.findKClassByAbiName(readName(source))
 
     fun disposeAbi(source: RawAddress) {
-        val name = PlatformAbi.readPointer(
-            PlatformAbi.slice(source, nameOffsetBytes, NativeStructScalarKind.ADDRESS.sizeBytes),
-        )
-        if (!PlatformAbi.isNull(name)) {
-            WinRTPlatformApi.windowsDeleteStringRaw(name)
-        }
+        val name = readName(source)
+        if (!PlatformAbi.isNull(name)) WinRTPlatformApi.windowsDeleteStringRaw(name)
     }
 
-    data class TypeAbi(
-        val name: RawAddress = PlatformAbi.nullPointer,
-        val kind: Int = 0,
-    )
+    private fun readName(source: RawAddress): RawAddress =
+        PlatformAbi.readPointer(PlatformAbi.slice(source, nameOffsetBytes, NativeStructScalarKind.ADDRESS.sizeBytes))
 }
 
 internal object WinRTBuiltInProjectionMappings {

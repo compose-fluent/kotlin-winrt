@@ -8,8 +8,22 @@ import kotlinx.coroutines.runBlocking
 import kotlin.reflect.KClass
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 
 class TypeProjectionCacheTest {
+    @Test
+    fun type_name_outputs_reject_a_null_base_before_writing_fields() {
+        assertFailsWith<IllegalStateException> {
+            WinRTSystemProjectionMarshalers.copyTypeNameTo(null, RawAddress.Null)
+        }
+        assertFailsWith<IllegalStateException> {
+            WinRTSystemProjectionMarshalers.copyTypeNameTo(Int::class, RawAddress.Null)
+        }
+        assertFailsWith<IllegalStateException> {
+            TypeProjection.copyMetadataNameTo("Test.Generic`1<String>", RawAddress.Null)
+        }
+    }
+
     @Test
     fun concurrent_first_reads_use_the_registered_name_after_each_replacement() {
         if (!PlatformRuntime.isWindows) return
@@ -43,7 +57,15 @@ class TypeProjectionCacheTest {
     fun decoded_type_names_compare_the_full_text_and_follow_registration_changes() {
         if (!PlatformRuntime.isWindows) return
         // ABI.System.Type resolves an HSTRING by its length and contents.
-        fun read(name: String) = HString.create(name).use { TypeProjection.fromAbi(TypeProjection.TypeAbi(it.handle)) }
+        fun read(name: String) = PlatformAbi.confinedScope().use { scope ->
+            val slot = PlatformAbi.allocateBytes(scope, TypeProjection.LAYOUT.sizeBytes, TypeProjection.LAYOUT.alignmentBytes)
+            TypeProjection.copyMetadataNameTo(name, slot)
+            try {
+                TypeProjection.fromAbi(slot)
+            } finally {
+                TypeProjection.disposeAbi(slot)
+            }
+        }
         // Aa and BB collide under the polynomial hash; the embedded NUL is part of the key.
         val first = "Test.甲\u0000Aa"
         val second = "Test.甲\u0000BB"

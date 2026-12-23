@@ -1533,6 +1533,13 @@ internal actual fun OwnedNativeAllocation.writeTerminatedUtf16(offset: Long, val
     PlatformAbi.writeChar16(RawAddress(target.value + bytes), '\u0000')
 }
 
+@Suppress("NOTHING_TO_INLINE")
+internal actual inline fun writeOwnedHString(slot: RawAddress, value: String) {
+    // Resolve the pointer before acquiring the HSTRING. Only the Win64 store follows.
+    val output = slot.asNativePointed<LongVar>()
+    output.value = createOwnedHString(value).value
+}
+
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (value.isEmpty()) return RawAddress.Null
     // CsWinRT HStringMarshaller.ConvertToUnmanaged pins UTF-16 only for
