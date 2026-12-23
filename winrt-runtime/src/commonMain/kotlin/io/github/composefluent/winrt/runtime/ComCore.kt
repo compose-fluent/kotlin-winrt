@@ -323,21 +323,13 @@ internal sealed class ComPtr private constructor(
             if (PlatformAbi.isNull(it)) throwNoInterface(interfaceId)
         }
 
-    // A newly activated agile owner is unpublished and not yet tracked. Its
-    // original pointer is valid throughout this query. Requesting support first
-    // would promote a compact owner even for a negative QueryInterface.
-    internal fun initializeAgileActivationTracker() {
+    // A successful optional query transfers one tracker reference. Only this
+    // branch needs the full owner and a source for the reference graph.
+    internal fun consumeAgileActivationTracker(tracker: RawAddress) {
         try {
-            val pointer = eagerSupport?.pointer ?: (this as AgilePointerOwner).ownedPointer
-            val tracker = tryQueryComInterface(pointer.asRawAddress(), IID.IReferenceTracker)
-            if (PlatformAbi.isNull(tracker)) return
-            try {
-                attachTracker(tracker.asRawComPtr(), TrackerObjectReference.Register)
-            } finally {
-                WinRTPlatformApi.releaseRaw(tracker)
-            }
+            attachTracker(tracker.asRawComPtr(), TrackerObjectReference.Register)
         } finally {
-            winRTKeepAlive(this)
+            WinRTPlatformApi.releaseRaw(tracker)
         }
     }
 

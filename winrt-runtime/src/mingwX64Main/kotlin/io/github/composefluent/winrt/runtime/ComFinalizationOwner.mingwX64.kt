@@ -286,10 +286,10 @@ internal actual fun createProjectedResultOwner(
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
 ): ComPtr {
-    if (PlatformAbi.isNull(raw) || marshalingType == WinRTObjectReferenceMarshalingType.Standard) {
+    if (PlatformAbi.isNull(raw) || marshalingType === WinRTObjectReferenceMarshalingType.Standard) {
         return ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
     }
-    return prepareNonNullProjectedResult(raw, marshalingType == WinRTObjectReferenceMarshalingType.Agile, { cleaner ->
+    return prepareNonNullProjectedResult(raw, marshalingType === WinRTObjectReferenceMarshalingType.Agile, { cleaner ->
         NativeAgilePointerOwner(interfaceId, raw, cleaner)
     }, {
         ComPtr.createForOwnedAbi(raw, interfaceId, WinRTObjectReferenceMarshalingType.Standard)

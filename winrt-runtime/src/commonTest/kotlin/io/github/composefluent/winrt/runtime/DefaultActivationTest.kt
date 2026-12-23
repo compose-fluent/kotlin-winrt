@@ -22,12 +22,17 @@ class DefaultActivationTest {
             var references = 1
             var defaultQueries = 0
             var trackerQueries = 0
+            var trackerReceiver = RawAddress.Null
+            val releaseOrder = mutableListOf<RawAddress>()
             var activationStatus = KnownHResults.S_OK
             var defaultQueryStatus = KnownHResults.S_OK
-            val query = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) { _, iidWord, outWord, _, _, _, _ ->
+            val query = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) { self, iidWord, outWord, _, _, _, _ ->
                 val iid = PlatformAbi.readGuid(RawAddress(iidWord))
                 if (iid == defaultIid) defaultQueries++
-                if (iid == IID.IReferenceTracker) trackerQueries++
+                if (iid == IID.IReferenceTracker) {
+                    trackerQueries++
+                    trackerReceiver = RawAddress(self)
+                }
                 if (iid == defaultIid || iid == IID.IInspectable || iid == IID.IUnknown || iid == IID.IAgileObject) {
                     references++
                     PlatformAbi.writePointer(RawAddress(outWord), if (iid == defaultIid) defaultPointer else pointer)
@@ -38,7 +43,10 @@ class DefaultActivationTest {
                 }
             }
             val addRef = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.AddRef) { _, _, _, _, _, _, _ -> ++references }
-            val release = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.Release) { _, _, _, _, _, _, _ -> --references }
+            val release = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.Release) { self, _, _, _, _, _, _ ->
+                releaseOrder.add(RawAddress(self))
+                --references
+            }
             val getter = ComAbiInteropBridge.createRawWordComMethodCallback(ComMethodSignatures.HResult_Ptr) { _, outWord, _, _, _, _, _ ->
                 PlatformAbi.writeInt32(RawAddress(outWord), 42)
                 KnownHResults.S_OK.value
@@ -67,12 +75,15 @@ class DefaultActivationTest {
                 ).use { host ->
                     ActivationFactoryReference(checkNotNull(host.tryCreateDetachedReference(IID.IActivationFactory)).asRawComPtr()).use { factory ->
                         for (direct in listOf(true, false)) {
+                            releaseOrder.clear()
                             val instance = if (direct) factory.activateDefaultInstance(defaultIid, WinRTObjectReferenceMarshalingType.Agile)
                             else factory.activateInstance(defaultIid, WinRTObjectReferenceMarshalingType.Agile)
                             instance.use {
                                 assertEquals(defaultIid, it.interfaceId)
                                 assertEquals(if (direct) 1 else 2, defaultQueries)
                                 assertEquals(defaultQueries, trackerQueries)
+                                assertEquals(defaultPointer, trackerReceiver)
+                                assertEquals(listOf(pointer), releaseOrder)
                                 assertEquals(defaultPointer.asRawComPtr(), it.pointer)
                                 assertEquals(2, references)
                                 acquireNativeScalarScratchFrame().use { result ->
@@ -81,6 +92,7 @@ class DefaultActivationTest {
                                 }
                             }
                             assertEquals(1, references)
+                            assertEquals(listOf(pointer, defaultPointer), releaseOrder)
                         }
                         // A failing ABI producer may already have transferred an out reference.
                         activationStatus = KnownHResults.E_FAIL
