@@ -420,6 +420,13 @@ internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinlin
     val iid = IID.IInspectable
     val threading = copyMarshalingType()
     val owned = acquireOwnedInterfaceAbi(iid)
+    if (threading == WinRTObjectReferenceMarshalingType.Agile) {
+        val result = ComWrappersSupport.withProjectionFailureCleanup(cleanup = { releaseAgileInput(owned) }) {
+            action(owned)
+        }
+        releaseAgileInput(owned)
+        return result
+    }
     val support = ComWrappersSupport.withProjectionFailureCleanup(owned) {
         RawComObjectReferenceSupport.create(
             pointer = owned.asRawComPtr(),
@@ -435,6 +442,9 @@ internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinlin
     support.close()
     return result
 }
+
+private fun releaseAgileInput(pointer: RawAddress) =
+    releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
 
 internal fun <T : ComObjectReference> T.useAndGetRef(): RawAddress = use { it.acquireOwnedPointer().asRawAddress() }
 

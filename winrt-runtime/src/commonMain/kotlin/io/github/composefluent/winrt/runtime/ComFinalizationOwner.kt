@@ -9,6 +9,12 @@ internal expect abstract class ComFinalizationOwner() {
     internal fun releaseFinalizerOwnedLocalPointer(pointer: RawAddress, identity: RawAddress)
 }
 
+// Explicit releases wait for the tracking walk, never for a GC waiter.
+internal inline fun releaseAfterTracking(crossinline release: () -> Unit) {
+    if (ReferenceTrackerManager.isCollecting && ReferenceTrackerManager.deferFinalizerRelease { release() }) return
+    release()
+}
+
 /** Each platform owns the registration that keeps a ComPtr cleanable. */
 @PublishedApi
 internal expect abstract class ComPtrRegistrationOwner(support: RawComObjectReferenceSupport?, registration: Any?) {

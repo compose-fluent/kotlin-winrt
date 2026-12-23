@@ -996,8 +996,16 @@ class ReferenceTrackerInteropTest {
                     val values = WinRTReferenceValueAdapters.string
                     val abi = WinRTReadOnlyDictionaryProjection.fromManaged(mapOf<Any?, String>(token to "value"), keys, values)
                     checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(abi, keys, values)).use { view ->
-                        WinRTInspectableComObject.inspectableBox(token).use { box ->
-                            box.createPrimaryReference().use { key ->
+                        WinRTInspectableComObject(
+                            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+                            hiddenInterfaceDefinitions = listOf(
+                                WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+                            ),
+                            defaultInterfaceId = IID.IInspectable, managedValue = token,
+                        ).use { box ->
+                            val owned = box.acquireReference(IID.IInspectable)
+                            winRTAdoptProjectedInterfaceReference(owned, IID.IInspectable).use { key ->
+                                assertTrue(key.canFinalizeOwnedPointer)
                                 val before = box.currentReferenceCount()
                                 var during = -1
                                 host.onReferenceTrackingStarted = {
@@ -1005,7 +1013,11 @@ class ReferenceTrackerInteropTest {
                                     during = box.currentReferenceCount()
                                 }
                                 try {
-                                    ReferenceTrackerManager.collect()
+                                    WaitedFinalizerReleases.runAfter {
+                                        ReferenceTrackerManager.collect()
+                                        // An explicit copy returns with the walk, even while a GC waiter exists.
+                                        assertEquals(before, box.currentReferenceCount())
+                                    }
                                 } finally {
                                     host.onReferenceTrackingStarted = null
                                 }
