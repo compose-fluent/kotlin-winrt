@@ -215,7 +215,7 @@ internal object WinUIAuthoredTypeMetadata {
                             }
                         }
                     } } ?: inherited(7, 1), // ContentProperty may be declared on an application base.
-                    output { PlatformAbi.writePointer(it, HString.create(type.name).handle) },
+                    output { PlatformAbi.writePointer(it, NativeStringMarshaller.toOwnedAbi(type.name)) },
                     definition?.shape?.let { shape -> output { PlatformAbi.writeInt8(it, if (shape.isArray) 1 else 0) } } ?: inherited(9, 1),
                     definition?.shape?.let { shape -> output { PlatformAbi.writeInt8(it, if (shape.addToVector != null) 1 else 0) } } ?: inherited(10, 1),
                     output { PlatformAbi.writeInt8(it, if (definition?.activate != null) 1 else 0) },
@@ -308,7 +308,7 @@ internal object WinUIAuthoredTypeMetadata {
                     output { PlatformAbi.writeInt8(it, if (member.isAttachable) 1 else 0) }, // IsAttachable
                     output { PlatformAbi.writeInt8(it, if (member.isDependencyProperty) 1 else 0) },
                     output { PlatformAbi.writeInt8(it, if (member.set == null) 1 else 0) },
-                    output { PlatformAbi.writePointer(it, HString.create(member.name).handle) },
+                    output { PlatformAbi.writePointer(it, NativeStringMarshaller.toOwnedAbi(member.name)) },
                     output { PlatformAbi.writePointer(it, resolve(member.targetTypeName ?: owner.name,
                         member.targetType ?: owner.type, resolveType)) },
                     output { PlatformAbi.writePointer(it, resolve(member.typeName, member.type, resolveType)) },
@@ -357,7 +357,7 @@ internal object WinUIAuthoredTypeMetadata {
             listOf(
                 pointer { PlatformAbi.nullPointer }, // BaseType
                 pointer { PlatformAbi.nullPointer }, // ContentProperty
-                pointer { HString.create(name).handle },
+                pointer { NativeStringMarshaller.toOwnedAbi(name) },
                 boolean(value.isArray), boolean(addToVector != null), boolean(), boolean(addToMap != null), boolean(), boolean(),
                 pointer { value.itemTypeName?.let { resolve(it, value.itemType, resolveType) } ?: PlatformAbi.nullPointer },
                 pointer { value.keyTypeName?.let { resolve(it, value.keyType, resolveType) } ?: PlatformAbi.nullPointer },
@@ -407,7 +407,7 @@ internal object WinUIAuthoredTypeMetadata {
                 listOf(
                     pointer { PlatformAbi.nullPointer }, // BaseType
                     pointer { PlatformAbi.nullPointer }, // ContentProperty
-                    pointer { HString.create(name).handle }, // FullName
+                    pointer { NativeStringMarshaller.toOwnedAbi(name) }, // FullName
                     boolean(), // IsArray
                     boolean(), // IsCollection
                     boolean(), // IsConstructible

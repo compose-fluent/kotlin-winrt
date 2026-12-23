@@ -393,9 +393,9 @@ internal object XamlSystemProjectionRuntimeHooks {
         try {
             definitions.forEachIndexed { index, definition ->
                 val elementOffset = index.toLong() * winUIXamlXmlnsDefinitionSizeBytes
-                val xmlNamespace = HString.create(definition.xmlNamespace).handle
+                val xmlNamespace = NativeStringMarshaller.toOwnedAbi(definition.xmlNamespace)
                 ownedStrings += xmlNamespace
-                val namespace = HString.create(definition.namespace).handle
+                val namespace = NativeStringMarshaller.toOwnedAbi(definition.namespace)
                 ownedStrings += namespace
                 PlatformAbi.writePointer(definitionsPointer, elementOffset, xmlNamespace)
                 PlatformAbi.writePointer(
@@ -1686,7 +1686,7 @@ private fun writeOptionalHString(
         PlatformAbi.writePointer(destination, PlatformAbi.nullPointer)
         return
     }
-    PlatformAbi.writePointer(destination, HString.create(value).handle)
+    PlatformAbi.writePointer(destination, NativeStringMarshaller.toOwnedAbi(value))
 }
 
 private fun invokeTypeNameGetter(reference: ComObjectReference, slot: Int): KClass<*>? =

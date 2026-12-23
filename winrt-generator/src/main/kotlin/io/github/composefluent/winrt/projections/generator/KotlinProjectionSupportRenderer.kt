@@ -3130,7 +3130,9 @@ class KotlinProjectionSupportRenderer private constructor(
         outExpression: String,
         valueExpression: String,
     ): CodeBlock = when (binding.kind) {
-        KotlinProjectionAbiValueKind.String -> CodeBlock.of("%T.writePointer(%L, %T.create(%L).handle)", PLATFORM_ABI_CLASS_NAME, outExpression, HSTRING_CLASS_NAME, valueExpression)
+        KotlinProjectionAbiValueKind.String -> CodeBlock.of(
+            "%T.writePointer(%L, %T.toOwnedAbi(%L))", PLATFORM_ABI_CLASS_NAME, outExpression, NATIVE_STRING_MARSHALER_CLASS_NAME, valueExpression,
+        )
         KotlinProjectionAbiValueKind.Boolean -> CodeBlock.of("%T.writeInt8(%L, if (%L) 1.toByte() else 0.toByte())", PLATFORM_ABI_CLASS_NAME, outExpression, valueExpression)
         KotlinProjectionAbiValueKind.Int8 -> CodeBlock.of("%T.writeInt8(%L, %L)", PLATFORM_ABI_CLASS_NAME, outExpression, valueExpression)
         KotlinProjectionAbiValueKind.UInt8 -> CodeBlock.of("%T.writeInt8(%L, %L.toByte())", PLATFORM_ABI_CLASS_NAME, outExpression, valueExpression)

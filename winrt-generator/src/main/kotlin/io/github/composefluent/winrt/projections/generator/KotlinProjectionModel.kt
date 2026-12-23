@@ -41,7 +41,6 @@ import io.github.composefluent.winrt.runtime.ExceptionHelpers
 import io.github.composefluent.winrt.runtime.EventSource
 import io.github.composefluent.winrt.runtime.Guid
 import io.github.composefluent.winrt.runtime.HResult
-import io.github.composefluent.winrt.runtime.HString
 import io.github.composefluent.winrt.runtime.IID
 import io.github.composefluent.winrt.runtime.IUnknownReference
 import io.github.composefluent.winrt.runtime.IWinRTObject
@@ -226,7 +225,6 @@ private fun String.toKotlinSupportIdentifierSuffix(): String =
         }
 internal val JVM_INLINE_CLASS_NAME = JvmInline::class.asClassName()
 internal val JVM_FIELD_CLASS_NAME = JvmField::class.asClassName()
-internal val HSTRING_CLASS_NAME = HString::class.asClassName()
 internal val IID_CLASS_NAME = IID::class.asClassName()
 internal val IUNKNOWN_REFERENCE_CLASS_NAME = IUnknownReference::class.asClassName()
 internal val IINSPECTABLE_REFERENCE_CLASS_NAME = ClassName("io.github.composefluent.winrt.runtime", "IInspectableReference")

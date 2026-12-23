@@ -863,7 +863,7 @@ internal class WinRTInspectableComObject private constructor(
 
     private fun getRuntimeClassName(resultOut: RawAddress): Int {
         trace { "GetRuntimeClassName runtimeClassName=$runtimeClassName" }
-        PlatformAbi.writePointer(resultOut, HString.create(runtimeClassName.orEmpty()).handle)
+        PlatformAbi.writePointer(resultOut, NativeStringMarshaller.toOwnedAbi(runtimeClassName.orEmpty()))
         return KnownHResults.S_OK.value
     }
 

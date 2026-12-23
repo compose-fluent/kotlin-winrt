@@ -73,7 +73,7 @@ internal object TypeProjection {
         }
         return resolveManagedTypeName(value).let { reference ->
             TypeAbi(
-                name = NativeStringMarshaller.fromManaged(reference.name)?.handle ?: PlatformAbi.nullPointer,
+                name = NativeStringMarshaller.toOwnedAbi(reference.name),
                 kind = reference.kind.ordinal,
             )
         }
@@ -184,7 +184,7 @@ internal object TypeProjection {
 
     /** Generated XAML schema can retain a closed generic identity after KClass erasure. */
     fun copyMetadataNameTo(name: String, destination: RawAddress) {
-        PlatformAbi.writePointer(destination, nameOffsetBytes, HString.create(name).handle)
+        PlatformAbi.writePointer(destination, nameOffsetBytes, NativeStringMarshaller.toOwnedAbi(name))
         PlatformAbi.writeInt32(destination, kindOffsetBytes, WinRTTypeKind.Metadata.ordinal)
     }
 

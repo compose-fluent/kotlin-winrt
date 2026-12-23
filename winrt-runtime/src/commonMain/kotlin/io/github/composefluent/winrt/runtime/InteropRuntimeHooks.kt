@@ -321,7 +321,7 @@ internal object InteropRuntimeHooks {
                 ) { managedValue, rawArgs ->
                     PlatformAbi.writePointer(
                         rawArgs[0] as RawAddress,
-                        HString.create(requireNotNull(managedValue).toString()).handle,
+                        NativeStringMarshaller.toOwnedAbi(requireNotNull(managedValue).toString()),
                     )
                     KnownHResults.S_OK.value
                 },

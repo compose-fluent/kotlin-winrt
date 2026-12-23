@@ -19488,7 +19488,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(
             serverActivationFactories,
             normalizedServerActivationFactories.contains(
-                "PlatformAbi.writePointer(rawArgs[1] as RawAddress, HString.create(__arg1.value).handle)",
+                "PlatformAbi.writePointer(rawArgs[1] as RawAddress, NativeStringMarshaller.toOwnedAbi(__arg1.value))",
             ),
         )
         assertTrue(serverActivationFactories.contains("PlatformAbi.writePointer(rawArgs[1] as RawAddress, PlatformAbi.nullPointer)"))
