@@ -329,7 +329,7 @@ class WinRTCollectionProjectionTest {
             try {
                 assertEquals(43, read(projected))
                 assertSame(projected, adapter.projectAbi(witness))
-                val out = adapter.createOutputMarshaler(projected).use { it.abi }
+                val out = Marshaler.referenceValueAdapter(adapter).fromManaged(projected) as RawAddress
                 assertEquals(witness, out)
                 WinRTPlatformApi.releaseRaw(out)
                 adapter.withInputAbi(projected) { assertEquals(witness, it) }

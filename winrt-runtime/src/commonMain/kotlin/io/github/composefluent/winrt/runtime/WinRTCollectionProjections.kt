@@ -114,6 +114,19 @@ open class WinRTReferenceValueAdapter<T>(
         reference: WinRTCollectionReferenceBase, values: WinRTReferenceValueAdapter<V>,
     ): (T) -> V? = ReferenceMapLookup(reference, this, values)
 
+    // Custom adapters may attach a fallible owner. Publish the result only after closing it.
+    internal open fun detachOutputAbi(value: T): RawAddress {
+        val carrier = createOutputMarshaler(value)
+        val abi = carrier.abi
+        try {
+            carrier.close()
+        } catch (error: Throwable) {
+            error.attemptRelease { disposeAbi(abi) }
+            throw error
+        }
+        return abi
+    }
+
     open fun createOutputMarshaler(value: T): WinRTObjectMarshaler =
         marshaller(value).let { reference ->
             WinRTObjectMarshaler(reference.acquireOwnedPointer().asRawAddress(), reference)
@@ -246,6 +259,9 @@ object WinRTReferenceValueAdapters {
             override fun createInputMarshaler(value: T?): WinRTObjectMarshaler =
                 if (value == null) WinRTObjectMarshaler(PlatformAbi.nullPointer) else adapter.createInputMarshaler(value)
 
+            override fun detachOutputAbi(value: T?): RawAddress =
+                if (value == null) RawAddress.Null else adapter.detachOutputAbi(value)
+
             override fun createOutputMarshaler(value: T?): WinRTObjectMarshaler =
                 if (value == null) WinRTObjectMarshaler(PlatformAbi.nullPointer) else adapter.createOutputMarshaler(value)
 
@@ -311,6 +327,9 @@ object WinRTReferenceValueAdapters {
                 reference: WinRTCollectionReferenceBase, values: WinRTReferenceValueAdapter<V>,
             ): (String) -> V? = stringMapLookup(reference, values)
 
+            override fun detachOutputAbi(value: String): RawAddress =
+                NativeStringMarshaller.toOwnedAbi(value)
+
             override fun createOutputMarshaler(value: String): WinRTObjectMarshaler {
                 val hstring = NativeStringMarshaller.fromManaged(value)
                 return WinRTObjectMarshaler(NativeStringMarshaller.getAbi(hstring))
@@ -328,14 +347,18 @@ object WinRTReferenceValueAdapters {
         }
 
     val inspectable: WinRTReferenceValueAdapter<IInspectableReference> =
-        WinRTReferenceValueAdapter(
+        object : WinRTReferenceValueAdapter<IInspectableReference>(
             projectedTypeName = "io.github.composefluent.winrt.runtime.IInspectableReference",
             typeSignature = WinRTTypeSignature.object_(),
             projector = { reference ->
                 reference?.asInspectable() ?: IInspectableReference(PlatformAbi.nullComPtr, IID.IInspectable)
             },
             marshaller = { value -> IInspectableReference(value.acquireOwnedPointer(), IID.IInspectable) },
-        )
+        ) {
+            // Transfer one independent reference without creating a second owner and Cleaner.
+            override fun detachOutputAbi(value: IInspectableReference): RawAddress =
+                value.acquireOwnedPointer().asRawAddress()
+        }
 
     val object_: WinRTReferenceValueAdapter<Any?> =
         object : WinRTReferenceValueAdapter<Any?>(
@@ -353,19 +376,15 @@ object WinRTReferenceValueAdapters {
             override fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
                 WinRTObjectMarshaller.createMarshaler(value)
 
+            override fun detachOutputAbi(value: Any?): RawAddress =
+                WinRTObjectMarshaller.fromManaged(value)
+
             // CsWinRT MarshalInspectable<T>.FromManaged detaches the caller's owned output.
             // Closing this transfer carrier must leave that reference in the ABI result slot.
             override fun createOutputMarshaler(value: Any?): WinRTObjectMarshaler {
-                val abi = WinRTObjectMarshaller.fromManaged(value)
-                return try {
+                val abi = detachOutputAbi(value)
+                return ComWrappersSupport.withProjectionFailureCleanup(cleanup = { disposeAbi(abi) }) {
                     WinRTObjectMarshaler(abi)
-                } catch (error: Throwable) {
-                    try {
-                        disposeAbi(abi)
-                    } catch (cleanupError: Throwable) {
-                        error.addSuppressed(cleanupError)
-                    }
-                    throw error
                 }
             }
         }
@@ -634,8 +653,10 @@ private open class OwnedInterfaceAdapter<T>(
 
     override fun projectOwnedAbi(pointer: RawAddress): T = fromOwned(pointer)
 
+    override fun detachOutputAbi(value: T): RawAddress = detach(value)
+
     override fun createOutputMarshaler(value: T): WinRTObjectMarshaler {
-        val owned = detach(value)
+        val owned = detachOutputAbi(value)
         return ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTObjectMarshaler(owned) }
     }
 
@@ -1655,8 +1676,10 @@ fun <K, V> winRTKeyValuePairAdapter(
             winRTAdoptProjectedInterfaceReference(layout.detachCollection(entry), layout.defaultInterfaceId)
         },
     ) {
+        override fun detachOutputAbi(value: Map.Entry<K, V>): RawAddress = layout.detachCollection(value)
+
         override fun createOutputMarshaler(value: Map.Entry<K, V>): WinRTObjectMarshaler {
-            val owned = layout.detachCollection(value)
+            val owned = detachOutputAbi(value)
             return ComWrappersSupport.withProjectionFailureCleanup(owned) { WinRTObjectMarshaler(owned) }
         }
 

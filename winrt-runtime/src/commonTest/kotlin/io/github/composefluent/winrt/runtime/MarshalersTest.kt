@@ -26,6 +26,20 @@ class MarshalersTest {
         fun count() = assertNotNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
         try {
             val baseline = count()
+            val inspectables = Marshaler.referenceValueAdapter(WinRTReferenceValueAdapters.inspectable)
+            val transferred = host.createReference(iid).use { reference ->
+                reference.asInspectable().use { source ->
+                    assertNotNull(inspectables.fromManagedArray(arrayOf(source, source)))
+                }
+            }
+            transferred.use {
+                assertEquals(baseline + 2u, count())
+                val first = PlatformAbi.readPointerAt(it.data, 0)
+                assertEquals(first, PlatformAbi.readPointerAt(it.data, 1))
+                assertEquals(baseline + 2u, WinRTInspectableComObject.tryProbeReferenceCount(first))
+            }
+            assertEquals(baseline, count())
+
             val values = arrayOf(1, null, 2)
             assertNotNull(marshaler.fromManagedArray(values)).use { array ->
                 assertEquals(baseline + 2u, count())
