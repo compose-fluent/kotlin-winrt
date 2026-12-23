@@ -214,6 +214,7 @@ class CanonicalDelegateOwnershipTest {
             val initial = host.currentReferenceCount()
             val pointer = checkNotNull(host.tryCreateDetachedReference(type.interfaceId))
             val wrapper = CanonicalNumber.own(pointer)
+            assertEquals(pointer, wrapper.pointer.asRawAddress())
             assertTrue(wrapper.hasIdentityBinding())
             assertFalse(wrapper.hasReferenceTracker)
             assertTrue(PlatformAbi.isNull(wrapper.referenceTrackerHandle))
@@ -224,6 +225,7 @@ class CanonicalDelegateOwnershipTest {
                 assertTrue(wrapper.hasIdentityBinding())
                 assertEquals(pointer, wrapper.pointerForActiveCall().asRawAddress())
                 wrapper.close()
+                assertFailsWith<WinRTObjectDisposedException> { wrapper.pointer }
                 assertEquals(initial + 1, host.currentReferenceCount())
             } finally {
                 wrapper.endCall()

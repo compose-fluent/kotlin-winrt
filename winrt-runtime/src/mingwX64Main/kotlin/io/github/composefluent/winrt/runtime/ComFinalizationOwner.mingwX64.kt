@@ -366,18 +366,22 @@ private object TemporaryDelegateShell {
     private var otherType: WinRTTemporaryDelegateInvocation? = null
     private var otherSpare: WinRTGeneratedDelegateReference? = null
 
-    fun take(invocation: WinRTTemporaryDelegateInvocation): WinRTGeneratedDelegateReference? {
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun take(invocation: WinRTTemporaryDelegateInvocation): WinRTGeneratedDelegateReference? {
         if (type === invocation) return spare.also { spare = null }
         if (otherType !== invocation) return null
         return otherSpare.also { otherSpare = null }
     }
 
-    fun keep(invocation: WinRTTemporaryDelegateInvocation, value: WinRTGeneratedDelegateReference) {
-        if (type !== invocation && spare != null) {
-            otherType = type
-            otherSpare = spare
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun keep(invocation: WinRTTemporaryDelegateInvocation, value: WinRTGeneratedDelegateReference) {
+        if (type !== invocation) {
+            if (spare != null) {
+                otherType = type
+                otherSpare = spare
+            }
+            type = invocation
         }
-        type = invocation
         spare = value
     }
 }
@@ -495,9 +499,13 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     @PublishedApi
     internal actual fun borrowPointer(): RawComPtr {
-        if (bindingIsDisposed()) throwDisposedObjectReference()
+        if (bindingIsDisposed()) throwDisposedDelegate()
         return raw
     }
+
+    // Native otherwise reserves GC roots for the exception on every successful borrow.
+    @kotlin.native.NoInline
+    private fun throwDisposedDelegate(): Nothing = throwDisposedObjectReference()
 
     // The getter already owns this exact interface through Invoke. Promoted and
     // apartment-bound owners keep their usual dispatch and lease accounting.
@@ -523,7 +531,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     internal actual fun existingBindingOwner(): ComPtr? = when (leases.value) {
         PROMOTED -> promotedOwner()
-        UNBOUND_DELEGATE, CANCELLED_DELEGATE -> throwDisposedObjectReference()
+        UNBOUND_DELEGATE, CANCELLED_DELEGATE -> throwDisposedDelegate()
         else -> null
     }
 
@@ -565,7 +573,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         return withObjectReferenceLock(this) {
             val count = leases.value
             if (count == PROMOTED) return@withObjectReferenceLock promotedOwner()
-            if (count == UNBOUND_DELEGATE || count == CANCELLED_DELEGATE) throwDisposedObjectReference()
+            if (count == UNBOUND_DELEGATE || count == CANCELLED_DELEGATE) throwDisposedDelegate()
             var cleaner = delegateBinding
             if (cleaner === IdentityDelegateBinding) {
                 ComWrappersSupport.detachIdentityOwnership(raw.value, this, persist = true)
@@ -576,7 +584,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
                 cleaner = delegateBinding
             }
             if (cleaner === ReleasedDelegateBinding) cleaner = UnpublishedDelegateBinding.ClosedOwner.registration
-            if (cleaner == null) throwDisposedObjectReference()
+            if (cleaner == null) throwDisposedDelegate()
             val owner = NativeAgilePointerOwner(primaryTypeHandle.interfaceId, raw, cleaner)
             delegateBinding = ComObjectReference(owner)
             while (true) {
