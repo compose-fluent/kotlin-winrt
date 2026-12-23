@@ -29,10 +29,6 @@ class WinRTReferenceReadbackTest {
                 ))
                 assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(marshaler.abi))
             }
-            WinRTReferenceReference(marshaler.abi, IID.NullableInt, preventReleaseOnDispose = true).use { reference ->
-                assertEquals(123456, reference.readValue(4, 4, { PlatformAbi.readInt32(it) }))
-                assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(marshaler.abi))
-            }
         }
         val guid = Guid("17fca6b4-f72a-4ab2-a605-44c45a6c71f6")
         WinRTReferenceProjection.createMarshaler(guid, IID.NullableGuid)!!.use { marshaler ->
@@ -164,6 +160,10 @@ class WinRTReferenceReadbackTest {
         var disposals = 0
         WinRTReferenceProjection.createMarshaler(expected, IID.NullableString)!!.use { marshaler ->
             val count = WinRTInspectableComObject.tryProbeReferenceCount(marshaler.abi)
+            IUnknownReference(marshaler.abi.asRawComPtr(), IID.NullableString, preventReleaseOnDispose = true).use {
+                assertEquals(expected, WinRTReferenceValueAdapters.string.projector(it))
+            }
+            assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(marshaler.abi))
             repeat(2) { attempt ->
                 fun read(): String? = WinRTReferenceProjection.fromAbi(
                     pointer = marshaler.abi,

@@ -758,26 +758,6 @@ internal object ValueBoxingInterop {
             adapter.consumeOwnedArray(length, data)
         }
 
-    internal fun readReferenceValue(interfaceId: Guid, reference: WinRTReferenceReference): Any? {
-        val adapter = adapterForReferenceInterface(interfaceId)
-            ?: throw WinRTInvalidCastException("Unsupported IReference interface id: $interfaceId", HResult(TYPE_E_TYPEMISMATCH))
-        return reference.readValue(
-            sizeBytes = adapter.abiLayout.byteSize,
-            alignmentBytes = adapter.abiLayout.byteAlignment,
-            readValue = adapter::readValue,
-            disposeValue = adapter::disposeValue,
-        )
-    }
-
-    internal fun readReferenceArrayValue(interfaceId: Guid, reference: WinRTReferenceArrayReference): Array<Any?>? {
-        val adapter = adapterForReferenceArrayInterface(interfaceId)
-            ?: throw WinRTInvalidCastException("Unsupported IReferenceArray interface id: $interfaceId", HResult(TYPE_E_TYPEMISMATCH))
-        return reference.readValue(
-            readArray = adapter::readOwnedArray,
-            disposeArray = adapter::disposeOwnedArray,
-        )
-    }
-
     fun createReferenceInterfaceDefinition(interfaceId: Guid, value: Any): WinRTInspectableInterfaceDefinition {
         val adapter = adapterForReferenceInterface(interfaceId)
         val enumDescriptor = ValueBoxingMetadata.enumMetadataForClass(value::class)

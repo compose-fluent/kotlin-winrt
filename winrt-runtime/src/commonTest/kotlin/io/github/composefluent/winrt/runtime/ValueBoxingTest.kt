@@ -348,7 +348,7 @@ class ValueBoxingTest {
         // As in the CsWinRT object reference marshaler, an owned QI result lasts until
         // the synchronous ABI read finishes, even when the first getter reenters Dispose.
         var cleanups = 0
-        lateinit var owner: WinRTPropertyValueReference
+        lateinit var owner: IUnknownReference
         val def = createPropertyValueInterfaceDefinition(87654)
         val methods = def.methods.toMutableList()
         methods[0] = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args: List<Any?> ->
@@ -359,8 +359,8 @@ class ValueBoxingTest {
         val host = WinRTInspectableComObject(listOf(def.copy(methods = methods)), defaultInterfaceId = IID.IPropertyValue,
             cleanupAction = { cleanups++ })
         val pointer = try { host.createReference(IID.IPropertyValue).useAndGetRef() } finally { host.close() }
-        owner = WinRTPropertyValueReference(pointer)
-        owner.use { assertEquals(87654, it.getValue()) }
+        owner = IUnknownReference(pointer.asRawComPtr(), IID.IPropertyValue)
+        owner.use { assertEquals(87654, WinRTPropertyValueProjection.tryFromBorrowedAbi(it.pointer.asRawAddress())) }
         assertEquals(1, cleanups)
 
         val bad = def.methods.toMutableList()
@@ -688,8 +688,7 @@ class ValueBoxingTest {
             inspectable.queryInterface(expectedInterfaceId).getOrThrow().close()
             assertTrue(inspectable.queryInterface(unexpectedInterfaceId).isFailure)
             inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                assertEquals(expectedPropertyType, projected.type())
+                assertEquals(expectedPropertyType, ValueBoxingInterop.readPropertyType(propertyValue.pointer))
             }
         }
     }
@@ -706,9 +705,9 @@ class ValueBoxingTest {
                 inspectable.queryInterface(IID.IReferenceArrayOfObject).getOrThrow().close()
                 assertTrue(inspectable.queryInterface(IID.IReferenceArrayOfString).isFailure)
                 inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                    val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                    assertEquals(PropertyType.InspectableArray, projected.type())
-                    assertEquals(expected.toList(), (projected.getValue() as Array<*>).toList())
+                    assertEquals(PropertyType.InspectableArray, ValueBoxingInterop.readPropertyType(propertyValue.pointer))
+                    val value = ValueBoxingInterop.readPropertyValue(propertyValue.pointer.asRawAddress())
+                    assertEquals(expected.toList(), (value as Array<*>).toList())
                 }
             }
 
@@ -1692,8 +1691,7 @@ class ValueBoxingTest {
             IUnknownReference(priorityPointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true).asInspectable().use { inspectable ->
                 inspectable.queryInterface(priorityNullableIid()).getOrThrow().close()
                 inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                    val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                    assertEquals(2, projected.getValue())
+                    assertEquals(2, ValueBoxingInterop.readPropertyValue(propertyValue.pointer.asRawAddress()))
                 }
             }
             assertEquals(TestPriority.High, ComWrappersSupport.createRcwForComObject(priorityPointer))
@@ -1707,8 +1705,7 @@ class ValueBoxingTest {
             IUnknownReference(visibilityPointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true).asInspectable().use { inspectable ->
                 inspectable.queryInterface(visibilityNullableIid()).getOrThrow().close()
                 inspectable.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
-                    val projected = WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true)
-                    assertEquals(1u, projected.getValue())
+                    assertEquals(1u, ValueBoxingInterop.readPropertyValue(propertyValue.pointer.asRawAddress()))
                 }
             }
             assertEquals(TestVisibility.Visible, ComWrappersSupport.createRcwForComObject(visibilityPointer))

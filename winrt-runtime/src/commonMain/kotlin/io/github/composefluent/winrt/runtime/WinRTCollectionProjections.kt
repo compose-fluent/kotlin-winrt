@@ -267,12 +267,8 @@ object WinRTReferenceValueAdapters {
                 if (reference == null) {
                     ""
                 } else {
-                    WinRTReferenceReference(
-                        pointer = reference.pointer.asRawAddress(),
-                        interfaceId = IID.NullableString,
-                        preventReleaseOnDispose = true,
-                    ).use { valueReference ->
-                        ValueBoxingInterop.readReferenceValue(IID.NullableString, valueReference) as? String ?: ""
+                    reference.comPtr.withCallPointer { active ->
+                        ValueBoxingInterop.readReferenceValue(IID.NullableString, active.asRawAddress()) as? String ?: ""
                     }
                 }
             },

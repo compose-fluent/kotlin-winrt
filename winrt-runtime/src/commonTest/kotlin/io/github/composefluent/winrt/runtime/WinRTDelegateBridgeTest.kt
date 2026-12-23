@@ -356,7 +356,7 @@ class WinRTDelegateBridgeTest {
                 reference.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
                     assertEquals(
                         PropertyType.OtherType,
-                        WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true).type(),
+                        ValueBoxingInterop.readPropertyType(propertyValue.pointer),
                     )
                 }
             }
@@ -922,7 +922,7 @@ class WinRTDelegateBridgeTest {
                 borrowed.queryInterface(IID.IPropertyValue).getOrThrow().use { propertyValue ->
                     assertEquals(
                         PropertyType.OtherType,
-                        WinRTPropertyValueReference(propertyValue.pointer.asRawAddress(), preventReleaseOnDispose = true).type(),
+                        ValueBoxingInterop.readPropertyType(propertyValue.pointer),
                     )
                 }
                 borrowed.queryInterface(delegateReferenceIid).getOrThrow().use { referenceValue ->
