@@ -189,9 +189,17 @@ class MarshalersTest {
             stringMarshaler.disposeAbi(abi)
         }
 
-        stringMarshaler.fromManagedArray(arrayOf("one", "two")).use { abiArray ->
-            assertNotNull(abiArray)
-            assertEquals(listOf("one", "two"), stringMarshaler.fromAbiArray(abiArray.length, abiArray.data))
+        // An authored WinRT method transfers the length and the table to the ABI
+        // caller, which releases the elements and returns the table to COM.
+        val returned = assertNotNull(stringMarshaler.fromManagedArray(arrayOf("one", "two")))
+        try {
+            assertEquals(listOf("one", "two"), stringMarshaler.fromAbiArray(returned.length, returned.data))
+        } finally {
+            try {
+                stringMarshaler.disposeAbiArray(returned.length, returned.data)
+            } finally {
+                WinRTPlatformApi.coTaskMemFreeRaw(returned.data)
+            }
         }
 
         // Input arrays can overlap and close in either order. The second array

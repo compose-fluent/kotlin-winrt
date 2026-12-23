@@ -940,13 +940,13 @@ private inline fun <T> decodeBlittableArray(
 
 private inline fun releasePointerElements(
     count: Int,
-    scope: NativeScope?,
     cause: Throwable?,
+    releaseBuffer: () -> Unit = {},
     release: (Int) -> Unit,
 ) {
     var failure = cause
     repeat(count) { index -> failure = failure.attemptRelease { release(index) } }
-    if (scope != null) failure = failure.attemptRelease { scope.close() }
+    failure = failure.attemptRelease(releaseBuffer)
     if (cause == null) failure?.let { throw it }
 }
 
@@ -960,7 +960,7 @@ private fun <T> createPointerArrayFromMarshallers(
     val owners = arrayOfNulls<Any>(values.size)
     val scope = PlatformAbi.confinedScope()
     fun release(count: Int, cause: Throwable?) =
-        releasePointerElements(count, scope, cause) { disposeMarshaler(owners[it]) }
+        releasePointerElements(count, cause, { scope.close() }) { disposeMarshaler(owners[it]) }
     var initialized = 0
     return try {
         val data = PlatformAbi.allocatePointerArray(scope, values.size)
@@ -985,25 +985,36 @@ private fun <T> writeManagedPointers(
     if (values == null) return null
     // The ABI can overwrite the slots. Dispose each original reference, including aliases.
     val owned = LongArray(values.size)
-    val scope = if (destination == null) PlatformAbi.confinedScope() else null
-    fun release(count: Int, cause: Throwable?) =
-        releasePointerElements(count, scope, cause) { disposeAbiPointer(RawAddress(owned[it])) }
+    // Authored methods hand the table to a caller that uses CoTaskMemFree.
+    // A non-Windows JVM can still marshal locally without a COM allocator.
+    val local = if (destination == null && !PlatformRuntime.isWindows) PlatformAbi.confinedScope() else null
+    fun release(count: Int, buffer: RawAddress, cause: Throwable?) =
+        releasePointerElements(count, cause, {
+            if (local != null) local.close()
+            else if (!PlatformAbi.isNull(buffer)) WinRTPlatformApi.coTaskMemFreeRaw(buffer)
+        }) { disposeAbiPointer(RawAddress(owned[it])) }
+    var allocated = PlatformAbi.nullPointer
     var initialized = 0
     return try {
-        if (destination != null) disposePointerArray(values.size, destination, disposeAbiPointer)
-        val data = destination ?: PlatformAbi.allocatePointerArray(requireNotNull(scope), values.size)
-        values.forEachIndexed { index, value ->
-            val pointer = fromManagedPointer(value)
+        if (destination != null) {
+            disposePointerArray(values.size, destination, disposeAbiPointer)
+        } else {
+            allocated = if (local != null) PlatformAbi.allocatePointerArray(local, values.size)
+            else allocateTransferredArrayBuffer(values.size * NativeAbiLayout.ADDRESS.byteSize)
+        }
+        val data = destination ?: allocated
+        for (index in values.indices) {
+            val pointer = fromManagedPointer(values[index])
             owned[initialized++] = pointer.value
             PlatformAbi.writePointerAt(data, index, pointer)
         }
         // A successful copy transfers ownership to the caller's buffer.
-        if (destination != null) null else WinRTAbiArray(values.size, data, AutoCloseable { release(owned.size, null) })
+        if (destination != null) null else WinRTAbiArray(values.size, data, AutoCloseable { release(owned.size, data, null) })
     } catch (failure: Throwable) {
         if (destination != null) repeat(values.size) { index ->
             failure.attemptRelease { PlatformAbi.writePointerAt(destination, index, PlatformAbi.nullPointer) }
         }
-        release(initialized, failure)
+        release(initialized, allocated, failure)
         throw failure
     }
 }
@@ -1036,7 +1047,7 @@ private fun disposePointerArray(
         return
     }
 
-    releasePointerElements(length, scope = null, cause = null) { index ->
+    releasePointerElements(length, cause = null) { index ->
         val pointer = PlatformAbi.readPointerAt(data, index)
         if (!PlatformAbi.isNull(pointer)) {
             disposeAbiPointer(pointer)

@@ -139,7 +139,7 @@ internal fun interface WinRTValueDisposer {
     fun dispose(source: RawAddress)
 }
 
-private fun allocateTransferredArrayBuffer(sizeBytes: Long): RawAddress {
+internal fun allocateTransferredArrayBuffer(sizeBytes: Long): RawAddress {
     // An empty array also transfers a non-null buffer. The ABI caller frees it with CoTaskMemFree.
     val data = WinRTPlatformApi.coTaskMemAllocRaw(maxOf(sizeBytes, 1L))
     if (PlatformAbi.isNull(data)) throw WinRTOutOfMemoryException(
