@@ -64,7 +64,8 @@ internal expect class RcwIdentityMap() {
     // A caller can keep a generated wrapper visible through a single protected call.
     // On an ordinary read it becomes a normal weak entry. False selects regular publication.
     fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean
-    fun retireUnobserved(key: Long, value: Any): Boolean
+    // Only abandoned activations contribute to the Native startup collection.
+    fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean
     fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean
     fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean)
     fun removeIfSame(key: Long, expected: Any): Boolean

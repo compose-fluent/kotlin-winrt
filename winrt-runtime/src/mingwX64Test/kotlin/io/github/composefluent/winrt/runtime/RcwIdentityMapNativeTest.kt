@@ -675,20 +675,20 @@ class RcwIdentityMapNativeTest {
             assertTrue(!cache.tryPublishScoped(collision, owner))
             others.forEachIndexed { i, value -> cache.compareAndPublish(1000L + i, null, value, null) }
             repeat(3) { GC.collect() }
-            assertTrue(cache.retireUnobserved(key, owner))
+            assertTrue(cache.retireUnobserved(key, owner, activation = false))
             assertNull(cache.reference(key))
             assertTrue(cache.tryPublishScoped(key, owner))
             val leased = worker.execute(TransferMode.SAFE, { cache to key }) { (map, address) ->
                 checkNotNull(map.reference(address))
             }.result
             assertSame(owner, leased.get())
-            assertTrue(!cache.retireUnobserved(key, owner))
+            assertTrue(!cache.retireUnobserved(key, owner, activation = false))
             assertSame(owner, cache.compareAndPublish(key, null, Any(), null))
             assertTrue(cache.removeIfSame(key, owner))
             assertNull(leased.get())
             assertTrue(cache.tryPublishScoped(key, owner))
             cache.clear()
-            assertTrue(!cache.retireUnobserved(key, owner))
+            assertTrue(!cache.retireUnobserved(key, owner, activation = false))
             assertTrue(cache.tryPublishScoped(collision, owner))
             assertSame(owner, cache.remove(collision))
             assertEquals(0, cache.size)

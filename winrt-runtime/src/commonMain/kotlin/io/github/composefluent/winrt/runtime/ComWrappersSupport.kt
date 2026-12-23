@@ -666,7 +666,7 @@ object ComWrappersSupport {
     @PublishedApi
     internal fun finishTemporaryDelegate(key: Long, candidate: WinRTGeneratedDelegateReference, invocation: WinRTTemporaryDelegateInvocation) {
         val removed = try {
-            rcwCache.retireUnobserved(key, candidate)
+            rcwCache.retireUnobserved(key, candidate, activation = false)
         } catch (failure: Throwable) {
             if (candidate.directOwner == null) candidate.endDelegateCall()
             throw failure
@@ -1324,7 +1324,7 @@ object ComWrappersSupport {
     }
 
     internal fun retireActivation(key: Long, value: IWinRTObject) {
-        if (key != 0L) rcwCache.retireUnobserved(key, value)
+        if (key != 0L) rcwCache.retireUnobserved(key, value, activation = true)
     }
 
     /** A generated wrapper already owns its native reference and can enter the identity cache. */
@@ -2617,7 +2617,8 @@ internal class RcwIdentityCache {
         return true
     }
 
-    fun retireUnobserved(key: Long, value: Any): Boolean = entries.retireUnobserved(key, value)
+    fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean =
+        entries.retireUnobserved(key, value, activation)
 
     fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean {
         if (!entries.tryPublishOwnedDelegate(key, target)) return false

@@ -107,7 +107,8 @@ internal actual class RcwIdentityMap actual constructor() {
         withShard(key) { store, hash -> store.compareAndPublish(key, hash, expected, value, publication) }
     actual fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean =
         withShard(key) { store, hash -> store.tryPublishScoped(key, hash, value) }
-    actual fun retireUnobserved(key: Long, value: Any): Boolean = withShard(key) { store, hash -> store.retireUnobserved(key, hash, value) }
+    actual fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean =
+        withShard(key) { store, hash -> store.retireUnobserved(key, hash, value, activation) }
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean =
         target.hasUnpublishedBinding() && withShard(key) { store, hash -> store.tryPublishOwnedDelegate(key, hash, target) }
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
@@ -601,7 +602,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         true
     }
 
-    fun retireUnobserved(key: Long, hash: Long, value: Any): Boolean {
+    fun retireUnobserved(key: Long, hash: Long, value: Any, activation: Boolean): Boolean {
         val requestCollection = withLock {
             val slot = rcwReaderIndex(hash)
             if (callKeys.atomicGet(slot) != key || activeCalls[slot] !== value) return false
@@ -609,7 +610,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             activeCalls[slot] = null
             // Temporary delegates release directly. Count only abandoned activations
             // and stop checking after this shard's initial budget has been spent.
-            if (startupActivationsLeft == 0 || value is WinRTGeneratedDelegateReference) return true
+            if (!activation || startupActivationsLeft == 0) return true
             if (--startupActivationsLeft != 0 || !IdentityHeap.awaitingFirstCollection) return true
             if (!cleanupArmed) {
                 scheduleCleanup()

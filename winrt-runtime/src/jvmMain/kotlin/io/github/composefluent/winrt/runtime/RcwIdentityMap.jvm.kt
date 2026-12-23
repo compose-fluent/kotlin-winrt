@@ -64,7 +64,7 @@ internal actual class RcwIdentityMap actual constructor() {
 
     // The JVM uses its regular ReferenceQueue for all publications.
     actual fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean = false
-    actual fun retireUnobserved(key: Long, value: Any): Boolean = false
+    actual fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean = false
 
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean = false
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) = Unit
