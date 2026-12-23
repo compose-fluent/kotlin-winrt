@@ -37,13 +37,3 @@ internal class IInspectableView(
             },
         )
 }
-
-internal class IActivationFactoryView(
-    private val comPtr: ComPtr,
-) {
-    fun activateInstance(): IInspectableReference =
-        ActivationFactoryReferenceSupport.activateInstance(comPtr)
-
-    fun activateInstance(interfaceId: Guid): IInspectableReference =
-        ActivationFactoryReferenceSupport.activateInstance(comPtr, interfaceId)
-}

@@ -33,6 +33,23 @@ private class VectorGetterFixture(override val nativeObject: ComObjectReference)
 
 class TemporaryVectorSizeTest {
     @Test
+    fun failed_disconnect_after_vector_getter_releases_the_unread_view() {
+        val id = Guid("43a55209-46e9-44af-88bd-65706e03f380")
+        var reads = 0
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int32_Ptr) { error("wrong slot") }
+        val size = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            reads++
+            PlatformAbi.writeInt32(args.single() as RawAddress, 12)
+            KnownHResults.S_OK.value
+        }
+        val view = WinRTInspectableInterfaceDefinition(IntVectorFixtureMetadata.viewId, listOf(unused, size))
+        checkOwnedResultOnDisconnect(id, { IUnknownReference(it.asRawComPtr(), id) }, result = view) {
+            requireNotNull(VectorGetterFixture(it).view).size
+        }
+        assertEquals(0, reads)
+    }
+
+    @Test
     fun read_only_size_uses_the_same_cached_owner_as_the_generated_reader() {
         var releasedResults = 0
         var releasedSources = 0

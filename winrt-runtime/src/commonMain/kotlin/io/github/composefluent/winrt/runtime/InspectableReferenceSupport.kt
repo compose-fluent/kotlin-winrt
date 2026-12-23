@@ -1,15 +1,15 @@
 package io.github.composefluent.winrt.runtime
 
 internal object ActivationFactoryReferenceSupport {
-    fun activateInstance(comPtr: ComPtr): IInspectableReference =
-        wrapActivatedInstance(activateOwnedInspectable(comPtr), IID.IInspectable, WinRTObjectReferenceMarshalingType.Unknown)
+    fun activateInstance(factory: ActivationFactoryReference): IInspectableReference =
+        wrapActivatedInstance(activateOwnedInspectable(factory), IID.IInspectable, WinRTObjectReferenceMarshalingType.Unknown)
 
     fun activateInstance(
-        comPtr: ComPtr,
+        factory: ActivationFactoryReference,
         interfaceId: Guid,
-        marshalingType: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
+        marshalingType: WinRTObjectReferenceMarshalingType,
     ): IInspectableReference {
-        val activated = activateOwnedInspectable(comPtr)
+        val activated = activateOwnedInspectable(factory)
         try {
             return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->
                 if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IUnknown.QueryInterface")
@@ -20,16 +20,9 @@ internal object ActivationFactoryReferenceSupport {
         }
     }
 
-    fun activateDefaultInstance(
-        comPtr: ComPtr,
-        defaultInterfaceId: Guid,
-        marshalingType: WinRTObjectReferenceMarshalingType,
-    ): IInspectableReference =
-        // IInspectable and the default interface can have different vtables (e.g. WinUI TextBlock).
-        activateInstance(comPtr, defaultInterfaceId, marshalingType)
-
-    private fun activateOwnedInspectable(comPtr: ComPtr): RawAddress =
-        comPtr.withCallPointer { factory ->
+    // A reentrant close can fail on the last lease after ActivateInstance succeeds.
+    private fun activateOwnedInspectable(reference: ActivationFactoryReference): RawAddress =
+        reference.readOwnedAbiResult { factory ->
             withVtablePointerResult(factory, IActivationFactoryVftblSlots.ActivateInstance) { hr, pointer ->
                 if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IActivationFactory.ActivateInstance")
                 pointer

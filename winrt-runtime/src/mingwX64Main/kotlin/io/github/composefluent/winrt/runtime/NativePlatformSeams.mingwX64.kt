@@ -486,12 +486,7 @@ private inline fun readTemporaryVectorSizeWithShape(
     view: Boolean,
     shape: () -> ClosedProjectionShape,
 ): Int? {
-    val pointer = receiver.nativeObject.comPtr.withCallPointer { active ->
-        withVtablePointerResult(active, slot) { hr, result ->
-            if (hr < 0) throwOwnedInterfaceResultFailure(hr, result, "WinRT call")
-            result
-        }
-    }
+    val pointer = winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot)
     if (PlatformAbi.isNull(pointer)) return null
     val cached = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
         ComWrappersSupport.lookupClosedInterfaceRcw(pointer, pointer.value, shape()) {}

@@ -402,10 +402,10 @@ open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun getAtOrNull(index: UInt): IUnknownReference? =
-        invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+    open fun getAtOrNull(index: UInt): IUnknownReference? {
+        val pointer = readOwnedInterfaceAt(WinRTCollectionSlots.VectorGetAt, index)
+        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IUnknown)
+    }
 
     open fun getAtAbiOrNull(index: UInt): RawAddress? =
         invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)
@@ -459,10 +459,10 @@ open class WinRTVectorReference : WinRTCollectionReferenceBase {
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun getAtOrNull(index: UInt): IUnknownReference? =
-        invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+    open fun getAtOrNull(index: UInt): IUnknownReference? {
+        val pointer = readOwnedInterfaceAt(WinRTCollectionSlots.VectorGetAt, index)
+        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IUnknown)
+    }
 
     open fun getAtAbiOrNull(index: UInt): RawAddress? =
         invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)

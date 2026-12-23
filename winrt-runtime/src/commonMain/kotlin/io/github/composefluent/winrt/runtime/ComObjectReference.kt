@@ -417,19 +417,17 @@ class ActivationFactoryReference internal constructor(
     internal override val wrapperKind: ComReferenceWrapperKind
         get() = ComReferenceWrapperKind.ActivationFactory
 
-    internal fun asTypedView(): IActivationFactoryView = IActivationFactoryView(comPtr)
-
     fun activateInstance(): IInspectableReference =
-        ActivationFactoryReferenceSupport.activateInstance(comPtr)
+        ActivationFactoryReferenceSupport.activateInstance(this)
 
     fun activateInstance(interfaceId: Guid): IInspectableReference =
-        ActivationFactoryReferenceSupport.activateInstance(comPtr, interfaceId)
+        activateInstance(interfaceId, WinRTObjectReferenceMarshalingType.Unknown)
 
     fun activateInstance(
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
     ): IInspectableReference =
-        ActivationFactoryReferenceSupport.activateInstance(comPtr, interfaceId, marshalingType)
+        ActivationFactoryReferenceSupport.activateInstance(this, interfaceId, marshalingType)
 
     /**
      * Activates a class whose default interface is known from metadata.
@@ -440,7 +438,7 @@ class ActivationFactoryReference internal constructor(
         defaultInterfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
     ): IInspectableReference =
-        ActivationFactoryReferenceSupport.activateDefaultInstance(comPtr, defaultInterfaceId, marshalingType)
+        activateInstance(defaultInterfaceId, marshalingType)
 }
 
 class InspectableReference internal constructor(

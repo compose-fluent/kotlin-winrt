@@ -124,6 +124,7 @@ class ActivationFactoryTest {
                 assertTrue(first !== second)
                 assertTrue(first.sameIdentity(second))
                 assertEquals(1, ActivationFactory.cachedFactoryCount())
+                first.activateInstance().use { assertEquals("Windows.Data.Json.JsonObject", it.getRuntimeClassName()) }
             } finally {
                 first.close()
                 second.close()
@@ -152,24 +153,6 @@ class ActivationFactoryTest {
                 first.close()
                 second.close()
                 ActivationFactory.clearCacheForTests()
-            }
-        }
-    }
-
-    @Test
-    fun activation_factory_typed_view_can_activate_instance() {
-        if (!PlatformRuntime.isWindows) {
-            return
-        }
-
-        RuntimeScope.initializeMultithreaded().use {
-            val factory = ActivationFactory.get("Windows.Data.Json.JsonObject")
-            try {
-                factory.asTypedView().activateInstance().use {
-                    assertEquals("Windows.Data.Json.JsonObject", it.getRuntimeClassName())
-                }
-            } finally {
-                factory.close()
             }
         }
     }

@@ -168,6 +168,23 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun failed_disconnect_after_activation_preserves_the_result_ownership_and_first_error() {
+        for (hr in listOf(KnownHResults.S_OK, KnownHResults.E_NOINTERFACE)) {
+            checkOwnedResultOnDisconnect(IID.IActivationFactory, { ActivationFactoryReference(it.asRawComPtr()) }, status = hr) {
+                it.activateInstance().close()
+            }
+        }
+    }
+
+    @Test
+    fun failed_disconnect_after_get_at_releases_the_unpublished_interface() {
+        val iid = WinRTCollectionInterfaceIds.vectorView(WinRTTypeSignature.object_())
+        checkOwnedResultOnDisconnect(iid, { WinRTVectorViewReference(it, iid) }, ComMethodSignatures.HResult_Int32_Ptr) {
+            it.getAt(0u).close()
+        }
+    }
+
+    @Test
     fun agile_activation_discovers_the_tracker_once_and_balances_both_activation_references() {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {
@@ -1998,6 +2015,55 @@ class ReferenceTrackerInteropTest {
                     managerPointer = managerMemory,
                 )
                 return host
+            }
+        }
+    }
+}
+
+// The receiver closes while its last call still owns a lease. Disconnect runs after
+// the ABI method has returned, before the caller can take ownership of the result.
+internal fun <T : ComObjectReference> checkOwnedResultOnDisconnect(
+    receiverId: Guid,
+    wrap: (RawAddress) -> T,
+    signature: ComMethodSignature = ComMethodSignatures.HResult_Ptr,
+    status: HResult = KnownHResults.S_OK,
+    result: WinRTInspectableInterfaceDefinition = WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList()),
+    invoke: (T) -> Unit,
+) {
+    if (!PlatformRuntime.isWindows) return
+    RuntimeScope.initializeMultithreaded().use {
+        ReferenceTrackerInteropTest.FakeReferenceTrackerHost.create().use { tracker ->
+            tracker.failDisconnect = true
+            IInspectableReference(tracker.objectPointer.asRawComPtr(), IID.IInspectable).use { forward ->
+                WinRTInspectableComObject(listOf(result)).use { target ->
+                    val initial = target.currentReferenceCount()
+                    lateinit var receiver: T
+                    val method = WinRTInspectableMethodDefinition(signature) { args ->
+                        receiver.close()
+                        val out = if (status.isSuccess) {
+                            checkNotNull(target.tryCreateDetachedReference(result.interfaceId))
+                        } else RawAddress.Null
+                        PlatformAbi.writePointer(args.last() as RawAddress, out)
+                        status.value
+                    }
+                    val definition = WinRTInspectableInterfaceDefinition(receiverId, listOf(method))
+                    WinRTInspectableComObject(listOf(definition)).use { source ->
+                        source.setQueryInterfaceForwardTarget(forward)
+                        receiver = wrap(checkNotNull(source.tryCreateDetachedReference(receiverId)))
+                        receiver.use {
+                            assertTrue(it.tryInitializeReferenceTracker())
+                            val failure = assertFailsWith<Exception> { invoke(it) }
+                            val expected = if (status.isFailure) status else KnownHResults.E_FAIL
+                            assertEquals(expected, WinRTExceptionTranslator.hResultFromException(failure))
+                            assertEquals(initial, target.currentReferenceCount())
+                            assertEquals(1, tracker.trackerDisconnectCalls)
+                            if (status.isFailure) {
+                                val cleanup = failure.suppressedExceptions.single()
+                                assertEquals(KnownHResults.E_FAIL, WinRTExceptionTranslator.hResultFromException(cleanup))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
