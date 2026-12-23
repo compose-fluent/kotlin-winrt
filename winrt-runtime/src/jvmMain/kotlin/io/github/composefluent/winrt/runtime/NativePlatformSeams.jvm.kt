@@ -354,6 +354,12 @@ internal class JvmNativeHStringReferenceFramePool : NativeScratchFrameStack<Nati
         MemorySegment.copy(source, 0L, segment, offset, count.toLong() * Char.SIZE_BYTES)
     }
 
+    fun decode(pointer: RawAddress, length: Int, layout: ValueLayout.OfChar): String {
+        ensureCharCapacity(length)
+        MemorySegment.copy(pointer.utf16Segment(length), layout, 0L, chars, 0, length)
+        return String(chars, 0, length)
+    }
+
     private fun ensureCharCapacity(requiredChars: Int) {
         if (chars.size >= requiredChars) {
             return
@@ -440,6 +446,7 @@ private const val hStringCharsOffsetBytes: Long = hStringHeaderOffsetBytes + hSt
 private const val hStringFlagsOffsetBytes: Long = 0L
 private const val hStringInitialFrameSizeBytes: Long = 64L
 private const val hStringInitialCharCapacity: Int = 16
+private const val maxScratchReadChars: Int = 256
 
 @OptIn(ExperimentalAtomicApi::class)
 actual class NativeCallbackHandle internal constructor(
@@ -604,6 +611,11 @@ actual object PlatformAbi {
     actual fun readUtf16(pointer: RawAddress, length: Int): String {
         if (length == 0) {
             return ""
+        }
+        // String takes a copy. Bound growth on reads so a single large result
+        // does not keep its staging buffer on the current thread.
+        if (length in 1..maxScratchReadChars) {
+            return nativeHStringReferenceFrames.get().decode(pointer, length, char16Layout)
         }
         return String(pointer.utf16Segment(length).toArray(char16Layout))
     }
