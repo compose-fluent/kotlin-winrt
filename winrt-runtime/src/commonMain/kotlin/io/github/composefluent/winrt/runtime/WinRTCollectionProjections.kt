@@ -373,6 +373,10 @@ object WinRTReferenceValueAdapters {
         ) {
             override fun defaultValue(): Any? = null
 
+            // Object already has a borrowed ABI reader. A temporary IUnknownReference
+            // would only pass this same pointer back and register a cleaner.
+            override fun projectAbi(pointer: RawAddress): Any? = WinRTObjectMarshaller.fromAbi(pointer)
+
             override fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
                 WinRTObjectMarshaller.createMarshaler(value)
 
