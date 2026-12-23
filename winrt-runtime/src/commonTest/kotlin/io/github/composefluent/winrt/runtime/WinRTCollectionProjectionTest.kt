@@ -1515,6 +1515,13 @@ class WinRTCollectionProjectionTest {
                     assertEquals("owned-object", result.asInspectable().use { it.getRuntimeClassName() })
                 }
                 assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                // A throwing factory did not take ownership of GetAt's independent reference.
+                val rejected = object : WinRTVectorViewReference(listAbi, vectorViewInterfaceIdFor(adapter), true) {
+                    override fun createUnknownReference(pointer: RawAddress, interfaceId: Guid): IUnknownReference =
+                        error("Rejected interface")
+                }
+                rejected.use { assertFailsWith<IllegalStateException> { it.getAt(0u) } }
+                assertEquals(baseline, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
                 val results = view.getMany(0u, 3)
                 try {
                     assertEquals(3, results.size)

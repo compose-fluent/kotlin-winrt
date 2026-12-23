@@ -295,23 +295,30 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
     }
 }
 
+// The collection factory adopts the reference only when it returns successfully.
+internal inline fun RawAddress.wrapCollectionReference(
+    interfaceId: Guid,
+    create: (RawAddress, Guid) -> IUnknownReference,
+): IUnknownReference? {
+    if (PlatformAbi.isNull(this)) return null
+    return ComWrappersSupport.withProjectionFailureCleanup(this) { create(this, interfaceId) }
+}
+
 open class WinRTKeyValuePairReference(
     pointer: RawAddress,
     interfaceId: Guid,
     preventReleaseOnDispose: Boolean = false,
 ) : WinRTCollectionReferenceBase(pointer, interfaceId, preventReleaseOnDispose) {
     open fun key(): IUnknownReference? =
-        invokeNullableAbiMethod(WinRTCollectionSlots.KeyValuePairKey)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+        winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.KeyValuePairKey)
+            .wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun keyAbiOrNull(): RawAddress? =
         invokeNullableAbiMethod(WinRTCollectionSlots.KeyValuePairKey)
 
     open fun value(): IUnknownReference? =
-        invokeNullableAbiMethod(WinRTCollectionSlots.KeyValuePairValue)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+        winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.KeyValuePairValue)
+            .wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun valueAbiOrNull(): RawAddress? =
         invokeNullableAbiMethod(WinRTCollectionSlots.KeyValuePairValue)
@@ -356,9 +363,8 @@ open class WinRTIteratorReference : WinRTCollectionReferenceBase {
         )
 
     open fun currentOrNull(): IUnknownReference? =
-        invokeNullableAbiMethod(WinRTCollectionSlots.IteratorCurrent)?.let { pointer ->
-            createUnknownReference(pointer, IID.IUnknown)
-        }
+        winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.IteratorCurrent)
+            .wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun currentAbiOrNull(): RawAddress? =
         invokeNullableAbiMethod(WinRTCollectionSlots.IteratorCurrent)
@@ -402,10 +408,9 @@ open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun getAtOrNull(index: UInt): IUnknownReference? {
-        val pointer = readOwnedInterfaceAt(WinRTCollectionSlots.VectorGetAt, index)
-        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IUnknown)
-    }
+    open fun getAtOrNull(index: UInt): IUnknownReference? =
+        readOwnedInterfaceAt(WinRTCollectionSlots.VectorGetAt, index)
+            .wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun getAtAbiOrNull(index: UInt): RawAddress? =
         invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)
@@ -459,10 +464,9 @@ open class WinRTVectorReference : WinRTCollectionReferenceBase {
                 KnownHResults.E_BOUNDS,
             )
 
-    open fun getAtOrNull(index: UInt): IUnknownReference? {
-        val pointer = readOwnedInterfaceAt(WinRTCollectionSlots.VectorGetAt, index)
-        return if (PlatformAbi.isNull(pointer)) null else createUnknownReference(pointer, IID.IUnknown)
-    }
+    open fun getAtOrNull(index: UInt): IUnknownReference? =
+        readOwnedInterfaceAt(WinRTCollectionSlots.VectorGetAt, index)
+            .wrapCollectionReference(IID.IUnknown, ::createUnknownReference)
 
     open fun getAtAbiOrNull(index: UInt): RawAddress? =
         invokeNullableAbiMethodWithUInt32Arg(WinRTCollectionSlots.VectorGetAt, index)

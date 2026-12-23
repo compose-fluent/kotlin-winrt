@@ -185,6 +185,14 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun failed_disconnect_after_current_releases_the_unpublished_interface() {
+        val iid = WinRTCollectionInterfaceIds.iterator(WinRTTypeSignature.object_())
+        checkOwnedResultOnDisconnect(iid, { WinRTIteratorReference(it, iid) }) {
+            it.current().close()
+        }
+    }
+
+    @Test
     fun agile_activation_discovers_the_tracker_once_and_balances_both_activation_references() {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {
