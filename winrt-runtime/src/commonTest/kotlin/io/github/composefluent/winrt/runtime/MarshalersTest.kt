@@ -397,6 +397,35 @@ class MarshalersTest {
     }
 
     @Test
+    fun retiring_a_delegate_handle_leaves_the_new_cache_generation_available() {
+        val iid = Guid("99999999-9999-9999-9999-999999999980")
+        var creations = 0
+        var releases = 0
+        val projected = object : WinRTManagedDelegateStorage(), WinRTProjectedDelegate {
+            override fun createWinRTDelegateHandle(): WinRTDelegateHandle {
+                creations++
+                return WinRTDelegateBridge.createUnitDelegate(iid, emptyList()) {}.also {
+                    it.addCleanupAction { releases++ }
+                }
+            }
+        }
+        fun marshal() = WinRTDelegateBridge.createProjectedDelegateArgument(projected)
+
+        marshal().use { old ->
+            ProjectedDelegateCcwCache.clearForTests()
+            marshal().use { current ->
+                assertTrue(old.abi != current.abi)
+                old.close()
+                assertEquals(1, releases)
+                marshal().use { next -> assertEquals(current.abi, next.abi) }
+                assertEquals(2, creations)
+            }
+        }
+        assertEquals(2, releases)
+        assertNull(projected.cachedDelegateCcw)
+    }
+
+    @Test
     fun delegate_argument_marshaler_releases_unescaped_call_reference() {
         ComWrappersSupport.clearRegistriesForTests()
         var createCount = 0

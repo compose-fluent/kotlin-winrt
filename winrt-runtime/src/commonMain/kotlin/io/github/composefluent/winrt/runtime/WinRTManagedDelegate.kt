@@ -34,9 +34,6 @@ abstract class WinRTManagedDelegateStorage protected constructor() {
     internal fun clearCachedDelegateCcw(expected: Any) {
         ccw.compareAndSet(expected, null)
     }
-
-    @kotlin.concurrent.Volatile
-    internal var delegateCacheGeneration: Any? = null
 }
 
 /**

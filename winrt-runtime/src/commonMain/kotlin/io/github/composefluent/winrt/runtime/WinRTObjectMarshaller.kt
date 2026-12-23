@@ -359,19 +359,18 @@ internal object ProjectedDelegateCcwCache {
     private fun getOrCreate(value: WinRTProjectedDelegate): WinRTDelegateHandle {
         if (value !is WinRTManagedDelegateStorage) return handles.getOrPut(value) { createHandle(value) }
         val currentGeneration = generation
-        if (value.delegateCacheGeneration === currentGeneration) {
-            (value.cachedDelegateCcw as? WinRTDelegateHandle)?.let { return it }
-        }
+        cachedHandle(value, currentGeneration)?.let { return it }
         return withObjectReferenceLock(value) {
-            if (value.delegateCacheGeneration === currentGeneration) {
-                (value.cachedDelegateCcw as? WinRTDelegateHandle)?.let { return@withObjectReferenceLock it }
-            }
-            createHandle(value).also {
+            cachedHandle(value, currentGeneration) ?: createHandle(value, currentGeneration).also {
                 value.cachedDelegateCcw = it
-                value.delegateCacheGeneration = currentGeneration
             }
         }
     }
+
+    private fun cachedHandle(
+        value: WinRTManagedDelegateStorage,
+        current: Any,
+    ): WinRTDelegateHandle? = (value.cachedDelegateCcw as? WinRTDelegateHandle)?.takeIf { it.isCachedIn(current) }
 
     internal fun remove(value: WinRTProjectedDelegate, handle: WinRTDelegateHandle) {
         if (value is WinRTManagedDelegateStorage) {
@@ -381,10 +380,13 @@ internal object ProjectedDelegateCcwCache {
         }
     }
 
-    private fun createHandle(value: WinRTProjectedDelegate): WinRTDelegateHandle {
+    private fun createHandle(
+        value: WinRTProjectedDelegate,
+        current: Any? = null,
+    ): WinRTDelegateHandle {
         val handle = value.createWinRTDelegateHandle()
         try {
-            handle.registerCacheCleanup(value)
+            handle.registerCacheCleanup(value, current)
             return handle
         } catch (failure: Throwable) {
             handle.close()
