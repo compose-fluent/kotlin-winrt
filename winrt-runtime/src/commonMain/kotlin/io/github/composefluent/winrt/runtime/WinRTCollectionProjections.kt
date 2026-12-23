@@ -385,6 +385,11 @@ object WinRTReferenceValueAdapters {
                 value: Any?,
                 action: RawAddressPairAction<R>,
             ): R {
+                if (value is ComObjectReference && value !is WinRTProjectedDelegate) {
+                    return value.withScopedInspectableInput { input ->
+                        acquireNativeScalarScratchFrame().use { frame -> action.invoke(input, frame.pointer) }
+                    }
+                }
                 val key = if (value == null) null else createInputMarshaler(value)
                 return key.use {
                     acquireNativeScalarScratchFrame().use { frame ->

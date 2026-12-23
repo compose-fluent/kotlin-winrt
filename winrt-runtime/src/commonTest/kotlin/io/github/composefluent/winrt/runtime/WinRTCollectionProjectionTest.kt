@@ -646,6 +646,46 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun explicit_dictionary_keys_keep_their_own_reference_across_reentrant_close_and_failure() {
+        val keys = WinRTReferenceValueAdapters.object_
+        val values = WinRTReferenceValueAdapters.string
+        val type = keys.mapType(values, mutable = false)
+        DictionaryLookupFixture(keys.mapType(values, mutable = true).interfaceId, type.interfaceId).use { fixture ->
+            WinRTReadOnlyDictionaryProjection.FromAbiHelper(
+                WinRTMapViewReference(fixture.owned(type.interfaceId), type.interfaceId), keys, values, type,
+            ).use { view ->
+                WinRTInspectableComObject.inspectableBox(Any()).use { box ->
+                    fixture.present = true
+                    box.createPrimaryReference().use { source ->
+                        val address = source.pointer
+                        IInspectableReference(address, preventReleaseOnDispose = true).use { borrowed ->
+                            val before = box.currentReferenceCount()
+                            var during = -1
+                            fixture.onHasKey = {
+                                source.close()
+                                during = box.currentReferenceCount()
+                            }
+                            assertEquals("previous", view[borrowed])
+                            assertEquals(address.asRawAddress(), fixture.keySeen)
+                            assertEquals(before, during)
+                            assertEquals(before - 1, box.currentReferenceCount())
+                        }
+                    }
+                    fixture.onHasKey = null
+                    fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                    box.createReference(IID.IUnknown).use { unknown ->
+                        val before = box.currentReferenceCount()
+                        assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { view[unknown] }.hResult)
+                        assertEquals(before, box.currentReferenceCount())
+                    }
+                    assertEquals("HLH", fixture.trace.toString())
+                    assertEquals(1, box.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
     fun string_dictionary_keys_preserve_the_complete_borrowed_utf16_value() {
         // C++/WinRT param::hstring and the CsWinRT TryGetValue HasKey/Lookup pair.
         val strings = WinRTReferenceValueAdapters.string

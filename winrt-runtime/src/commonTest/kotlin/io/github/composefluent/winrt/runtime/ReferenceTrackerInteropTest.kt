@@ -986,6 +986,40 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun explicit_dictionary_key_waits_for_the_active_tracking_walk_before_release() {
+        RuntimeScope.initializeSingleThreaded().use {
+            FakeReferenceTrackerHost.create().use { host ->
+                IInspectableReference(host.objectPointer.asRawComPtr()).use { tracked ->
+                    assertTrue(tracked.tryInitializeReferenceTracker())
+                    val token = Any()
+                    val keys = WinRTReferenceValueAdapters.object_
+                    val values = WinRTReferenceValueAdapters.string
+                    val abi = WinRTReadOnlyDictionaryProjection.fromManaged(mapOf<Any?, String>(token to "value"), keys, values)
+                    checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(abi, keys, values)).use { view ->
+                        WinRTInspectableComObject.inspectableBox(token).use { box ->
+                            box.createPrimaryReference().use { key ->
+                                val before = box.currentReferenceCount()
+                                var during = -1
+                                host.onReferenceTrackingStarted = {
+                                    assertEquals("value", view[key])
+                                    during = box.currentReferenceCount()
+                                }
+                                try {
+                                    ReferenceTrackerManager.collect()
+                                } finally {
+                                    host.onReferenceTrackingStarted = null
+                                }
+                                assertEquals(before + 1, during)
+                                assertEquals(before, box.currentReferenceCount())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun explicit_close_deferred_by_a_call_and_a_walk_still_waits_for_the_host() {
         RuntimeScope.initializeSingleThreaded().use {
             FakeReferenceTrackerHost.create().use { host ->

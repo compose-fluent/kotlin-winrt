@@ -400,15 +400,40 @@ internal fun cloneComReference(reference: ComObjectReference): ComObjectReferenc
 internal fun copyComReference(reference: ComObjectReference, iid: Guid): ComObjectReference {
     val kind = if (reference.interfaceId == iid) reference.wrapperKind
         else ComReferenceWrapperSupport.kindForInterfaceId(iid)
-    val owner = reference.directOwner
-    // ComPtr carries established agility across QI on the same identity. An embedded
-    // delegate can supply its ABI pointer without materializing an owner to inspect.
-    val threading = if (owner != null && owner.eagerSupport?.callsAreFreeThreaded != false) {
-        WinRTObjectReferenceMarshalingType.Agile
-    } else WinRTObjectReferenceMarshalingType.Unknown
+    val threading = reference.copyMarshalingType()
     return createReferenceForOwnedInterfaceResult(reference.acquireOwnedInterfaceAbi(iid), iid, threading) { result ->
         ComReferenceWrapperSupport.wrap(kind, result)
     }
+}
+
+private fun ComObjectReference.copyMarshalingType(): WinRTObjectReferenceMarshalingType {
+    val owner = directOwner
+    // Preserve established agility across QI. Do not materialize an embedded delegate.
+    return if (owner != null && owner.eagerSupport?.callsAreFreeThreaded != false) {
+        WinRTObjectReferenceMarshalingType.Agile
+    } else WinRTObjectReferenceMarshalingType.Unknown
+}
+
+// A synchronous copy needs the same native +1, apartment and tracking barrier as
+// copyComReference. Only this scope can close it, so it needs no wrapper or Cleaner.
+internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinline action: (RawAddress) -> R): R {
+    val iid = IID.IInspectable
+    val threading = copyMarshalingType()
+    val owned = acquireOwnedInterfaceAbi(iid)
+    val support = ComWrappersSupport.withProjectionFailureCleanup(owned) {
+        RawComObjectReferenceSupport.create(
+            pointer = owned.asRawComPtr(),
+            interfaceIdLowBits = iid.abiLowBits,
+            interfaceIdHighBits = iid.abiHighBits,
+            knownInterfaceId = iid,
+            marshalingType = threading,
+        )
+    }
+    val result = ComWrappersSupport.withProjectionFailureCleanup(cleanup = { support.close() }) {
+        action(support.pointerForCurrentContext().asRawAddress())
+    }
+    support.close()
+    return result
 }
 
 internal fun <T : ComObjectReference> T.useAndGetRef(): RawAddress = use { it.acquireOwnedPointer().asRawAddress() }
