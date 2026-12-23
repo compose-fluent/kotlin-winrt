@@ -340,8 +340,10 @@ class WeakReferenceInteropTest {
         // CsWinRT IWeakReferenceSourceMethods.GetWeakReference finally DisposeAbi
         // covers a non-null ABI out even when the source returns a failed HRESULT.
         FakeWeakReferenceHost.create(getWeakReferenceResult = KnownHResults.E_FAIL).use { host ->
+            host.agileTarget = true
             val target = host.createProjectedTarget()
             try {
+                assertTrue(target.nativeObject.comPtr.canUseScopedQueryInterfaceLease)
                 val original = Any()
                 val weak = WeakReference(original)
                 val projectedFailure = assertFailsWith<WinRTRuntimeException> { weak.setTarget(target) }
@@ -351,9 +353,8 @@ class WeakReferenceInteropTest {
                 assertEquals(1, host.weakReferenceReleaseCalls)
                 assertEquals(0, host.weakReferenceQueryInterfaceCalls)
 
-                // EventSourceCache's exclusive entry shares the same ABI failure owner.
                 val exclusiveFailure = assertFailsWith<WinRTRuntimeException> {
-                    target.nativeObject.tryGetWeakReference()
+                    withPublishedEvent(host) { error("A failed getter cannot publish an event") }
                 }
                 assertEquals(KnownHResults.E_FAIL, exclusiveFailure.hResult)
                 assertEquals(0, host.weakReferenceOwnedBalance)
@@ -629,6 +630,7 @@ class WeakReferenceInteropTest {
         var targetAlive = true
         var supportsInspectable = true
         var agileWeakReference = false
+        var agileTarget = false
         var beforeResolve: (() -> Unit)? = null
         var beforeGetWeakReference: (() -> Unit)? = null
 
@@ -675,7 +677,8 @@ class WeakReferenceInteropTest {
             val resolved =
                 when {
                     PlatformAbi.samePointer(thisPointer, targetPointer) &&
-                        (interfaceId == IID.IUnknown || supportsInspectable && interfaceId == IID.IInspectable) -> targetPointer
+                        (interfaceId == IID.IUnknown || supportsInspectable && interfaceId == IID.IInspectable ||
+                            agileTarget && interfaceId == IID.IAgileObject) -> targetPointer
                     PlatformAbi.samePointer(thisPointer, targetPointer) && interfaceId == IID.IWeakReferenceSource ->
                         weakReferenceSourcePointer
                     PlatformAbi.samePointer(thisPointer, weakReferenceSourcePointer) &&
