@@ -268,14 +268,13 @@ internal actual fun acquireNativeStructScratchFrame(
 
 @PublishedApi
 internal actual class NativeHStringReferenceFrame internal constructor(
-    private val owner: NativeScratchFrameStack<NativeHStringReferenceFrame>,
+    private val owner: JvmNativeHStringReferenceFramePool,
 ) : AutoCloseable {
     private var arena: Arena? = null
     private var segment: MemorySegment = MemorySegment.NULL
     private var headerSegment: MemorySegment = MemorySegment.NULL
     private var utf16Segment: MemorySegment = MemorySegment.NULL
     private var capacityBytes: Long = 0L
-    private var chars: CharArray = CharArray(0)
     private var active: Boolean = false
 
     actual var handle: RawAddress = RawAddress.Null
@@ -294,16 +293,7 @@ internal actual class NativeHStringReferenceFrame internal constructor(
         handle = RawAddress.Null
         val charCount = value.length + 1
         ensureCapacity(hStringCharsOffsetBytes + charCount.toLong() * Char.SIZE_BYTES)
-        ensureCharCapacity(charCount)
-        value.toCharArray(chars, destinationOffset = 0, startIndex = 0, endIndex = value.length)
-        chars[value.length] = '\u0000'
-        MemorySegment.copy(
-            MemorySegment.ofArray(chars),
-            0L,
-            segment,
-            hStringCharsOffsetBytes,
-            charCount.toLong() * Char.SIZE_BYTES,
-        )
+        owner.writeTerminated(segment, hStringCharsOffsetBytes, value)
         active = true
         return this
     }
@@ -348,6 +338,21 @@ internal actual class NativeHStringReferenceFrame internal constructor(
         utf16Segment = segment.asSlice(hStringCharsOffsetBytes, newCapacity - hStringCharsOffsetBytes)
         capacityBytes = newCapacity
     }
+}
+
+internal class JvmNativeHStringReferenceFramePool : NativeScratchFrameStack<NativeHStringReferenceFrame>("HSTRING reference") {
+    // The characters are copied synchronously into their owning frame or array.
+    // Nested calls need separate headers but can share the transient chars.
+    private var chars = CharArray(0)
+    private var source: MemorySegment = MemorySegment.NULL
+
+    fun writeTerminated(segment: MemorySegment, offset: Long, value: String) {
+        val count = value.length + 1
+        ensureCharCapacity(count)
+        value.toCharArray(chars, destinationOffset = 0, startIndex = 0, endIndex = value.length)
+        chars[value.length] = '\u0000'
+        MemorySegment.copy(source, 0L, segment, offset, count.toLong() * Char.SIZE_BYTES)
+    }
 
     private fun ensureCharCapacity(requiredChars: Int) {
         if (chars.size >= requiredChars) {
@@ -357,11 +362,11 @@ internal actual class NativeHStringReferenceFrame internal constructor(
         while (newCapacity < requiredChars) {
             newCapacity = Math.multiplyExact(newCapacity, 2)
         }
-        chars = CharArray(newCapacity)
+        val buffer = CharArray(newCapacity)
+        source = MemorySegment.ofArray(buffer)
+        chars = buffer
     }
-}
 
-private class JvmNativeHStringReferenceFramePool : NativeScratchFrameStack<NativeHStringReferenceFrame>("HSTRING reference") {
     fun acquire(value: String): NativeHStringReferenceFrame = acquireFrame { it.acquire(value) }
 
     fun release(frameAddress: RawAddress) {
@@ -376,6 +381,10 @@ private class JvmNativeHStringReferenceFramePool : NativeScratchFrameStack<Nativ
 }
 
 private val nativeHStringReferenceFrames = ThreadLocal.withInitial(::JvmNativeHStringReferenceFramePool)
+
+internal actual fun OwnedNativeAllocation.writeTerminatedUtf16(offset: Long, value: String) {
+    nativeHStringReferenceFrames.get().writeTerminated(segment, offset, value)
+}
 
 internal actual fun acquireNativeHStringReferenceFrame(value: String): NativeHStringReferenceFrame =
     nativeHStringReferenceFrames.get().acquire(value)

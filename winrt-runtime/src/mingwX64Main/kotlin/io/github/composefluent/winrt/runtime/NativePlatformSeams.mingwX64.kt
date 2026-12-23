@@ -1509,6 +1509,20 @@ internal inline fun <T> withHStringChars(handle: RawAddress, empty: T, decode: (
     return decode(utf16, length)
 }
 
+internal actual fun OwnedNativeAllocation.writeTerminatedUtf16(offset: Long, value: String) {
+    val target = RawAddress(pointer.value + offset)
+    val bytes = value.length.toLong() * Char.SIZE_BYTES
+    if (bytes != 0L) {
+        val pinned = winRTPinStringSpan(value, value.length)
+        try {
+            memcpy(target.toOpaquePointer(), winRTStringAddress(pinned, value.length).toOpaquePointer(), bytes.toULong())
+        } finally {
+            winRTKeepAlive(pinned)
+        }
+    }
+    PlatformAbi.writeChar16(RawAddress(target.value + bytes), '\u0000')
+}
+
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (value.isEmpty()) return RawAddress.Null
     // CsWinRT HStringMarshaller.ConvertToUnmanaged pins UTF-16 only for
