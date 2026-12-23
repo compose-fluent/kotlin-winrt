@@ -119,7 +119,7 @@ internal actual class NativeScalarScratchFrame internal constructor(
     }
 
     actual fun readPointer(): RawAddress =
-        segment.get(ValueLayout.ADDRESS, 0).asRawAddress()
+        RawAddress(readInt64())
 
     actual fun readInt8(): Byte =
         segment.get(ValueLayout.JAVA_BYTE, 0)
@@ -547,16 +547,12 @@ actual object PlatformAbi {
             .asSlice(offsetBytes, sizeBytes)
             .asRawAddress()
 
-    actual fun readPointer(slot: RawAddress): RawAddress =
-        slot.asMemorySegment().reinterpret(ValueLayout.ADDRESS.byteSize()).get(ValueLayout.ADDRESS, 0).asRawAddress()
+    // Win64 pointer slots carry raw words, just like OwnedNativeAllocation.
+    // Only callers that dereference the result need a segment for the pointee.
+    actual fun readPointer(slot: RawAddress): RawAddress = RawAddress(readInt64(slot))
 
-    actual fun readPointerAt(array: RawAddress, index: Int): RawAddress {
-        val requiredBytes = (index + 1L) * ValueLayout.ADDRESS.byteSize()
-        return array.asMemorySegment()
-            .reinterpret(requiredBytes)
-            .getAtIndex(ValueLayout.ADDRESS, index.toLong())
-            .asRawAddress()
-    }
+    actual fun readPointerAt(array: RawAddress, index: Int): RawAddress =
+        RawAddress(array.asMemorySegment().getAtIndex(ValueLayout.JAVA_LONG, index.toLong()))
 
     actual fun readBytes(address: RawAddress, size: Int): ByteArray {
         require(size >= 0)
@@ -566,25 +562,25 @@ actual object PlatformAbi {
     }
 
     actual fun readInt8(slot: RawAddress): Byte =
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_BYTE.byteSize()).get(ValueLayout.JAVA_BYTE, 0)
+        slot.asMemorySegment().get(ValueLayout.JAVA_BYTE, 0)
 
     actual fun readInt16(slot: RawAddress): Short =
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_SHORT.byteSize()).get(ValueLayout.JAVA_SHORT, 0)
+        slot.asMemorySegment().get(ValueLayout.JAVA_SHORT, 0)
 
     actual fun readInt32(slot: RawAddress): Int =
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_INT.byteSize()).get(ValueLayout.JAVA_INT, 0)
+        slot.asMemorySegment().get(ValueLayout.JAVA_INT, 0)
 
     actual fun readInt64(slot: RawAddress): Long =
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_LONG.byteSize()).get(ValueLayout.JAVA_LONG, 0)
+        slot.asMemorySegment().get(ValueLayout.JAVA_LONG, 0)
 
     actual fun readDouble(slot: RawAddress): Double =
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_DOUBLE.byteSize()).get(ValueLayout.JAVA_DOUBLE, 0)
+        slot.asMemorySegment().get(ValueLayout.JAVA_DOUBLE, 0)
 
     actual fun readFloat(slot: RawAddress): Float =
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_FLOAT.byteSize()).get(ValueLayout.JAVA_FLOAT, 0)
+        slot.asMemorySegment().get(ValueLayout.JAVA_FLOAT, 0)
 
     actual fun readChar16(slot: RawAddress): Char =
-        slot.asMemorySegment().reinterpret(char16Layout.byteSize()).get(char16Layout, 0)
+        slot.asMemorySegment().get(char16Layout, 0)
 
     actual fun readUtf16(pointer: RawAddress, length: Int): String {
         if (length == 0) {
@@ -631,47 +627,43 @@ actual object PlatformAbi {
     }
 
     actual fun writePointer(slot: RawAddress, value: RawAddress) {
-        slot.asMemorySegment().reinterpret(ValueLayout.ADDRESS.byteSize()).set(ValueLayout.ADDRESS, 0, value.asMemorySegment())
+        writeInt64(slot, value.value)
     }
 
     actual fun writePointer(slot: RawAddress, offsetBytes: Long, value: RawAddress) {
-        slot.asMemorySegment().reinterpret(offsetBytes + ValueLayout.ADDRESS.byteSize()).set(
-            ValueLayout.ADDRESS,
-            offsetBytes,
-            value.asMemorySegment(),
-        )
+        slot.asMemorySegment().set(ValueLayout.JAVA_LONG, offsetBytes, value.value)
     }
 
     actual fun writeInt8(slot: RawAddress, value: Byte) {
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_BYTE.byteSize()).set(ValueLayout.JAVA_BYTE, 0, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_BYTE, 0, value)
     }
 
     actual fun writeInt16(slot: RawAddress, value: Short) {
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_SHORT.byteSize()).set(ValueLayout.JAVA_SHORT, 0, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_SHORT, 0, value)
     }
 
     actual fun writeInt32(slot: RawAddress, value: Int) {
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_INT.byteSize()).set(ValueLayout.JAVA_INT, 0, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_INT, 0, value)
     }
 
     actual fun writeInt32(slot: RawAddress, offsetBytes: Long, value: Int) {
-        slot.asMemorySegment().reinterpret(offsetBytes + ValueLayout.JAVA_INT.byteSize()).set(ValueLayout.JAVA_INT, offsetBytes, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_INT, offsetBytes, value)
     }
 
     actual fun writeInt64(slot: RawAddress, value: Long) {
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_LONG.byteSize()).set(ValueLayout.JAVA_LONG, 0, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_LONG, 0, value)
     }
 
     actual fun writeDouble(slot: RawAddress, value: Double) {
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_DOUBLE.byteSize()).set(ValueLayout.JAVA_DOUBLE, 0, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_DOUBLE, 0, value)
     }
 
     actual fun writeFloat(slot: RawAddress, value: Float) {
-        slot.asMemorySegment().reinterpret(ValueLayout.JAVA_FLOAT.byteSize()).set(ValueLayout.JAVA_FLOAT, 0, value)
+        slot.asMemorySegment().set(ValueLayout.JAVA_FLOAT, 0, value)
     }
 
     actual fun writeChar16(slot: RawAddress, value: Char) {
-        slot.asMemorySegment().reinterpret(char16Layout.byteSize()).set(char16Layout, 0, value)
+        slot.asMemorySegment().set(char16Layout, 0, value)
     }
 
     actual fun writeGuid(pointer: RawAddress, value: Guid) {
@@ -691,10 +683,7 @@ actual object PlatformAbi {
     }
 
     actual fun writePointerAt(array: RawAddress, index: Int, value: RawAddress) {
-        val requiredBytes = (index + 1L) * ValueLayout.ADDRESS.byteSize()
-        array.asMemorySegment()
-            .reinterpret(requiredBytes)
-            .setAtIndex(ValueLayout.ADDRESS, index.toLong(), value.asMemorySegment())
+        array.asMemorySegment().setAtIndex(ValueLayout.JAVA_LONG, index.toLong(), value.value)
     }
 
     actual fun allocateBytesOwned(sizeBytes: Long, alignmentBytes: Long): OwnedNativeAllocation {
