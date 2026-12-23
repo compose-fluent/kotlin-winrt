@@ -410,7 +410,7 @@ internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(remove
     try {
         if (reserved) endDelegateCall()
     } finally {
-        if (removed || hasUnpublishedBinding()) close()
+        if (removed || stillPrivateAfterClear()) close()
     }
 }
 
@@ -431,6 +431,7 @@ private fun constructStandardDelegate(
 // leaves it with the factory caller's rollback, even after attachRegistration fails.
 private const val UNBOUND_DELEGATE = -1
 private const val CANCELLED_DELEGATE = -2
+private const val CLEARED_STANDARD_DELEGATE = -3
 
 actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: WinRTObjectReferenceOwner?) :
     WinRTProjectedReference(owner as ComPtr?) {
@@ -477,6 +478,16 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     internal fun rebindUnpublishedShell(pointer: RawComPtr) {
         raw = pointer
     }
+
+    // A standard delegate uses its ComPtr for all calls, leaving this word unused.
+    // Remember a clear under the identity lock. Invoke still owns the reference
+    // until it returns, and must run the actual COM cleanup outside that lock.
+    internal fun noteClearedInvocation() {
+        if (directOwner != null) leases.value = CLEARED_STANDARD_DELEGATE
+    }
+
+    internal fun stillPrivateAfterClear(): Boolean =
+        if (directOwner == null) hasUnpublishedBinding() else leases.value == CLEARED_STANDARD_DELEGATE
 
     internal fun hasUnpublishedBinding(): Boolean = delegateBinding === UnpublishedDelegateBinding
 

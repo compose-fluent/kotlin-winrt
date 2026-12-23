@@ -581,6 +581,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
     private fun clearActiveCalls() {
         for (slot in activeCalls.indices) {
+            (activeCalls[slot] as? WinRTGeneratedDelegateReference)?.noteClearedInvocation()
             callKeys.publishWord(slot, 0L)
             activeCalls[slot] = null
         }

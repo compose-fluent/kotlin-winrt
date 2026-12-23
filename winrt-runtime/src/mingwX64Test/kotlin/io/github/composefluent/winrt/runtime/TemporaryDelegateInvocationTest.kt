@@ -346,18 +346,42 @@ class TemporaryDelegateInvocationTest {
                     assertEquals(Int.MAX_VALUE, safeLocal())
                     assertEquals(Int.MAX_VALUE, source.callback?.invoke() ?: fallback())
                     assertEquals(0, fallbacks)
+                    assertEquals(initial, target.currentReferenceCount())
+
+                    // Clearing the cache inside Invoke must not strand the unobserved
+                    // apartment-bound owner until collection, even if Invoke fails.
+                    observe = { ComWrappersSupport.clearRuntimeCache() }
+                    assertEquals(Int.MAX_VALUE, checkedLocal())
+                    assertEquals(initial, target.currentReferenceCount())
+                    invokeHr = KnownHResults.E_FAIL.value
+                    assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { checkedLocal() }.hResult)
+                    assertEquals(initial, target.currentReferenceCount())
+                    invokeHr = KnownHResults.S_OK.value
+
                     target.createReference(iid).use { witness ->
                         var observed: TemporaryNumber? = null
-                        observe = { observed = checkNotNull(ComWrappersSupport.findObject(witness.pointer.asRawAddress(), TemporaryNumber::class)) }
+                        val capture = {
+                            observed = checkNotNull(ComWrappersSupport.findObject(witness.pointer.asRawAddress(), TemporaryNumber::class))
+                        }
+                        observe = capture
                         assertEquals(Int.MAX_VALUE, checkNotNull(source.callback)())
                         assertEquals(Int.MAX_VALUE, checkedLocal())
                         val held = checkNotNull(observed)
                         assertEquals(Int.MAX_VALUE, held())
                         kotlin.test.assertSame(held, observed)
                         (held as IWinRTObject).nativeObject.close()
+
+                        // An observed owner must survive the same clear.
+                        observe = {
+                            capture()
+                            ComWrappersSupport.clearRuntimeCache()
+                        }
+                        assertEquals(Int.MAX_VALUE, checkedLocal())
                         observe = {}
+                        val escaped = checkNotNull(observed)
+                        assertEquals(Int.MAX_VALUE, escaped())
+                        (escaped as IWinRTObject).nativeObject.close()
                     }
-                    repeat(6) { WaitedFinalizerReleases.runAfter { kotlin.native.runtime.GC.collect() } }
                     assertEquals(initial, target.currentReferenceCount())
                     val escaping = source.callback
                     assertEquals(-127, checkNotNull(escaping)())
