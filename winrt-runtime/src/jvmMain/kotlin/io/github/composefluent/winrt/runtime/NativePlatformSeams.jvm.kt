@@ -155,7 +155,9 @@ private class JvmRuntimeClassName {
     private val buffer = MemorySegment.ofArray(chars)
     private var text: String? = null
 
-    fun decode(source: MemorySegment, length: Int): String {
+    fun decode(pointer: RawAddress, length: Int): String {
+        // Keep the view local even when the JIT compiles this decoder separately.
+        val source = pointer.utf16Segment(length)
         val bytes = source.byteSize()
         val previous = text
         if (previous != null && previous.length == length &&
@@ -586,22 +588,19 @@ actual object PlatformAbi {
         if (length == 0) {
             return ""
         }
-        val sized = pointer.asMemorySegment().reinterpret(length.toLong() * ValueLayout.JAVA_CHAR.byteSize())
-        return String(sized.toArray(char16Layout))
+        return String(pointer.utf16Segment(length).toArray(char16Layout))
     }
 
-    actual fun readHString(handle: RawAddress): String =
-        readHString(handle) { utf16, _ -> String(utf16.toArray(char16Layout)) }
+    actual fun readHString(handle: RawAddress): String = readHString(handle, null)
 
-    internal fun readRuntimeClassName(handle: RawAddress): String = readHString(handle) { utf16, length ->
-        if (length > maxCachedClassNameLength) return String(utf16.toArray(char16Layout))
+    internal fun readRuntimeClassName(handle: RawAddress): String {
         // A nested COM call may have changed the name. Read the current text only after the call.
         val pool = nativeScalarScratchFrames.get()
         val name = pool.runtimeClassName ?: JvmRuntimeClassName().also { pool.runtimeClassName = it }
-        name.decode(utf16, length)
+        return readHString(handle, name)
     }
 
-    private inline fun readHString(handle: RawAddress, decode: (MemorySegment, Int) -> String): String {
+    private fun readHString(handle: RawAddress, name: JvmRuntimeClassName?): String {
         if (isNull(handle)) {
             return ""
         }
@@ -611,9 +610,9 @@ actual object PlatformAbi {
         if (length == 0) {
             return ""
         }
-        val utf16 = header.get(ValueLayout.ADDRESS, hStringBufferOffsetBytes)
-            .reinterpret(length.toLong() * Char.SIZE_BYTES)
-        return decode(utf16, length)
+        val utf16 = RawAddress(header.get(ValueLayout.JAVA_LONG, hStringBufferOffsetBytes))
+        return if (name != null && length <= maxCachedClassNameLength) name.decode(utf16, length)
+        else readUtf16(utf16, length)
     }
 
     actual fun readGuid(pointer: RawAddress): Guid =
@@ -736,6 +735,9 @@ internal actual fun rememberManagedComHostLayout(
 ) = Unit
 
 internal actual fun invalidateManagedComHostLayout(storage: OwnedNativeAllocation) = Unit
+
+private fun RawAddress.utf16Segment(length: Int): MemorySegment =
+    MemorySegment.ofAddress(value).reinterpret(length.toLong() * Char.SIZE_BYTES)
 
 internal fun RawAddress.asMemorySegment(): MemorySegment =
     if (value == 0L) {
