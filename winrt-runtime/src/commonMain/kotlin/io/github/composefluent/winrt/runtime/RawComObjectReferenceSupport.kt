@@ -251,7 +251,7 @@ internal open class RawComObjectReferenceSupport(
         when {
             context == null -> disconnectAndRelease(origin)
             origin == ComReleaseOrigin.Finalizer -> context.deferToOriginalContext(this)
-            else -> context.callInOriginalContext({ disconnectAndRelease(origin) })
+            else -> context.releaseInOriginalContext(this) { it.disconnectAndRelease(ComReleaseOrigin.Explicit) }
         }
     }
 
@@ -266,10 +266,15 @@ internal open class RawComObjectReferenceSupport(
 
     /** A host flush may run in a different apartment from the original disconnect. */
     internal fun completeDisconnectedRelease() {
-        val origin = if (lifetime.value and FINALIZER_CLOSE != 0) ComReleaseOrigin.Finalizer else ComReleaseOrigin.Explicit
         val context = objectContext
-        if (context == null) releaseReferencesAndContext(origin)
-        else context.callInOriginalContext({ releaseReferencesAndContext(origin) })
+        if (context == null) finishDisconnectedRelease()
+        else context.releaseInOriginalContext(this) { it.finishDisconnectedRelease() }
+    }
+
+    private fun finishDisconnectedRelease() {
+        // The first close fixed the origin before this owner was queued.
+        val origin = if (lifetime.value and FINALIZER_CLOSE != 0) ComReleaseOrigin.Finalizer else ComReleaseOrigin.Explicit
+        releaseReferencesAndContext(origin)
     }
 
     private fun releaseReferencesAndContext(origin: ComReleaseOrigin) {

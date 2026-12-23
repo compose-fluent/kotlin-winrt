@@ -210,14 +210,13 @@ internal class ObjectReferenceContext private constructor(
         callbackAction: () -> Unit,
         fallbackAction: () -> Unit = callbackAction,
     ) {
-        val actions = callbackAction to fallbackAction
-        Context.callInContext(
-            contextCallback = callback,
-            contextToken = token,
-            callback = { state: Pair<() -> Unit, () -> Unit> -> state.first() },
-            onFail = { state: Pair<() -> Unit, () -> Unit> -> state.second() },
-            state = actions,
-        )
+        // Keep the original signature for previously compiled projections.
+        Context.callInContext(callback, token, { it() }, onFail = { fallbackAction() }, state = callbackAction)
+    }
+
+    // The same release must run if the original apartment has already shut down.
+    internal fun <T> releaseInOriginalContext(state: T, release: (T) -> Unit) {
+        Context.callInContext(callback, token, release, onFail = release, state = state)
     }
 
     fun deferToOriginalContext(action: ApartmentRelease) {
