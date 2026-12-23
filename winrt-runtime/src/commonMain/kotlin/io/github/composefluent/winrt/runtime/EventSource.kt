@@ -160,7 +160,7 @@ abstract class EventSource<T : Any> private constructor(
                 )
             } else EventSourceShutdownRegistry.registerCallback(
                 objectReference = objectReference,
-                state = stateReference,
+                state = state,
                 token = state.token,
                 removeHandler = requireNotNull(removeHandler),
             ),

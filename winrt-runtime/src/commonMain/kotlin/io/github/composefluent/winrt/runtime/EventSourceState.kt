@@ -115,7 +115,18 @@ abstract class EventSourceState<T : Any> private constructor(
     // The cache and the delegate's final Release identify the same registration.
     // Neither holds the state alive after the last handler is released.
     private val cacheEntry = CacheReference(PlatformAbi.pointerKey(thisPtr), index, this)
-    private val cacheCleanupRegistration = if (delegateOwnsCacheCleanup) null else finalizationHook.create(cacheEntry::removeFromCache)
+    // A generated callback dispatches through itself and owns cache removal.
+    // Only a separately marshaled delegate needs these managed objects.
+    private class ManagedInvocation<T : Any>(val cleanup: AutoCloseable? = null) {
+        var callback: T? = null
+        var handle: WinRTDelegateHandle? = null
+        var token = emptyToken
+        var revoke = ManagedWeakTarget.of<(ComObjectReference, EventRegistrationToken) -> Unit>(null)
+    }
+
+    private var invocation = if (delegateOwnsCacheCleanup) null else ManagedInvocation<T>(finalizationHook.create(cacheEntry))
+    private fun managedInvocation(): ManagedInvocation<T> =
+        invocation ?: ManagedInvocation<T>().also { invocation = it }
 
     // A native remove can synchronously subscribe through any wrapper for this publisher.
     internal val retiring: Boolean get() = cacheEntry.phase != ACTIVE
@@ -162,13 +173,24 @@ abstract class EventSourceState<T : Any> private constructor(
     // A vtable subscription only passes the token back to COM. Custom
     // callbacks get their original Kotlin token object back on removal.
     internal var abiToken: Long = 0
-    internal var token: EventRegistrationToken = emptyToken
-    internal var eventInvokeHandle: WinRTDelegateHandle? = null
-    // CsWinRT stores the invoke delegate directly. Defer its factory until after derived
-    // initialization, without allocating a Lazy instance and a bound initializer per state.
-    private var cachedEventInvoke: T? = null
+    internal var token: EventRegistrationToken
+        get() = invocation?.token ?: emptyToken
+        set(value) { managedInvocation().token = value }
+    internal var eventInvokeHandle: WinRTDelegateHandle?
+        get() = invocation?.handle
+        set(value) { managedInvocation().handle = value }
+
+    // Run the factory after derived initialization. A failed factory can be
+    // retried, but a successful callback must retain identity even after close.
+    private var invokesSelf = false
+    @Suppress("UNCHECKED_CAST")
     internal val eventInvoke: T
-        get() = cachedEventInvoke ?: createEventInvoke().also { cachedEventInvoke = it }
+        get() {
+            if (invokesSelf) return this as T
+            return invocation?.callback ?: createEventInvoke().also {
+                if (it === this) invokesSelf = true else managedInvocation().callback = it
+            }
+        }
 
     protected abstract fun createEventInvoke(): T
 
@@ -343,6 +365,16 @@ abstract class EventSourceState<T : Any> private constructor(
         handle.releaseManagedReferenceForNativeOwnership()
     }
 
+    // The registry owns only the cache record, which is weak to this state.
+    // Keep custom tokens and callbacks off the generated vtable path.
+    internal fun prepareCallbackRemoval(
+        token: EventRegistrationToken, remove: (ComObjectReference, EventRegistrationToken) -> Unit,
+    ) {
+        val managed = managedInvocation()
+        managed.token = token
+        managed.revoke = ManagedWeakTarget.of(remove)
+    }
+
     internal fun installShutdownRegistration(registration: AutoCloseable) {
         val toClose = lock.withLock {
             // The publisher can reenter close() before its add method returns a token.
@@ -373,14 +405,15 @@ abstract class EventSourceState<T : Any> private constructor(
             eventInvokeHost = null
             compactEvent = false
             handle = eventInvokeHandle
-            eventInvokeHandle = null
+            invocation?.handle = null
             shutdownRegistration.also { shutdownRegistration = null }
         }
         // Detach before the last weak Release can reenter from another thread.
         // Close the registration and handle in order even when removal fails.
         handle.use {
             registration.use {
-                if (cacheCleanupRegistration == null) cacheEntry.removeFromCache() else cacheCleanupRegistration.close()
+                val cleanup = invocation?.cleanup
+                if (cleanup == null) cacheEntry.removeFromCache() else cleanup.close()
             }
         }
     }
@@ -389,12 +422,17 @@ abstract class EventSourceState<T : Any> private constructor(
         private val objectPointerKey: Long,
         val index: Int,
         state: EventSourceState<*>,
-    ) : EventSourceShutdownRegistry.Registration(), (Any?) -> Unit {
+    ) : EventSourceShutdownRegistry.Registration(), () -> Unit, (Any?) -> Unit {
         override val cacheRecord: CacheReference get() = this
         internal var removeHandlerSlot = 0
 
         override fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>) {
-            StandardDelegates.removeEventHandlerAbi(objectReference, removeHandlerSlot, resolvedState.abiToken)
+            if (removeHandlerSlot != 0) {
+                StandardDelegates.removeEventHandlerAbi(objectReference, removeHandlerSlot, resolvedState.abiToken)
+            } else {
+                val managed = resolvedState.invocation ?: return
+                managed.revoke.get()?.invoke(objectReference, managed.token)
+            }
         }
 
         // Read and written only under the event source cache lock.
@@ -425,6 +463,10 @@ abstract class EventSourceState<T : Any> private constructor(
             EventSourceCache.remove(objectPointerKey, index, this)
         }
 
+        // FinalizationHook needs a no-argument callback, without a second
+        // bound reference object retaining this same cache record.
+        override fun invoke() = removeFromCache()
+
         override fun invoke(target: Any?) {
             val state = if (target is EventSourceState<*> && target.cacheEntry === this) {
                 target
@@ -433,7 +475,7 @@ abstract class EventSourceState<T : Any> private constructor(
             }
             if (state != null) state.close() else {
                 // The native callback can outlive its weak Kotlin state.
-                if (removeHandlerSlot != 0) close()
+                close()
                 removeFromCache()
             }
         }

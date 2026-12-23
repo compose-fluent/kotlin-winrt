@@ -16,13 +16,16 @@ internal object EventSourceShutdownRegistry {
 
     fun registerCallback(
         objectReference: ComObjectReference,
-        state: EventSourceState.CacheReference,
+        state: EventSourceState<*>,
         token: EventRegistrationToken,
         removeHandler: (ComObjectReference, EventRegistrationToken) -> Unit,
-    ): AutoCloseable = register(objectReference, CallbackRegistration(state, token, removeHandler))
+    ): AutoCloseable {
+        state.prepareCallbackRemoval(token, removeHandler)
+        return register(objectReference, state.getWeakReferenceForCache())
+    }
 
     // A state is published at most once. Its weak cache record is also
-    // the vtable revoker, so the registry need not allocate a second node.
+    // the shutdown revoker, so the registry need not allocate a second node.
     fun registerVtable(
         objectReference: ComObjectReference,
         state: EventSourceState.CacheReference,
@@ -123,7 +126,7 @@ internal object EventSourceShutdownRegistry {
                 val pointer = EventSourceCache.resolveOwnedForShutdown(objectPointerKey, state, interfaceId) {
                     return@runCatching
                 }
-                if (!PlatformAbi.isNull(pointer) && this === state) {
+                if (!PlatformAbi.isNull(pointer) && state.removeHandlerSlot != 0) {
                     // Resolve gave this apartment an owned pointer to the requested
                     // interface. No wrapper or agility query is needed for one call.
                     removeAndClose(resolvedState, release = { disposeComAbi(pointer) }) {
@@ -160,17 +163,5 @@ internal object EventSourceShutdownRegistry {
         }
 
         protected abstract fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>)
-    }
-
-    private class CallbackRegistration(
-        override val cacheRecord: EventSourceState.CacheReference,
-        private val token: EventRegistrationToken,
-        removeHandler: (ComObjectReference, EventRegistrationToken) -> Unit,
-    ) : Registration() {
-        private val removeHandler = ManagedWeakTarget.of(removeHandler)
-
-        override fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>) {
-            removeHandler.get()?.invoke(objectReference, token)
-        }
     }
 }

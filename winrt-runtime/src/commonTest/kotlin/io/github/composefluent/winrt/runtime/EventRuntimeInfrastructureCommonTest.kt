@@ -1299,6 +1299,18 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun callback_returning_itself_runs_the_factory_once() {
+        val state = object : EventSourceState.Callback<() -> Unit>(PlatformAbi.nullPointer, 62), () -> Unit {
+            var creations = 0
+            override fun invoke() = Unit
+            override fun createEventInvoke(): () -> Unit = this.also { creations++ }
+        }
+        state.use { assertSame(state, state.eventInvoke) }
+        assertSame(state, state.eventInvoke)
+        assertEquals(1, state.creations)
+    }
+
+    @Test
     fun event_source_state_keeps_single_and_multicast_snapshots_stable() {
         val state = SnapshotTestEventState()
         val calls = mutableListOf<String>()
