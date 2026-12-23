@@ -395,43 +395,54 @@ internal fun <K, V> WinRTCollectionReferenceBase.lookupElement(
 /** CsWinRT Marshaler<T> uses contiguous TAbi arrays for enums and structs too. */
 @Suppress("UNCHECKED_CAST")
 internal fun <T> valueElementMarshaler(adapter: WinRTReferenceValueAdapter<T>): Marshaler<T> {
-    val value = requireNotNull(adapter.valueAbi)
-    fun createArray(values: Array<out T?>?): WinRTAbiArray? = values?.let {
-        val length = it.size
-        val data = value.createTransferredArray(it)
-        WinRTAbiArray(length, data, AutoCloseable { value.disposeOwnedArray(length, data) })
-    }
-    fun read(abi: Any?): T? = when (abi) {
-        null -> null
-        is RawAddress -> adapter.readElement(abi)
-        else -> adapter.readElementArgument(abi)
-    }
-    fun write(item: T?, destination: RawAddress) {
-        if (item == null) PlatformAbi.zeroBytes(destination, value.abiLayout.byteSize)
-        else adapter.writeElement(item, destination)
-    }
-    return Marshaler(
-        abiCategory = WinRTAbiCategory.VALUE,
-        createMarshalerImpl = { item -> createArray(arrayOf<Any?>(item) as Array<T?>) },
-        getAbiImpl = { carrier -> (carrier as? WinRTAbiArray)?.data ?: carrier },
-        fromAbiImpl = ::read,
-        fromManagedImpl = { item -> value.createTransferredArray(arrayOf<Any?>(item)) },
-        copyAbiImpl = { abi, destination -> write(read(abi), destination) },
-        copyManagedImpl = ::write,
-        disposeMarshalerImpl = { (it as? WinRTAbiArray)?.close() },
-        disposeAbiImpl = { if (it is RawAddress) value.disposeOwnedArray(1, it) },
-        createMarshalerArrayImpl = ::createArray,
-        fromAbiArrayImpl = { length, data -> value.readOwnedArray(length, data)?.toList() as List<T?>? },
-        fromManagedArrayImpl = ::createArray,
-        copyManagedArrayImpl = { values, destination ->
+    val abi = requireNotNull(adapter.valueAbi)
+    return Marshaler(WinRTAbiCategory.VALUE, object : MarshalerCodec<T>() {
+        override fun createInput(value: T?): Any? = createInputArray(arrayOf<Any?>(value) as Array<T?>)
+        override fun getAbi(value: Any?): Any? = (value as? WinRTAbiArray)?.data ?: value
+        override fun fromAbi(value: Any?): T? = when (value) {
+            null -> null
+            is RawAddress -> adapter.readElement(value)
+            else -> adapter.readElementArgument(value)
+        }
+
+        override fun fromManaged(value: T?): Any = abi.createTransferredArray(arrayOf<Any?>(value))
+        override fun copyAbi(value: Any?, destination: RawAddress) = copyManaged(fromAbi(value), destination)
+        override fun copyManaged(value: T?, destination: RawAddress) {
+            if (value == null) PlatformAbi.zeroBytes(destination, abi.abiLayout.byteSize)
+            else adapter.writeElement(value, destination)
+        }
+
+        override fun disposeInput(value: Any?) {
+            (value as? WinRTAbiArray)?.close()
+        }
+
+        override fun disposeAbi(value: Any?) {
+            if (value is RawAddress) abi.disposeOwnedArray(1, value)
+        }
+
+        override fun createInputArray(values: Array<out T?>?): WinRTAbiArray? {
+            if (values == null) return null
+            val length = values.size
+            val data = abi.createTransferredArray(values)
+            return WinRTAbiArray(length, data, AutoCloseable { abi.disposeOwnedArray(length, data) })
+        }
+
+        override fun fromAbiArray(length: Int, data: RawAddress): List<T?>? =
+            abi.readOwnedList(length, data) as List<T?>?
+
+        override fun copyManagedArray(values: Array<out T?>?, destination: RawAddress) {
+            if (values == null) return
             var written = 0
             try {
-                values?.forEachIndexed { index, item -> write(item, adapter.elementAt(destination, index)); written++ }
+                while (written < values.size) {
+                    copyManaged(values[written], adapter.elementAt(destination, written))
+                    written++
+                }
             } catch (error: Throwable) {
                 adapter.rollbackElements(destination, written, error)
             }
-        },
-        disposeMarshalerArrayImpl = { it?.close() },
-        disposeAbiArrayImpl = value::disposeOwnedArray,
-    )
+        }
+
+        override fun disposeAbiArray(length: Int, data: RawAddress) = abi.disposeOwnedArray(length, data)
+    })
 }

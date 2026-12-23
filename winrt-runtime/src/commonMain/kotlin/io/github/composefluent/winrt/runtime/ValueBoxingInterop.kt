@@ -21,6 +21,64 @@ internal fun interface WinRTValueReader<T : Any> {
         readValueArray(length, data, stride, ::read)
 }
 
+// Reuse a packed reader's array or fill the exact number of elements directly.
+@Suppress("UNCHECKED_CAST")
+internal inline fun <T : Any> readValueList(
+    length: Int,
+    data: RawAddress,
+    stride: Long,
+    read: (RawAddress) -> T,
+    packed: () -> List<Any?>?,
+): List<T?>? = when {
+    PlatformAbi.isNull(data) -> null
+    length == 0 -> emptyList()
+    length == 1 -> singleValueList(read(data))
+    else -> (packed() ?: decodedValueList(readValueArray(length, data, stride, read))) as List<T?>
+}
+
+// Copy the ABI bytes before returning. The immutable table also supplies the
+// boxed values for repeated indexing without retaining the source buffer.
+internal class ByteValueList<E : Any>(
+    private val bytes: ByteArray,
+    private val values: Array<E>,
+) : AbstractList<E>(), RandomAccess {
+    override val size: Int get() = bytes.size
+    override fun get(index: Int): E {
+        if (index < 0 || index >= bytes.size) invalidByteIndex(index)
+        return lookup(index)
+    }
+
+    private fun lookup(index: Int): E = values[bytes[index].toInt() and 0xff]
+
+    override fun iterator(): Iterator<E> = object : Iterator<E> {
+        private var cursor = 0
+        override fun hasNext(): Boolean = cursor < bytes.size
+        override fun next(): E {
+            if (!hasNext()) exhaustedByteIterator()
+            return lookup(cursor++)
+        }
+    }
+
+    // Populate Java collection copies directly from the snapshot.
+    override fun toArray(): Array<Any?> = Array(size) { lookup(it) }
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T> toArray(array: Array<T>): Array<T> {
+        val output = if (array.size >= size) array else array.copyOf(size) as Array<T>
+        for (index in bytes.indices) output[index] = lookup(index) as T
+        if (output.size > size) output[size] = null as T
+        return output
+    }
+}
+
+// Construct exceptions off the hot path so Kotlin/Native can read without a GC frame.
+private fun invalidByteIndex(index: Int): Nothing = throw IndexOutOfBoundsException(index.toString())
+private fun exhaustedByteIterator(): Nothing = throw NoSuchElementException()
+
+// Both views own their Kotlin snapshots and never reference the ABI buffer.
+internal expect fun <T : Any> singleValueList(value: T): List<T>
+internal expect fun decodedValueList(values: Array<Any?>): List<Any?>
+
 private inline fun readValueArray(
     length: Int, data: RawAddress, stride: Long, read: (RawAddress) -> Any?,
 ): Array<Any?> = Array(length) { index -> read(PlatformAbi.slice(data, index.toLong() * stride, stride)) }
@@ -67,6 +125,9 @@ internal class IndexedByteReader<T : Any>(private val table: () -> Array<T>) : W
 
     override fun readArray(length: Int, data: RawAddress, stride: Long): Array<Any?> =
         arrayOfNulls<Any>(length).also { readInto(it, data, stride) }
+
+    fun readList(length: Int, data: RawAddress): List<T> =
+        ByteValueList(PlatformAbi.readBytes(data, length), table())
 
     fun readInto(destination: Array<in T>, data: RawAddress, stride: Long) {
         if (destination.isEmpty()) return
@@ -251,6 +312,11 @@ internal class WinRTValueAdapter<T : Any>(
         if (PlatformAbi.isNull(data)) return null
         return readOwnedValue.readArray(length, data, abiLayout.byteSize)
     }
+
+    fun readOwnedList(length: Int, data: RawAddress): List<T?>? =
+        readValueList(length, data, abiLayout.byteSize, readOwnedValue::read) {
+            decodedValueList(readOwnedValue.readArray(length, data, abiLayout.byteSize))
+        }
 
     fun consumeOwnedArray(length: Int, data: RawAddress): Array<Any?>? =
         try {

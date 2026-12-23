@@ -87,8 +87,16 @@ class MarshalersTest {
 
         val ints = Marshaler.int32()
         assertNotNull(ints.createMarshalerArray(arrayOf(7, 11))).use { first ->
+            assertEquals(7, ints.getAbi(first.data))
+            assertEquals(emptyList(), ints.fromAbiArray(0, first.data))
+            assertFailsWith<IllegalArgumentException> { ints.fromAbiArray(-1, first.data) }
+            val single = assertNotNull(ints.fromAbiArray(1, first.data))
+            assertEquals(listOf(7), single)
+            assertFailsWith<IndexOutOfBoundsException> { single[1] }
             assertNotNull(ints.createMarshalerArray(arrayOf(13, null, 17))).use { second ->
                 assertEquals(listOf(13, 0, 17), ints.fromAbiArray(second.length, second.data))
+                ints.copyAbi(first.data, second.data)
+                assertEquals(listOf(7, 0, 17), ints.fromAbiArray(second.length, second.data))
             }
             assertEquals(listOf(7, 11), ints.fromAbiArray(first.length, first.data))
         }
@@ -132,15 +140,22 @@ class MarshalersTest {
     fun uint8_arrays_keep_owned_copies_and_fill_the_existing_destination() {
         val source = arrayOf<UByte?>(255u, null, 128u)
         val expected = listOf<UByte>(255u, 0u, 128u)
-        assertNotNull(WinRTAbiArray.fromUInt8Array(source)).use { abi ->
+        val snapshot = assertNotNull(WinRTAbiArray.fromUInt8Array(source)).use { abi ->
             source.fill(1u)
             val copy = WinRTAbiArray.readUInt8Array(abi.length, abi.data)
-            assertEquals(expected, copy.toList())
+            val decoded = assertNotNull(Marshaler.uint8().fromAbiArray(abi.length, abi.data))
+            assertEquals(listOf(true, false, true), Marshaler.boolean().fromAbiArray(abi.length, abi.data))
             PlatformAbi.writeInt8(abi.data, 12)
             abi.copyUInt8To(source)
             assertEquals(listOf<UByte>(12u, 0u, 128u), source.toList())
             assertEquals(expected, copy.toList())
+            decoded
         }
+        assertEquals(expected, snapshot)
+        assertFailsWith<IndexOutOfBoundsException> { snapshot[snapshot.size] }
+        val iterator = snapshot.iterator()
+        expected.forEach { assertEquals(it, iterator.next()) }
+        assertFailsWith<NoSuchElementException> { iterator.next() }
     }
 
     @Test

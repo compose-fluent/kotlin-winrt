@@ -467,6 +467,32 @@ internal actual inline val preferDirectVectorSlots: Boolean get() = false
 internal actual fun ComPtr.appendProjectedString(value: String) =
     WinRTProjectionIntrinsic.setString(WinRTVectorReference(this), WinRTCollectionSlots.VectorAppend, value)
 
+internal actual fun <T : Any> singleValueList(value: T): List<T> = java.util.Collections.singletonList(value)
+
+// Kotlin's general array helpers are expensive to initialize on the first ABI
+// read. Keep the snapshot in the original array and copy it in bulk for Java.
+internal actual fun decodedValueList(values: Array<Any?>): List<Any?> = DecodedValueList(values)
+
+private class DecodedValueList(private val values: Array<Any?>) : AbstractList<Any?>(), RandomAccess {
+    override val size: Int get() = values.size
+    override fun iterator(): Iterator<Any?> = values.iterator()
+
+    override fun get(index: Int): Any? {
+        if (index !in values.indices) throw IndexOutOfBoundsException(index.toString())
+        return values[index]
+    }
+
+    override fun toArray(): Array<Any?> = values.copyOf()
+
+    @Suppress("UNCHECKED_CAST")
+    override fun <T> toArray(array: Array<T>): Array<T> {
+        if (array.size < size) return java.util.Arrays.copyOf(values, size, array.javaClass)
+        System.arraycopy(values, 0, array, 0, size)
+        if (array.size > size) array[size] = null as T
+        return array
+    }
+}
+
 internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> =
     readPackedInt32Array(data, length) { it }
 

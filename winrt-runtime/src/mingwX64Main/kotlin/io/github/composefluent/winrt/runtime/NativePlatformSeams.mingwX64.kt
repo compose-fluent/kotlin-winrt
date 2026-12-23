@@ -178,6 +178,21 @@ internal actual fun tryConsumeQueriedScalarArray(
     }
 }
 
+internal actual fun <T : Any> singleValueList(value: T): List<T> = SingleValueList(value)
+
+internal actual fun decodedValueList(values: Array<Any?>): List<Any?> = values.asList()
+
+// Kotlin/Native's listOf(element) builds two arrays and an iterator. A decoded
+// element is already independent of the ABI buffer.
+private class SingleValueList<T : Any>(private val value: T) : AbstractList<T>(), RandomAccess {
+    override val size: Int get() = 1
+
+    override fun get(index: Int): T {
+        if (index != 0) throw IndexOutOfBoundsException(index.toString())
+        return value
+    }
+}
+
 // Reuse immutable boxes without retaining the array or a COM address. Keep
 // changing values local to this decode instead of updating thread-local state per element.
 internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {

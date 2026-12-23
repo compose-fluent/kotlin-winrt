@@ -76,10 +76,11 @@ class WinRTCollectionValueAbiTest {
             { address, value -> struct.write(value, address) }, { struct.read(it as RawAddress) })
         assertEquals(2, disposed)
         val marshaler = Marshaler.referenceValueAdapter(adapter)
-        marshaler.createMarshalerArray(arrayOf(TextRecord("a"), TextRecord("b")))!!.use { array ->
-            assertEquals(listOf(TextRecord("a"), TextRecord("b")), marshaler.fromAbiArray(array.length, array.data))
+        val decoded = marshaler.createMarshalerArray(arrayOf(TextRecord("a"), TextRecord("b")))!!.use { array ->
+            marshaler.fromAbiArray(array.length, array.data)
         }
         assertEquals(4, disposed)
+        assertEquals(listOf(TextRecord("a"), TextRecord("b")), decoded)
 
         // Both an instance-bound vector view and a host-bound map borrow the struct
         // carrier provided by the upcall. The caller disposes its HSTRING exactly once.
