@@ -691,9 +691,19 @@ class WinRTCollectionProjectionTest {
                         assertEquals(null, map["missing"])
                         assertEquals(2, fixture.lookups)
                     }
+                    var returned = 0
+                    val viewValues = object : WinRTReferenceValueAdapter<String>(
+                        valueAdapter.projectedTypeName, valueAdapter.typeSignature, valueAdapter.projector, valueAdapter.marshaller,
+                    ) {
+                        override fun projectOwnedAbi(pointer: RawAddress) = valueAdapter.projectOwnedAbi(pointer)
+                        override fun disposeAbi(pointer: RawAddress) {
+                            returned++
+                            valueAdapter.disposeAbi(pointer)
+                        }
+                    }
                     WinRTReadOnlyDictionaryProjection.FromAbiHelper(
                         WinRTMapViewReference(fixture.owned(viewType.interfaceId), viewType.interfaceId),
-                        keyAdapter, valueAdapter, viewType,
+                        keyAdapter, viewValues, viewType,
                     ).use { view ->
                         assertEquals(null, view["missing"])
                         assertEquals(2, fixture.lookups)
@@ -702,10 +712,25 @@ class WinRTCollectionProjectionTest {
                         assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
                         assertEquals(2, fixture.lookups)
                         fixture.hasKeyHr = KnownHResults.S_OK.value
+                        // Both failures deliver an independent HSTRING. Only Lookup can own one.
+                        fixture.writeValueOnFailure = true
                         fixture.lookupHr = KnownHResults.E_BOUNDS.value
                         assertEquals(null, view["deleted-between-calls"])
                         fixture.lookupHr = KnownHResults.E_FAIL.value
                         assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
+                        assertEquals(2, returned)
+                        // The public adapter has a separate key factory and an overridable preflight.
+                        WinRTMapViewAdapter(
+                            WinRTMapViewReference(fixture.owned(viewType.interfaceId), viewType.interfaceId),
+                            viewType.interfaceId, viewType.interfaceId, viewType.interfaceId,
+                            keyAdapter, viewValues, keyAdapter::createInputMarshaler,
+                        ).use { custom ->
+                            fixture.trace.clear()
+                            fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                            assertNull(custom["removed"])
+                            assertEquals("HL", fixture.trace.toString())
+                            assertEquals(3, returned)
+                        }
                         fixture.lookupHr = KnownHResults.S_OK.value
                         fixture.value = ""
                         fixture.onHasKey = view::close
@@ -1939,6 +1964,7 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
     var onSize: (() -> Unit)? = null
     var hasKeyHr = KnownHResults.S_OK.value
     var lookupHr = KnownHResults.S_OK.value
+    var writeValueOnFailure = false
     var removeHr = KnownHResults.S_OK.value
     var removedWithSameKey = false
         private set
@@ -1955,7 +1981,9 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
             trace.append('L')
             lookups++
             if (!present || args[0] != keySeen) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
-            if (lookupHr >= 0) PlatformAbi.writePointer(args[1] as RawAddress, value?.let(::createOwnedHString) ?: RawAddress.Null)
+            if (lookupHr >= 0 || writeValueOnFailure) {
+                PlatformAbi.writePointer(args[1] as RawAddress, value?.let(::createOwnedHString) ?: RawAddress.Null)
+            }
             lookupHr
         },
         WinRTInspectableMethodDefinition(one) { args ->

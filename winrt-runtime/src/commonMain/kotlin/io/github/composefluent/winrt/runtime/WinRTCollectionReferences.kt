@@ -65,12 +65,52 @@ internal fun <T> ComPtr.tryGetProjectedMapValue(
     adapter: WinRTReferenceValueAdapter<out T>,
     absent: T?,
 ): T? {
-    val status = withCallPointer { instance ->
+    val found = tryReadMapValue(adapter, { PlatformAbi.readPointer(resultOut) }) { instance ->
         invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, key, resultOut)
     }
-    return projectMapLookupResult(status, { PlatformAbi.readPointer(resultOut) }, absent, adapter::projectOwnedAbi)
+    return if (found) adapter.projectOwnedAbi(PlatformAbi.readPointer(resultOut)) else absent
 }
 
+// Keep the packed Native result and the out-parameter path under the same ownership rule.
+// Only Lookup writes a value. HasKey can leave a boolean in the out slot on the JVM.
+@PublishedApi
+internal inline fun ComPtr.tryReadMapValue(
+    values: WinRTReferenceValueAdapter<*>,
+    crossinline pointer: () -> RawAddress,
+    crossinline read: (RawComPtr) -> Long,
+): Boolean {
+    val state = eagerSupport
+    try {
+        if (state != null) state.beginCall() else beginCompactCall()
+        val found: Boolean
+        try {
+            val status = read(pointerForActiveCall())
+            val hr = status.toInt()
+            val lookedUp = status ushr 32 != 0L
+            if (hr < 0) {
+                // Capture the ABI error before the receiver's final Release.
+                if (lookedUp) values.rejectLookupValue(pointer(), hr)
+                else WinRTPlatformApi.checkSucceededRaw(hr)
+            }
+            found = lookedUp && hr >= 0
+        } catch (failure: Throwable) {
+            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) {
+                if (state != null) state.endCall() else endCompactCall()
+            }
+        }
+        try {
+            if (state != null) state.endCall() else endCompactCall()
+        } catch (failure: Throwable) {
+            if (found) values.failElementRead(pointer(), failure)
+            throw failure
+        }
+        return found
+    } finally {
+        winRTKeepAlive(this)
+    }
+}
+
+// Older inline projections pass the two status words separately.
 @PublishedApi
 internal inline fun <T> projectMapLookupResult(status: Long, readResult: () -> RawAddress, project: (RawAddress) -> T): T? =
     projectMapLookupResult(status, readResult, null, project)
@@ -139,8 +179,13 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
     internal open fun <T> lookupProjectedOrNull(
         key: RawAddress, adapter: WinRTReferenceValueAdapter<out T>, absent: T? = null,
     ): T? = acquireNativeScalarScratchFrame(clear = true).use { frame ->
-        val hr = invokeSlot(WinRTCollectionSlots.MapLookup, key, frame.pointer)
-        projectWinRTLookupResult(hr, frame.readPointer(), adapter::projectOwnedAbi, absent)
+        // A custom key marshaler already performed the virtual HasKey.
+        throwIfDisposed()
+        val found = comPtr.tryReadMapValue(adapter, { frame.readPointer() }) { active ->
+            val hr = ComVtableInvoker.invokeArgs(active, WinRTCollectionSlots.MapLookup, key, frame.pointer)
+            (1L shl 32) or hr.toUInt().toLong()
+        }
+        if (found) adapter.projectOwnedAbi(frame.readPointer()) else absent
     }
 
     protected fun <T> invokeLookupProjectedMethodWithObjectArg(

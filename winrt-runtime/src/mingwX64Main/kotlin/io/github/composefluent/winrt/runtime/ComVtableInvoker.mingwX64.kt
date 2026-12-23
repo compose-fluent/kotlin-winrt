@@ -659,24 +659,44 @@ internal actual fun <V> stringMapLookup(
 ): (String) -> V? {
     val owner = reference.comPtr
     val expected = if (values.supportsPreviousRuntimeClass) selectPreviousMapType(values) else null
-    return { key -> projectStringMapResult(readStringMapResult(owner, key), values, expected) }
+    return { key -> projectTypedStringMapResult(owner, key, values, expected) }
 }
+
+// Projections compiled against the original pair of published helpers pass
+// the packed result on to projectStringMapResult. New callers supply the value
+// adapter before the call so a failed disconnect can release the result.
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun readStringMapResult(owner: ComPtr, key: String): Vector128 =
+    owner.withReservedCallPointer { lookupStringMapWords(it, key) }
 
 @PublishedApi
 @Suppress("NOTHING_TO_INLINE")
-internal inline fun readStringMapResult(owner: ComPtr, key: String): Vector128 {
+internal inline fun lookupStringMapWords(instance: RawComPtr, key: String): Vector128 {
     val length = key.length
     val pinned = key.toNativePinnable()
     return try {
-        owner.withReservedCallPointer { instance ->
-            kotlin_winrt_hstring_map_try_lookup(
-                instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
-                winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
-            )
-        }
+        kotlin_winrt_hstring_map_try_lookup(
+            instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
+            winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+        )
     } finally {
         winRTKeepAlive(pinned)
     }
+}
+
+@PublishedApi
+internal inline fun <T> readProjectedStringMap(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, project: (RawAddress) -> T,
+): T? {
+    // Split the two words immediately. Capturing a mutable Vector128 boxes it.
+    var value = 0L
+    val found = owner.tryReadMapValue(values, { RawAddress(value) }) { instance ->
+        val result = lookupStringMapWords(instance, key)
+        value = result.getLongAt(0)
+        result.getLongAt(1)
+    }
+    return if (found) project(RawAddress(value)) else null
 }
 
 // Bind only final fields of our own projections. A string reference lookup
@@ -705,22 +725,38 @@ internal inline fun <K, V> readTypedWinRTMap(
     expected: kotlin.reflect.KClass<*>?,
 ): V? {
     if (values == null || owner == null || key !is String) return map[key]
-    return projectStringMapResult(readStringMapResult(owner, key), values, expected)
+    return projectTypedStringMapResult(owner, key, values, expected)
 }
 
 @PublishedApi
-@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+@Suppress("NOTHING_TO_INLINE")
 internal inline fun <V> projectStringMapResult(
     result: Vector128,
     values: WinRTReferenceValueAdapter<*>,
     expected: kotlin.reflect.KClass<*>?,
-): V? {
-    return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
-        if (expected == null) values.projectOwnedAbi(pointer)
-        else ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(pointer, expected)
-            ?: projectMapCacheMiss(values, pointer)
-    } as V?
+): V? = projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
+    values.projectStringMapValue<V>(pointer, expected)
 }
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun <V> projectTypedStringMapResult(
+    owner: ComPtr,
+    key: String,
+    values: WinRTReferenceValueAdapter<*>,
+    expected: kotlin.reflect.KClass<*>?,
+): V? = readProjectedStringMap(owner, key, values) { pointer ->
+    values.projectStringMapValue<V>(pointer, expected)
+}
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+internal inline fun <V> WinRTReferenceValueAdapter<*>.projectStringMapValue(
+    pointer: RawAddress, expected: kotlin.reflect.KClass<*>?,
+): V? =
+    if (expected == null) projectOwnedAbi(pointer) as V?
+    else (ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(pointer, expected)
+        ?: projectMapCacheMiss(this, pointer)) as V?
 
 @PublishedApi
 internal fun projectMapCacheMiss(values: WinRTReferenceValueAdapter<*>, pointer: RawAddress): Any? =
@@ -779,8 +815,7 @@ internal inline fun <K, V> readSelectedMapWithPrevious(
     }
     var projected = false
     try {
-        val result = readStringMapResult(owner, key)
-        return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
+        return readProjectedStringMap(owner, key, values) { pointer ->
             // Only the preceding successful projection can populate this
             // caller's slot. Check for retirement after both reentrant calls.
             if (previous is WinRTObjectBase<*> && !PlatformAbi.isNull(pointer) &&
@@ -816,8 +851,7 @@ internal actual fun <K, V> readWinRTMapWithPrevious(
             is WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
             else -> null
         } ?: return map[key]
-        val result = readStringMapResult((map as IWinRTObject).nativeObject.comPtr, key)
-        return projectMapLookupResult(result.getLongAt(1), { RawAddress(result.getLongAt(0)) }) { pointer ->
+        return readProjectedStringMap((map as IWinRTObject).nativeObject.comPtr, key, values) { pointer ->
             values.projectOwnedAbiWithPrevious(pointer, previous, priorEntry, witness)
         } as V?
     } finally {

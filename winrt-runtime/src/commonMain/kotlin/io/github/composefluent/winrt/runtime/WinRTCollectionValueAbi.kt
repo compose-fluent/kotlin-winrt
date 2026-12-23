@@ -192,7 +192,14 @@ private fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, h
         failElementRead(pointer, failure)
     }
 
-private fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, failure: Throwable): Nothing {
+@PublishedApi
+internal fun WinRTReferenceValueAdapter<*>.rejectLookupValue(pointer: RawAddress, hr: Int) {
+    if (hr != KnownHResults.E_BOUNDS.value) failElementRead(pointer, hr)
+    if (!PlatformAbi.isNull(pointer)) disposeAbi(pointer)
+}
+
+@PublishedApi
+internal fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, failure: Throwable): Nothing {
     if (PlatformAbi.isNull(pointer)) throw failure
     ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { disposeAbi(pointer) }
 }

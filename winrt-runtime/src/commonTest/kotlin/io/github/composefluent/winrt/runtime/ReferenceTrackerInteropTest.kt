@@ -198,6 +198,37 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun failed_disconnect_after_projected_lookup_with_a_string_key_releases_the_value() =
+        checkProjectedLookupDisconnect(WinRTReferenceValueAdapters.string, "a")
+
+    @Test
+    fun failed_disconnect_after_projected_lookup_with_an_object_key_releases_the_value() =
+        checkProjectedLookupDisconnect(WinRTReferenceValueAdapters.object_, null)
+
+    @Test
+    fun failed_projected_lookup_keeps_the_lookup_error_when_disconnect_also_fails() =
+        checkProjectedLookupDisconnect(WinRTReferenceValueAdapters.string, "a", KnownHResults.E_NOINTERFACE)
+
+    private fun <K> checkProjectedLookupDisconnect(
+        keys: WinRTReferenceValueAdapter<K>, key: K, status: HResult = KnownHResults.S_OK,
+    ) {
+        val values = WinRTReferenceValueAdapters.object_
+        val size = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { _ -> error("Unexpected Size") }
+        val hasKey = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+            PlatformAbi.writeInt8(args.last() as RawAddress, 1)
+            KnownHResults.S_OK.value
+        }
+        val view = keys.mapType(values, mutable = false)
+        checkOwnedResultOnDisconnect(
+            view.interfaceId, { WinRTMapViewReference(it, view.interfaceId) },
+            ComMethodSignatures.HResult_Ptr_Ptr, status = status, extraSlots = listOf(size, hasKey),
+            writeOnFailure = true,
+        ) {
+            WinRTReadOnlyDictionaryProjection.FromAbiHelper(it, keys, values, view)[key]
+        }
+    }
+
+    @Test
     fun failed_disconnect_after_lookup_with_the_map_as_key_closes_the_unpublished_wrapper() {
         val type = WinRTTypeSignature.object_()
         val map = WinRTCollectionInterfaceIds.map(type, type)
@@ -2070,6 +2101,8 @@ internal fun <T : ComObjectReference> checkOwnedResultOnDisconnect(
     signature: ComMethodSignature = ComMethodSignatures.HResult_Ptr,
     status: HResult = KnownHResults.S_OK,
     result: WinRTInspectableInterfaceDefinition = WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList()),
+    extraSlots: List<WinRTInspectableMethodDefinition> = emptyList(),
+    writeOnFailure: Boolean = false,
     invoke: (T) -> Unit,
 ) {
     if (!PlatformRuntime.isWindows) return
@@ -2082,13 +2115,13 @@ internal fun <T : ComObjectReference> checkOwnedResultOnDisconnect(
                     lateinit var receiver: T
                     val method = WinRTInspectableMethodDefinition(signature) { args ->
                         receiver.close()
-                        val out = if (status.isSuccess) {
+                        val out = if (status.isSuccess || writeOnFailure) {
                             checkNotNull(target.tryCreateDetachedReference(result.interfaceId))
                         } else RawAddress.Null
                         PlatformAbi.writePointer(args.last() as RawAddress, out)
                         status.value
                     }
-                    val definition = WinRTInspectableInterfaceDefinition(receiverId, listOf(method))
+                    val definition = WinRTInspectableInterfaceDefinition(receiverId, listOf(method) + extraSlots)
                     WinRTInspectableComObject(listOf(definition)).use { source ->
                         source.setQueryInterfaceForwardTarget(forward)
                         receiver = wrap(checkNotNull(source.tryCreateDetachedReference(receiverId)))
