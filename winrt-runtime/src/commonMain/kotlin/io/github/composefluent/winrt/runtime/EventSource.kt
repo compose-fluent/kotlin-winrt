@@ -107,10 +107,10 @@ abstract class EventSource<T : Any> private constructor(
                     publishRegistration(state, knownPublisher)
                 }
             } catch (error: Throwable) {
-                state.eventInvokeHandle?.close()
-                state.close()
                 if (this.state === stateReference) this.state = null
-                throw error
+                ComWrappersSupport.rethrowAfterProjectionCleanup(error) {
+                    state.use { it.eventInvokeHandle?.close() }
+                }
             }
             registration
         }
@@ -149,7 +149,14 @@ abstract class EventSource<T : Any> private constructor(
         }
     }
 
-    private fun publishRegistration(state: EventSourceState<T>, knownPublisher: EventSourceCache.CacheEntry?) {
+    private fun publishRegistration(
+        state: EventSourceState<T>,
+        knownPublisher: EventSourceCache.CacheEntry?,
+    ) = ComWrappersSupport.withProjectionFailureCleanup(cleanup = {
+        // Add succeeded, even for token zero. Shutdown or a reentrant unsubscribe
+        // may already own its removal. Never reactivate a failed publication.
+        if (state.beginShutdownRemoval()) removeNative(state)
+    }) {
         val stateReference = state.getWeakReferenceForCache()
         state.installShutdownRegistration(
             if (addHandler == null) {
@@ -186,13 +193,17 @@ abstract class EventSource<T : Any> private constructor(
         }
     }
 
+    private fun removeNative(state: EventSourceState<T>) {
+        if (addHandler == null) {
+            StandardDelegates.removeEventHandlerAbi(objectReference, index + 1, state.abiToken)
+        } else {
+            requireNotNull(removeHandler)(objectReference, state.token)
+        }
+    }
+
     private fun unregisterNative(resolvedState: EventSourceState<T>) {
         try {
-            if (addHandler == null) {
-                StandardDelegates.removeEventHandlerAbi(objectReference, index + 1, resolvedState.abiToken)
-            } else {
-                requireNotNull(removeHandler)(objectReference, resolvedState.token)
-            }
+            removeNative(resolvedState)
         } catch (error: Throwable) {
             resolvedState.cancelRemoval()
             throw error

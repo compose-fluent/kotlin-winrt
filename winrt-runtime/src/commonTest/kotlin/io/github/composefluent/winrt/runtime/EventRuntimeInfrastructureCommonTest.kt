@@ -783,6 +783,49 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun failed_event_publication_revokes_once_without_touching_a_reentrant_replacement() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                host.createReference().use { owner ->
+                    val event = WinRTEvent.fromEventSource(preparedIntSource(owner))
+                    val calls = mutableListOf<Int>()
+                    val handler = windows.foundation.EventHandler<Int> { _, value -> calls += value }
+                    host.token = EventRegistrationToken(0)
+                    host.failWeakReference = {}
+                    host.failRemove = true
+                    val failure = assertFailsWith<WinRTRuntimeException> { event.add(handler) }
+                    assertEquals(KnownHResults.E_INVALIDARG, failure.hResult)
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                    assertEquals(KnownHResults.E_FAIL, (failure.suppressedExceptions.single() as WinRTRuntimeException).hResult)
+                    assertFalse(event.remove(handler))
+
+                    // Shutdown can claim the token while GetWeakReference is still on the stack.
+                    host.failRemove = false
+                    host.token = EventRegistrationToken(7)
+                    var replacement: EventRegistrationToken? = null
+                    host.failWeakReference = {
+                        host.failWeakReference = null
+                        EventSourceShutdownRegistry.closeAllForTests()
+                        host.token = EventRegistrationToken(8)
+                        replacement = event.add(handler)
+                    }
+                    assertFailsWith<WinRTRuntimeException> { event.add(handler) }
+                    assertEquals(EventRegistrationToken(7), host.lastRemovedToken)
+                    assertEquals(EventRegistrationToken(Long.MIN_VALUE), replacement)
+                    assertFalse(PlatformAbi.isNull(host.retainedHandler))
+                    host.invokeStatic(42)
+                    assertEquals(listOf(42), calls)
+                    event.remove(requireNotNull(replacement))
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                }
+            }
+        }
+    }
+
+    @Test
     fun shutdown_releases_the_resolved_vtable_owner_when_removal_fails_after_the_original_wrapper_closed() {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {
@@ -2095,6 +2138,7 @@ class EventRuntimeInfrastructureCommonTest {
         var failNextAdd = false
         var failAfterRetaining = false
         var failRemove = false
+        var failWeakReference: (() -> Unit)? = null
         val referenceCount: Int get() = host.currentReferenceCount()
         var registrations = 0
             private set
@@ -2166,8 +2210,15 @@ class EventRuntimeInfrastructureCommonTest {
             baseKind = WinRTComInterfaceBaseKind.IUnknown,
             methods = listOf(
                 WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
-                    PlatformAbi.writePointer(args[0] as RawAddress, createManagedWeakReferencePointer(host))
-                    KnownHResults.S_OK.value
+                    val fail = failWeakReference
+                    if (fail == null) {
+                        PlatformAbi.writePointer(args[0] as RawAddress, createManagedWeakReferencePointer(host))
+                        KnownHResults.S_OK.value
+                    } else {
+                        PlatformAbi.writePointer(args[0] as RawAddress, RawAddress.Null)
+                        fail()
+                        KnownHResults.E_INVALIDARG.value
+                    }
                 },
             ),
         )
