@@ -12,7 +12,11 @@ internal expect fun OwnedNativeAllocation.writeTerminatedUtf16(offset: Long, val
 
 // The table, reference headers and terminated UTF-16 contents share one owner.
 // Snapshot first so replacing a caller's array element cannot invalidate the size pass.
+@PublishedApi
 internal fun createHStringInputArray(values: Array<*>): WinRTAbiArray {
+    // Direct PassArray calls use the same null data pointer as allocateInput for zero elements.
+    if (values.isEmpty()) return WinRTAbiArray(0, PlatformAbi.nullPointer)
+    check(PlatformRuntime.isWindows) { "HSTRING is only available on Windows." }
     val strings = values.copyOf()
     val slotBytes = NativeAbiLayout.ADDRESS.byteSize
     val slotsEnd = strings.size * slotBytes

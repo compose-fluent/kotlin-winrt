@@ -119,13 +119,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
-    private val nativeStringMarshaller by lazy {
-        requiredCallSiteSymbol(
-            "NativeStringMarshaller",
-            resolver.classSymbol(WINRT_NATIVE_STRING_MARSHALLER_FQ_NAME),
-        ) ?: abortCallSiteLowering()
-    }
-
     private val winRTPlatformApi by lazy {
         requiredCallSiteSymbol(
             "WinRTPlatformApi",
@@ -507,19 +500,12 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
-    private val nativeStringMarshallerFromManaged: IrSimpleFunctionSymbol by lazy {
+    private val createHStringInputArray: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
-            "NativeStringMarshaller.fromManaged",
-            resolver.function(WINRT_NATIVE_STRING_MARSHALLER_FQ_NAME, "fromManaged", listOf("kotlin.String?"), "io.github.composefluent.winrt.runtime.HString?"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val nativeStringMarshallerGetAbiHString: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "NativeStringMarshaller.getAbi(HString)",
-            nativeStringMarshaller.functionNamedWithRegularParameterTypes(
-                "getAbi",
-                listOf(WINRT_HSTRING_FQ_NAME),
+            "createHStringInputArray",
+            resolver.topLevelFunction(
+                WINRT_RUNTIME_PACKAGE_FQ_NAME, "createHStringInputArray",
+                listOf("kotlin.Array<*>"), WINRT_ABI_ARRAY_FQ_NAME.asString(),
             ),
         ) ?: abortCallSiteLowering()
     }
@@ -1715,16 +1701,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             recipe.valueCarrier ?: return null,
             primitiveSymbols.toAbi(builder, recipe, value) ?: return null,
         )
-        WinRTProjectionCallSiteRecipeKind.HSTRING -> writeCarrier(
-            builder,
-            address,
-            WinRTProjectionCallSiteAbiCarrier.ADDRESS,
-            objectCall(
-                builder,
-                nativeStringMarshallerGetAbiHString,
-                listOf(objectCall(builder, nativeStringMarshallerFromManaged, listOf(value))),
-            ),
-        )
         WinRTProjectionCallSiteRecipeKind.GUID -> {
             val write = platformAbiWriteGuid ?: return null
             builder.irCall(write).apply {
@@ -1744,6 +1720,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             val callables = recipe.callables ?: return null
             resolver.codecCall(builder, callables.ownerFqName, callables.copyToAbi, callables.copyToAbiSymbol, listOf(value, address))
         }
+        WinRTProjectionCallSiteRecipeKind.HSTRING,
         WinRTProjectionCallSiteRecipeKind.COM_REFERENCE,
         WinRTProjectionCallSiteRecipeKind.PROJECTION,
         WinRTProjectionCallSiteRecipeKind.ARRAY -> null
@@ -2059,7 +2036,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         val getElement = arrayClass.functionNamedWithRegularParameterCount("get", 1) ?: return null
         val elementSize = arrayElementSizeBytes(elementRecipe) ?: return null
         val elementAlignment = arrayElementAlignmentBytes(elementRecipe) ?: return null
-        val needsCleanup = arrayElementNeedsCleanup(elementRecipe)
+        // The HSTRING table owns all its references. Only inline elements need
+        // per-element encoding and cleanup of the initialized prefix here.
+        val strings = elementRecipe.kind == WinRTProjectionCallSiteRecipeKind.HSTRING
+        val needsCleanup = !strings && arrayElementNeedsCleanup(elementRecipe)
 
         return builder.irBlock(resultType = function.returnType) {
             val stableArray = irTemporary(
@@ -2075,7 +2055,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
             )
             val array = irTemporary(
-                objectCall(
+                if (strings) {
+                    resolver.topLevelCall(builder, createHStringInputArray, listOf(builder.irGet(stableArray)))
+                } else objectCall(
                     builder,
                     winRTAbiArrayAllocateInput,
                     listOf(
@@ -2104,7 +2086,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             } else {
                 null
             }
-            val encode = builder.irBlock(resultType = function.returnType) {
+            val call = continuation(
+                PreparedInput(
+                    abiValues = listOf(builder.irGet(length), builder.irGet(data)),
+                    keepAliveOwners = listOf(builder.irGet(stableArray)),
+                ),
+            ) ?: abortCallSiteLowering()
+            val encode = if (strings) call else builder.irBlock(resultType = function.returnType) {
                 val index = irTemporary(
                     builder.irInt(0),
                     nameHint = "arrayIndex",
@@ -2138,14 +2126,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     +builder.irSet(index.symbol, intPlus(builder, builder.irGet(index), builder.irInt(1)))
                 }
                 +loop
-                +(
-                    continuation(
-                        PreparedInput(
-                            abiValues = listOf(builder.irGet(length), builder.irGet(data)),
-                            keepAliveOwners = listOf(builder.irGet(stableArray)),
-                        ),
-                    ) ?: abortCallSiteLowering()
-                )
+                +call
             }
             val close = resolver.memberCall(builder, winRTAbiArrayClose, builder.irGet(array), emptyList())
             val cleanup = initialized?.let { count ->
@@ -4801,7 +4782,6 @@ private val WINRT_GUID_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.G
 private val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
 private val WINRT_HRESULT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.HResult")
 private val WINRT_ABI_ARRAY_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTAbiArray")
-private val WINRT_HSTRING_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.HString")
 private val KOTLIN_BYTE_FQ_NAME = FqName("kotlin.Byte")
 private val KOTLIN_ARRAY_FQ_NAME = FqName("kotlin.Array")
 private val KOTLIN_UBYTE_FQ_NAME = FqName("kotlin.UByte")
