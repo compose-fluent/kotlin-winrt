@@ -4,6 +4,9 @@ import kotlin.collections.AbstractList
 import kotlin.collections.AbstractMap
 import kotlin.collections.AbstractMutableList
 import kotlin.collections.AbstractMutableMap
+import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.InvocationKind
+import kotlin.contracts.contract
 import kotlin.reflect.KClass
 import kotlinx.atomicfu.atomic
 
@@ -711,6 +714,19 @@ private open class OwnedInterfaceAdapter<T>(
     }
 }
 
+// Only metadata preparation precedes the RCW's ownership boundary. Once
+// createRcwForInterfaceProjection starts it handles its own rollback.
+@OptIn(ExperimentalContracts::class)
+private inline fun <T> prepareCollectionInput(pointer: RawAddress, borrowed: Boolean, prepare: () -> T): T {
+    contract { callsInPlace(prepare, InvocationKind.EXACTLY_ONCE) }
+    return try {
+        prepare()
+    } catch (failure: Throwable) {
+        if (!borrowed) ComWrappersSupport.failOwnedProjection(pointer, failure)
+        throw failure
+    }
+}
+
 // Keep closed metadata off adapters used only for scalar values. Concurrent readers
 // can publish equivalent immutable handles. Only marshaling a Kotlin collection
 // requires method tables and their callbacks.
@@ -804,31 +820,28 @@ object WinRTIterableProjection {
         }
 
     fun <T> fromBorrowedAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
-        readAbi(pointer, elementAdapter, borrowed = true)
+        read(pointer, elementAdapter, borrowed = true)
 
     fun <T> fromAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
-        readAbi(pointer, elementAdapter, borrowed = false)
-
-    private fun <T> readAbi(
-        pointer: RawAddress,
-        elementAdapter: WinRTReferenceValueAdapter<T>,
-        borrowed: Boolean,
-    ): FromAbiHelper<T>? {
-        if (PlatformAbi.isNull(pointer)) return null
-        return read(pointer, elementAdapter, elementAdapter.collections.iterableType, borrowed)
-    }
+        read(pointer, elementAdapter)
 
     private fun <T> read(
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-        type: WinRTTypeHandle,
+        type: WinRTTypeHandle? = null,
         borrowed: Boolean = false,
     ): FromAbiHelper<T>? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val handle: WinRTTypeHandle
+        val shape = prepareCollectionInput(pointer, borrowed) {
+            handle = type ?: elementAdapter.collections.iterableType
+            ClosedProjectionShape(handle.interfaceId, elementAdapter.projectionMapping)
+        }
         return ComWrappersSupport.createRcwForInterfaceProjection(
             pointer = pointer,
             borrowed = borrowed,
-            shape = ClosedProjectionShape(type.interfaceId, elementAdapter.projectionMapping),
-            typeHandleFactory = { type },
+            shape = shape,
+            typeHandleFactory = { handle },
         ) { owner, typeHandle ->
             FromAbiHelper(
                 iterable = WinRTIterableReference(owner),
@@ -1015,8 +1028,12 @@ object WinRTReadOnlyListProjection {
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
         interfaceId: Guid,
-    ): FromAbiHelper<T>? = read(pointer, elementAdapter, ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping)) {
-        vectorViewTypeHandle(elementAdapter, interfaceId)
+    ): FromAbiHelper<T>? {
+        if (PlatformAbi.isNull(pointer)) return null
+        val shape = prepareCollectionInput(pointer, borrowed = false) {
+            ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping)
+        }
+        return read(pointer, elementAdapter, shape) { vectorViewTypeHandle(elementAdapter, interfaceId) }
     }
 
     private fun <T> readAbi(
@@ -1025,8 +1042,12 @@ object WinRTReadOnlyListProjection {
         borrowed: Boolean,
     ): FromAbiHelper<T>? {
         if (PlatformAbi.isNull(pointer)) return null
-        val layouts = elementAdapter.collections
-        return read(pointer, elementAdapter, layouts.viewShape, borrowed) { layouts.viewType }
+        val layouts: CollectionLayouts<T>
+        val shape = prepareCollectionInput(pointer, borrowed) {
+            layouts = elementAdapter.collections
+            layouts.viewShape
+        }
+        return read(pointer, elementAdapter, shape, borrowed) { layouts.viewType }
     }
 
     fun <T> ownedReader(
@@ -1208,7 +1229,10 @@ object WinRTListProjection {
 
     fun <T> fromAbi(pointer: RawAddress, elementAdapter: WinRTReferenceValueAdapter<T>): FromAbiHelper<T>? =
         if (PlatformAbi.isNull(pointer)) null
-        else fromAbi(pointer, elementAdapter.collections.vectorDescriptor)
+        else {
+            val descriptor = prepareCollectionInput(pointer, borrowed = false) { elementAdapter.collections.vectorDescriptor }
+            fromAbi(pointer, descriptor)
+        }
 
     fun <T> fromAbi(pointer: RawAddress, descriptor: Descriptor<T>): FromAbiHelper<T>? =
         readAbi(pointer, descriptor, borrowed = false)
@@ -1270,12 +1294,17 @@ private inline fun <K, V, T : IWinRTObject> readMapAbi(
     crossinline wrap: MapWrapper<K, V, T>,
 ): T? {
     if (PlatformAbi.isNull(pointer)) return null
-    val type = if (interfaceId == null) keys.mapType(values, mutable) else null
-    val iid = interfaceId ?: checkNotNull(type).interfaceId
+    val type: WinRTTypeHandle?
+    val shape = prepareCollectionInput(pointer, borrowed) {
+        type = if (interfaceId == null) keys.mapType(values, mutable) else null
+        val iid = interfaceId ?: checkNotNull(type).interfaceId
+        ClosedProjectionShape(iid, keys.projectionMapping, values.projectionMapping)
+    }
     return ComWrappersSupport.createRcwForInterfaceProjection(
-        pointer, ClosedProjectionShape(iid, keys.projectionMapping, values.projectionMapping), borrowed,
+        pointer, shape, borrowed,
         typeHandleFactory = {
-            type ?: if (mutable) mapTypeHandle(keys, values, iid) else mapViewTypeHandle(keys, values, iid)
+            type ?: if (mutable) mapTypeHandle(keys, values, shape.interfaceId)
+            else mapViewTypeHandle(keys, values, shape.interfaceId)
         },
     ) { owner, handle -> wrap(owner, handle, keys, values, null) }
 }

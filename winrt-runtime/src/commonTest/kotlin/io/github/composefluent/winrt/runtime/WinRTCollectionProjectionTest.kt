@@ -1017,6 +1017,20 @@ class WinRTCollectionProjectionTest {
                 val p = original.pointer.asRawAddress()
                 fun count() = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(p))
                 val initial = count()
+                val failing = object : WinRTReferenceValueAdapter<String>(
+                    text.projectedTypeName, text.typeSignature, { error("unused") }, { error("unused") },
+                ) {
+                    override val projectionMapping: Any? get() = throw failure
+                }
+                assertSame(failure, assertFailsWith<IllegalStateException> {
+                    WinRTDictionaryProjection.fromBorrowedAbi(p, text, failing)
+                })
+                assertEquals(initial, count())
+                assertSame(failure, assertFailsWith<IllegalStateException> {
+                    WinRTDictionaryProjection.fromAbi(original.acquireOwnedPointer().asRawAddress(), text, failing, iid)
+                })
+                assertEquals(initial, count())
+
                 val transferred = original.acquireOwnedPointer().asRawAddress()
                 assertEquals(initial + 1u, count())
                 assertSame(failure, assertFailsWith<IllegalStateException> {
