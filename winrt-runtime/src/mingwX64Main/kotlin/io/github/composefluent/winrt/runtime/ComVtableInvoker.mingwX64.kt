@@ -394,6 +394,7 @@ private object NativeCallbackRegistry {
             callbackContext = id.toLong(),
             parameterKinds = parameterKinds,
             callbackAddress = Win64ComCallbackTrampoline.registeredCallbackAddress(),
+            privateKinds = privateKinds,
         )
         callbacks[id] = RegisteredNativeCallback(parameterKinds, callback, privateKinds)
         return NativeCallbackHandle(
@@ -421,6 +422,7 @@ private object NativeCallbackRegistry {
                 callbackContext = callbackReference.asCPointer().rawValue.toLong(),
                 parameterKinds = parameterKinds,
                 callbackAddress = Win64ComCallbackTrampoline.directRawWordCallbackAddress(),
+                privateKinds = true,
             )
         } catch (failure: Throwable) {
             callbackReference.dispose()
@@ -555,9 +557,10 @@ private class Win64ComCallbackTrampoline private constructor(
             callbackContext: Long,
             parameterKinds: List<ComAbiValueKind>,
             callbackAddress: Long,
+            privateKinds: Boolean,
         ): Win64ComCallbackTrampoline {
             return Win64ComCallbackTrampoline(allocateWin64ExecutableCode(
-                buildCode(callbackContext, parameterKinds, callbackAddress),
+                buildCode(callbackContext, parameterKinds, callbackAddress, privateKinds),
                 "mingw COM callback trampoline",
             ))
         }
@@ -566,13 +569,18 @@ private class Win64ComCallbackTrampoline private constructor(
             callbackContext: Long,
             parameterKinds: List<ComAbiValueKind>,
             callbackAddress: Long,
+            privateKinds: Boolean,
         ): ByteArray {
             // Windows x64 ABI only: ARM64 must provide its own trampoline in an ARM64 source set.
             val code = Win64CodeBuffer()
             val wordCount = parameterKinds.size
             // CsWinRT's typed unmanaged entry points receive floating arguments in XMMn.
             // Our generic word callback must copy those bits before shifting GPRs for context.
-            parameterKinds.take(4).forEachIndexed { position, kind ->
+            // Keep take's size, get and iterator behavior for caller-supplied raw lists.
+            val registers = if (privateKinds) parameterKinds else parameterKinds.take(4)
+            val registerCount = if (privateKinds) minOf(4, wordCount) else registers.size
+            for (position in 0 until registerCount) {
+                val kind = registers[position]
                 if (kind == ComAbiValueKind.Float || kind == ComAbiValueKind.Double) {
                     val destination = position.gprRegisterCode()
                     val rex = 0x40 or (if (kind == ComAbiValueKind.Double) 0x08 else 0) or
