@@ -8,6 +8,7 @@ import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandles
 import java.lang.invoke.MethodType
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicReferenceArray
 
 /**
  * Owns generated JVM inbound stubs for an unloadable projection class loader.
@@ -32,17 +33,39 @@ class WinRTJvmProjectionInboundScope(classLoader: ClassLoader) : AutoCloseable {
 private object WinRTProjectionInboundJvmEntryPoints {
     private class Entries {
         val arena = Arena.ofShared()
-        val pointers = mutableMapOf<Pair<Class<*>, String>, RawAddress>()
+        val pointers = HashMap<Class<*>, MutableMap<String, RawAddress>>()
     }
     private val defaults = Entries()
     private val scopes = mutableMapOf<ClassLoader, Entries>()
     private val closedLoaders = WeakHashMap<ClassLoader, Boolean>()
     private val linker = Linker.nativeLinker()
 
+    // Only cache classes already held by the default registry. A collision just
+    // repeats normal resolution. No scope, lookup or stub is held here.
+    private val recentOwners = AtomicReferenceArray<Class<*>>(8)
+
+    private fun ownerIndex(name: String): Int {
+        val hash = name.hashCode()
+        return (hash xor (hash ushr 16)) and (recentOwners.length() - 1)
+    }
+
+    fun resolveOwner(name: String, caller: MethodHandles.Lookup): Class<*> {
+        val source = caller.lookupClass()
+        val owner = recentOwners.get(ownerIndex(name))
+        if (owner != null && owner.name == name && source.module === owner.module &&
+            source.packageName == owner.packageName && caller.hasFullPrivilegeAccess()
+        ) {
+            // An earlier registration may have reentered from <clinit>. Wait for
+            // initialization (or propagate its failure) outside the registry lock.
+            return caller.ensureInitialized(owner)
+        }
+        return Class.forName(name, true, source.classLoader)
+    }
+
     @Synchronized
     fun open(loader: ClassLoader): () -> Unit {
         check(loader !in scopes && loader !in closedLoaders) { "Inbound scope already opened or closed for this loader." }
-        check(defaults.pointers.keys.none { it.first.classLoader === loader }) {
+        check(defaults.pointers.keys.none { it.classLoader === loader }) {
             "Create the inbound scope before registering callbacks for this loader."
         }
         val entries = Entries()
@@ -64,7 +87,7 @@ private object WinRTProjectionInboundJvmEntryPoints {
         val loader = owner.classLoader
         check(loader !in closedLoaders) { "The inbound scope for this loader has been closed." }
         val entries = scopes[loader] ?: defaults
-        return entries.pointers.getOrPut(owner to methodName) {
+        val pointer = entries.pointers[owner]?.get(methodName) ?: run {
             val method = owner.declaredMethods.single { candidate ->
                 candidate.name == methodName && candidate.returnType == Int::class.javaPrimitiveType
             }
@@ -76,12 +99,20 @@ private object WinRTProjectionInboundJvmEntryPoints {
                 MethodType.methodType(Int::class.javaPrimitiveType, parameterTypes.toList()),
             )
             val layouts = parameterTypes.map(::layoutForCarrier)
-            linker.upcallStub(
+            val address = linker.upcallStub(
                 target,
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, *layouts.toTypedArray()),
                 entries.arena,
             ).asRawAddress()
+            // A failed lookup must not pin a loader or prevent opening its scope.
+            entries.pointers.getOrPut(owner) { HashMap(2) }[methodName] = address
+            address
         }
+        if (entries === defaults) {
+            val index = ownerIndex(owner.name)
+            if (recentOwners.get(index) !== owner) recentOwners.set(index, owner)
+        }
+        return pointer
     }
 
     private fun layoutForCarrier(type: Class<*>): MemoryLayout = when (type) {
@@ -101,7 +132,7 @@ internal fun winRTJvmProjectionInboundEntryPoint(
     methodName: String,
     caller: MethodHandles.Lookup,
 ): RawAddress = WinRTProjectionInboundJvmEntryPoints.getOrCreate(
-    Class.forName(ownerClassName, true, caller.lookupClass().classLoader),
+    WinRTProjectionInboundJvmEntryPoints.resolveOwner(ownerClassName, caller),
     methodName,
     caller,
 )
