@@ -28,6 +28,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_int32_at_slot
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_pointer_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_int32_getter
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_queried_scalar_array
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_scalar_array_result
 import kotlinx.cinterop.CFunction
@@ -72,6 +73,10 @@ fun main(args: Array<String>) {
             referenceValueScenario(
                 "QueryInterfacePerf.ConstructAndQueryDefaultInterfaceFirstCall", { AbiFirstCall(false) },
                 invoke = AbiFirstCall::read, checksum = Int::toLong, cleanup = AbiFirstCall::close, expectedSingleChecksum = 1L,
+            ),
+            referenceValueScenario(
+                "QueryInterfacePerf.ConstructAndQueryNonDefaultInterfaceFirstCall", { AbiFirstCall(false) },
+                invoke = AbiFirstCall::readSecondary, checksum = Int::toLong, cleanup = AbiFirstCall::close, expectedSingleChecksum = 1L,
             ),
             referenceValueScenario(
                 "QueryInterfacePerf.ConstructAndQueryFastAbiDerivedBaseDefaultInterfaceFirstCall", { AbiFirstCall(true) },
@@ -450,6 +455,8 @@ private fun registerAndRaise(triple: Boolean): Int =
         }
     }
 
+private val intPropertiesIid = guidOf("B2E7A9D3-F8A4-5E8B-B14B-5762921E1593")
+
 // Keep the factory on the benchmark thread and release each fresh object there.
 private class AbiFirstCall(private val derived: Boolean) : AutoCloseable {
     private val iid = guidOf(
@@ -459,27 +466,44 @@ private class AbiFirstCall(private val derived: Boolean) : AutoCloseable {
         if (derived) "BenchmarkComponent.ClassWithFastAbiDerived" else "BenchmarkComponent.ClassWithMultipleInterfaces",
     )
 
-    fun read(): Int {
+    fun read(): Int = withInstance { instance ->
+        // ClassWithFastAbiDerived.g.h returns get_abi of its base at slot 7.
+        // The borrowed pointer stays inside the derived owner's lifetime.
+        val receiver = if (derived) {
+            val table = instance.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
+            table[7].toCPointer<CFunction<(Long) -> Long>>()!!(instance).also { check(it != 0L) }
+        } else instance
+        val result = kotlin_winrt_packed_result_no_args(receiver.toULong(), 6)
+        checkHr((result shr 32).toInt())
+        result.toInt()
+    }
+
+    fun readSecondary(): Int = withInstance { instance ->
+        // IIntProperties::get_IntProperty. Successful reads release the queried interface in the thunk.
+        val secondary = intPropertiesIid
+        val result = kotlin_winrt_queried_int32_getter(
+            instance.toULong(), secondary.abiLowBits.toULong(), secondary.abiHighBits.toULong(), 6,
+        )
+        if (result.getIntAt(2) < 0) result.checkedOwnedPointer()
+        result.getIntAt(0)
+    }
+
+    private inline fun withInstance(block: (Long) -> Int): Int {
         val inspectable = kotlin_winrt_pointer_result(factory.pointer.value.toULong(), 6).checkedOwnedPointer()
         check(inspectable != 0L)
         val instance = try {
-            kotlin_winrt_interface_result_at_slot(
+            val query = kotlin_winrt_interface_result_at_slot(
                 inspectable.toULong(), 0u, iid.abiLowBits.toULong(), iid.abiHighBits.toULong(),
-            ).checkedOwnedPointer()
+            )
+            // A failed QueryInterface never transfers its out pointer.
+            checkHr(query.getIntAt(2))
+            query.getLongAt(0)
         } finally {
             WinRTPlatformApi.releaseRaw(RawAddress(inspectable))
         }
         check(instance != 0L)
-        try {
-            // ClassWithFastAbiDerived.g.h returns get_abi of its base at slot 7.
-            // The borrowed pointer stays inside the derived owner's lifetime.
-            val receiver = if (derived) {
-                val table = instance.toCPointer<LongVar>()!![0].toCPointer<LongVar>()!!
-                table[7].toCPointer<CFunction<(Long) -> Long>>()!!(instance).also { check(it != 0L) }
-            } else instance
-            val result = kotlin_winrt_packed_result_no_args(receiver.toULong(), 6)
-            checkHr((result shr 32).toInt())
-            return result.toInt()
+        return try {
+            block(instance)
         } finally {
             WinRTPlatformApi.releaseRaw(RawAddress(instance))
         }
