@@ -50,6 +50,7 @@ class ManagedComHostStateTest {
                     start.await()
                     repeat(128) {
                         assertTrue(state.addTrackerReference() > 0)
+                        assertTrue(state.hasEventReferences(ownsRegistrationReference = true))
                         state.releaseTrackerReference()
                     }
                 }
@@ -58,6 +59,8 @@ class ManagedComHostStateTest {
             workers.awaitAll()
             assertEquals(0, state.currentTrackerReferenceCount())
             assertEquals(1, state.currentReferenceCount())
+            assertTrue(!state.hasEventReferences(ownsRegistrationReference = true))
+            assertTrue(state.hasEventReferences(ownsRegistrationReference = false))
             assertEquals(0, cleanupCalls)
         } finally {
             state.releaseBaselineReference()

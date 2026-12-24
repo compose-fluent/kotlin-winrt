@@ -404,7 +404,7 @@ internal actual fun compactEventHasOtherReferences(pointer: RawAddress): Boolean
         // The raw count includes the retired baseline and registration's temporary reference.
         if ((state and managedComReferenceCountMask) > 2L) return true
         // A tracker requires an adopted host. Only inspect an existing binding.
-        return (existingCompactManagedOwnerBinding(pointer.value)?.host?.currentTrackerReferenceCount() ?: 0) > 0
+        return existingCompactManagedOwnerBinding(pointer.value)?.host?.hasEventReferences(ownsRegistrationReference = true) ?: false
     }
 }
 

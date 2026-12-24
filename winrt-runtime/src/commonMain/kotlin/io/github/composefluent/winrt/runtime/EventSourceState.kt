@@ -166,7 +166,7 @@ abstract class EventSourceState<T : Any> private constructor(
         }
 
     private var eventInvokeHost: ManagedComHostState? = null
-    private var managedReferenceCount = 1u
+    private var ownsRegistrationReference = true
     private var compactEvent = false
     private var publishingPointer = RawAddress.Null
     private var shutdownRegistration: AutoCloseable? = null
@@ -369,7 +369,7 @@ abstract class EventSourceState<T : Any> private constructor(
         val handle =
             lock.withLock {
                 publishingPointer = RawAddress.Null
-                managedReferenceCount = 0u
+                ownsRegistrationReference = false
                 eventInvokeHandle
             } ?: return
         handle.releaseManagedReferenceForNativeOwnership()
@@ -401,7 +401,7 @@ abstract class EventSourceState<T : Any> private constructor(
         }
         // Transfer changes the threshold before returning the temporary reference.
         // A count read after unlocking could mistake the publisher's last owner for that temporary.
-        host.currentReferenceCount().toUInt() > managedReferenceCount || host.currentTrackerReferenceCount() > 0
+        host.hasEventReferences(ownsRegistrationReference)
     }
 
     override fun close() {

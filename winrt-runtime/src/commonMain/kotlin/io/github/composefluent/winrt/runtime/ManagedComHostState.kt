@@ -521,6 +521,31 @@ internal sealed class ManagedComHostState(
 
     internal fun currentTrackerReferenceCount(): Int = trackerReferenceCount
 
+    // A weak Resolve can add a COM owner before the last tracker releases.
+    // Confirm a negative result under the same transition as AddRef and
+    // tracker changes so a handoff cannot look like an unowned delegate.
+    internal fun hasEventReferences(ownsRegistrationReference: Boolean): Boolean {
+        if (!tryBeginInboundCachePublication()) return false
+        val managedCount = if (ownsRegistrationReference) 1 else 0
+        try {
+            while (true) {
+                val current = referenceCount.load()
+                if (current == 0L) return false
+                if (current == managedComRootTransitionCount) continue
+                if (visibleReferenceCount(current) > managedCount || trackerReferenceCount > 0) return true
+                if (!referenceCount.compareAndSet(current, managedComRootTransitionCount)) continue
+                // No callbacks or locks while the counter is in transition.
+                return try {
+                    trackerReferenceCount > 0
+                } finally {
+                    referenceCount.store(current)
+                }
+            }
+        } finally {
+            endInboundCachePublication()
+        }
+    }
+
     fun attachReferenceCounter(
         objectMemory: RawAddress,
         objectMemoryView: OwnedNativeAllocation? = null,
