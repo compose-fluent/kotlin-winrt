@@ -117,6 +117,7 @@ internal expect fun acquireNativeHStringReferenceFrame(value: String): NativeHSt
 internal expect inline fun acquireScopedNativeHStringReferenceFrame(
     value: String,
     length: Int,
+    copyToScratch: Boolean = false,
 ): RawAddress
 
 internal expect inline fun scopedNativeHStringReferenceHandle(
@@ -128,6 +129,9 @@ internal expect inline fun scopedNativeHStringReferenceOut(frame: RawAddress): R
 
 /** A 16-byte, 8-byte-aligned ABI value sharing this HSTRING scope's lifetime. */
 internal expect inline fun scopedNativeHStringReferenceScratch(frame: RawAddress): RawAddress
+
+internal const val scopedHStringScratchWords = 2
+internal const val scopedHStringScratchUnits = scopedHStringScratchWords * Long.SIZE_BYTES / Char.SIZE_BYTES
 
 internal expect inline fun releaseScopedNativeHStringReferenceFrame(frame: RawAddress)
 
@@ -144,8 +148,11 @@ internal inline fun <R> withNativeHStringReferenceAbi(
     action: RawAddressPairAction<R>,
 ): R {
     val length = winRTStringLength(value)
-    val pinnedValue = winRTPinString(value, length)
-    val frame = acquireScopedNativeHStringReferenceFrame(pinnedValue, length)
+    // This operation exposes only the handle and the separate output word.
+    // TypeName acquires its own frame and needs both scratch words for its ABI value.
+    val copyToScratch = length in 1 until scopedHStringScratchUnits
+    val pinnedValue = if (copyToScratch) value else winRTPinString(value, length)
+    val frame = acquireScopedNativeHStringReferenceFrame(pinnedValue, length, copyToScratch)
     return try {
         action.invoke(
             scopedNativeHStringReferenceHandle(frame, length),

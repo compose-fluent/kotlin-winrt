@@ -958,14 +958,21 @@ internal actual fun acquireNativeHStringReferenceFrame(value: String): NativeHSt
 internal actual inline fun acquireScopedNativeHStringReferenceFrame(
     value: String,
     length: Int,
+    copyToScratch: Boolean,
 ): RawAddress {
     val frame = acquireScopedNativeHStringFrame()
     return try {
-        initializeScopedNativeHStringFrame(
-            frame = frame,
-            chars = winRTStringAddress(value, length),
-            length = length,
-        )
+        val chars = if (copyToScratch) {
+            check(length in 1 until scopedHStringScratchUnits)
+            val scratch = scopedNativeHStringReferenceScratch(frame)
+            val text = scratch.asCPointer<UShortVar>()
+            for (i in 0 until length) text[i] = value[i].code.toUShort()
+            text[length] = 0u
+            scratch
+        } else {
+            winRTStringAddress(value, length)
+        }
+        initializeScopedNativeHStringFrame(frame, chars, length)
         frame
     } catch (error: Throwable) {
         releaseScopedNativeHStringFrame(frame)
@@ -1168,7 +1175,7 @@ private const val scopedNativeHStringFrameOwnerWord: Int = 0
 private const val scopedNativeHStringFrameResultWord: Int = 1
 private const val scopedNativeHStringFrameHeaderWord: Int = 2
 // Owner, transient output, three HSTRING_HEADER words, and two ABI scratch words.
-private const val scopedNativeHStringFrameWordCount: Int = 7
+private const val scopedNativeHStringFrameWordCount: Int = 5 + scopedHStringScratchWords
 private const val scopedNativeHStringFrameSizeBytes: Int = scopedNativeHStringFrameWordCount * Long.SIZE_BYTES
 private const val scopedNativeHStringPoolWordCount: Int =
     scopedNativeHStringEmbeddedFramesWord +

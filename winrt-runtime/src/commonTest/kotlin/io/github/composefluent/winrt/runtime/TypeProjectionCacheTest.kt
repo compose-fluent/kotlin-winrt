@@ -131,24 +131,28 @@ class TypeProjectionCacheTest {
         // Exercise both embedded and overflow frames, including reuse after null input.
         ComWrappersSupport.clearRegistriesForTests()
         try {
-            Projections.registerCustomAbiTypeMapping(CacheProbe::class, CacheProbe::class, "Test.ScratchProbe")
-            fun verify(depth: Int) {
+            // A short name must leave the two scratch words available for TypeName itself.
+            val shortName = "T.Probe"
+            Projections.registerCustomAbiTypeMapping(CacheProbe::class, CacheProbe::class, shortName)
+            fun verify(depth: Int, prefix: String) {
                 if (depth == 0) return
                 val isNull = depth % 2 == 0
-                val name = if (isNull) "" else "Test.ScratchProbe"
+                val name = if (isNull) "" else shortName
                 val kind = if (isNull) WinRTTypeKind.Primitive else WinRTTypeKind.Metadata
                 TypeProjection.createInputMarshaler(if (isNull) null else CacheProbe::class).use { type ->
-                    withNativeHStringReferenceAbi("string-$depth") { string, output ->
+                    val nested = "$prefix$depth"
+                    withNativeHStringReferenceAbi(nested) { string, output ->
                         PlatformAbi.writePointer(output, string)
-                        verify(depth - 1)
-                        assertEquals("string-$depth", PlatformAbi.readHString(string))
+                        verify(depth - 1, prefix)
+                        assertEquals(nested, PlatformAbi.readHString(string))
                         assertEquals(string, PlatformAbi.readPointer(output))
                         assertEquals(name, PlatformAbi.readHString(PlatformAbi.readPointer(type.abi)))
                         assertEquals(kind.ordinal, PlatformAbi.readInt32(TypeProjection.LAYOUT.slice(type.abi, "kind")))
                     }
                 }
             }
-            repeat(2) { verify(8) }
+            verify(8, "probe-")
+            verify(8, "s-") // Reuse each frame with a shorter string and a new terminator.
         } finally {
             ComWrappersSupport.clearRegistriesForTests()
         }

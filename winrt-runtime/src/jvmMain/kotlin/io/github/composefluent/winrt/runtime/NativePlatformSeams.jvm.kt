@@ -409,6 +409,7 @@ internal actual fun acquireNativeHStringReferenceFrame(value: String): NativeHSt
 internal actual inline fun acquireScopedNativeHStringReferenceFrame(
     value: String,
     length: Int,
+    copyToScratch: Boolean,
 ): RawAddress {
     val frame = acquireNativeHStringReferenceFrame(value)
     try {
