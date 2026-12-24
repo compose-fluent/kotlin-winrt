@@ -921,40 +921,8 @@ class WinRTAsyncInteropTest {
     }
 
     @Test
-    fun async_info_factory_exposes_progress_action_and_reports_progress() {
-        runBlocking {
-            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var capturedProgress: UInt? = null
-            val expected = 0xf0000007u
-            val progressSignature = WinRTTypeSignature.uint32()
-            val progressHandler = WinRTDelegateBridge.createUnitDelegate(
-                iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature),
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.UINT32),
-            ) { args ->
-                capturedProgress = args[1] as UInt
-            }
-
-            progressHandler.use { handler ->
-                AsyncInfo.runActionWithProgress<UInt>(
-                    scope = this,
-                    progressSignature = progressSignature,
-                    progressValueKind = WinRTDelegateValueKind.UINT32,
-                ) { _, progress ->
-                    gate.await()
-                    progress.report(expected)
-                }.use { action ->
-                    action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
-                        assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
-                    }
-                    handler.createReference().use(action::setProgressHandler)
-                    gate.complete(Unit)
-                    action.await()
-                    assertEquals(expected, capturedProgress)
-                    assertEquals(WinRTAsyncStatus.Completed, action.status())
-                }
-            }
-        }
-    }
+    fun async_info_factory_exposes_progress_action_and_reports_progress() =
+        checkActionProgress<UInt>(WinRTTypeSignature.uint32(), WinRTDelegateValueKind.UINT32, 0xf0000007u)
 
     @Test
     fun retiring_progress_handler_can_close_the_action_while_its_replacement_is_installed() {
@@ -1070,44 +1038,46 @@ class WinRTAsyncInteropTest {
 
     // CsWinRT TaskToAsyncActionWithProgressAdapter.OnProgress invokes the ordinary typed delegate.
     @Test
-    fun async_info_progress_uses_delegate_guid_abi() {
-        runBlocking {
-            val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            lateinit var reporter: WinRTAsyncProgressReporter<Guid>
-            val captured = mutableListOf<Guid>()
-            val expected = Guid("12345678-1234-5678-9abc-123456789abc")
-            val nested = Guid("fedcba98-7654-3210-81fe-dcba98765432")
-            val progressSignature = WinRTTypeSignature.guidValue()
-            val progressHandler = WinRTDelegateBridge.createUnitDelegate(
-                iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature),
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.GUID),
-            ) { args ->
-                captured += args[1] as Guid
-                if (captured.size == 1) {
-                    reporter.report(nested)
-                    captured += args[1] as Guid
-                }
-            }
+    fun async_info_progress_uses_delegate_guid_abi() =
+        checkActionProgress<Guid>(
+            WinRTTypeSignature.guidValue(), WinRTDelegateValueKind.GUID,
+            expected = Guid("12345678-1234-5678-9abc-123456789abc"),
+            nested = Guid("fedcba98-7654-3210-81fe-dcba98765432"),
+        )
 
-            progressHandler.use { handler ->
-                AsyncInfo.runActionWithProgress<Guid>(
-                    scope = this,
-                    progressSignature = progressSignature,
-                    progressValueKind = WinRTDelegateValueKind.GUID,
-                ) { _, progress ->
-                    gate.await()
-                    reporter = progress
-                    progress.report(expected)
-                }.use { action ->
-                    action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
-                        assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
-                    }
-                    handler.createReference().use(action::setProgressHandler)
-                    gate.complete(Unit)
-                    action.await()
-                    assertEquals(listOf(expected, nested, expected), captured)
-                    assertEquals(WinRTAsyncStatus.Completed, action.status())
+    private inline fun <reified T : Any> checkActionProgress(
+        signature: WinRTTypeSignature,
+        kind: WinRTDelegateValueKind,
+        expected: T,
+        nested: T? = null,
+    ) = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        lateinit var reporter: WinRTAsyncProgressReporter<T>
+        val captured = mutableListOf<T>()
+        WinRTDelegateBridge.createUnitDelegate(
+            iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature),
+            parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, kind),
+        ) { args ->
+            captured += args[1] as T
+            if (nested != null && captured.size == 1) {
+                reporter.report(nested)
+                captured += args[1] as T
+            }
+        }.use { handler ->
+            AsyncInfo.runActionWithProgress<T>(this, signature, kind) { _, progress ->
+                gate.await()
+                reporter = progress
+                progress.report(expected)
+            }.use { action ->
+                action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
+                    assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
                 }
+                handler.createReference().use(action::setProgressHandler)
+                gate.complete(Unit)
+                action.await()
+                val sequence = if (nested == null) listOf(expected) else listOf(expected, nested, expected)
+                assertEquals(sequence, captured)
+                assertEquals(WinRTAsyncStatus.Completed, action.status())
             }
         }
     }
