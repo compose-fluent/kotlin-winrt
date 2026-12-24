@@ -1291,6 +1291,15 @@ private fun <K, V> wrapMapView(
     iteration: WinRTMapIteration<K, V>?,
 ) = WinRTReadOnlyDictionaryProjection.FromAbiHelper(WinRTMapViewReference.Projected(owner), keys, values, type, iteration)
 
+private inline fun <K> WinRTCollectionReferenceBase.containsProjectedKey(
+    key: K, adapter: WinRTReferenceValueAdapter<K>, crossinline hasKey: (RawAddress) -> Boolean,
+): Boolean = when {
+    adapter.valueAbi != null -> hasElementKey(key, adapter)
+    key is String && adapter === WinRTReferenceValueAdapters.string &&
+        (this is WinRTMapViewReference.Projected || this is WinRTMapReference.Projected) -> hasProjectedStringKey(key)
+    else -> adapter.withInputAbi(key) { hasKey(it) }
+}
+
 object WinRTReadOnlyDictionaryProjection {
     fun <K, V> referenceAdapter(
         name: String,
@@ -1353,10 +1362,7 @@ object WinRTReadOnlyDictionaryProjection {
                 owner.mapView.matchesEntry(entry, owner.keyAdapter, owner.valueAdapter)
             }) { it.entryIterator() }
 
-        override fun containsKey(key: K): Boolean =
-            if (keyAdapter.valueAbi != null) mapView.hasElementKey(key, keyAdapter) else keyAdapter.withInputAbi(key) { keyAbi ->
-                mapView.hasKey(keyAbi)
-            }
+        override fun containsKey(key: K): Boolean = mapView.containsProjectedKey(key, keyAdapter, mapView::hasKey)
 
         override fun get(key: K): V? = lookup(key)
 
@@ -1500,8 +1506,7 @@ object WinRTDictionaryProjection {
                 owner.map.matchesEntry(entry, owner.keyAdapter, owner.valueAdapter, remove)
             }) { it.entryIterator() }
 
-        override fun containsKey(key: K): Boolean =
-            if (keyAdapter.valueAbi != null) map.hasElementKey(key, keyAdapter) else keyAdapter.withInputAbi(key) { keyAbi -> map.hasKey(keyAbi) }
+        override fun containsKey(key: K): Boolean = map.containsProjectedKey(key, keyAdapter, map::hasKey)
 
         override fun put(key: K, value: V): V? {
             val previous = get(key)

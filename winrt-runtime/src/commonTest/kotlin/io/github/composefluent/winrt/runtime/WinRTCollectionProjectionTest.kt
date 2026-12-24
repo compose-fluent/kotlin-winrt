@@ -973,7 +973,18 @@ class WinRTCollectionProjectionTest {
         val id = mapInterfaceIdFor(key, value)
         DictionaryLookupFixture(id, mapViewInterfaceIdFor(key, value)).use { fixture ->
             requireNotNull(WinRTDictionaryProjection.fromAbi(fixture.owned(id), key, value)).use { map ->
-                assertEquals(false, map.containsKey("absent"))
+                fixture.present = true
+                fixture.onHasKey = {
+                    // The outer call has already written true into its own output slot.
+                    fixture.onHasKey = null
+                    fixture.present = false
+                    assertEquals(false, map.containsKey("absent"))
+                }
+                assertEquals(true, map.containsKey("a\u0000b"))
+                fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                val failure = assertFailsWith<WinRTRuntimeException> { map.containsKey("") }
+                assertEquals(KnownHResults.E_BOUNDS, failure.hResult)
+                assertEquals(0, fixture.lookups)
             }
         }
     }
