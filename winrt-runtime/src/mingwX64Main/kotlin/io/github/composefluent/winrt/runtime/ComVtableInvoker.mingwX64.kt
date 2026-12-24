@@ -1,4 +1,5 @@
 @file:OptIn(
+    kotlin.experimental.ExperimentalNativeApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
 )
@@ -1056,15 +1057,19 @@ internal inline fun nativeInvokeHResultPointer2(
     return function.invoke(instance.value.toNativeCPointer<COpaque>(), arg0, arg1)
 }
 
+// Keep exception construction out of the GC frames of inlined vtable calls.
 @PublishedApi
+@kotlin.native.NoInline
 internal fun nativeNullComObjectPointer(): Nothing =
     error("Cannot call a null COM object pointer.")
 
 @PublishedApi
+@kotlin.native.NoInline
 internal fun nativeNullComVtable(): Nothing =
     error("COM object has a null vtable.")
 
 @PublishedApi
+@kotlin.native.NoInline
 internal fun nativeNullComVtableSlot(slot: Int): Nothing =
     error("COM vtable slot $slot is null.")
 

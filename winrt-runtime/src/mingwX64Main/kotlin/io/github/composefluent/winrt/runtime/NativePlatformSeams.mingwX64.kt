@@ -1616,6 +1616,7 @@ internal inline fun <reified T : CPointed> RawAddress.asCPointer(): CPointer<T> 
     value.toNativeCPointer<T>() ?: throwNullNativePointer()
 
 @PublishedApi
+@kotlin.native.NoInline
 internal fun throwNullNativePointer(): Nothing =
     error("Cannot dereference a null native pointer.")
 
