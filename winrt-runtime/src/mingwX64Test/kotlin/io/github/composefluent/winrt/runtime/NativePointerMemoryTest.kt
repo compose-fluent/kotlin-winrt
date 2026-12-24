@@ -84,6 +84,30 @@ class NativePointerMemoryTest {
     }
 
     @Test
+    fun string_map_membership_checks_the_slot_and_reads_the_low_byte() {
+        val hasKey = staticCFunction { _: COpaquePointer?, input: COpaquePointer?, out: COpaquePointer? ->
+            val value = if (input == null) 0.toByte() else Byte.MIN_VALUE
+            PlatformAbi.writeInt8(RawAddress(checkNotNull(out).rawValue.toLong()), value)
+            1 // S_FALSE is still success. HasKey returns its Boolean through out.
+        }
+        val slot = WinRTCollectionSlots.MapHasKey
+        PlatformAbi.allocateBytesOwned((slot + 2) * 8L, 8).use { storage ->
+            storage.writePointer(0, RawAddress(storage.pointer.value + 8))
+            storage.writePointer((slot + 1) * 8L, RawAddress.Null)
+            val owner = ComPtr.create(
+                storage.pointer.asRawComPtr(), IID.IUnknown, ComOwnershipMode.Borrowed,
+                trackContext = false, knownFreeThreaded = true,
+            )
+            WinRTCollectionReferenceBase(owner).use { map ->
+                assertFailsWith<IllegalStateException> { map.hasProjectedStringKey("a") }
+                storage.writePointer((slot + 1) * 8L, RawAddress(hasKey.rawValue.toLong()))
+                assertEquals(true, map.hasProjectedStringKey("a\u0000b"))
+                assertEquals(false, map.hasProjectedStringKey(""))
+            }
+        }
+    }
+
+    @Test
     fun unknown_reference_count_calls_reject_null_object_vtable_and_slot() {
         for (slot in listOf(IUnknownVftblSlots.AddRef, IUnknownVftblSlots.Release)) {
             assertFailsWith<IllegalStateException> {

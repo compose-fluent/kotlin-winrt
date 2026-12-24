@@ -51,6 +51,8 @@ internal class ReferenceMapLookup<K, V>(
         owner.tryGetProjectedMapValue(first, second, valueAdapter, null)
 }
 
+internal expect fun ComPtr.hasStringMapKey(key: String): Boolean
+
 internal expect fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,
     values: WinRTReferenceValueAdapter<V>,
@@ -283,13 +285,7 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         if (failure != null) throw failure
     }
 
-    // IMap and IMapView share HasKey. A synchronous string input has a free
-    // output word, so it doesn't need a second scope for the Boolean.
-    internal fun hasProjectedStringKey(key: String): Boolean =
-        withNativeHStringReferenceAbi(key) { input, result ->
-            WinRTPlatformApi.checkSucceededRaw(invokeSlot(WinRTCollectionSlots.MapHasKey, input, result))
-            PlatformAbi.readInt8(result).toInt() != 0
-        }
+    internal fun hasProjectedStringKey(key: String): Boolean = comPtr.hasStringMapKey(key)
 
     protected fun invokeMapViewSplitPointers(slot: Int): Pair<RawAddress, RawAddress> {
         throwIfDisposed()

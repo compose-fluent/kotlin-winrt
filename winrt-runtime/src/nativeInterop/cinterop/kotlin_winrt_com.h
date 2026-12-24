@@ -176,33 +176,56 @@ static inline int32_t kotlin_winrt_map_char_reference(
     return WindowsCreateStringReference(fallback, 1, header, key);
 }
 
-/* C++/WinRT param::hstring borrows a terminated UTF-16 span. Kotlin strings
- * carry a length and need space for the terminator. Keep up to 255 code units
- * in this call frame and give longer keys a Windows-owned HSTRING. */
-static inline kotlin_winrt_query_result kotlin_winrt_hstring_map_try_lookup(
-    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t characters, uint32_t length) {
-    WCHAR buffer[256];
+/* Borrow a terminated span for the duration of the call. Only keys that
+ * do not fit in the caller's buffer own a Windows string. */
+#define KOTLIN_WINRT_MAP_KEY_UNITS 256
+static inline HRESULT kotlin_winrt_prepare_map_key(
+    uint64_t characters, uint32_t length, WCHAR *buffer, void *header_memory, void *key_memory) {
+    /* Do not pull HSTRING_HEADER and its anonymous union into generated bindings. */
+    HSTRING_HEADER *header = (HSTRING_HEADER *)header_memory;
+    HSTRING *key = (HSTRING *)key_memory;
+    const WCHAR* source = (const WCHAR*)(uintptr_t)characters;
+    if (length >= KOTLIN_WINRT_MAP_KEY_UNITS) return WindowsCreateString(source, length, key);
+    if (length == 1) return kotlin_winrt_map_char_reference(source[0], buffer, header, key);
+    if (length == 0) {
+        *key = 0;
+        return S_OK;
+    }
+    memcpy(buffer, source, length * sizeof(buffer[0]));
+    buffer[length] = 0;
+    return WindowsCreateStringReference(buffer, length, header, key);
+}
+
+/* The receiver is leased and the entry checked by the caller. A failure
+ * takes precedence over any Boolean written by the callback. */
+static inline int32_t kotlin_winrt_hstring_map_has_key(
+    uint64_t address, uint64_t entry, uint64_t characters, uint32_t length) {
+    typedef int32_t (__stdcall *has_key_fn)(void*, HSTRING, uint8_t*);
+    WCHAR buffer[KOTLIN_WINRT_MAP_KEY_UNITS];
     HSTRING_HEADER header;
     HSTRING key = 0;
-    const WCHAR* source = (const WCHAR*)(uintptr_t)characters;
-    const int owned = length >= sizeof(buffer) / sizeof(buffer[0]);
-    HRESULT hr = 0;
-    if (owned) {
-        hr = WindowsCreateString(source, length, &key);
-    } else if (length == 1) {
-        hr = kotlin_winrt_map_char_reference(source[0], buffer, &header, &key);
-    } else if (length) {
-        memcpy(buffer, source, length * sizeof(buffer[0]));
-        buffer[length] = 0;
-        hr = WindowsCreateStringReference(buffer, length, &header, &key);
-    }
-    if (hr < 0) return (kotlin_winrt_query_result){ 0, (uint32_t)hr };
+    HRESULT hr = kotlin_winrt_prepare_map_key(characters, length, buffer, &header, &key);
+    if (FAILED(hr)) return hr;
+    uint8_t found = 0;
+    hr = ((has_key_fn)(uintptr_t)entry)((void*)(uintptr_t)address, key, &found);
+    if (length >= KOTLIN_WINRT_MAP_KEY_UNITS) WindowsDeleteString(key);
+    return FAILED(hr) ? hr : found;
+}
+
+static inline kotlin_winrt_query_result kotlin_winrt_hstring_map_try_lookup(
+    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t characters, uint32_t length) {
+    WCHAR buffer[KOTLIN_WINRT_MAP_KEY_UNITS];
+    HSTRING_HEADER header;
+    HSTRING key = 0;
+    HRESULT hr = kotlin_winrt_prepare_map_key(characters, length, buffer, &header, &key);
+    if (FAILED(hr)) return (kotlin_winrt_query_result){ 0, (uint32_t)hr };
     void* value = 0;
     uint64_t status = kotlin_winrt_map_try_lookup(address, has_key_slot, lookup_slot,
         (uint64_t)(uintptr_t)key, (uint64_t)(uintptr_t)&value);
-    if (owned) WindowsDeleteString(key);
+    if (length >= KOTLIN_WINRT_MAP_KEY_UNITS) WindowsDeleteString(key);
     return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)value, status };
 }
+#undef KOTLIN_WINRT_MAP_KEY_UNITS
 
 /* CsWinRT UnboxToManaged<T> places T on the caller's stack. A generated
  * primitive read writes at most eight bytes. Keep the aligned result local

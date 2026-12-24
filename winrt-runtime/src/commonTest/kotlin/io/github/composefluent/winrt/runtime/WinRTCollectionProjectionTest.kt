@@ -981,9 +981,14 @@ class WinRTCollectionProjectionTest {
                     assertEquals(false, map.containsKey("absent"))
                 }
                 assertEquals(true, map.containsKey("a\u0000b"))
+                val longKey = "x".repeat(255) + "\u0000"
+                fixture.present = true
+                fixture.onHasKey = { assertEquals(longKey, NativeStringMarshaller.fromAbi(fixture.keySeen)) }
                 fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
-                val failure = assertFailsWith<WinRTRuntimeException> { map.containsKey("") }
+                val failure = assertFailsWith<WinRTRuntimeException> { map.containsKey(longKey) }
                 assertEquals(KnownHResults.E_BOUNDS, failure.hResult)
+                map.close()
+                assertFailsWith<WinRTObjectDisposedException> { map.containsKey("closed") }
                 assertEquals(0, fixture.lookups)
             }
         }

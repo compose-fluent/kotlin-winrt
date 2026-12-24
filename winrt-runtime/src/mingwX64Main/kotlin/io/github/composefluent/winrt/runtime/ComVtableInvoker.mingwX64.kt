@@ -10,6 +10,7 @@ package io.github.composefluent.winrt.runtime
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_create_scalar_result_fls_index
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_map_try_lookup
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_string_input_entry
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_has_key
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_try_lookup
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_wide_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
@@ -688,6 +689,25 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
     arg0,
     winRTDirectRawAddressToOpaquePointer(arg1),
 )
+
+internal actual fun ComPtr.hasStringMapKey(key: String): Boolean {
+    val answer = withCallPointer { instance ->
+        val entry = nativeVtableEntryWord(instance, WinRTCollectionSlots.MapHasKey)
+        val length = key.length
+        val pinned = winRTPinStringSpan(key, length)
+        try {
+            kotlin_winrt_hstring_map_has_key(
+                instance.value.toULong(), entry.toULong(),
+                winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+            )
+        } finally {
+            winRTKeepAlive(pinned)
+        }
+    }
+    // A byte on success, the original negative HRESULT on failure.
+    if (answer < 0) WinRTPlatformApi.checkSucceededRaw(answer)
+    return answer != 0
+}
 
 internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,
