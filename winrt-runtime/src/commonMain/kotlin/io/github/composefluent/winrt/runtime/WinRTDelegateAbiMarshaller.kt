@@ -31,13 +31,18 @@ internal object WinRTDelegateAbiMarshaller {
 
     // The final word of a returning Invoke is its out pointer. The closed descriptor
     // supplies both the full arity and the input layout, including two-word arrays.
-    fun decodeInvocationArguments(descriptor: WinRTDelegateDescriptor, rawArguments: List<Any?>): List<Any?> =
-        decodeDeclaredArguments(descriptor, rawArguments, descriptor.functionSignature.explicitParameterKinds.size)
+    fun decodeInvocationArguments(
+        descriptor: WinRTDelegateDescriptor,
+        rawArguments: List<Any?>,
+        reuse: Boolean,
+    ): List<Any?> =
+        decodeDeclaredArguments(descriptor, rawArguments, descriptor.functionSignature.explicitParameterKinds.size, reuse)
 
     private fun decodeDeclaredArguments(
         descriptor: WinRTDelegateDescriptor,
         abiArguments: List<Any?>,
         expectedSize: Int,
+        reuse: Boolean = false,
     ): List<Any?> {
         require(abiArguments.size == expectedSize) {
             "ABI argument count ${abiArguments.size} must match delegate ABI parameter count $expectedSize."
@@ -46,6 +51,7 @@ internal object WinRTDelegateAbiMarshaller {
         return decodeArgumentList(
             descriptor.parameterKinds,
             abiArguments,
+            reuse = reuse,
             typeHandleAt = { descriptor.parameterTypeHandles.getOrNull(it) },
         ) { index, _ -> descriptor.parameterStructAdapter(index) }
     }
@@ -585,31 +591,46 @@ internal object WinRTDelegateAbiMarshaller {
     private inline fun decodeArgumentList(
         parameterKinds: List<WinRTDelegateValueKind>,
         abiArguments: List<Any?>,
+        reuse: Boolean = false,
         typeHandleAt: (Int) -> WinRTTypeHandle? = { null },
         adapterAt: (Int, WinRTDelegateValueKind) -> NativeStructAdapter<*>?,
     ): List<Any?> {
         if (parameterKinds.isEmpty()) return emptyList()
-        val decoded = ArrayList<Any?>(parameterKinds.size)
+        val count = parameterKinds.size
+        // Only the fixed-size stdlib view guarantees we will replace every raw slot.
+        // Custom lists can yield fewer elements than their size, even with RandomAccess.
+        val decoded = if (reuse && count >= 2 && count == abiArguments.size &&
+            abiArguments is ArrayList<Any?> && arrayViewType.isInstance(parameterKinds)
+        ) {
+            abiArguments
+        } else ArrayList<Any?>(count)
         var abiIndex = 0
-        parameterKinds.forEachIndexed { parameterIndex, kind ->
-            if (kind == WinRTDelegateValueKind.UINT8_ARRAY) {
-                decoded.add(decodeUInt8Array(abiArguments[abiIndex], abiArguments[abiIndex + 1]))
-                abiIndex += 2
+        val kinds = if (decoded === abiArguments) null else parameterKinds.iterator()
+        var parameterIndex = 0
+        while (if (kinds == null) parameterIndex < count else kinds.hasNext()) {
+            val kind = if (kinds == null) parameterKinds[parameterIndex] else kinds.next()
+            val expanded = kind == WinRTDelegateValueKind.UINT8_ARRAY
+            val value = if (expanded) {
+                decodeUInt8Array(abiArguments[abiIndex], abiArguments[abiIndex + 1])
             } else {
                 val typeHandle = typeHandleAt(parameterIndex)
-                decoded.add(if (typeHandle == null) {
+                if (typeHandle == null) {
                     decodeArgument(kind, abiArguments[abiIndex], adapterAt(parameterIndex, kind))
                 } else {
                     // CsWinRT ComWrappersSupport.GetRuntimeClassForTypeCreation retains the
                     // declared type when selecting the RCW for a borrowed callback argument.
                     val pointer = WinRTDelegateBridge.borrowedInterfaceAbi(abiArguments[abiIndex])
                     ComWrappersSupport.createRcwForComObject(pointer, typeHandle)
-                })
-                abiIndex += 1
+                }
             }
+            if (decoded === abiArguments) decoded[parameterIndex] = value else decoded.add(value)
+            abiIndex += if (expanded) 2 else 1
+            parameterIndex++
         }
         return decoded
     }
+
+    private val arrayViewType = arrayOf<Any?>(null, null).asList()::class
 
     private inline fun forEachEncodedArgument(
         descriptor: WinRTDelegateDescriptor,

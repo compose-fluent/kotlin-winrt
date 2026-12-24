@@ -84,7 +84,10 @@ internal object WinRTDelegateCcwTemplates {
             signature = descriptor.functionSignature,
             managedRawWordHandler = if (rawWords) rawInvoke else WinRTDelegateInvocationSupport.scalarCallback(descriptor),
         ) { managedValue, rawArguments ->
-            WinRTDelegateInvocationSupport.invoke(descriptor, boxedDelegateCallback(managedValue), rawArguments)
+            // The vtable bridge gives this method an independent list on every invocation.
+            WinRTDelegateInvocationSupport.invoke(
+                descriptor, boxedDelegateCallback(managedValue), rawArguments, ownsArgumentList = true,
+            )
         }
         val definition = WinRTCcwDefinition(
             interfaceDefinitions = listOf(
@@ -176,10 +179,14 @@ internal object WinRTDelegateInvocationSupport {
         descriptor: WinRTDelegateDescriptor,
         callback: (List<Any?>) -> Any?,
         rawArguments: List<Any?>,
+        ownsArgumentList: Boolean = false,
     ): Int =
         invokeSafely(descriptor) {
             val hasReturnValue = descriptor.returnKind != WinRTDelegateValueKind.UNIT
-            val returnValue = callback(WinRTDelegateAbiMarshaller.decodeInvocationArguments(descriptor, rawArguments))
+            val arguments = WinRTDelegateAbiMarshaller.decodeInvocationArguments(
+                descriptor, rawArguments, reuse = ownsArgumentList && !hasReturnValue,
+            )
+            val returnValue = callback(arguments)
             if (hasReturnValue) {
                 val resultOut = rawArguments.last() as? RawAddress
                     ?: error("Non-unit delegate invocation requires a trailing ABI return buffer.")
