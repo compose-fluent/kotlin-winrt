@@ -13,29 +13,12 @@ class ComVtableInvokerCallbackBridgeJvmTest {
         }
         val callbackPointer = handle.pointer
 
-        handle.close()
-
-        assertEquals(
-            KnownHResults.E_POINTER.value,
-            invokeInt32PointerCallbackForTest(callbackPointer, PlatformAbi.nullPointer),
-        )
-    }
-
-    @Test
-    fun raw_callback_handle_close_is_idempotent() {
-        val handle = ComAbiInteropBridge.createRawInt32Callback(
-            parameterKinds = listOf(ComAbiValueKind.Pointer),
-        ) {
-            KnownHResults.S_OK.value
+        repeat(2) {
+            handle.close()
+            assertEquals(
+                KnownHResults.E_POINTER.value,
+                invokeInt32PointerCallbackForTest(callbackPointer, PlatformAbi.nullPointer),
+            )
         }
-        val callbackPointer = handle.pointer
-
-        handle.close()
-        handle.close()
-
-        assertEquals(
-            KnownHResults.E_POINTER.value,
-            invokeInt32PointerCallbackForTest(callbackPointer, PlatformAbi.nullPointer),
-        )
     }
 }
