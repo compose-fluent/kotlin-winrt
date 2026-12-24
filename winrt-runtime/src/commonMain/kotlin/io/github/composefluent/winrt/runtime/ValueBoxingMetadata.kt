@@ -184,8 +184,10 @@ internal object ValueBoxingMetadata {
     fun boxedRuntimeClassNameForValue(
         value: Any,
         declaredElementType: KClass<*>? = null,
-    ): String? =
-        arrayDescriptor(value, declaredElementType)?.let { descriptor ->
+    ): String? = boxedName(value, arrayDescriptor(value, declaredElementType))
+
+    private fun boxedName(value: Any, array: WinRTValueTypeMetadata?): String? =
+        array?.let { descriptor ->
             descriptor.referenceArrayInterfaceId?.let { interfaceId ->
                 boxedReferenceArrayRuntimeClassName(interfaceId, descriptor)
             }
@@ -219,8 +221,21 @@ internal object ValueBoxingMetadata {
     fun propertyTypeOf(
         value: Any,
         declaredElementType: KClass<*>? = null,
-    ): PropertyType {
-        arrayDescriptor(value, declaredElementType)?.let { return it.propertyTypeArray ?: PropertyType.OtherTypeArray }
+    ): PropertyType = propertyType(value, arrayDescriptor(value, declaredElementType))
+
+    // An erased array can change between calls. Its type and name on one
+    // IPropertyValue must come from the same scan of the elements.
+    inline fun <T> withPropertyMetadata(
+        value: Any, compatibleOnly: Boolean, create: (PropertyType, String?) -> T,
+    ): T? {
+        val array = arrayDescriptor(value)
+        val type = propertyType(value, array)
+        if (compatibleOnly && type.asCompatiblePropertyType() == null) return null
+        return create(type, boxedName(value, array))
+    }
+
+    private fun propertyType(value: Any, array: WinRTValueTypeMetadata?): PropertyType {
+        if (array != null) return array.propertyTypeArray ?: PropertyType.OtherTypeArray
         if (isSupportedArrayValue(value)) {
             return PropertyType.OtherTypeArray
         }

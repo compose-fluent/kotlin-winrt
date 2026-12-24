@@ -1,17 +1,21 @@
 package io.github.composefluent.winrt.runtime
 
 internal fun createPropertyValueHost(value: Any): WinRTInspectableComObject =
-    createPropertyValueHost(value, WinRTValueBoxing.propertyTypeOf(value), initialNativeReference = false)
+    checkNotNull(ValueBoxingMetadata.withPropertyMetadata(value, compatibleOnly = false) { type, name ->
+        createPropertyValueHost(value, type, name, initialNativeReference = false)
+    })
 
 internal fun createOwnedPropertyValueHost(value: Any?): WinRTInspectableComObject? {
     if (value == null) return null
-    val propertyType = ValueBoxingMetadata.compatiblePropertyType(value) ?: return null
-    return createPropertyValueHost(value, propertyType, initialNativeReference = true)
+    return ValueBoxingMetadata.withPropertyMetadata(value, compatibleOnly = true) { type, name ->
+        createPropertyValueHost(value, type, name, initialNativeReference = true)
+    }
 }
 
 private fun createPropertyValueHost(
     value: Any,
     propertyType: PropertyType,
+    runtimeClassName: String?,
     initialNativeReference: Boolean,
 ): WinRTInspectableComObject {
     val writer = ValueBoxingInterop.exactNumericPropertyWriter(propertyType, value)
@@ -23,7 +27,7 @@ private fun createPropertyValueHost(
             hasPropertyPayload = hasPayload,
             defaultInterfaceId = IID.IPropertyValue,
             propertyType = propertyType,
-            runtimeClassName = WinRTValueBoxing.boxedRuntimeClassNameForValue(value),
+            runtimeClassName = runtimeClassName,
         ),
     ) {
         listOf(createHostPropertyValueInterfaceDefinition(propertyType, entry))

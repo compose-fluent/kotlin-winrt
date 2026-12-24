@@ -412,6 +412,25 @@ class ValueBoxingTest {
         }
         assertEquals(RawAddress.Null, WinRTPropertyValueProjection.fromManaged(Any()))
         assertNull(WinRTPropertyValueProjection.createMarshaler(null))
+
+        val values = arrayOf<Any?>(1, 2)
+        fun checkArray(pointer: RawAddress, type: PropertyType, name: String) {
+            assertEquals(type, ValueBoxingInterop.readPropertyType(pointer.asRawComPtr()))
+            IInspectableReference(pointer.asRawComPtr(), IID.IInspectable, preventReleaseOnDispose = true).use {
+                assertEquals(WinRTReferenceTypeNames.boxedReferenceArray(name), it.getRuntimeClassName())
+            }
+        }
+        val numbers = WinRTPropertyValueProjection.fromManaged(values)
+        assertTrue(!PlatformAbi.isNull(numbers))
+        try {
+            checkArray(numbers, PropertyType.Int32Array, "Int32")
+        } finally {
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(numbers))
+        }
+        values[1] = "two"
+        assertNotNull(WinRTPropertyValueProjection.createMarshaler(values)).use {
+            checkArray(it.abi, PropertyType.InspectableArray, "Object")
+        }
     }
 
     @Test
