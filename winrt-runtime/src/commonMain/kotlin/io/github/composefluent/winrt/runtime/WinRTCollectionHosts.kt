@@ -4,7 +4,7 @@ internal fun WinRTCcwDefinition.marshalCollection(value: Any): WinRTProjectionMa
     WinRTProjectionMarshaler.hosted(createCollectionHost(value, this), defaultInterfaceId)
 
 internal fun WinRTCcwDefinition.detachCollection(value: Any): RawAddress =
-    createCollectionHost(value, this).detachReference(defaultInterfaceId)
+    createCollectionHost(value, this).detachInitialReference(defaultInterfaceId)
 
 // An adapter owns the closed layouts. Two adapters for the same IID can have different
 // element conversions. Lists and cursors belong only to the host receiving each call.

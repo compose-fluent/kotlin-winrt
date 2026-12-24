@@ -700,7 +700,11 @@ class ValueBoxingTest {
         val expected = arrayOf("one", "two")
         val pointer = WinRTReferenceArrayProjection.fromManaged(expected, IID.IReferenceArrayOfObject)
         try {
+            assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
             IInspectableReference(pointer.asRawComPtr(), IID.IReferenceArrayOfObject, preventReleaseOnDispose = true).use { inspectable ->
+                inspectable.queryInterface(IID.IUnknown).getOrThrow().use { identity ->
+                    assertEquals(pointer.asRawComPtr(), identity.pointer)
+                }
                 assertEquals("Windows.Foundation.IReferenceArray`1<Object>", inspectable.getRuntimeClassName())
                 inspectable.queryInterface(IID.IReferenceArrayOfObject).getOrThrow().close()
                 assertTrue(inspectable.queryInterface(IID.IReferenceArrayOfString).isFailure)
@@ -715,7 +719,7 @@ class ValueBoxingTest {
                 ?: error("Projected object array should not be null.")
             assertEquals(expected.toList(), actual.toList())
         } finally {
-            IUnknownReference(pointer.asRawComPtr(), IID.IReferenceArrayOfObject).close()
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
         }
     }
 
@@ -1552,12 +1556,23 @@ class ValueBoxingTest {
                 }
             }
             assertEquals(1u, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
-            val actual = WinRTReferenceArrayProjection.fromAbi(pointer, IID.IReferenceArrayOfString)
-            assertEquals(expected.toList(), actual?.toList())
+            WinRTPlatformApi.addRefRaw(pointer)
+            WinRTPlatformApi.addRefRaw(pointer)
         } finally {
             marshaler.close()
         }
-        assertNull(WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+        // Keep two external owners so a second close can be checked without
+        // probing a freed address even if it incorrectly consumes one of them.
+        marshaler.close()
+        val remaining = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+        try {
+            assertEquals(2u, remaining)
+            val actual = WinRTReferenceArrayProjection.fromAbi(pointer, IID.IReferenceArrayOfString)
+            assertEquals(expected.toList(), actual?.toList())
+        } finally {
+            if (remaining == 2u) WinRTPlatformApi.releaseRaw(pointer)
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
     }
 
     @Test

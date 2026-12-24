@@ -241,7 +241,7 @@ object WinRTReferenceArrayProjection {
             return null
         }
         return WinRTProjectionMarshaler.hosted(
-            host = createReferenceArrayMarshalerHost(interfaceId, value),
+            host = createReferenceArrayHost(interfaceId, value),
             interfaceId = interfaceId,
         )
     }
@@ -253,7 +253,7 @@ object WinRTReferenceArrayProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else {
-            createReferenceArrayHost(interfaceId, value).detachReference(interfaceId)
+            createReferenceArrayHost(interfaceId, value).detachInitialReference(interfaceId)
         }
 
     fun fromAbi(

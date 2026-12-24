@@ -241,55 +241,26 @@ private fun createReferenceHost(
     return createValueHost(value, definition, augmentRuntimeInterfaces, payloadWriter)
 }
 
+// Both the input scope and the ABI result expose IPropertyValue when available,
+// with the requested IReferenceArray<T> as the default interface.
 internal fun createReferenceArrayHost(
     interfaceId: Guid,
     value: Any,
-): ManagedReferenceHost {
-    return createReferenceArrayHost(
-        interfaceId = interfaceId,
-        value = value,
-        includePropertyValueInterface = true,
-        augmentRuntimeInterfaces = true,
-    )
-}
-
-internal fun createReferenceArrayMarshalerHost(
-    interfaceId: Guid,
-    value: Any,
-): WinRTInspectableComObject =
-    createReferenceArrayHost(
-        interfaceId = interfaceId,
-        value = value,
-        // CsWinRT adds IPropertyValue to IReferenceArray<T> CCWs as well.  Keep the outbound
-        // marshaler shape identical so WinUI collection/dependency-property validation can QI
-        // the boxed value before consuming the pointer.
-        includePropertyValueInterface = true,
-        augmentRuntimeInterfaces = true,
-    )
-
-private fun createReferenceArrayHost(
-    interfaceId: Guid,
-    value: Any,
-    includePropertyValueInterface: Boolean,
-    augmentRuntimeInterfaces: Boolean,
 ): WinRTInspectableComObject {
     val propertyType = WinRTValueBoxing.propertyTypeForReferenceArrayInterface(interfaceId)
     val definition = cachedValueHostDefinition(
-        key = ValueHostShapeKey(
+        ValueHostShapeKey(
             kind = ValueHostShapeKind.REFERENCE_ARRAY,
             defaultInterfaceId = interfaceId,
             valueInterfaceId = interfaceId,
             propertyType = propertyType,
             runtimeClassName = WinRTValueBoxing.boxedRuntimeClassNameForReferenceArrayInterface(interfaceId),
-            includePropertyValueInterface = includePropertyValueInterface,
         ),
     ) {
         buildList {
-            if (includePropertyValueInterface) {
-                propertyType?.let { add(createHostPropertyValueInterfaceDefinition(it)) }
-            }
+            propertyType?.let { add(createHostPropertyValueInterfaceDefinition(it)) }
             add(ValueBoxingInterop.createHostReferenceArrayInterfaceDefinition(interfaceId))
         }
     }
-    return createValueHost(value, definition, augmentRuntimeInterfaces = augmentRuntimeInterfaces)
+    return createValueHost(value, definition)
 }

@@ -46,13 +46,10 @@ sealed class WinRTProjectionMarshaler private constructor(val abi: RawAddress) :
             owned(cloneComReference(reference))
 
         internal fun hosted(
-            host: ManagedReferenceHost,
+            host: WinRTInspectableComObject,
             interfaceId: Guid,
         ): WinRTProjectionMarshaler =
-            managed(
-                abi = host.detachReference(interfaceId),
-                host = host,
-            )
+            host.transferInitialReference(interfaceId) { pointer -> owned(pointer, host) }
 
         internal fun managed(
             abi: RawAddress,
@@ -90,6 +87,23 @@ sealed class WinRTProjectionMarshaler private constructor(val abi: RawAddress) :
         host.endProjectedCallLease(knownManagedValue)
     }
 
+}
+
+// Only for a fresh, strong host with one ordinary baseline. A scoped input
+// closes it once via host.close(). For an output, the caller owns the Release.
+internal fun WinRTInspectableComObject.detachInitialReference(interfaceId: Guid): RawAddress =
+    transferInitialReference(interfaceId) { it }
+
+private inline fun <R> WinRTInspectableComObject.transferInitialReference(
+    interfaceId: Guid,
+    accept: (RawAddress) -> R,
+): R = try {
+    // A runtime-supplied IID can occupy another slot after augmentation.
+    val pointer =
+        if (interfaceId == primaryInterfaceId) initialPrimaryReference() else borrowCachedInterfacePointer(interfaceId)
+    accept(pointer)
+} catch (failure: Throwable) {
+    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { close() }
 }
 
 /** Transfers one native reference to an ABI output, like CsWinRT ObjectReferenceValue.GetThisPtr. */
