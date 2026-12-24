@@ -19,7 +19,8 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 private val activationIid = Guid("6e9b2dba-ade0-49e5-bfc2-0f5eebc489ab")
-private val activationAlias = Guid("3c5ab4b5-fef1-4fe7-b3d0-bab578540510")
+private const val activationAliasId = "3c5ab4b5-fef1-4fe7-b3d0-bab578540510"
+private val activationAlias = Guid(activationAliasId)
 
 private class ActivatedReceiver private constructor(reference: IInspectableReference, publish: Boolean) :
     WinRTObjectBase<IInspectableReference>(reference, null), WinRTNativeProjectionInput {
@@ -32,6 +33,9 @@ private class ActivatedReceiver private constructor(reference: IInspectableRefer
 
     @get:WinRTActivationInt32Getter
     val value: Int get() = WinRTProjectionIntrinsic.getInt32(nativeObject, 6)
+
+    @get:WinRTSecondaryInt32Getter(activationAliasId, 6)
+    val secondary: Int get() = 17
 
     val ordinary: Int get() = value
 
@@ -66,7 +70,7 @@ private class ActivationCall {
     fun withHost(test: (WinRTInspectableComObject, RawAddress, RawAddress) -> Unit) {
         val definitions = listOf(
             WinRTInspectableInterfaceDefinition(activationIid, listOf(getter)),
-            WinRTInspectableInterfaceDefinition(activationAlias, emptyList()),
+            WinRTInspectableInterfaceDefinition(activationAlias, listOf(getter)),
             WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
         )
         WinRTInspectableComObject(definitions, defaultInterfaceId = activationIid).use { host ->
@@ -150,6 +154,44 @@ class TemporaryActivationTest {
             assertEquals(2, call.getters)
             assertEquals(3, call.activations)
             assertEquals(3, ActivatedReceiver.ActivationFactory.unpublished)
+        }
+    }
+
+    @Test
+    fun fresh_secondary_getter_scopes_identity_and_keeps_the_queried_reference_during_reentry() {
+        val call = ActivationCall()
+        call.withHost { host, address, alias ->
+            assertNotEquals(address, alias)
+            val initial = host.currentReferenceCount()
+            var duringGetter = -1
+            call.beforeReturn = { duringGetter = host.currentReferenceCount() }
+            assertEquals(Int.MIN_VALUE, ActivatedReceiver().secondary)
+            assertEquals(initial + 2, duringGetter) // Real activation and independent secondary QI.
+            assertEquals(1, ActivatedReceiver.ActivationFactory.unpublished)
+            assertNull(ComWrappersSupport.findObject<ActivatedReceiver>(address))
+
+            call.hr = KnownHResults.E_FAIL
+            val failure = assertFailsWith<WinRTRuntimeException> { ActivatedReceiver().secondary }
+            assertEquals(call.hr, failure.hResult)
+            assertNull(ComWrappersSupport.findObject<ActivatedReceiver>(address))
+
+            call.hr = KnownHResults.E_NOINTERFACE
+            var observed: ActivatedReceiver? = null
+            call.beforeReturn = { observed = ComWrappersSupport.findObject<ActivatedReceiver>(alias) }
+            // QI succeeded. Preserve a failing getter's actual exception and its escaped receiver.
+            val getterFailure = assertFailsWith<WinRTInvalidCastException> { ActivatedReceiver().secondary }
+            assertEquals(call.hr, getterFailure.hResult)
+            val winner = checkNotNull(observed)
+            assertSame(winner, ComWrappersSupport.findObject<ActivatedReceiver>(address))
+            call.hr = KnownHResults.S_OK
+            observed = null
+            assertEquals(Int.MIN_VALUE, ActivatedReceiver().secondary)
+            assertSame(winner, observed)
+            winner.nativeObject.close()
+            assertNull(ComWrappersSupport.findObject<ActivatedReceiver>(alias))
+            assertEquals(4, call.activations)
+            assertEquals(4, call.getters)
+            assertEquals(4, ActivatedReceiver.ActivationFactory.unpublished)
         }
     }
 
@@ -245,7 +287,18 @@ class TemporaryActivationTest {
         }
     }
 
-    private class Manual(override val nativeObject: ComObjectReference) : WinRTNativeProjectionInput
+    private class Manual(override val nativeObject: ComObjectReference) : WinRTNativeProjectionInput {
+        constructor() : this(ActivatedReceiver.ActivationFactory.activate()) {
+            ComWrappersSupport.registerRuntimeClassWrapper(this, nativeObject)
+        }
+
+        @get:WinRTSecondaryInt32Getter(activationAliasId, 6)
+        val secondary: Int get() = 17
+
+        object ActivationFactory {
+            fun __winrtActivateUnpublished(): Manual = error("Unrelated factory must not replace the constructor")
+        }
+    }
 
     @Test
     fun an_alias_or_noneligible_owner_falls_back_to_the_same_live_identity() {
@@ -318,9 +371,13 @@ class TemporaryActivationTest {
             checkNotNull(ComWrappersSupport.findObject<ActivatedReceiver>(address)).nativeObject.close()
             assertEquals(Int.MIN_VALUE, ActivatedReceiver().ordinary)
             checkNotNull(ComWrappersSupport.findObject<ActivatedReceiver>(address)).nativeObject.close()
+            var captured: Manual? = null
+            call.beforeReturn = { captured = ComWrappersSupport.findObject<Manual>(address) }
+            assertEquals(Int.MIN_VALUE, Manual().secondary)
+            checkNotNull(captured).nativeObject.close()
             assertEquals(0, ActivatedReceiver.ActivationFactory.unpublished)
-            assertEquals(3, call.activations)
-            assertEquals(3, call.getters)
+            assertEquals(4, call.activations)
+            assertEquals(4, call.getters)
         }
     }
 }
