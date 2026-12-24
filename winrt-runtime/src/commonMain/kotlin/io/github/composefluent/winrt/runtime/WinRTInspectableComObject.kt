@@ -1351,13 +1351,25 @@ internal class WinRTInspectableComObject private constructor(
             val method = definition.methods[methodIndex]
             method.managedRawWordHandler?.let { return it.invoke(binding.get(), arg0, arg1, arg2, arg3, arg4, arg5) }
             method.rawWordHandler?.let { return it.invoke(arg0, arg1, arg2, arg3, arg4, arg5, 0L) }
+            // Compatibility handlers may retain the arguments. Build a snapshot
+            // of the closed signature's at most six words without an iterator.
+            val kinds = method.signature.explicitParameterKinds
+            val arguments = when (val count = kinds.size) {
+                0 -> emptyList()
+                1 -> singleValueList(rawWordToCallbackValue(kinds[0], arg0))
+                // The delegate decoder can replace the raw slots of its own list in place.
+                else -> ArrayList<Any?>(count).apply {
+                    repeat(count) { index ->
+                        val word = rawComCallbackWord(index, arg0, arg1, arg2, arg3, arg4, arg5)
+                        add(rawWordToCallbackValue(kinds[index], word))
+                    }
+                }
+            }
             return binding.host.invokeMethod(
                 interfaceId = definition.interfaceId,
                 methodIndex = methodIndex,
                 method = method,
-                rawArguments = method.signature.explicitParameterKinds.mapIndexed { index, kind ->
-                    rawWordToCallbackValue(kind, rawComCallbackWord(index, arg0, arg1, arg2, arg3, arg4, arg5))
-                },
+                rawArguments = arguments,
             )
         }
 
