@@ -489,15 +489,15 @@ internal actual fun <K, V> readWinRTMapWithPrevious(
 ): V? = map[key]
 
 internal actual fun ComPtr.hasStringMapKey(key: String): Boolean =
-    withNativeHStringReferenceAbi(key) { input, result ->
-        WinRTPlatformApi.checkSucceededRaw(invokeHasKey(input, result))
+    withNativeHStringReferenceAbi(key, this::invokeHasKey)
+
+// Keep the lease separate for HotSpot, but check errors before a reentrant close
+// can issue the final Release and replace the thread's error info.
+private fun ComPtr.invokeHasKey(input: RawAddress, result: RawAddress): Boolean =
+    withCallPointer {
+        WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(it, WinRTCollectionSlots.MapHasKey, input, result))
         PlatformAbi.readInt8(result).toInt() != 0
     }
-
-// Keep the receiver lease out of the inlined HSTRING scope so HotSpot can
-// eliminate its temporary wrappers.
-private fun ComPtr.invokeHasKey(input: RawAddress, result: RawAddress): Int =
-    withCallPointer { ComVtableInvoker.invokeArgs(it, WinRTCollectionSlots.MapHasKey, input, result) }
 
 internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,

@@ -690,12 +690,12 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
     winRTDirectRawAddressToOpaquePointer(arg1),
 )
 
-internal actual fun ComPtr.hasStringMapKey(key: String): Boolean {
-    val answer = withCallPointer { instance ->
+internal actual fun ComPtr.hasStringMapKey(key: String): Boolean =
+    withCallPointer { instance ->
         val entry = nativeVtableEntryWord(instance, WinRTCollectionSlots.MapHasKey)
         val length = key.length
         val pinned = winRTPinStringSpan(key, length)
-        try {
+        val answer = try {
             kotlin_winrt_hstring_map_has_key(
                 instance.value.toULong(), entry.toULong(),
                 winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
@@ -703,11 +703,10 @@ internal actual fun ComPtr.hasStringMapKey(key: String): Boolean {
         } finally {
             winRTKeepAlive(pinned)
         }
+        // Read error info before the lease can perform a final Release.
+        if (answer < 0) WinRTPlatformApi.checkSucceededRaw(answer)
+        answer != 0
     }
-    // A byte on success, the original negative HRESULT on failure.
-    if (answer < 0) WinRTPlatformApi.checkSucceededRaw(answer)
-    return answer != 0
-}
 
 internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,

@@ -217,8 +217,11 @@ internal fun ComPtr.projectedStringGet(index: Int): String {
 // output word holds both IndexOf outputs, just as in indexOfResult.
 internal fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int =
     withNativeHStringReferenceAbi(value) { input, output ->
-        val found = RawObjectAbiSupport.invokeIndexOf(output) { indexOut, foundOut ->
-            withCallPointer { ComVtableInvoker.invokeArgs(it, slot, input, indexOut, foundOut) }
+        // A reentrant close may release the last reference and replace the thread's error info.
+        val found = withCallPointer { instance ->
+            RawObjectAbiSupport.invokeIndexOf(output) { indexOut, foundOut ->
+                ComVtableInvoker.invokeArgs(instance, slot, input, indexOut, foundOut)
+            }
         }
         if (found) PlatformAbi.readInt32(output).toUInt().toIntChecked(operation) else -1
     }
