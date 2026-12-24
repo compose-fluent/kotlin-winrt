@@ -163,6 +163,43 @@ class WinRTAsyncInteropTest {
         }
     }
 
+    @Test
+    fun final_async_abi_release_retires_handlers_without_explicit_close() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        val action = AsyncInfo.completedActionWithProgress<Int>(signature, WinRTDelegateValueKind.INT32)
+        val pointer = action.pointer.asRawAddress()
+        val adapter = checkNotNull(WinRTInspectableComObject.findManagedValue(pointer))
+        var completedReleased = 0
+        var progressReleased = 0
+        try {
+            action.whenCompleted { _, _ -> }.use { handler ->
+                handler.addCleanupAction { completedReleased++ }
+            }
+            WinRTDelegateBridge.createUnitDelegate(
+                iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature),
+                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32),
+            ) {}.use { handler ->
+                handler.addCleanupAction { progressReleased++ }
+                handler.createReference().use(action::setProgressHandler)
+            }
+            // The consumer releases its ABI owner without ever calling IAsyncInfo.Close.
+            WinRTPlatformApi.addRefRaw(pointer)
+            try {
+                action.comPtr.close()
+                assertEquals(0, completedReleased)
+                assertEquals(0, progressReleased)
+            } finally {
+                assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            }
+            assertEquals(1, completedReleased)
+            assertEquals(1, progressReleased)
+        } finally {
+            action.comPtr.close()
+            winRTKeepAlive(adapter)
+        }
+    }
+
     // C++/WinRT transfers the completed coroutine's remaining reference to the caller.
     // CsWinRT TaskToAsync adapters likewise keep the pending producer alive through notification.
     @Test
@@ -919,6 +956,37 @@ class WinRTAsyncInteropTest {
     }
 
     @Test
+    fun retiring_progress_handler_can_close_the_action_while_its_replacement_is_installed() {
+        if (!PlatformRuntime.isWindows) return
+        val signature = WinRTTypeSignature.int32()
+        val iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+        val kinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32)
+        var retired = 0
+        var released = 0
+        AsyncInfo.completedActionWithProgress<Int>(signature, WinRTDelegateValueKind.INT32).use { action ->
+            // Keep the adapter alive even after Close. Collection must not be
+            // needed to release the new delegate's only remaining COM owner.
+            action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use {
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {}.use { old ->
+                    old.addCleanupAction {
+                        retired++
+                        action.close()
+                    }
+                    old.createReference().use(action::setProgressHandler)
+                }
+                assertEquals(0, retired)
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {}.use { next ->
+                    next.addCleanupAction { released++ }
+                    next.createReference().use(action::setProgressHandler)
+                }
+                assertEquals(1, retired)
+                assertTrue(action.isDisposed)
+                assertEquals(1, released)
+            }
+        }
+    }
+
+    @Test
     fun async_info_progress_replaces_the_handler_during_a_callback() = runBlocking {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val signature = WinRTTypeSignature.int32()
@@ -952,6 +1020,49 @@ class WinRTAsyncInteropTest {
                     reporter.report(5)
                     assertEquals(listOf(1, 2, -3, -4), reports)
                 }
+            }
+        }
+    }
+
+    @Test
+    fun progress_argument_projection_can_replace_the_selected_handler() = runBlocking {
+        if (!PlatformRuntime.isWindows) return@runBlocking
+        val signature = WinRTTypeSignature.ObjectType
+        val iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(signature)
+        val kinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.OBJECT)
+        val ready = CompletableDeferred<WinRTAsyncProgressReporter<Any?>>()
+        val gate = CompletableDeferred<Unit>()
+        val calls = mutableListOf<String>()
+        AsyncInfo.runActionWithProgress<Any?>(this, signature, WinRTDelegateValueKind.OBJECT) { _, reporter ->
+            ready.complete(reporter)
+            gate.await()
+        }.use { action ->
+            try {
+                val reporter = ready.await()
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {
+                    calls += "first"
+                }.use { first ->
+                    first.addCleanupAction { calls += "retired" }
+                    first.createReference().use(action::setProgressHandler)
+                }
+                WinRTDelegateBridge.createUnitDelegate(iid = iid, parameterKinds = kinds) {
+                    calls += "second"
+                }.use { second ->
+                    val argument = object : IWinRTObject {
+                        override val nativeObject: ComObjectReference
+                            get() {
+                                second.createReference().use(action::setProgressHandler)
+                                return action
+                            }
+                    }
+                    reporter.report(argument)
+                    assertEquals(listOf("first", "retired"), calls)
+                    reporter.report(null)
+                    assertEquals(listOf("first", "retired", "second"), calls)
+                }
+            } finally {
+                gate.complete(Unit)
+                action.await()
             }
         }
     }
