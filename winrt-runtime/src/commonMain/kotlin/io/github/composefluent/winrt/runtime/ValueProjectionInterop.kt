@@ -271,7 +271,11 @@ object WinRTReferenceArrayProjection {
 object WinRTPropertyValueProjection {
     fun createMarshaler(value: Any?): WinRTProjectionMarshaler? =
         createOwnedPropertyValueHost(value)?.let { host ->
-            WinRTProjectionMarshaler.owned(host.createReferenceFromOwnedPrimary(IID.IPropertyValue))
+            // The value host's primary slot is IPropertyValue. Keep the ComPtr
+            // and its cleanup registration without a second reference wrapper.
+            host.projectOwnedPrimary { owner ->
+                WinRTProjectionMarshaler.owned(host.initialPrimaryReference(), owner)
+            }
         }
 
     // The ABI caller owns the initial reference. No Kotlin owner or additional AddRef escapes.
