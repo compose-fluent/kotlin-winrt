@@ -705,11 +705,7 @@ class ReferenceTrackerInteropTest {
                             closeComPtrSupportFromFinalizer(borrowed)
                         }
                         try {
-                            val result = ComVtableInvoker.invokeArgs(
-                                host.referenceTrackerHostPointer.asRawComPtr(),
-                                ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
-                                0,
-                            )
+                            val result = host.disconnectUnusedReferenceSources()
                             if (failCompletion) assertTrue(result < 0)
                             else assertEquals(KnownHResults.S_OK.value, result)
                             assertEquals(1, host.objectReleaseCalls)
@@ -1152,13 +1148,7 @@ class ReferenceTrackerInteropTest {
                 val raw = host.objectPointer.asRawComPtr()
                 val parent = ComPtr.create(raw, IID.IInspectable)
                 assertTrue(parent.tryInitializeReferenceTracker())
-                assertEquals(
-                    KnownHResults.S_OK.value,
-                    ComVtableInvoker.invoke(
-                        host.referenceTrackerHostPointer.asRawComPtr(),
-                        ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
-                    ),
-                )
+                assertEquals(KnownHResults.S_OK.value, host.notifyEndOfReferenceTrackingOnThread())
                 // The source is disconnected, but its last lease can still create an alias.
                 host.failConnect = true
                 val returned = try {
@@ -1212,11 +1202,7 @@ class ReferenceTrackerInteropTest {
                         assertEquals(0, host.objectReleaseCalls)
                         assertEquals(0, host.trackerDisconnectCalls)
                     }
-                    val status = ComVtableInvoker.invokeArgs(
-                        host.referenceTrackerHostPointer.asRawComPtr(),
-                        ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
-                        0,
-                    )
+                    val status = host.disconnectUnusedReferenceSources()
                     if (failCompletion) assertTrue(status < 0) else assertEquals(KnownHResults.S_OK.value, status)
                     assertEquals(1, host.managerTrackingCompletedCalls)
                     drainDeferredComReleasesForCurrentContext()
@@ -1400,12 +1386,7 @@ class ReferenceTrackerInteropTest {
                     assertEquals(2, host.managerReleaseCalls)
                     assertEquals(0, host.trackerConnectCalls)
                     host.failSetHost = false
-                    host.onConnect = {
-                        ComVtableInvoker.invoke(
-                            host.referenceTrackerHostPointer.asRawComPtr(),
-                            ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
-                        )
-                    }
+                    host.onConnect = { host.notifyEndOfReferenceTrackingOnThread() }
                     assertTrue(ref.tryInitializeReferenceTracker())
                     assertEquals(2, host.managerSetHostCalls)
                     assertEquals(0, host.trackerDisconnectCalls)
@@ -1720,13 +1701,7 @@ class ReferenceTrackerInteropTest {
                 val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
                 assertTrue(reference.tryInitializeReferenceTracker())
                 host.onDisconnect = { reference.close() }
-                assertEquals(
-                    KnownHResults.S_OK.value,
-                    ComVtableInvoker.invoke(
-                        host.referenceTrackerHostPointer.asRawComPtr(),
-                        ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
-                    ),
-                )
+                assertEquals(KnownHResults.S_OK.value, host.notifyEndOfReferenceTrackingOnThread())
                 assertEquals(1, host.trackerDisconnectCalls)
                 assertEquals(0, host.objectReleaseCalls)
                 host.releaseDisconnectedReferenceSources()
@@ -1774,14 +1749,7 @@ class ReferenceTrackerInteropTest {
             val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
             assertTrue(reference.tryInitializeReferenceTracker())
 
-            assertEquals(
-                KnownHResults.S_OK.value,
-                ComVtableInvoker.invokeArgs(
-                    host.referenceTrackerHostPointer.asRawComPtr(),
-                    ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
-                    0,
-                ),
-            )
+            assertEquals(KnownHResults.S_OK.value, host.disconnectUnusedReferenceSources())
             assertEquals(1, host.managerTrackingStartedCalls)
             assertEquals(1, host.trackerFindTargetsCalls)
             assertEquals(1, host.managerFindTargetsCompletedCalls)
@@ -1824,13 +1792,7 @@ class ReferenceTrackerInteropTest {
                 host.foundTarget = ccw.pointer.asRawAddress()
                 var published = false
                 host.onFindTargetsCompleted = { published = source.firstTarget === target }
-                assertTrue(
-                    ComVtableInvoker.invokeArgs(
-                        host.referenceTrackerHostPointer.asRawComPtr(),
-                        ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
-                        0,
-                    ) < 0,
-                )
+                assertTrue(host.disconnectUnusedReferenceSources() < 0)
                 assertTrue(published)
                 assertNull(source.firstTarget)
                 host.foundTarget = null
@@ -1895,6 +1857,17 @@ class ReferenceTrackerInteropTest {
         var onDisconnect: (() -> Unit)? = null
         var onReferenceTrackingStarted: (() -> Unit)? = null
         var onFindTargetsCompleted: (() -> Unit)? = null
+
+        fun notifyEndOfReferenceTrackingOnThread(): Int = ComVtableInvoker.invoke(
+            referenceTrackerHostPointer.asRawComPtr(),
+            ReferenceTrackerHostVftblSlots.NotifyEndOfReferenceTrackingOnThread,
+        )
+
+        fun disconnectUnusedReferenceSources(): Int = ComVtableInvoker.invokeArgs(
+            referenceTrackerHostPointer.asRawComPtr(),
+            ReferenceTrackerHostVftblSlots.DisconnectUnusedReferenceSources,
+            0,
+        )
 
         fun releaseDisconnectedReferenceSources() {
             assertEquals(
