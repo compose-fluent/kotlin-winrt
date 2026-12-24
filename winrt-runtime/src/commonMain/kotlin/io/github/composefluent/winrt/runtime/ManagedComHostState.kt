@@ -85,14 +85,14 @@ internal sealed class ManagedComHostState(
     internal fun needsTrackerCollection(): Boolean =
         trackerReferenceCount != 0 && !trackerPegged && trackerPinMayBeSoleRoot
 
-    fun addReference(knownManagedValue: Any? = null): Int =
-        tryAddReference(knownManagedValue) ?: 0
+    fun tryAddReference(knownManagedValue: Any? = null): Int? =
+        addReference(knownManagedValue).takeUnless { it == 0 }
 
-    fun tryAddReference(knownManagedValue: Any? = null): Int? {
+    fun addReference(knownManagedValue: Any? = null): Int {
         // A managed cache lookup does not yet own a COM reference. Hold the
         // existing publication gate while touching the embedded counter/root,
         // so final cleanup cannot recycle that storage between its load and CAS.
-        if (!tryBeginInboundCachePublication()) return null
+        if (!tryBeginInboundCachePublication()) return 0
         return try {
             tryAddReferenceWithStorageLease(knownManagedValue, allowTrackerControl = false)
         } finally {
@@ -100,70 +100,26 @@ internal sealed class ManagedComHostState(
         }
     }
 
-    private fun tryAddReferenceWithStorageLease(knownManagedValue: Any?, allowTrackerControl: Boolean): Int? {
+    // An increment leaves at least two counts. The hidden baseline subtracts at most one.
+    // Use zero for failure, as in addBorrowedReference.
+    private fun tryAddReferenceWithStorageLease(knownManagedValue: Any?, allowTrackerControl: Boolean): Int {
         while (true) {
             val current = referenceCount.load()
-            when {
-                current == 0L -> return null
-                current == managedComRootTransitionCount -> continue
-                current.isTrackerControlReferenceCount() && !allowTrackerControl -> return null
-                current.isBorrowReadyReferenceCount() -> {
-                    val count = current.managedComReferenceCount()
-                    check(count in 1 until Int.MAX_VALUE) {
-                        "Managed COM borrow-ready reference count is invalid: $count."
-                    }
-                    if (!referenceCount.compareAndSet(current, managedComRootTransitionCount)) {
-                        continue
-                    }
-                    val pinned = try {
-                        tryPin(knownManagedValue)
-                    } catch (failure: Throwable) {
-                        referenceCount.store(current)
-                        throw failure
-                    }
-                    if (!pinned) {
-                        referenceCount.store(current)
-                        return null
-                    }
-                    val updated = count + 1
-                    val updatedState = updated.toLong()
-                    referenceCount.store(updatedState)
-                    return visibleReferenceCount(updatedState)
-                }
-            }
+            if (current == 0L) return 0
+            if (current == managedComRootTransitionCount) continue
+            if (current.isTrackerControlReferenceCount() && !allowTrackerControl) return 0
             val count = current.managedComReferenceCount()
-            when (count) {
-                1 -> {
-                    if (!referenceCount.compareAndSet(current, managedComRootTransitionCount)) {
-                        continue
-                    }
-                    val pinned = try {
-                        tryPin(knownManagedValue)
-                    } catch (failure: Throwable) {
-                        referenceCount.store(current)
-                        throw failure
-                    }
-                    val updatedState = when {
-                        pinned -> 2L
-                        // IUnknown.AddRef still has to retain the ABI storage.
-                        // A control copy never authorizes managed dispatch or reuse.
-                        allowTrackerControl && trackerReferenceCount > 0 -> managedComTrackerControlFlag or 2L
-                        else -> {
-                            referenceCount.store(current)
-                            return null
-                        }
-                    }
-                    referenceCount.store(updatedState)
-                    return visibleReferenceCount(updatedState)
+            if (count !in 1 until Int.MAX_VALUE) invalidAddReference(current)
+            if (count == 1 || current.isBorrowReadyReferenceCount()) {
+                if (referenceCount.compareAndSet(current, managedComRootTransitionCount)) {
+                    return finishAddReferenceTransition(current, knownManagedValue, allowTrackerControl)
                 }
-            }
-            check(count in 2 until Int.MAX_VALUE) {
-                "Managed COM host reference count is invalid: $count."
+                continue
             }
             // A cached delegate host can have been retired and reused since the
             // caller read its cache entry. The publication lease excludes reuse
             // here; validate its target before acquiring an owner for that caller.
-            if (knownManagedValue != null && !tryPin(knownManagedValue)) return null
+            if (knownManagedValue != null && !tryPin(knownManagedValue)) return 0
             val updatedState = current.withManagedComReferenceCount(count + 1)
             if (referenceCount.compareAndSet(current, updatedState)) {
                 return visibleReferenceCount(updatedState)
@@ -171,10 +127,42 @@ internal sealed class ManagedComHostState(
         }
     }
 
+    private fun invalidAddReference(current: Long): Nothing {
+        val kind = if (current.isBorrowReadyReferenceCount()) "borrow-ready" else "host"
+        error("Managed COM $kind reference count is invalid: ${current.managedComReferenceCount()}.")
+    }
+
+    // A first native owner and an escaping borrow both need a managed root.
+    private fun finishAddReferenceTransition(
+        current: Long,
+        knownManagedValue: Any?,
+        allowTrackerControl: Boolean,
+    ): Int {
+        val pinned = try {
+            tryPin(knownManagedValue)
+        } catch (failure: Throwable) {
+            referenceCount.store(current)
+            throw failure
+        }
+        val updated = when {
+            pinned -> (current.managedComReferenceCount() + 1).toLong()
+            // A tracker control copy can keep ABI storage alive without a target.
+            // A failed borrow promotion must instead restore its original state.
+            allowTrackerControl && !current.isBorrowReadyReferenceCount() && trackerReferenceCount > 0 ->
+                managedComTrackerControlFlag or 2L
+            else -> {
+                referenceCount.store(current)
+                return 0
+            }
+        }
+        referenceCount.store(updated)
+        return visibleReferenceCount(updated)
+    }
+
     // The incoming ABI pointer keeps storage live. A local control QI that
     // failed to pin must never take the unpinned borrowing shortcut on retry.
     internal fun retainTrackerControl(iid: Guid): Boolean =
-        iid.isTrackerControl() && tryAddReferenceWithStorageLease(null, allowTrackerControl = true) != null
+        iid.isTrackerControl() && tryAddReferenceWithStorageLease(null, allowTrackerControl = true) != 0
 
     fun addBorrowedReference(allowTrackerControl: Boolean = true): Int {
         while (true) {
@@ -194,7 +182,7 @@ internal sealed class ManagedComHostState(
                 }
                 // ABI AddRef already has a valid native owner. Its incoming
                 // pointer keeps this storage live without a second managed lease.
-                else -> return tryAddReferenceWithStorageLease(null, allowTrackerControl) ?: 0
+                else -> return tryAddReferenceWithStorageLease(null, allowTrackerControl)
             }
         }
     }
@@ -215,62 +203,60 @@ internal sealed class ManagedComHostState(
     fun releaseReference(allowScopedReuse: Boolean = false): Int {
         while (true) {
             val current = referenceCount.load()
-            when {
-                current == managedComRootTransitionCount -> continue
-                current.isBorrowReadyReferenceCount() -> {
-                    val count = current.managedComReferenceCount()
-                    check(count > 1) { "Managed COM release consumed its borrow-ready baseline reference." }
-                    val updatedState = current.withManagedComReferenceCount(count - 1)
-                    if (referenceCount.compareAndSet(current, updatedState)) {
-                        return visibleReferenceCount(updatedState)
-                    }
-                    continue
-                }
-                current.managedComReferenceCount() == 2 -> {
-                    if (!referenceCount.compareAndSet(current, managedComRootTransitionCount)) {
-                        continue
-                    }
-                    val retired = isBaselineReleased()
-                    val pinned = !current.isTrackerControlReferenceCount()
-                    if (retired && trackerReferenceCount == 0 && pinned) {
-                        // Final destruction can consume the still-pinned target.
-                        // No weak storage is needed just to recover it for cleanup.
-                        try {
-                            finishBaselineRelease(allowScopedReuse)
-                        } finally {
-                            unpin()
-                        }
-                        return 0
-                    }
-                    try {
-                        if (pinned) unpin()
-                    } finally {
-                        if (retired) finishBaselineRelease()
-                        else referenceCount.store(if (trackerReferenceCount == 0) unpinnedBaselineCount else 1L)
-                    }
-                    return if (retired) 0 else 1
-                }
-                current.managedComReferenceCount() == 1 -> {
-                    if (!referenceCount.compareAndSet(current, managedComRootTransitionCount)) {
-                        continue
-                    }
-                    baselineReleased.value = 1
-                    finishBaselineRelease()
-                    return 0
-                }
-            }
+            if (current == managedComRootTransitionCount) continue
             val count = current.managedComReferenceCount()
-            check(count > 2) { "Managed COM host reference count cannot be released from $count." }
-            val updatedState = current.withManagedComReferenceCount(count - 1)
-            if (referenceCount.compareAndSet(current, updatedState)) {
-                return visibleReferenceCount(updatedState)
+            val borrowed = current.isBorrowReadyReferenceCount()
+            // Returning the last borrow preserves the unpinned baseline.
+            if (count > 2 || (borrowed && count == 2)) {
+                val updated = current.withManagedComReferenceCount(count - 1)
+                if (referenceCount.compareAndSet(current, updated)) return visibleReferenceCount(updated)
+                continue
+            }
+            if (borrowed || count == 0) invalidRelease(current)
+            if (referenceCount.compareAndSet(current, managedComRootTransitionCount)) {
+                return finishReleaseTransition(current, allowScopedReuse)
             }
         }
     }
 
+    private fun invalidRelease(current: Long): Nothing {
+        if (current.isBorrowReadyReferenceCount()) {
+            error("Managed COM release consumed its borrow-ready baseline reference.")
+        }
+        error("Managed COM host reference count cannot be released from ${current.managedComReferenceCount()}.")
+    }
+
+    // Only the transition owner may retire the baseline or drop the final COM pin.
+    private fun finishReleaseTransition(current: Long, allowScopedReuse: Boolean): Int {
+        if (current.managedComReferenceCount() == 1) {
+            baselineReleased.value = 1
+            finishBaselineRelease()
+            return 0
+        }
+        val retired = isBaselineReleased()
+        val pinned = !current.isTrackerControlReferenceCount()
+        if (retired && trackerReferenceCount == 0 && pinned) {
+            // Final destruction can consume the still-pinned target.
+            // No weak storage is needed just to recover it for cleanup.
+            try {
+                finishBaselineRelease(allowScopedReuse)
+            } finally {
+                unpin()
+            }
+            return 0
+        }
+        try {
+            if (pinned) unpin()
+        } finally {
+            if (retired) finishBaselineRelease()
+            else referenceCount.store(if (trackerReferenceCount == 0) unpinnedBaselineCount else 1L)
+        }
+        return if (retired) 0 else 1
+    }
+
     fun tryBeginBorrowedCall(knownManagedValue: Any): Boolean {
         if (!borrowReady) {
-            return tryAddReference(knownManagedValue) != null
+            return addReference(knownManagedValue) != 0
         }
         while (true) {
             val current = referenceCount.load()

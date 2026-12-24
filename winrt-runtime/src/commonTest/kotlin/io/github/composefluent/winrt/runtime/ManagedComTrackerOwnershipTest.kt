@@ -236,8 +236,10 @@ class ManagedComTrackerOwnershipTest {
             roots.allowPin = false
             roots.throwOnPin = throwOnPin
             if (throwOnPin) {
+                assertFailsWith<IllegalStateException> { host.addReference(target) }
                 assertFailsWith<IllegalStateException> { host.addTrackerReference() }
             } else {
+                assertEquals(0, host.addReference(target))
                 assertEquals(0, host.addTrackerReference())
             }
             assertFalse(roots.tracker)
