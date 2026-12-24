@@ -260,12 +260,28 @@ internal object ValueBoxingMetadata {
     fun normalizedManagedArrayElements(value: Any): Array<*>? =
         value as? Array<*> ?: WinRTTypeClassifier.boxPrimitiveArray(value)
 
-    fun arrayHostDefinition(array: WinRTValueTypeMetadata, propertyOnly: Boolean): WinRTCcwDefinition {
+    private fun preparedArrayHost(array: WinRTValueTypeMetadata): PreparedReferenceArrayHost {
         // A name can be remapped independently of the descriptor. A late writer
         // can populate only the record for the name it observed.
         val name = TypeNameSupport.getNameForType(array.projectedClass)
-        val prepared = array.preparedArrayHost?.takeIf { it.elementName == name }
+        return array.preparedArrayHost?.takeIf { it.elementName == name }
             ?: PreparedReferenceArrayHost(name).also { array.preparedArrayHost = it }
+    }
+
+    fun explicitArrayHostDefinition(interfaceId: Guid): WinRTCcwDefinition {
+        val array = descriptorForReferenceArrayInterface(interfaceId)
+        val prepared = array?.let {
+            check(it.referenceArrayInterfaceId == interfaceId)
+            preparedArrayHost(it)
+        }
+        return prepared?.explicit ?: syntheticValueHostDefinition(
+            ValueHostShapeKind.REFERENCE_ARRAY, interfaceId, array?.propertyTypeArray, prepared?.runtimeClassName,
+            defaultInterfaceId = interfaceId,
+        ).also { prepared?.explicit = it }
+    }
+
+    fun arrayHostDefinition(array: WinRTValueTypeMetadata, propertyOnly: Boolean): WinRTCcwDefinition {
+        val prepared = preparedArrayHost(array)
         if (propertyOnly) {
             return prepared.property ?: syntheticValueHostDefinition(
                 ValueHostShapeKind.PROPERTY_VALUE, null, array.propertyTypeArray ?: PropertyType.OtherTypeArray,

@@ -9,7 +9,7 @@ internal fun createSyntheticValueCcwDefinition(
 ): WinRTCcwDefinition? =
     ValueBoxingMetadata.valueHostDefinition(value, implementationType, declaredReferenceArrayElementType)
 
-// Both kinds use the same name. Only the synthetic host exposes IReferenceArray<T>.
+// These hosts share an element name, but not necessarily a default interface.
 internal class PreparedReferenceArrayHost(val elementName: String) {
     val runtimeClassName = WinRTReferenceTypeNames.boxedReferenceArray(elementName)
 
@@ -17,6 +17,8 @@ internal class PreparedReferenceArrayHost(val elementName: String) {
     var reference: WinRTCcwDefinition? = null
     @kotlin.concurrent.Volatile
     var property: WinRTCcwDefinition? = null
+    @kotlin.concurrent.Volatile
+    var explicit: WinRTCcwDefinition? = null
 }
 
 internal fun syntheticValueHostDefinition(
@@ -24,10 +26,11 @@ internal fun syntheticValueHostDefinition(
     iid: Guid?,
     propertyType: PropertyType?,
     runtimeClassName: String?,
+    defaultInterfaceId: Guid = if (propertyType != null) IID.IPropertyValue else requireNotNull(iid),
 ): WinRTCcwDefinition {
     val shape = ValueHostShapeKey(
         kind = kind,
-        defaultInterfaceId = if (propertyType != null) IID.IPropertyValue else requireNotNull(iid),
+        defaultInterfaceId = defaultInterfaceId,
         valueInterfaceId = iid,
         propertyType = propertyType,
         runtimeClassName = runtimeClassName,

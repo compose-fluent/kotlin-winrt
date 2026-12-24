@@ -246,21 +246,5 @@ private fun createReferenceHost(
 internal fun createReferenceArrayHost(
     interfaceId: Guid,
     value: Any,
-): WinRTInspectableComObject {
-    val propertyType = WinRTValueBoxing.propertyTypeForReferenceArrayInterface(interfaceId)
-    val definition = cachedValueHostDefinition(
-        ValueHostShapeKey(
-            kind = ValueHostShapeKind.REFERENCE_ARRAY,
-            defaultInterfaceId = interfaceId,
-            valueInterfaceId = interfaceId,
-            propertyType = propertyType,
-            runtimeClassName = WinRTValueBoxing.boxedRuntimeClassNameForReferenceArrayInterface(interfaceId),
-        ),
-    ) {
-        buildList {
-            propertyType?.let { add(createHostPropertyValueInterfaceDefinition(it)) }
-            add(ValueBoxingInterop.createHostReferenceArrayInterfaceDefinition(interfaceId))
-        }
-    }
-    return createValueHost(value, definition)
-}
+): WinRTInspectableComObject =
+    createValueHost(value, ValueBoxingMetadata.explicitArrayHostDefinition(interfaceId))

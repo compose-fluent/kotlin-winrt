@@ -830,6 +830,10 @@ class ValueBoxingTest {
             )
             val first = host()
             val firstProperty = property()
+            fun explicit() = ValueBoxingMetadata.explicitArrayHostDefinition(IID.IReferenceArrayOfPoint)
+            val firstExplicit = explicit()
+            assertEquals(IID.IReferenceArrayOfPoint, firstExplicit.defaultInterfaceId)
+            assertEquals(first.runtimeClassName, firstExplicit.runtimeClassName)
             kotlin.test.assertNotSame(first, firstProperty)
             assertEquals(first.runtimeClassName, firstProperty.runtimeClassName)
             assertEquals(listOf(IID.IPropertyValue), firstProperty.interfaceDefinitions.map { it.interfaceId })
@@ -844,6 +848,8 @@ class ValueBoxingTest {
             kotlin.test.assertNotSame(firstProperty, renamed)
             assertEquals(remapped.runtimeClassName, renamed.runtimeClassName)
             assertSame(renamed, property())
+            assertEquals(remapped.runtimeClassName, explicit().runtimeClassName)
+            assertSame(explicit(), explicit())
         } finally {
             ComWrappersSupport.clearRegistriesForTests()
         }
