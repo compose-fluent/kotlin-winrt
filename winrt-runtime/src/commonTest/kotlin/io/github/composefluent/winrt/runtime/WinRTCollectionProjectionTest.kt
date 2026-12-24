@@ -651,9 +651,7 @@ class WinRTCollectionProjectionTest {
         val values = WinRTReferenceValueAdapters.string
         val type = keys.mapType(values, mutable = false)
         DictionaryLookupFixture(keys.mapType(values, mutable = true).interfaceId, type.interfaceId).use { fixture ->
-            WinRTReadOnlyDictionaryProjection.FromAbiHelper(
-                WinRTMapViewReference(fixture.owned(type.interfaceId), type.interfaceId), keys, values, type,
-            ).use { view ->
+            WinRTReadOnlyDictionaryProjection.FromAbiHelper(fixture.viewReference(), keys, values, type).use { view ->
                 WinRTInspectableComObject.inspectableBox(Any()).use { box ->
                     fixture.present = true
                     box.createPrimaryReference().use { source ->
@@ -694,9 +692,7 @@ class WinRTCollectionProjectionTest {
         val keys = listOf("", "a", "a\u0000b", "\u6c49\ud83d\ude03", "\ud800", "x".repeat(63),
             "y".repeat(64), "z".repeat(255), "q".repeat(256), "r".repeat(4096))
         DictionaryLookupFixture(mapType.interfaceId, viewType.interfaceId).use { fixture ->
-            WinRTDictionaryProjection.FromAbiHelper(
-                WinRTMapReference(fixture.owned(mapType.interfaceId), mapType.interfaceId), strings, strings, mapType,
-            ).use { projected ->
+            WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), strings, strings, mapType).use { projected ->
                 val observed = mutableListOf<String>()
                 fixture.present = true
                 fixture.onHasKey = { observed += NativeStringMarshaller.fromAbi(fixture.keySeen) }
@@ -718,10 +714,7 @@ class WinRTCollectionProjectionTest {
                 val mapType = mapTypeHandleFor(keyAdapter, valueAdapter)
                 val viewType = mapViewTypeHandleFor(keyAdapter, valueAdapter)
                 DictionaryLookupFixture(mapType.interfaceId, viewType.interfaceId).use { fixture ->
-                    WinRTDictionaryProjection.FromAbiHelper(
-                        WinRTMapReference(fixture.owned(mapType.interfaceId), mapType.interfaceId),
-                        keyAdapter, valueAdapter, mapType,
-                    ).use { map ->
+                    WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), keyAdapter, valueAdapter, mapType).use { map ->
                         assertEquals(null, map["missing"])
                         assertEquals(null, map.remove("missing"))
                         assertEquals(null, map.put("missing", "value"))
@@ -741,10 +734,7 @@ class WinRTCollectionProjectionTest {
                             valueAdapter.disposeAbi(pointer)
                         }
                     }
-                    WinRTReadOnlyDictionaryProjection.FromAbiHelper(
-                        WinRTMapViewReference(fixture.owned(viewType.interfaceId), viewType.interfaceId),
-                        keyAdapter, viewValues, viewType,
-                    ).use { view ->
+                    WinRTReadOnlyDictionaryProjection.FromAbiHelper(fixture.viewReference(), keyAdapter, viewValues, viewType).use { view ->
                         assertEquals(null, view["missing"])
                         assertEquals(2, fixture.lookups)
                         fixture.present = true
@@ -761,7 +751,7 @@ class WinRTCollectionProjectionTest {
                         assertEquals(2, returned)
                         // The public adapter has a separate key factory and an overridable preflight.
                         WinRTMapViewAdapter(
-                            WinRTMapViewReference(fixture.owned(viewType.interfaceId), viewType.interfaceId),
+                            fixture.viewReference(),
                             viewType.interfaceId, viewType.interfaceId, viewType.interfaceId,
                             keyAdapter, viewValues, keyAdapter::createInputMarshaler,
                         ).use { custom ->
@@ -850,7 +840,7 @@ class WinRTCollectionProjectionTest {
             var seen: String? = null
             fixture.present = true
             fixture.onHasKey = { seen = NativeStringMarshaller.fromAbi(fixture.keySeen) }
-            WinRTMapAdapter(WinRTMapReference(fixture.owned(iid), iid), IID.IUnknown, IID.IUnknown, text, text) { key ->
+            WinRTMapAdapter(fixture.mapReference(), IID.IUnknown, IID.IUnknown, text, text) { key ->
                 marshaled++
                 text.createInputMarshaler("mapped-$key")
             }.use { map ->
@@ -2000,7 +1990,7 @@ class WinRTCollectionProjectionTest {
 
 }
 
-private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable {
+private class DictionaryLookupFixture(private val mapId: Guid, private val viewId: Guid) : AutoCloseable {
     var present = false
     val trace = StringBuilder()
     var lookups = 0
@@ -2065,6 +2055,8 @@ private class DictionaryLookupFixture(mapId: Guid, viewId: Guid) : AutoCloseable
     ), defaultInterfaceId = mapId)
 
     fun owned(iid: Guid): RawAddress = host.createReference(iid).use { it.acquireOwnedPointer().asRawAddress() }
+    fun mapReference() = WinRTMapReference(owned(mapId), mapId)
+    fun viewReference() = WinRTMapViewReference(owned(viewId), viewId)
     override fun close() = host.close()
 }
 
