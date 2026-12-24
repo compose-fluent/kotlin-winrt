@@ -50,15 +50,18 @@ internal object JvmNativeHeap {
         }
 
     @JvmStatic
-    internal fun free(address: Long) {
+    internal fun free(address: Long) = free(MemorySegment.ofAddress(address))
+
+    @JvmStatic
+    internal fun free(allocation: MemorySegment) {
         try {
             val freed = heapFree.invokeExact(
                 processHeap,
                 0,
-                MemorySegment.ofAddress(address),
+                allocation,
             ) as Int
             if (freed == 0) {
-                throw IllegalStateException("HeapFree failed for native address $address.")
+                throw IllegalStateException("HeapFree failed for native address ${allocation.address()}.")
             }
         } catch (failure: Throwable) {
             throw propagate("HeapFree invocation failed.", failure)

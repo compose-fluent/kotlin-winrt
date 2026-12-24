@@ -89,7 +89,12 @@ actual class OwnedNativeAllocation internal constructor(
     }
 
     actual override fun close() {
-        JvmNativeHeap.free(allocationAddress)
+        // An over-aligned view can start inside the block returned by HeapAlloc.
+        if (pointer.value == allocationAddress) {
+            JvmNativeHeap.free(segment)
+        } else {
+            JvmNativeHeap.free(allocationAddress)
+        }
     }
 }
 
