@@ -26,6 +26,25 @@ internal fun interface ManagedComRawWordCallback {
     ): Int
 }
 
+/** A shared CCW entry accepts the receiver separately from the explicit ABI arguments. */
+internal sealed class ManagedComMethodCallback : (List<Any?>) -> Int {
+    abstract fun invokeMethod(receiver: RawAddress, arguments: List<Any?>): Int
+
+    // Preserve the ordinary COM callback contract for callers that supply a complete list.
+    final override fun invoke(arguments: List<Any?>): Int =
+        invokeMethod(arguments[0] as RawAddress, arguments.drop(1))
+
+    inline fun dispatch(receiver: RawAddress, wordCount: Int, crossinline read: (Int) -> Any?): Int {
+        // Match drop(1), including its empty and singleton cases. A method can retain this list.
+        val arguments = when (wordCount) {
+            1 -> emptyList()
+            2 -> listOf(read(1))
+            else -> List(wordCount - 1) { read(it + 1) }
+        }
+        return invokeMethod(receiver, arguments)
+    }
+}
+
 expect object ComVtableInvoker {
     fun invokePointer(
         instance: RawComPtr,

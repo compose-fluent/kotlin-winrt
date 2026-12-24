@@ -355,6 +355,7 @@ actual object ComVtableInvoker {
         NativeCallbackRegistry.register(
             parameterKinds = signature.callbackParameterKinds(),
             callback = callback,
+            privateKinds = true,
         )
 
     internal actual fun createRawWordComMethodCallback(
@@ -381,6 +382,7 @@ private object NativeCallbackRegistry {
     fun register(
         parameterKinds: List<ComAbiValueKind>,
         callback: (List<Any?>) -> Int,
+        privateKinds: Boolean = false,
     ): NativeCallbackHandle {
         require(parameterKinds.size in 1..maxCallbackWordCount) {
             "mingw COM callback ABI supports at most $maxCallbackWordCount raw words, got $parameterKinds."
@@ -393,7 +395,7 @@ private object NativeCallbackRegistry {
             parameterKinds = parameterKinds,
             callbackAddress = Win64ComCallbackTrampoline.registeredCallbackAddress(),
         )
-        callbacks[id] = RegisteredNativeCallback(parameterKinds, callback)
+        callbacks[id] = RegisteredNativeCallback(parameterKinds, callback, privateKinds)
         return NativeCallbackHandle(
             pointer = trampoline.pointer,
             onClose = {
@@ -444,21 +446,20 @@ private object NativeCallbackRegistry {
         arg6: Long,
     ): Int {
         val registered = callbacks[id] ?: return KnownHResults.E_POINTER.value
-        PlatformAbi.confinedScope().use { scope ->
-            return runCatching {
-                registered.callback(
-                    registered.parameterKinds.mapIndexed { index, kind ->
-                        abiWordToCallbackValue(
-                            scope,
-                            kind,
-                            rawWordAt(index, arg0, arg1, arg2, arg3, arg4, arg5, arg6),
-                        )
-                    },
-                )
-            }.getOrElse { error ->
-                platformSetErrorInfo(error)
-                platformHResultFromThrowable(error).value
+        var storage: NativeScope? = null
+        try {
+            return registered.invoke(arg0) { index, kind ->
+                val word = rawWordAt(index, arg0, arg1, arg2, arg3, arg4, arg5, arg6)
+                directCallbackValue(kind, word) ?: run {
+                    val scope = storage ?: PlatformAbi.confinedScope().also { storage = it }
+                    materializeCallbackStruct(scope, (kind as ComAbiValueKind.Struct).layout, word)
+                }
             }
+        } catch (error: Throwable) {
+            platformSetErrorInfo(error)
+            return platformHResultFromThrowable(error).value
+        } finally {
+            storage?.close()
         }
     }
 
@@ -482,7 +483,8 @@ private object NativeCallbackRegistry {
         else -> error("Native callback word index $index exceeds the supported arity.")
     }
 
-    private fun abiWordToCallbackValue(scope: NativeScope, kind: ComAbiValueKind, word: Long): Any =
+    // Even a null pointer has a RawAddress carrier. Only register structs require temporary storage.
+    private fun directCallbackValue(kind: ComAbiValueKind, word: Long): Any? =
         when (kind) {
             ComAbiValueKind.Pointer -> RawAddress(word)
             ComAbiValueKind.Int8 -> word.toByte()
@@ -491,13 +493,10 @@ private object NativeCallbackRegistry {
             ComAbiValueKind.Int64 -> word
             ComAbiValueKind.Float -> Float.fromBits(word.toInt())
             ComAbiValueKind.Double -> Double.fromBits(word)
-            is ComAbiValueKind.Struct -> materializeCallbackStruct(scope, kind.layout, word)
+            is ComAbiValueKind.Struct -> if (kind.layout.isWin64RegisterStruct()) null else RawAddress(word)
         }
 
     private fun materializeCallbackStruct(scope: NativeScope, layout: NativeAbiLayout, word: Long): RawAddress {
-        if (!layout.isWin64RegisterStruct()) {
-            return RawAddress(word)
-        }
         val pointer = PlatformAbi.allocateBytes(scope, layout.byteSize, layout.byteAlignment)
         writeLittleEndianWord(pointer, layout.byteSize, word)
         return pointer
@@ -518,10 +517,20 @@ private object NativeCallbackRegistry {
 private fun NativeAbiLayout.isWin64RegisterStruct(): Boolean =
     byteSize in 1L..8L && (byteSize and (byteSize - 1L)) == 0L
 
-private data class RegisteredNativeCallback(
+private class RegisteredNativeCallback(
     val parameterKinds: List<ComAbiValueKind>,
     val callback: (List<Any?>) -> Int,
-)
+    private val privateKinds: Boolean,
+) {
+    // Only COM signatures have a private copy. Raw lists retain their iterator semantics.
+    inline fun invoke(firstWord: Long, crossinline read: (Int, ComAbiValueKind) -> Any): Int {
+        if (!privateKinds) return callback(parameterKinds.mapIndexed(read))
+        if (callback is ManagedComMethodCallback) {
+            return callback.dispatch(RawAddress(firstWord), parameterKinds.size) { read(it, parameterKinds[it]) }
+        }
+        return callback(List(parameterKinds.size) { read(it, parameterKinds[it]) })
+    }
+}
 
 private class Win64ComCallbackTrampoline private constructor(
     val pointer: RawAddress,

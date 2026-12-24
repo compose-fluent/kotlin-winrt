@@ -1445,7 +1445,7 @@ internal class WinRTInspectableComObject private constructor(
     private object SharedInspectableVtables {
         private val scope = PlatformAbi.sharedScope()
         private val vtables = ConcurrentCacheMap<SharedVtableKey, RawAddress>()
-        private val methodCallbacks = ConcurrentCacheMap<SharedMethodCallbackKey, NativeCallbackHandle>()
+        private val methodCallbacks = ConcurrentCacheMap<SharedMethodCallback, NativeCallbackHandle>()
 
         private val queryInterfaceCallback = platformCreateInspectableQueryInterfaceCallback()
         private val addRefCallback = platformCreateInspectableAddRefCallback()
@@ -1496,28 +1496,17 @@ internal class WinRTInspectableComObject private constructor(
 
         private fun methodEntry(index: Int, signature: ComMethodSignature): RawAddress {
             val entry = platformManagedComPointerMethodEntry(index, signature)
-            return if (!PlatformAbi.isNull(entry)) entry else methodCallback(SharedMethodCallbackKey(index, signature)).pointer
+            return if (!PlatformAbi.isNull(entry)) entry else methodCallback(SharedMethodCallback(index, signature)).pointer
         }
 
-        private fun methodCallback(key: SharedMethodCallbackKey): NativeCallbackHandle =
+        private fun methodCallback(key: SharedMethodCallback): NativeCallbackHandle =
             methodCallbacks.computeIfAbsent(key) {
                 if (key.signature.supportsRawWordCallback()) {
                     rawWordCallbackOf(key.signature) { thisWord, arg0, arg1, arg2, arg3, arg4, arg5 ->
                         invokeRawMethod(key.methodIndex, thisWord, arg0, arg1, arg2, arg3, arg4, arg5)
                     }
                 } else {
-                    callbackOf(key.signature) { args ->
-                        val receiver = args[0] as RawAddress
-                        val binding = findCallbackInboundBinding(receiver) ?: return@callbackOf KnownHResults.E_POINTER.value
-                        val offset = receiver.value - binding.interfaceObjectBaseWord
-                        val definition = binding.host.interfaceDefinition(offset)
-                        binding.host.invokeMethod(
-                            interfaceId = definition.interfaceId,
-                            methodIndex = key.methodIndex,
-                            method = definition.methods[key.methodIndex],
-                            rawArguments = args.drop(1),
-                        )
-                    }
+                    ComAbiInteropBridge.createComMethodCallback(key.signature, key)
                 }
             }
 
@@ -1525,12 +1514,6 @@ internal class WinRTInspectableComObject private constructor(
             signature: ComMethodSignature,
             callback: ComRawWordCallback,
         ): NativeCallbackHandle = ComAbiInteropBridge.createRawWordComMethodCallback(signature, callback)
-
-        private fun callbackOf(
-            signature: ComMethodSignature,
-            callback: (List<Any?>) -> Int,
-        ): NativeCallbackHandle = ComAbiInteropBridge.createComMethodCallback(signature, callback)
-
     }
 
     private data class SharedVtableKey(
@@ -1554,10 +1537,21 @@ internal class WinRTInspectableComObject private constructor(
         }
     }
 
-    private data class SharedMethodCallbackKey(
+    private data class SharedMethodCallback(
         val methodIndex: Int,
         val signature: ComMethodSignature,
-    )
+    ) : ManagedComMethodCallback() {
+        override fun invokeMethod(receiver: RawAddress, arguments: List<Any?>): Int {
+            val binding = findCallbackInboundBinding(receiver) ?: return KnownHResults.E_POINTER.value
+            val definition = binding.host.interfaceDefinition(receiver.value - binding.interfaceObjectBaseWord)
+            return binding.host.invokeMethod(
+                interfaceId = definition.interfaceId,
+                methodIndex = methodIndex,
+                method = definition.methods[methodIndex],
+                rawArguments = arguments,
+            )
+        }
+    }
 
 }
 

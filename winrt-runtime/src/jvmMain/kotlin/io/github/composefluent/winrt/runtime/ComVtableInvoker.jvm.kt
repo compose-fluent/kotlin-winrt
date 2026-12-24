@@ -378,14 +378,27 @@ private object ComCallbacks {
         val registered = callbackEntries[callbackId] ?: return KnownHResults.E_POINTER.value
         return try {
             val kinds = registered.signature.parameterKinds
-            val converted = List(minOf(kinds.size, rawArguments.size)) { index ->
-                fromCarrier(kinds[index], rawArguments[index])
+            val count = minOf(kinds.size, rawArguments.size)
+            val callback = registered.callback
+            if (callback is ManagedComMethodCallback && count > 0) {
+                invokeManagedMethod(callback, kinds, rawArguments, count)
+            } else {
+                callback(List(count) { fromCarrier(kinds[it], rawArguments[it]) })
             }
-            registered.callback(converted)
         } catch (error: Throwable) {
             platformSetErrorInfo(error)
             platformHResultFromThrowable(error).value
         }
+    }
+
+    private fun invokeManagedMethod(
+        callback: ManagedComMethodCallback,
+        kinds: List<ComAbiValueKind>,
+        rawArguments: Array<Any?>,
+        count: Int,
+    ): Int {
+        val receiver = fromCarrier(kinds[0], rawArguments[0]) as RawAddress
+        return callback.dispatch(receiver, count) { fromCarrier(kinds[it], rawArguments[it]) }
     }
 
     @JvmStatic
