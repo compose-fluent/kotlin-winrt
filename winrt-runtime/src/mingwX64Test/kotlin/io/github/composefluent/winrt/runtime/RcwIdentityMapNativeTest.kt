@@ -62,6 +62,11 @@ class RcwIdentityMapNativeTest {
         winRTKeepAlive(owners)
     }
 
+    private fun ClosedInterfaceRcwIdentityCache.promote(key: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
+        // The first lookup still uses the table handle. The next installs the weak reader, then reads through it.
+        repeat(3) { assertSame(expected, getHot(key, shape)) }
+    }
+
     private fun abandonClosedVector(cache: ClosedInterfaceRcwIdentityCache, shape: ClosedProjectionShape, releases: AtomicInt) {
         val strings = WinRTReferenceValueAdapters.string
         val pointer = WinRTListProjection.fromManaged(mutableListOf("value"), strings)
@@ -70,7 +75,7 @@ class RcwIdentityMapNativeTest {
         }
         val vector = checkNotNull(WinRTListProjection.fromAbi(pointer, strings))
         cache[1L, shape] = vector
-        assertSame(vector, cache.getHot(1L, shape))
+        cache.promote(1L, shape, vector)
         cache[2L, shape] = vector
         assertEquals("value", vector[0])
     }
@@ -80,7 +85,7 @@ class RcwIdentityMapNativeTest {
         val values = List(4096) { ClosedValue() }
         for (i in values.indices) {
             assertNull(cache.publishIfAbsent(i.toLong() + 1, shape, values[i]))
-            if (i == 0) assertSame(values[i], cache.getHot(1L, shape))
+            if (i == 0) cache.promote(1L, shape, values[i])
         }
         assertSame(values.first(), cache[1L, shape])
         assertSame(values.last(), cache[values.size.toLong(), shape])
@@ -105,7 +110,7 @@ class RcwIdentityMapNativeTest {
         val pointer = WinRTListProjection.fromManaged(mutableListOf("live"), strings)
         checkNotNull(WinRTListProjection.fromAbi(pointer, strings)).use { vector ->
             cache[-1L, shape] = vector
-            assertSame(vector, cache.getHot(-1L, shape))
+            cache.promote(-1L, shape, vector)
             val bare = ClosedValue()
             cache[-2L, shape] = bare
             checkBurst(2)

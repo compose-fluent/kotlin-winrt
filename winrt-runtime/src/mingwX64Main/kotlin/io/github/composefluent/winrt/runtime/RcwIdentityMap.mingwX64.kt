@@ -758,7 +758,8 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             if (index < 0) return@withLock null
             val value = slots.value(index) as IWinRTObject?
             if (value == null) retireClearedLookup(index)
-            else lookup.remember(key, shape, slots.reader(index, value))
+            else if (hotOnly && lookup.observed) lookup.remember(key, shape, slots.reader(index, value))
+            else lookup.observe(key, shape)
             value
         }
     }
@@ -772,7 +773,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             if (found >= 0 && !replace) {
                 val current = slots.value(found) as IWinRTObject?
                 if (current != null) {
-                    lookup.remember(key, shape, slots.reader(found, current))
+                    lookup.observe(key, shape)
                     return current
                 }
             }
