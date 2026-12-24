@@ -129,13 +129,7 @@ internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
     val result = kotlin_winrt_classify_agility(pointer.value.toULong())
     val code = result.getIntAt(2)
     if (code < 0) {
-        // GetUnmarshalClass can set restricted error information. Capture it
-        // before Release can reenter COM and replace the thread's error state.
-        try {
-            throwHResultFailure(HResult(code), "IMarshal.GetUnmarshalClass")
-        } finally {
-            WinRTPlatformApi.releaseRaw(RawAddress(result.getLongAt(0)))
-        }
+        throwOwnedInterfaceResultFailure(code, RawAddress(result.getLongAt(0)), "IMarshal.GetUnmarshalClass")
     }
     return code != 0
 }
@@ -256,14 +250,7 @@ private fun queriedScalarArrayResult(pointer: RawAddress, interfaceId: Guid): Ve
         pointer.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
     )
     val hr = result.getIntAt(2)
-    val address = RawAddress(result.getLongAt(0))
-    if (hr < 0) {
-        try {
-            WinRTPlatformApi.checkSucceededRaw(hr)
-        } finally {
-            if (!PlatformAbi.isNull(address)) WinRTPlatformApi.releaseRaw(address)
-        }
-    }
+    if (hr < 0) throwQueriedGetterFailure(hr, RawAddress(result.getLongAt(0)))
     return result
 }
 
@@ -442,18 +429,15 @@ internal inline fun <T : Any> consumeAgileAsyncIfCompleted(
 private inline fun <T : Any> decodeOptionalQueriedInt32(result: Vector128, decode: (Int) -> T): T? {
     if (result.getIntAt(3) != 0) return null
     val hr = result.getIntAt(2)
-    if (hr < 0) checkFailedQueriedInt32(hr, RawAddress(result.getLongAt(0)))
+    if (hr < 0) throwQueriedGetterFailure(hr, RawAddress(result.getLongAt(0)))
     return decode(result.getIntAt(0))
 }
 
-// A failed getter still owns the queried interface. Translate the thread
-// error before Release can reenter COM and replace it.
-private fun checkFailedQueriedInt32(hr: Int, queried: RawAddress) {
-    try {
-        WinRTPlatformApi.checkSucceededRaw(hr)
-    } finally {
-        WinRTPlatformApi.releaseRaw(queried)
-    }
+// Only a failed getter transfers a query reference. Keep this Unit boundary
+// to avoid extra GC roots in callers that inline the successful read.
+@kotlin.native.NoInline
+private fun throwQueriedGetterFailure(hr: Int, queried: RawAddress) {
+    throwOwnedInterfaceResultFailure(hr, queried, "WinRT call")
 }
 
 /** C++/WinRT Commands().Size() keeps the returned interface in this apartment for one call. */
@@ -552,11 +536,7 @@ internal fun tryReadFreshSecondaryInt32(receiver: IWinRTObject, iidLow: Long, ii
                 val iid = Guid.fromAbiWords(iidLow, iidHigh)
                 throw WinRTUnsupportedOperationException("QueryInterface failed for $iid with ${KnownHResults.E_NOINTERFACE}", KnownHResults.E_NOINTERFACE)
             }
-            try {
-                WinRTPlatformApi.checkSucceededRaw(hr)
-            } finally {
-                if (owned != 0L) WinRTPlatformApi.releaseRaw(RawAddress(owned))
-            }
+            throwQueriedGetterFailure(hr, RawAddress(owned))
         }
         result.getIntAt(0).toLong()
     }
