@@ -83,8 +83,6 @@ internal class PlatformManagedComReferenceCounter(
         if (initializeStorage) pointer.set(ValueLayout.JAVA_LONG, initialStorageOffsetBytes, initialValue)
     }
     private val storageOffsetBytes = initialStorageOffsetBytes
-    private val storagePointer =
-        if (PlatformAbi.isNull(initialStorage)) requireNotNull(storage).asRawAddress() else initialStorage
 
     fun load(): Long = storage?.let { pointer ->
         longHandle.getVolatile(pointer, storageOffsetBytes) as Long
@@ -106,7 +104,9 @@ internal class PlatformManagedComReferenceCounter(
         objectMemoryView: OwnedNativeAllocation?,
         objectMemoryOffsetBytes: Long,
     ) {
-        if (storage == null) return
+        // Publish the very same cell used by load, store and compareAndSet.
+        val segment = storage ?: return
+        val storagePointer = RawAddress(segment.address() + storageOffsetBytes)
         if (objectMemoryView != null) {
             objectMemoryView.writePointer(
                 objectMemoryOffsetBytes + managedComReferenceCounterSlot * Long.SIZE_BYTES.toLong(),

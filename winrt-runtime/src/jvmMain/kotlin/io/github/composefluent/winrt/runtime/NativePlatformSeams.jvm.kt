@@ -74,7 +74,7 @@ actual class OwnedNativeAllocation internal constructor(
     internal val segment: MemorySegment,
     private val allocationAddress: Long,
 ) : AutoCloseable {
-    actual val pointer: RawAddress = segment.asRawAddress()
+    actual val pointer: RawAddress get() = segment.asRawAddress()
 
     internal actual fun writePointer(offsetBytes: Long, value: RawAddress) {
         segment.set(ValueLayout.JAVA_LONG, offsetBytes, value.value)
