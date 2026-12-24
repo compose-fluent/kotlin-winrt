@@ -557,7 +557,7 @@ private class Win64ComCallbackTrampoline private constructor(
             callbackAddress: Long,
         ): ByteArray {
             // Windows x64 ABI only: ARM64 must provide its own trampoline in an ARM64 source set.
-            val code = mutableListOf<Byte>()
+            val code = Win64CodeBuffer()
             val wordCount = parameterKinds.size
             // CsWinRT's typed unmanaged entry points receive floating arguments in XMMn.
             // Our generic word callback must copy those bits before shifting GPRs for context.
@@ -1083,19 +1083,39 @@ private fun invokeDirectRawWordCallback(
         platformHResultFromThrowable(error).value
     }
 
-private fun MutableList<Byte>.emit(vararg values: Int) {
+private class Win64CodeBuffer {
+    // The longest callback fits in 84 bytes plus four five-byte XMM moves. Recipes can grow.
+    private var bytes = ByteArray(104)
+    var size = 0
+        private set
+    val lastIndex: Int get() = size - 1
+
+    fun add(value: Byte) {
+        if (size == bytes.size) bytes = bytes.copyOf(size * 2)
+        bytes[size++] = value
+    }
+
+    operator fun set(index: Int, value: Byte) {
+        if (index !in 0 until size) throw IndexOutOfBoundsException()
+        bytes[index] = value
+    }
+
+    fun toByteArray(): ByteArray = bytes.copyOf(size)
+}
+
+private fun Win64CodeBuffer.emit(vararg values: Int) {
     values.forEach { value -> add(value.toByte()) }
 }
 
-private fun MutableList<Byte>.emitInt32(value: Int) {
+private fun Win64CodeBuffer.emitInt32(value: Int) {
     repeat(Int.SIZE_BYTES) { shift -> add((value ushr (shift * Byte.SIZE_BITS)).toByte()) }
 }
 
-private fun MutableList<Byte>.emitInt64(value: Long) {
+private fun Win64CodeBuffer.emitInt64(value: Long) {
     repeat(Long.SIZE_BYTES) { shift -> add((value ushr (shift * Byte.SIZE_BITS)).toByte()) }
 }
 
-private fun MutableList<Byte>.emitZeroStackWord(stackOffset: Int) {
+private fun Win64CodeBuffer.emitZeroStackWord(stackOffset: Int) {
     emit(0x48, 0x31, 0xC0)
     emit(0x48, 0x89, 0x44, 0x24, stackOffset)
 }
@@ -1321,7 +1341,7 @@ private object Win64ComRecipeThunkCache {
 
     private fun buildHResultCode(kinds: List<Win64ComRecipeFloatingPointKind>): ByteArray {
         if (Win64ComRecipeFloatingPointKind.HSTRING !in kinds) {
-            val code = mutableListOf<Byte>()
+            val code = Win64CodeBuffer()
             code.emitLoadVtableEntryFromInstanceAndSlot()
             kinds.forEachIndexed { index, kind ->
                 code.emitTailRecipeArgument(index, kind)
@@ -1336,7 +1356,7 @@ private object Win64ComRecipeThunkCache {
         val stringStorage = if (singleString) recipeHStringHeaderSizeBytes + singleStringBufferUnits * Char.SIZE_BYTES
             else kinds.hStringCount() * recipeHStringFrameSizeBytes
         val frameSize = alignedCallFrameSize(headerStart + stringStorage)
-        val code = mutableListOf<Byte>()
+        val code = Win64CodeBuffer()
         if (singleString) {
             // The caller supplies (this, slot, UTF-16 address, length). Tail-call the
             // owned-string helper before changing registers or reserving a stack frame.
@@ -1366,7 +1386,7 @@ private object Win64ComRecipeThunkCache {
         val headerStart = outgoingStackEnd(targetArgumentCount)
         val outputLocal = headerStart + kinds.hStringCount() * recipeHStringFrameSizeBytes
         val frameSize = alignedCallFrameSize(outputLocal + Long.SIZE_BYTES)
-        val code = mutableListOf<Byte>()
+        val code = Win64CodeBuffer()
 
         code.emitSubRsp(frameSize)
         code.emitZeroQwordRsp(outputLocal)
@@ -1391,7 +1411,7 @@ private object Win64ComRecipeThunkCache {
         val outputLocal = recordLocal + Long.SIZE_BYTES
         val headerStart = outputLocal + Long.SIZE_BYTES
         val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringFrameSizeBytes)
-        val code = mutableListOf<Byte>()
+        val code = Win64CodeBuffer()
 
         code.emitSubRsp(frameSize)
         // The thunk caller expands each HSTRING into address + length words, while the target
@@ -1426,7 +1446,7 @@ private object Win64ComRecipeThunkCache {
         val outputLocal = outgoingStackEnd(targetArgumentCount)
         val headerStart = outputLocal + (if (consumeReference) 3 else 1) * Long.SIZE_BYTES
         val frameSize = alignedCallFrameSize(headerStart + kinds.hStringCount() * recipeHStringFrameSizeBytes)
-        val code = mutableListOf<Byte>()
+        val code = Win64CodeBuffer()
 
         code.emitSubRsp(frameSize)
         code.emitZeroQwordRsp(outputLocal)
@@ -1457,7 +1477,7 @@ private object Win64ComRecipeThunkCache {
  * Failures retain the box in lane zero so Kotlin can capture error info before releasing it.
  * Success uses lane zero for the value, and bit 32 of lane one for non-null presence.
  */
-private fun MutableList<Byte>.emitReferenceScalarResult(boxLocal: Int) {
+private fun Win64CodeBuffer.emitReferenceScalarResult(boxLocal: Int) {
     val valueLocal = boxLocal + Long.SIZE_BYTES
     val hResultLocal = valueLocal + Long.SIZE_BYTES
     fun branch(condition: Int): Int {
@@ -1539,7 +1559,7 @@ private const val registerCodeR9 = 9
 private const val registerCodeR10 = 10
 private const val registerCodeR11 = 11
 
-private fun MutableList<Byte>.emitTailRecipeArgument(
+private fun Win64CodeBuffer.emitTailRecipeArgument(
     index: Int,
     kind: Win64ComRecipeFloatingPointKind,
 ) {
@@ -1562,7 +1582,7 @@ private fun MutableList<Byte>.emitTailRecipeArgument(
     }
 }
 
-private fun MutableList<Byte>.emitRecipeHStringHeaders(
+private fun Win64CodeBuffer.emitRecipeHStringHeaders(
     kinds: List<Win64ComRecipeFloatingPointKind>,
     headerStart: Int,
     frameSize: Int,
@@ -1599,7 +1619,7 @@ private fun MutableList<Byte>.emitRecipeHStringHeaders(
 // r10 holds the pinned input, r11 its UTF-16 length. The vtable slot is already in rax,
 // so edx is free until argument placement. Each short input gets a distinct stack buffer
 // for the whole call, including reentry. Other recipes supply a terminated buffer for long inputs.
-private fun MutableList<Byte>.emitTerminatedRecipeString(bufferOffset: Int, bounded: Boolean) {
+private fun Win64CodeBuffer.emitTerminatedRecipeString(bufferOffset: Int, bounded: Boolean) {
     val skip = if (bounded) null else {
         emit(0x41, 0x83, 0xFB, recipeHStringBufferUnits - 1) // cmp r11d, maximum short length
         emit(0x77, 0) // ja done
@@ -1636,13 +1656,13 @@ private fun MutableList<Byte>.emitTerminatedRecipeString(bufferOffset: Int, boun
     if (skip != null) patchShortJump(skip)
 }
 
-private fun MutableList<Byte>.patchShortJump(displacement: Int) {
+private fun Win64CodeBuffer.patchShortJump(displacement: Int) {
     val distance = size - displacement - 1
     require(distance <= Byte.MAX_VALUE) { "Win64 short branch exceeds its displacement range." }
     this[displacement] = distance.toByte()
 }
 
-private fun MutableList<Byte>.emitCallRecipeArgument(
+private fun Win64CodeBuffer.emitCallRecipeArgument(
     index: Int,
     kind: Win64ComRecipeFloatingPointKind,
     frameSize: Int,
@@ -1686,7 +1706,7 @@ private fun MutableList<Byte>.emitCallRecipeArgument(
     }
 }
 
-private fun MutableList<Byte>.emitRecipeRegisterArgument(
+private fun Win64CodeBuffer.emitRecipeRegisterArgument(
     targetPosition: Int,
     kind: Win64ComRecipeFloatingPointKind,
     sourceRegister: Int,
@@ -1703,7 +1723,7 @@ private fun MutableList<Byte>.emitRecipeRegisterArgument(
     }
 }
 
-private fun MutableList<Byte>.emitOutputArgument(
+private fun Win64CodeBuffer.emitOutputArgument(
     targetPosition: Int,
     outputLocal: Int,
 ) {
@@ -1715,7 +1735,7 @@ private fun MutableList<Byte>.emitOutputArgument(
     }
 }
 
-private fun MutableList<Byte>.emitLoadEntryArgumentToRegister(
+private fun Win64CodeBuffer.emitLoadEntryArgumentToRegister(
     position: Int,
     frameSize: Int,
     destinationRegister: Int,
@@ -1740,7 +1760,7 @@ private fun Int.gprRegisterCode(): Int = when (this) {
     else -> error("Unsupported Windows x64 integer register position $this.")
 }
 
-private fun MutableList<Byte>.emitMoveRegisterToXmm(
+private fun Win64CodeBuffer.emitMoveRegisterToXmm(
     xmmRegister: Int,
     sourceRegister: Int,
     isDouble: Boolean,
@@ -1753,17 +1773,17 @@ private fun MutableList<Byte>.emitMoveRegisterToXmm(
     emit(0x66, rex, 0x0F, 0x6E, 0xC0 or ((xmmRegister and 7) shl 3) or (sourceRegister and 7))
 }
 
-private fun MutableList<Byte>.emitZeroQwordRsp(offset: Int) {
+private fun Win64CodeBuffer.emitZeroQwordRsp(offset: Int) {
     emit(0x45, 0x31, 0xD2) // xor r10d, r10d
     emitStoreRspFromRegister(offset, registerCodeR10)
 }
 
-private fun MutableList<Byte>.emitLoadVtableEntryFromInstanceAndSlot() {
+private fun Win64CodeBuffer.emitLoadVtableEntryFromInstanceAndSlot() {
     emit(0x48, 0x8B, 0x01) // mov rax, [rcx]
     emit(0x48, 0x8B, 0x04, 0xD0) // mov rax, [rax + rdx * 8]
 }
 
-private fun MutableList<Byte>.emitSubRsp(value: Int) {
+private fun Win64CodeBuffer.emitSubRsp(value: Int) {
     if (value <= Byte.MAX_VALUE) {
         emit(0x48, 0x83, 0xEC, value)
     } else {
@@ -1772,7 +1792,7 @@ private fun MutableList<Byte>.emitSubRsp(value: Int) {
     }
 }
 
-private fun MutableList<Byte>.emitAddRsp(value: Int) {
+private fun Win64CodeBuffer.emitAddRsp(value: Int) {
     if (value <= Byte.MAX_VALUE) {
         emit(0x48, 0x83, 0xC4, value)
     } else {
@@ -1781,7 +1801,7 @@ private fun MutableList<Byte>.emitAddRsp(value: Int) {
     }
 }
 
-private fun MutableList<Byte>.emitStoreRspFromRegister(offset: Int, register: Int) {
+private fun Win64CodeBuffer.emitStoreRspFromRegister(offset: Int, register: Int) {
     val rex = 0x48 or if (register >= 8) 0x04 else 0
     if (offset in -128..127) {
         emit(rex, 0x89, 0x44 or ((register and 7) shl 3), 0x24, offset)
@@ -1791,7 +1811,7 @@ private fun MutableList<Byte>.emitStoreRspFromRegister(offset: Int, register: In
     }
 }
 
-private fun MutableList<Byte>.emitLoadRspToRegister(register: Int, offset: Int) {
+private fun Win64CodeBuffer.emitLoadRspToRegister(register: Int, offset: Int) {
     val rex = 0x48 or if (register >= 8) 0x04 else 0
     if (offset in -128..127) {
         emit(rex, 0x8B, 0x44 or ((register and 7) shl 3), 0x24, offset)
@@ -1801,7 +1821,7 @@ private fun MutableList<Byte>.emitLoadRspToRegister(register: Int, offset: Int) 
     }
 }
 
-private fun MutableList<Byte>.emitLoadDwordRspToRegister(register: Int, offset: Int) {
+private fun Win64CodeBuffer.emitLoadDwordRspToRegister(register: Int, offset: Int) {
     val rex = 0x40 or if (register >= 8) 0x04 else 0
     if (offset in -128..127) {
         emit(rex, 0x8B, 0x44 or ((register and 7) shl 3), 0x24, offset)
@@ -1811,41 +1831,41 @@ private fun MutableList<Byte>.emitLoadDwordRspToRegister(register: Int, offset: 
     }
 }
 
-private fun MutableList<Byte>.emitLoadQwordRspToXmm0(offset: Int) {
+private fun Win64CodeBuffer.emitLoadQwordRspToXmm0(offset: Int) {
     require(offset in 0..Byte.MAX_VALUE) { "Unsupported x64 XMM stack offset $offset." }
     emit(0xF3, 0x0F, 0x7E, 0x44, 0x24, offset)
 }
 
-private fun MutableList<Byte>.emitShiftLeftImmediate(register: Int, bits: Int) {
+private fun Win64CodeBuffer.emitShiftLeftImmediate(register: Int, bits: Int) {
     require(bits in 0..255) { "Unsupported x64 shift amount $bits." }
     val rex = 0x48 or if (register >= 8) 0x01 else 0
     emit(rex, 0xC1, 0xE0 or (register and 7), bits)
 }
 
-private fun MutableList<Byte>.emitOrRegisterImmediate(register: Int, value: Int) {
+private fun Win64CodeBuffer.emitOrRegisterImmediate(register: Int, value: Int) {
     require(value in Byte.MIN_VALUE..Byte.MAX_VALUE) { "Unsupported x64 immediate $value." }
     val rex = 0x48 or if (register >= 8) 0x01 else 0
     emit(rex, 0x83, 0xC8 or (register and 7), value)
 }
 
-private fun MutableList<Byte>.emitZeroRegister(register: Int) {
+private fun Win64CodeBuffer.emitZeroRegister(register: Int) {
     val rex = 0x40 or if (register >= 8) 0x05 else 0
     emit(rex, 0x31, 0xC0 or ((register and 7) shl 3) or (register and 7))
 }
 
-private fun MutableList<Byte>.emitTestRegister(register: Int, qword: Boolean) {
+private fun Win64CodeBuffer.emitTestRegister(register: Int, qword: Boolean) {
     val rex = (if (qword) 0x48 else 0x40) or if (register >= 8) 0x05 else 0
     emit(rex, 0x85, 0xC0 or ((register and 7) shl 3) or (register and 7))
 }
 
-private fun MutableList<Byte>.emitConditionalMoveZero(destination: Int, source: Int) {
+private fun Win64CodeBuffer.emitConditionalMoveZero(destination: Int, source: Int) {
     val rex = 0x48 or
         (if (destination >= 8) 0x04 else 0) or
         (if (source >= 8) 0x01 else 0)
     emit(rex, 0x0F, 0x44, 0xC0 or ((destination and 7) shl 3) or (source and 7))
 }
 
-private fun MutableList<Byte>.emitLoadEffectiveAddressRsp(register: Int, offset: Int) {
+private fun Win64CodeBuffer.emitLoadEffectiveAddressRsp(register: Int, offset: Int) {
     val rex = 0x48 or if (register >= 8) 0x04 else 0
     if (offset in -128..127) {
         emit(rex, 0x8D, 0x44 or ((register and 7) shl 3), 0x24, offset)
@@ -1855,7 +1875,7 @@ private fun MutableList<Byte>.emitLoadEffectiveAddressRsp(register: Int, offset:
     }
 }
 
-private fun MutableList<Byte>.emitStoreDwordFromEax(baseRegister: Int, offset: Int) {
+private fun Win64CodeBuffer.emitStoreDwordFromEax(baseRegister: Int, offset: Int) {
     require(baseRegister >= 8) { "The scalar-result record base must use an extended register." }
     val rex = 0x40 or 0x01
     if (offset == 0) {
@@ -1865,7 +1885,7 @@ private fun MutableList<Byte>.emitStoreDwordFromEax(baseRegister: Int, offset: I
     }
 }
 
-private fun MutableList<Byte>.emitStoreQwordFromRegister(baseRegister: Int, offset: Int, sourceRegister: Int) {
+private fun Win64CodeBuffer.emitStoreQwordFromRegister(baseRegister: Int, offset: Int, sourceRegister: Int) {
     require(baseRegister >= 8) { "The scalar-result record base must use an extended register." }
     val rex = 0x48 or 0x01 or if (sourceRegister >= 8) 0x04 else 0
     if (offset in -128..127) {
@@ -1876,7 +1896,7 @@ private fun MutableList<Byte>.emitStoreQwordFromRegister(baseRegister: Int, offs
     }
 }
 
-private fun MutableList<Byte>.emitMoveRegister(destination: Int, source: Int) {
+private fun Win64CodeBuffer.emitMoveRegister(destination: Int, source: Int) {
     val rex = 0x48 or
         (if (source >= 8) 0x04 else 0) or
         (if (destination >= 8) 0x01 else 0)
