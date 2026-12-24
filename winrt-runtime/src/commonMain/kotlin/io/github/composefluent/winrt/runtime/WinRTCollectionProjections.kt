@@ -314,14 +314,12 @@ object WinRTReferenceValueAdapters {
             override fun <R> withInputAbiAndPointerOut(
                 value: String,
                 action: (inputAbi: RawAddress, resultOut: RawAddress) -> R,
-            ): R = withNativeHStringReferenceAbi(value) { inputAbi, resultOut ->
-                action(inputAbi, resultOut)
-            }
+            ): R = withNativeHStringReferenceAbi(value, action)
 
             override fun <R> withInputAbiAndPointerOutRaw(
                 value: String,
                 action: RawAddressPairAction<R>,
-            ): R = withNativeHStringReferenceAbi(value, action)
+            ): R = withNativeHStringReferenceAbi(value, action::invoke)
 
             override fun <V> mapLookup(
                 reference: WinRTCollectionReferenceBase, values: WinRTReferenceValueAdapter<V>,
@@ -967,7 +965,10 @@ object WinRTReadOnlyListProjection {
         override fun get(index: Int): T =
             if (directSlots) vectorView.projectedListGet(index, elementAdapter)
             else vectorView.listGet(index, elementAdapter)
-        override fun indexOf(element: T): Int = vectorView.listIndexOf(element, elementAdapter)
+        override fun indexOf(element: T): Int =
+            if (directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
+                vectorView.comPtr.projectedStringIndexOf(element, WinRTCollectionSlots.VectorViewIndexOf, "IVectorView.IndexOf")
+            } else vectorView.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
         override fun close() = vectorView.close()
     }
@@ -1135,7 +1136,10 @@ object WinRTListProjection {
             layout.directSlots -> vector.projectedListGet(index, elementAdapter)
             else -> vector.listGet(index, elementAdapter)
         }
-        override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter)
+        override fun indexOf(element: T): Int =
+            if (layout.directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
+                owner.projectedStringIndexOf(element, WinRTCollectionSlots.VectorIndexOf, "IVector.IndexOf")
+            } else vector.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
         override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
         override fun set(index: Int, element: T): T =

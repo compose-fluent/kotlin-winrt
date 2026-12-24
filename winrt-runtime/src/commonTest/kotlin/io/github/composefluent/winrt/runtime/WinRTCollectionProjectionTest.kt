@@ -88,6 +88,10 @@ class WinRTCollectionProjectionTest {
                     assertEquals(2u, snapshot.size())
                     assertEquals(expected, vector.getElement(0u, strings))
                     assertEquals(expected, snapshot.getElement(0u, strings))
+                    if (adapter === strings) {
+                        val view = WinRTReadOnlyListProjection.fromBorrowedAbi(snapshot.pointer.asRawAddress(), strings)
+                        checkNotNull(view).use { assertEquals(1, it.indexOf("tail")) }
+                    }
                     checkNotNull(WinRTListProjection.fromBorrowedAbi(vector.pointer.asRawAddress(), adapter)).use { list ->
                         assertEquals(if (adapter === strings) item else "<$expected>", list[0])
                     }
@@ -183,6 +187,9 @@ class WinRTCollectionProjectionTest {
             inputs.forEach { list.add(it) }
             list.add("outer")
             assertEquals(inputs + listOf("nested", "outer"), list.toList())
+            assertEquals(1, list.indexOf("a\u0000b"))
+            assertEquals(4, list.indexOf(inputs.last()))
+            assertTrue("a" !in list)
 
             // First exposure may race after direct Native calls. All views own the same lifetime.
             val views = arrayOfNulls<ComObjectReference>(2)
@@ -190,6 +197,7 @@ class WinRTCollectionProjectionTest {
             views.forEach { assertSame(list.nativeObject, it) }
             assertEquals("outer", list.last())
             views[0]!!.close()
+            assertFailsWith<WinRTObjectDisposedException> { list.indexOf("closed") }
             assertFailsWith<WinRTObjectDisposedException> { list.size }
             assertFailsWith<WinRTObjectDisposedException> { list[0] }
         }

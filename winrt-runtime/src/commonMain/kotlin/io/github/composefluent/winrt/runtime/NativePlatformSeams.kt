@@ -145,7 +145,8 @@ internal fun interface RawAddressPairAction<R> {
  */
 internal inline fun <R> withNativeHStringReferenceAbi(
     value: String,
-    action: RawAddressPairAction<R>,
+    // Inline the caller here. A capturing SAM boxes primitive results such as a vector index.
+    action: (input: RawAddress, output: RawAddress) -> R,
 ): R {
     val length = winRTStringLength(value)
     // This operation exposes only the handle and the separate output word.
@@ -154,7 +155,7 @@ internal inline fun <R> withNativeHStringReferenceAbi(
     val pinnedValue = if (copyToScratch) value else winRTPinString(value, length)
     val frame = acquireScopedNativeHStringReferenceFrame(pinnedValue, length, copyToScratch)
     return try {
-        action.invoke(
+        action(
             scopedNativeHStringReferenceHandle(frame, length),
             scopedNativeHStringReferenceOut(frame),
         )

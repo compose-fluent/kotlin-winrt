@@ -213,6 +213,16 @@ internal fun ComPtr.projectedStringGet(index: Int): String {
     }
 }
 
+// Keep the existing owner for a projected string vector. The string scope's
+// output word holds both IndexOf outputs, just as in indexOfResult.
+internal fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int =
+    withNativeHStringReferenceAbi(value) { input, output ->
+        val found = RawObjectAbiSupport.invokeIndexOf(output) { indexOut, foundOut ->
+            withCallPointer { ComVtableInvoker.invokeArgs(it, slot, input, indexOut, foundOut) }
+        }
+        if (found) PlatformAbi.readInt32(output).toUInt().toIntChecked(operation) else -1
+    }
+
 internal fun ComPtr.projectedVectorSize(): Int =
     withCallPointer { readScalarGetterBits(it.asRawAddress(), WinRTCollectionSlots.VectorSize) }
         .toUInt().toIntChecked("IVector.Size")

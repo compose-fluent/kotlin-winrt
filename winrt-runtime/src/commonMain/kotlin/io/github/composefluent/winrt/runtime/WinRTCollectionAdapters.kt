@@ -47,7 +47,7 @@ class WinRTVectorListAdapter<T> private constructor(
 // Both public adapters and projected lists operate directly on the same vector.
 // A projected list needs only its own wrapper and its existing COM owner.
 internal fun <T> WinRTVectorViewReference.listIndexOf(element: T, adapter: WinRTReferenceValueAdapter<T>): Int {
-    if (adapter.valueAbi != null) return indexOfElement(8, element, adapter, "IVectorView.IndexOf")
+    if (adapter.valueAbi != null) return indexOfElement(WinRTCollectionSlots.VectorViewIndexOf, element, adapter, "IVectorView.IndexOf")
     val (found, index) = adapter.withInputAbi(element, ::indexOf)
     return if (found) index.toIntChecked("IVectorView.IndexOf") else -1
 }
@@ -59,7 +59,7 @@ internal fun <T> WinRTVectorReference.listIndexOf(
     adapter: WinRTReferenceValueAdapter<T>,
     marshaller: ((T) -> WinRTObjectMarshaler)? = null,
 ): Int {
-    if (adapter.valueAbi != null) return indexOfElement(9, element, adapter, "IVector.IndexOf")
+    if (adapter.valueAbi != null) return indexOfElement(WinRTCollectionSlots.VectorIndexOf, element, adapter, "IVector.IndexOf")
     val (found, index) = if (marshaller == null) adapter.withInputAbi(element, ::indexOf)
         else marshaller(element).use { indexOf(it.abi) }
     return if (found) index.toIntChecked("IVector.IndexOf") else -1

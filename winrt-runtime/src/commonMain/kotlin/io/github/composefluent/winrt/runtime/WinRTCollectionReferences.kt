@@ -11,6 +11,8 @@ internal object WinRTCollectionSlots {
     const val VectorGetAt: Int = 6
     const val VectorSize: Int = 7
     const val VectorGetView: Int = 8
+    internal const val VectorViewIndexOf: Int = 8
+    internal const val VectorIndexOf: Int = 9
     const val VectorRemoveAt: Int = 12
     const val VectorAppend: Int = 13
     const val VectorRemoveAtEnd: Int = 14
@@ -486,10 +488,10 @@ open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
     internal fun listSize(): Int = size().toIntChecked("IVectorView.Size")
 
     open fun indexOf(value: ComObjectReference): Pair<Boolean, UInt> =
-        invokeIndexOfMethodWithObjectArg(slot = 8, value = value)
+        invokeIndexOfMethodWithObjectArg(slot = WinRTCollectionSlots.VectorViewIndexOf, value = value)
 
     open fun indexOf(value: RawAddress): Pair<Boolean, UInt> =
-        invokeIndexOfAbiArg(slot = 8, value = value)
+        invokeIndexOfAbiArg(slot = WinRTCollectionSlots.VectorViewIndexOf, value = value)
 
     open fun getMany(startIndex: UInt, capacity: Int): List<IUnknownReference?> {
         require(capacity >= 0) { "capacity must be non-negative." }
@@ -545,10 +547,10 @@ open class WinRTVectorReference : WinRTCollectionReferenceBase {
         createVectorViewReference(winRTReadOwnedInterfaceGetter(this, WinRTCollectionSlots.VectorGetView), vectorViewInterfaceId)
 
     open fun indexOf(value: ComObjectReference): Pair<Boolean, UInt> =
-        invokeIndexOfMethodWithObjectArg(slot = 9, value = value)
+        invokeIndexOfMethodWithObjectArg(slot = WinRTCollectionSlots.VectorIndexOf, value = value)
 
     open fun indexOf(value: RawAddress): Pair<Boolean, UInt> =
-        invokeIndexOfAbiArg(slot = 9, value = value)
+        invokeIndexOfAbiArg(slot = WinRTCollectionSlots.VectorIndexOf, value = value)
 
     open fun setAt(index: UInt, value: ComObjectReference) {
         value.comPtr.withCallPointer { pointer -> setAt(index, pointer.asRawAddress()) }

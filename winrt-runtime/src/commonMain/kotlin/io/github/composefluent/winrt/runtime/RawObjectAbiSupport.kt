@@ -118,11 +118,18 @@ internal object RawObjectAbiSupport {
         project: (Boolean, UInt) -> R,
     ): R =
         acquireNativeScalarScratchFrame().use { frame ->
-            // The UInt32 index and Boolean occupy separate bytes of the eight-byte frame.
-            val foundOut = PlatformAbi.slice(frame.pointer, 4, 1)
-            WinRTPlatformApi.checkSucceededRaw(invoke(frame.pointer, foundOut))
-            project(PlatformAbi.readInt8(foundOut).toInt() != 0, frame.readInt32().toUInt())
+            project(invokeIndexOf(frame.pointer, invoke), frame.readInt32().toUInt())
         }
+
+    // A UInt32 index and the Boolean flag fit in a single eight-byte result slot.
+    inline fun invokeIndexOf(
+        indexOut: RawAddress,
+        invoke: (indexOut: RawAddress, foundOut: RawAddress) -> Int,
+    ): Boolean {
+        val foundOut = PlatformAbi.slice(indexOut, 4, 1)
+        WinRTPlatformApi.checkSucceededRaw(invoke(indexOut, foundOut))
+        return PlatformAbi.readInt8(foundOut).toInt() != 0
+    }
 
     // The count is a UInt32 next to a cleared span of owned COM pointers. Keep small
     // reads on the reentrant scratch stack without pinning large arrays to the thread.
