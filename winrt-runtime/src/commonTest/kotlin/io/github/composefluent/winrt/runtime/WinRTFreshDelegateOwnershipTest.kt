@@ -83,7 +83,7 @@ class WinRTFreshDelegateOwnershipTest {
         val order = StringBuilder()
         val first = IllegalStateException("first")
         val rejected = IllegalStateException("rejected")
-        val arguments = EncodedDelegateArguments(1, scoped = true)
+        val arguments = EncodedDelegateArguments(1)
         val failure = assertFailsWith<IndexOutOfBoundsException> {
             arguments.use {
                 it += AutoCloseable {

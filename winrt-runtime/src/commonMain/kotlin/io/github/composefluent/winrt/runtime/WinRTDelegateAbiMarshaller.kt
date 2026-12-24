@@ -115,7 +115,7 @@ internal object WinRTDelegateAbiMarshaller {
             "ABI argument count ${arguments.size} must match delegate parameter count ${descriptor.parameterKinds.size}."
         }
         val values = ArrayList<Any?>(descriptor.functionSignature.explicitParameterKinds.size)
-        val lease = EncodedDelegateArguments(arguments.size, scoped = false, values = values)
+        val lease = EncodedDelegateArguments(arguments.size, values)
         return ComWrappersSupport.withProjectionFailureCleanup(lease) {
             forEachEncodedArgument(descriptor, arguments, lease, emitAddress = { values.add(it) }) { values.add(it) }
             lease
@@ -131,7 +131,7 @@ internal object WinRTDelegateAbiMarshaller {
         crossinline call: (LongArray) -> R,
     ): R {
         try {
-            val owned = if (descriptor.mayOwnArguments) EncodedDelegateArguments(arguments.size, scoped = true) else null
+            val owned = if (descriptor.mayOwnArguments) EncodedDelegateArguments(arguments.size) else null
             return owned.use { call(encodeArgumentWords(descriptor, arguments, hasResultSlot, it)) }
         } finally {
             // Keep borrowed wrappers alive through call failure and argument cleanup.
@@ -762,29 +762,45 @@ private fun NativeStructAdapter<*>.writeProjected(value: Any?, destination: RawA
 
 // A declared parameter contributes at most one owner, even for a two-word array.
 internal class EncodedDelegateArguments(
-    capacity: Int,
-    val scoped: Boolean,
-    val values: List<Any?> = emptyList(),
+    private val capacity: Int,
+    private val encodedValues: List<Any?>? = null,
 ) : AutoCloseable {
-    private val owned = arrayOfNulls<AutoCloseable>(capacity)
+    // Only the independent lease carries a list. Synchronous calls write into ABI words.
+    val scoped: Boolean get() = encodedValues == null
+    val values: List<Any?> get() = encodedValues.orEmpty()
+
+    // Most calls own at most one input. Allocate the remaining slots only on demand.
+    private var first: AutoCloseable? = null
+    private var rest: Array<AutoCloseable?>? = null
     private var size = 0
 
     operator fun plusAssign(value: AutoCloseable) {
         // On a failed write, release the new owner and leave the registered prefix intact.
-        ComWrappersSupport.withProjectionFailureCleanup(owner = value) { owned[size] = value }
+        ComWrappersSupport.withProjectionFailureCleanup(owner = value) {
+            if (size >= capacity) throw IndexOutOfBoundsException(size.toString())
+            if (size == 1 && rest == null) rest = arrayOfNulls(capacity - 1)
+            setOwner(size, value)
+        }
         size++
+    }
+
+    private fun ownerAt(index: Int): AutoCloseable =
+        checkNotNull(if (index == 0) first else checkNotNull(rest)[index - 1])
+
+    private fun setOwner(index: Int, value: AutoCloseable?) {
+        if (index == 0) first = value else checkNotNull(rest)[index - 1] = value
     }
 
     fun writeStruct(value: Any?, adapter: NativeStructAdapter<*>): RawAddress {
         val layout = adapter.layout
         val destination = allocate(layout.sizeBytes, layout.alignmentBytes)
         val index = size - 1
-        val storage = checkNotNull(owned[index])
+        val storage = ownerAt(index)
         // Before the write commits only the storage is ours. On success the same
         // slot disposes initialized fields before giving the storage back.
         val initialized = AutoCloseable { storage.use { adapter.disposeAbi(destination) } }
         adapter.writeProjected(value, destination)
-        owned[index] = initialized
+        setOwner(index, initialized)
         return destination
     }
 
@@ -799,8 +815,8 @@ internal class EncodedDelegateArguments(
         var failure: Throwable? = null
         while (size > 0) {
             val index = --size
-            val item = checkNotNull(owned[index])
-            owned[index] = null
+            val item = ownerAt(index)
+            setOwner(index, null)
             failure = failure.attemptRelease { item.close() }
         }
         if (failure != null) throw failure
