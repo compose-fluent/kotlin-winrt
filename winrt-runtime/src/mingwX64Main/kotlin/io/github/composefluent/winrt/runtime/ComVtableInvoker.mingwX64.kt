@@ -12,6 +12,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_map_try_look
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_string_input_entry
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_has_key
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_try_lookup
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_vector_index_of
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_wide_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
 import kotlinx.cinterop.ByteVar
@@ -690,22 +691,35 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
     winRTDirectRawAddressToOpaquePointer(arg1),
 )
 
+// Decode failures inside the lease, before a possible final Release can replace the error info.
+private inline fun <R> ComPtr.withStringEntry(
+    slot: Int, value: String, invoke: (ULong, ULong, ULong, UInt) -> R,
+): R = withCallPointer { instance ->
+    val entry = nativeVtableEntryWord(instance, slot)
+    val length = value.length
+    val pinned = winRTPinStringSpan(value, length)
+    try {
+        invoke(
+            instance.value.toULong(), entry.toULong(),
+            winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+        )
+    } finally {
+        winRTKeepAlive(pinned)
+    }
+}
+
 internal actual fun ComPtr.hasStringMapKey(key: String): Boolean =
-    withCallPointer { instance ->
-        val entry = nativeVtableEntryWord(instance, WinRTCollectionSlots.MapHasKey)
-        val length = key.length
-        val pinned = winRTPinStringSpan(key, length)
-        val answer = try {
-            kotlin_winrt_hstring_map_has_key(
-                instance.value.toULong(), entry.toULong(),
-                winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
-            )
-        } finally {
-            winRTKeepAlive(pinned)
-        }
-        // Read error info before the lease can perform a final Release.
+    withStringEntry(WinRTCollectionSlots.MapHasKey, key) { instance, entry, chars, length ->
+        val answer = kotlin_winrt_hstring_map_has_key(instance, entry, chars, length)
         if (answer < 0) WinRTPlatformApi.checkSucceededRaw(answer)
         answer != 0
+    }
+
+internal actual fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int =
+    withStringEntry(slot, value) { instance, entry, chars, length ->
+        val result = kotlin_winrt_hstring_vector_index_of(instance, entry, chars, length)
+        if (result < 0) WinRTPlatformApi.checkSucceededRaw(result.toInt())
+        if (result == 0L) -1 else (result - 1L).toUInt().toIntChecked(operation)
     }
 
 internal actual fun <V> stringMapLookup(

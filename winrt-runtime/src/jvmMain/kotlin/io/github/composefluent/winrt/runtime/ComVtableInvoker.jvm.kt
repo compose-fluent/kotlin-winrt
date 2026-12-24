@@ -499,6 +499,18 @@ private fun ComPtr.invokeHasKey(input: RawAddress, result: RawAddress): Boolean 
         PlatformAbi.readInt8(result).toInt() != 0
     }
 
+// The HSTRING scope's output word holds both IndexOf outputs.
+internal actual fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int =
+    withNativeHStringReferenceAbi(value) { input, output ->
+        // A reentrant close may release the last reference and replace the thread's error info.
+        val found = withCallPointer { instance ->
+            RawObjectAbiSupport.invokeIndexOf(output) { indexOut, foundOut ->
+                ComVtableInvoker.invokeArgs(instance, slot, input, indexOut, foundOut)
+            }
+        }
+        if (found) PlatformAbi.readInt32(output).toUInt().toIntChecked(operation) else -1
+    }
+
 internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,
     values: WinRTReferenceValueAdapter<V>,
