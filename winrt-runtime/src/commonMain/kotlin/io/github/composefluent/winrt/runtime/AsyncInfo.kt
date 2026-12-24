@@ -40,22 +40,30 @@ class WinRTAsyncProgressReporter<T> internal constructor(
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
 
+    // Every GUID progress handler has the same ABI, independent of the operation's result type.
+    private object GuidProgress {
+        val call = prepareComMethodCall(
+            ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Struct(NativeAbiLayout.GUID)),
+        )
+    }
+
     private fun invokeProjectedHandler(pointer: RawComPtr, iid: Guid, sender: RawAddress, value: Any?) {
+        if (progressValueKind == WinRTDelegateValueKind.GUID && value is Guid) {
+            // The prepared signature is shared. Each nested Invoke owns its by-value argument.
+            acquireNativeStructScratchFrame(Guid.BYTE_SIZE.toLong(), Long.SIZE_BYTES.toLong(), clear = false).use { frame ->
+                frame.writeGuid(value)
+                val words = longArrayOf(sender.value, frame.pointer.value)
+                val hr = GuidProgress.call.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
+                WinRTPlatformApi.checkSucceededRaw(hr)
+            }
+            return
+        }
         val current = descriptor
         val selected = if (current != null && current.interfaceId == iid) current else
             WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, progressValueKind)).also { descriptor = it }
-        fun call(words: LongArray) {
+        WinRTDelegateAbiMarshaller.withArgumentWords(selected, listOf(sender, value), hasResultSlot = false) { words ->
             val hr = selected.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
             WinRTPlatformApi.checkSucceededRaw(hr)
-        }
-        // Keep the by-value GUID signature. Its address is valid only through this Invoke.
-        if (progressValueKind == WinRTDelegateValueKind.GUID && value is Guid) {
-            acquireNativeStructScratchFrame(Guid.BYTE_SIZE.toLong(), Long.SIZE_BYTES.toLong(), clear = false).use { frame ->
-                frame.writeGuid(value)
-                call(longArrayOf(sender.value, frame.pointer.value))
-            }
-        } else {
-            WinRTDelegateAbiMarshaller.withArgumentWords(selected, listOf(sender, value), hasResultSlot = false) { call(it) }
         }
     }
 }
