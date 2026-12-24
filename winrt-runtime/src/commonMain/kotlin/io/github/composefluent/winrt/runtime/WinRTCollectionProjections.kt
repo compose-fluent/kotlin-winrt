@@ -753,6 +753,17 @@ internal class CollectionLayouts<T>(private val element: WinRTReferenceValueAdap
         get() = cachedViewShape ?: ClosedProjectionShape(viewType.interfaceId, element.projectionMapping)
             .also { cachedViewShape = it }
 
+    // Explicit IIDs can differ from the default. Keep the mapping only,
+    // and resolve the type handle only when building a new wrapper.
+    @kotlin.concurrent.Volatile
+    private var cachedExplicitView: ClosedProjectionShape? = null
+
+    fun explicitViewShape(interfaceId: Guid): ClosedProjectionShape {
+        val recent = cachedExplicitView
+        if (recent != null && recent.interfaceId == interfaceId) return recent
+        return ClosedProjectionShape(interfaceId, element.projectionMapping).also { cachedExplicitView = it }
+    }
+
     @kotlin.concurrent.Volatile
     private var cachedVectorDescriptor: WinRTListProjection.Descriptor<T>? = null
     val vectorDescriptor: WinRTListProjection.Descriptor<T>
@@ -1031,7 +1042,7 @@ object WinRTReadOnlyListProjection {
     ): FromAbiHelper<T>? {
         if (PlatformAbi.isNull(pointer)) return null
         val shape = prepareCollectionInput(pointer, borrowed = false) {
-            ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping)
+            elementAdapter.collections.explicitViewShape(interfaceId)
         }
         return read(pointer, elementAdapter, shape) { vectorViewTypeHandle(elementAdapter, interfaceId) }
     }

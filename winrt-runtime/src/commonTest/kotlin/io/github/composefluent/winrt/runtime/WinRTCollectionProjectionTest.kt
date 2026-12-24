@@ -1540,7 +1540,12 @@ class WinRTCollectionProjectionTest {
                     }
                     WinRTReadOnlyListProjection.fromAbi(borrowed.acquireOwnedPointer().asRawAddress(), adapter)!!.use { projected ->
                         assertSame(projected, WinRTReadOnlyListProjection.fromBorrowedAbi(abi, adapter))
-                        val reader = WinRTReadOnlyListProjection.ownedReader(adapter, vectorViewInterfaceIdFor(adapter))
+                        val iid = vectorViewInterfaceIdFor(adapter)
+                        val alternate = vectorViewInterfaceIdFor(WinRTReferenceValueAdapters.string)
+                        assertEquals(alternate, adapter.collections.explicitViewShape(alternate).interfaceId)
+                        val owned = borrowed.acquireOwnedPointer().asRawAddress()
+                        assertSame(projected, WinRTReadOnlyListProjection.fromAbi(owned, adapter, iid))
+                        val reader = WinRTReadOnlyListProjection.ownedReader(adapter, iid)
                         assertSame(projected, reader.fromAbi(borrowed.acquireOwnedPointer().asRawAddress()))
                         assertEquals(listOf("one", "two"), projected.toList())
                     }
