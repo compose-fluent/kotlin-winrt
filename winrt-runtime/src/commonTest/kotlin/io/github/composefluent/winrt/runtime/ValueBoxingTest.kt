@@ -550,7 +550,7 @@ class ValueBoxingTest {
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(1, 2), Any::class))
         assertEquals(IID.IReferenceArrayOfInt32, referenceArrayIid(arrayOf(1, 2), Int::class))
         assertEquals(IID.IReferenceArrayOfInt32, referenceArrayIid(arrayOf<Any?>(1, 2), null))
-        assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(1, "text"), null))
+        assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(1, null, 2, "text"), null))
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(emptyArray<Any?>(), null))
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf<Any?>(null, null), null))
         assertEquals(IID.IReferenceArrayOfObject, referenceArrayIid(arrayOf(UnknownReferenceArrayElement), null))

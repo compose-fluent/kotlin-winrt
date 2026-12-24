@@ -435,12 +435,20 @@ internal object ValueBoxingMetadata {
     ): WinRTValueTypeMetadata {
         declaredElementType?.let { return descriptorForClass(it) ?: BuiltInValueTypes.objectMetadata }
         var inferredDescriptor: WinRTValueTypeMetadata? = null
+        val generation = referenceArgumentGeneration
         value.forEach { element ->
             if (element == null) {
                 return@forEach
             }
-            val descriptor = descriptorForValue(element) ?: return BuiltInValueTypes.objectMetadata
-            if (inferredDescriptor != null && inferredDescriptor != descriptor) {
+            // Reuse only an exact class within this scan. A registration can
+            // change the descriptor even when the next class is unchanged.
+            val previous = inferredDescriptor
+            val actual = if (previous != null) element::class else null
+            if (previous != null && previous.projectedClass == actual && generation === referenceArgumentGeneration) {
+                return@forEach
+            }
+            val descriptor = descriptorForValue(element, actual) ?: return BuiltInValueTypes.objectMetadata
+            if (previous != null && previous != descriptor) {
                 return BuiltInValueTypes.objectMetadata
             }
             inferredDescriptor = descriptor
