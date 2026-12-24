@@ -612,15 +612,22 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             // Temporary delegates release directly. Count only abandoned activations
             // and stop checking after this shard's initial budget has been spent.
             if (!activation || startupActivationsLeft == 0) return true
-            if (--startupActivationsLeft != 0 || !IdentityHeap.awaitingFirstCollection) return true
-            if (!cleanupArmed) {
-                scheduleCleanup()
-                cleanupArmed = true
-            }
-            IdentityHeap.requestInitialCollection(lockWord)
+            if (--startupActivationsLeft != 0) return true
+            requestStartupCollectionLocked()
         }
         if (requestCollection) GC.schedule()
         return true
+    }
+
+    // This branch runs at most once per shard. Keep its GC registration out of ordinary retirements.
+    @kotlin.native.NoInline
+    private fun requestStartupCollectionLocked(): Boolean {
+        if (!IdentityHeap.awaitingFirstCollection) return false
+        if (!cleanupArmed) {
+            scheduleCleanup()
+            cleanupArmed = true
+        }
+        return IdentityHeap.requestInitialCollection(lockWord)
     }
 
     private var slots = Slots(16)
