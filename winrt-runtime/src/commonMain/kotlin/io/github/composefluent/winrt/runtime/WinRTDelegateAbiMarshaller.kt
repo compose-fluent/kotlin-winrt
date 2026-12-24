@@ -60,7 +60,7 @@ internal object WinRTDelegateAbiMarshaller {
         arrayViewType.isInstance(kinds) && kinds.size == 2
 
     // Each callback can retain its own read-only list across reentrant calls.
-    private class ArgumentPair(private val first: Any?, private val second: Any?) : AbstractList<Any?>(), RandomAccess {
+    class ArgumentPair(private val first: Any?, private val second: Any?) : AbstractList<Any?>(), RandomAccess {
         override val size: Int get() = 2
 
         override fun get(index: Int): Any? = when (index) {

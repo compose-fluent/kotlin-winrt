@@ -176,6 +176,12 @@ internal actual fun <T : Any> singleValueList(value: T): List<T> = SingleValueLi
 
 internal actual fun decodedValueList(values: Array<Any?>): List<Any?> = values.asList()
 
+internal actual inline fun scalarCallbackValues(count: Int, read: (Int) -> Any?): List<Any?> =
+    when (count) {
+        2 -> WinRTDelegateAbiMarshaller.ArgumentPair(read(0), read(1))
+        else -> Array(count, read).asList()
+    }
+
 // Kotlin/Native's listOf(element) builds two arrays and an iterator. A decoded
 // element is already independent of the ABI buffer.
 private class SingleValueList<T : Any>(private val value: T) : AbstractList<T>(), RandomAccess {

@@ -490,6 +490,9 @@ internal actual fun <T : Any> singleValueList(value: T): List<T> = java.util.Col
 // read. Keep the snapshot in the original array and copy it in bulk for Java.
 internal actual fun decodedValueList(values: Array<Any?>): List<Any?> = DecodedValueList(values)
 
+internal actual inline fun scalarCallbackValues(count: Int, read: (Int) -> Any?): List<Any?> =
+    List(count, read)
+
 private class DecodedValueList(private val values: Array<Any?>) : AbstractList<Any?>(), RandomAccess {
     override val size: Int get() = values.size
     override fun iterator(): Iterator<Any?> = values.iterator()

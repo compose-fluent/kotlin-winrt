@@ -126,6 +126,10 @@ internal object WinRTDelegateCcwTemplates {
     )
 }
 
+// Native can fill a fixed snapshot directly. JVM callers receiving several
+// signatures benefit from reusing the existing ArrayList representation.
+internal expect inline fun scalarCallbackValues(count: Int, read: (Int) -> Any?): List<Any?>
+
 internal expect fun platformCreateDelegateReferenceValueCallback(): NativeCallbackHandle
 internal expect fun platformIndirectStructDelegateEntry(signature: ComMethodSignature): RawAddress
 
@@ -165,8 +169,10 @@ internal object WinRTDelegateInvocationSupport {
                 if (hasResult && result == 0L) return@invokeSafely KnownHResults.E_POINTER.value
                 val arguments = when (readers.size) {
                     0 -> emptyList()
-                    1 -> listOf(readers[0].fromBits(a))
-                    else -> List(readers.size) { index -> readers[index].fromBits(rawComCallbackWord(index, a, b, c, d, e, f)) }
+                    1 -> singleValueList(readers[0].fromBits(a))
+                    else -> scalarCallbackValues(readers.size) { index ->
+                        readers[index].fromBits(rawComCallbackWord(index, a, b, c, d, e, f))
+                    }
                 }
                 val value = boxedDelegateCallback(target)(arguments)
                 if (hasResult) WinRTDelegateAbiMarshaller.writeReturnValue(descriptor, value, RawAddress(result))
