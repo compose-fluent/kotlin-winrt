@@ -616,6 +616,45 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun raw_event_preserves_the_borrowed_sender_and_floating_point_bits() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = ParameterizedInterfaceId.createFromParameterizedInterface(
+            Guid(IID.EVENT_HANDLER_GENERIC), WinRTTypeSignature.float64(),
+        )
+        val kind = WinRTDelegateValueKind.DOUBLE
+        val descriptor = WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, kind))
+        val sender = Any()
+        val bits = 0xfff8_1234_89ab_cdefUL.toLong()
+        TestEventHost(retainHandler = true).use { host ->
+            host.createReference().use { owner ->
+                val source = EventHandlerEventSource<Double>(
+                    owner, iid, kind, IInspectableVftblSlots.FirstCustom, delegateDescriptor = descriptor,
+                )
+                var calls = 0
+                val handler = windows.foundation.EventHandler<Double> { from, value ->
+                    assertSame(sender, from)
+                    assertEquals(bits, value.toRawBits())
+                    calls++
+                }
+                source.subscribe(handler)
+                WinRTInspectableComObject.inspectableBox(sender).use { box ->
+                    val before = box.currentReferenceCount()
+                    box.createPrimaryReference().use { reference ->
+                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
+                            host.retainedHandler.asRawComPtr(), WinRTDelegateVftblSlots.Invoke,
+                            descriptor.functionSignature, longArrayOf(reference.pointer.asRawAddress().value, bits),
+                        ))
+                    }
+                    assertEquals(before, box.currentReferenceCount())
+                }
+                assertEquals(1, calls)
+                source.unsubscribe(handler)
+                assertEquals(RawAddress.Null, host.retainedHandler)
+            }
+        }
+    }
+
+    @Test
     fun prepared_event_handler_source_preserves_callbacks_and_registration_lifetime() {
         // CsWinRT's generated EventHandlerEventSource subclass selects its closed
         // delegate marshaler. Compare both legacy constructors and the static contract.

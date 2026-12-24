@@ -12,3 +12,5 @@ internal actual fun createCompactManagedCcwOwner(
 ): CompactManagedCcwOwner? = null
 
 internal actual fun preparedCompactDelegateLayout(definition: WinRTCcwDefinition): PreparedCompactDelegateLayout? = null
+
+internal actual fun platformRawEventEntryPoint(signature: ComMethodSignature): RawAddress = RawAddress.Null

@@ -61,9 +61,16 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         this.delegateDescriptor = delegateDescriptor
     }
 
-    internal override fun compactRegistrationLayout(): PreparedCompactDelegateLayout? =
-        if (hasStaticEntryPoint) preparedCompactDelegateLayout(WinRTDelegateCcwTemplates.static(delegateDescriptor, abiEntryPoint))
-        else null
+    internal override fun createCompactRegistration(handler: EventHandler<TArgs>): RawAddress {
+        val entry = if (hasStaticEntryPoint) abiEntryPoint else {
+            if (FeatureSwitches.traceCcw || delegateDescriptor.returnKind != WinRTDelegateValueKind.UNIT) return RawAddress.Null
+            platformRawEventEntryPoint(delegateDescriptor.functionSignature)
+        }
+        if (entry == RawAddress.Null) return RawAddress.Null
+        val layout = preparedCompactDelegateLayout(WinRTDelegateCcwTemplates.static(delegateDescriptor, entry))
+            ?: return RawAddress.Null
+        return layout.createEventReference(if (hasStaticEntryPoint) handler else RawEventCallback(handler, argsKind))
+    }
 
     internal override fun createRegistrationHost(handler: EventHandler<TArgs>): WinRTInspectableComObject {
         // The raw template exposes the same boxed callable as createMarshaler.
@@ -91,10 +98,13 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
 
     // The raw and boxed entries share the same handler and argument shape. The
     // native host can retain this capture independently of the source wrapper.
-    private class RawEventCallback<T>(
+    internal class RawEventCallback<T>(
         private val handler: EventHandler<T>,
         private val argsKind: WinRTDelegateValueKind,
     ) : WinRTRawDelegateCallback {
+        // The compact path admits only a state that dispatches through itself.
+        internal val eventState get() = handler as EventSourceState.Callback<*>
+
         @Suppress("UNCHECKED_CAST")
         override fun invoke(arguments: List<Any?>) = handler(arguments[0], arguments[1] as T)
 

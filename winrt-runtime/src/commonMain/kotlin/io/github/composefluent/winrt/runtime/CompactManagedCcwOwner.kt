@@ -33,7 +33,7 @@ internal interface WinRTDelegateHandleStorage {
 internal interface PreparedCompactDelegateLayout : WinRTDelegateHandleStorage {
     override val delegateHost: WinRTInspectableComObject? get() = null
     fun createTransferredReference(target: Any, type: WinRTDelegateDescriptor): WinRTDelegateReference
-    fun createEventReference(state: EventSourceState.Callback<*>): RawAddress
+    fun createEventReference(target: Any): RawAddress
     fun tryCreatePrimaryReference(handle: WinRTDelegateHandle, target: Any): WinRTDelegateReference?
     fun tryAcquireMarshalingReference(handle: WinRTDelegateHandle, target: Any, inspectable: Boolean): RawAddress
     fun tryCreateInterfaceReference(handle: WinRTDelegateHandle, target: Any, interfaceId: Guid): ComObjectReference?
@@ -43,3 +43,5 @@ internal interface PreparedCompactDelegateLayout : WinRTDelegateHandleStorage {
 }
 
 internal expect fun preparedCompactDelegateLayout(definition: WinRTCcwDefinition): PreparedCompactDelegateLayout?
+
+internal expect fun platformRawEventEntryPoint(signature: ComMethodSignature): RawAddress

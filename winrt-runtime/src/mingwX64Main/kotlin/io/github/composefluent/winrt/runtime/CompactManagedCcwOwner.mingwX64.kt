@@ -10,6 +10,7 @@ package io.github.composefluent.winrt.runtime
 import io.github.composefluent.winrt.runtime.nativeapi.*
 import kotlinx.atomicfu.atomic
 import kotlinx.cinterop.COpaque
+import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.asStableRef
 import kotlinx.cinterop.rawValue
@@ -48,6 +49,41 @@ internal actual fun createCompactManagedCcwOwner(
 
 internal actual fun preparedCompactDelegateLayout(definition: WinRTCcwDefinition): PreparedCompactDelegateLayout? =
     compactOwnerTemplate(definition)
+
+private typealias EventPointer = COpaquePointer?
+
+// The two pointer parameters are fixed. Select the exact third ABI carrier,
+// including XMM2 for Float/Double, without a per-signature callback trampoline.
+internal actual fun platformRawEventEntryPoint(signature: ComMethodSignature): RawAddress {
+    val kinds = signature.explicitParameterKinds
+    if (signature.resultKind != ComAbiValueKind.Int32 || kinds.size != 2 || kinds[0] != ComAbiValueKind.Pointer) {
+        return RawAddress.Null
+    }
+    val entry: COpaquePointer = when (kinds[1]) {
+        ComAbiValueKind.Int8 -> staticCFunction { p: EventPointer, s: EventPointer, v: Byte -> rawEvent(p, s, v.toLong()) }
+        ComAbiValueKind.Int16 -> staticCFunction { p: EventPointer, s: EventPointer, v: Short -> rawEvent(p, s, v.toLong()) }
+        ComAbiValueKind.Int32 -> staticCFunction { p: EventPointer, s: EventPointer, v: Int -> rawEvent(p, s, v.toLong()) }
+        ComAbiValueKind.Int64 -> staticCFunction { p: EventPointer, s: EventPointer, v: Long -> rawEvent(p, s, v) }
+        ComAbiValueKind.Float -> staticCFunction { p: EventPointer, s: EventPointer, v: Float ->
+            rawEvent(p, s, v.toRawBits().toLong())
+        }
+        ComAbiValueKind.Double -> staticCFunction { p: EventPointer, s: EventPointer, v: Double ->
+            rawEvent(p, s, v.toRawBits())
+        }
+        ComAbiValueKind.Pointer -> staticCFunction { p: EventPointer, s: EventPointer, v: EventPointer ->
+            rawEvent(p, s, v.asRawAddress().value)
+        }
+        is ComAbiValueKind.Struct -> return RawAddress.Null
+    }
+    return entry.asRawAddress()
+}
+
+private fun rawEvent(self: EventPointer, sender: EventPointer, args: Long): Int = try {
+    val target = winRTProjectionInboundManagedValue(self.asRawAddress().value) as? WinRTRawDelegateCallback
+    if (target == null) KnownHResults.E_POINTER.value else target.invoke(sender.asRawAddress().value, args, 0, 0, 0, 0, 0)
+} catch (failure: Throwable) {
+    winRTProjectionInboundFailure(failure)
+}
 
 @GCUnsafeCall("kotlin_winrt_managed_owner_enable_registered_weak")
 private external fun enableRegisteredWeakSource(address: Long)
@@ -157,8 +193,8 @@ private class CompactManagedOwnerTemplate(val address: Long, val descriptor: Com
     override fun createTransferredReference(target: Any, type: WinRTDelegateDescriptor): WinRTDelegateReference =
         WinRTDelegateReference.adoptPrimary(transferredPointer(target, event = 0), type, descriptor.marshalingType)
 
-    override fun createEventReference(state: EventSourceState.Callback<*>): RawAddress =
-        transferredPointer(state, event = 1)
+    override fun createEventReference(target: Any): RawAddress =
+        transferredPointer(target, event = 1)
 
     override fun tryAcquireMarshalingReference(handle: WinRTDelegateHandle, target: Any, inspectable: Boolean): RawAddress {
         if (inspectable && descriptor.shape.inspectableInterfaceIndex < 0) return RawAddress.Null
@@ -414,12 +450,15 @@ private fun existingCompactManagedOwnerBinding(address: Long): ManagedComInbound
         .asStableRef<NativeManagedComHostMemory>().get().binding
 }
 
+private fun eventState(target: Any?): EventSourceState.Callback<*> =
+    if (target is EventSourceState.Callback<*>) target
+    else (target as EventHandlerEventSource.RawEventCallback<*>).eventState
+
 // The last unadopted reference pins its callback through retirement. Adopted
 // owners instead run the same cleanup from the full host on COM/tracker release.
 private fun retireCompactEvent(targetHandle: Long) {
     try {
-        val state = dereferenceExternalRCRefOrNull(nativeAddressBits(targetHandle)) as EventSourceState.Callback<*>
-        state.close()
+        eventState(dereferenceExternalRCRefOrNull(nativeAddressBits(targetHandle))).close()
     } catch (_: Throwable) {
         // IUnknown.Release has no failure result. Never unwind through native code.
     }
@@ -442,7 +481,7 @@ private fun promoteCompactManagedOwnerCallback(address: Long): Int = try {
                 kotlin_winrt_managed_owner_baseline_released(address) != 0, allocation,
             )
             if (kotlin_winrt_managed_owner_is_event(address) != 0) {
-                val state = target as EventSourceState.Callback<*>
+                val state = eventState(target)
                 host.addCleanupAction(state.getWeakReferenceForCache())
                 event = state
             }

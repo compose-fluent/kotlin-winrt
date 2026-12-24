@@ -44,7 +44,7 @@ abstract class EventSource<T : Any> private constructor(
     // Static entries can use the callback itself as the COM target. Custom
     // marshalers continue to supply and own their handle.
     internal open fun createRegistrationHost(handler: T): WinRTInspectableComObject? = null
-    internal open fun compactRegistrationLayout(): PreparedCompactDelegateLayout? = null
+    internal open fun createCompactRegistration(handler: T): RawAddress = RawAddress.Null
 
     protected abstract fun createEventSourceState(): EventSourceState<T>
 
@@ -79,9 +79,8 @@ abstract class EventSource<T : Any> private constructor(
                 if (useCompactManagedCcwOwner && addHandler == null && state === invoke &&
                     state is EventSourceState.Callback<*>
                 ) {
-                    val layout = compactRegistrationLayout()
-                    if (layout != null) {
-                        val pointer = layout.createEventReference(state)
+                    val pointer = createCompactRegistration(invoke)
+                    if (pointer != RawAddress.Null) {
                         try {
                             state.initializeCompactEvent(pointer)
                             registerPointer(state, pointer, knownPublisher)
