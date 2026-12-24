@@ -265,6 +265,27 @@ private object ComCallbacks {
     private val callbackEntries = ConcurrentCacheMap<Long, RegisteredCallback>()
     private val nextCallbackId = AtomicLong(1)
 
+    private const val RAW_WORD_COUNT = 7
+
+    private object CallbackBridge {
+        val handle = lookup.findStatic(
+            ComCallbacks::class.java, "invokeCallbackBridge",
+            MethodType.methodType(Int::class.javaPrimitiveType, Long::class.javaPrimitiveType, Array<Any?>::class.java),
+        )
+    }
+
+    private object WordBridge {
+        val handle = lookup.findStatic(
+            ComCallbacks::class.java, "invokeRawWordCallbackDirect",
+            MethodType.methodType(
+                Int::class.javaPrimitiveType, ComRawWordCallback::class.java,
+                *Array(RAW_WORD_COUNT) { Long::class.javaPrimitiveType!! },
+            ),
+        )
+    }
+
+    private val wordFilters = HashMap<ComAbiValueKind, MethodHandle>(10)
+
     fun createCallback(
         key: CallbackSignature,
         callback: (List<Any?>) -> Int,
@@ -274,18 +295,7 @@ private object ComCallbacks {
         }
 
         val callbackId = nextCallbackId()
-
-        val baseHandle =
-            lookup.findStatic(
-                ComCallbacks::class.java,
-                "invokeCallbackBridge",
-                MethodType.methodType(
-                    Int::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                    Array<Any?>::class.java,
-                ),
-            )
-        val boundHandle = MethodHandles.insertArguments(baseHandle, 0, callbackId)
+        val boundHandle = MethodHandles.insertArguments(CallbackBridge.handle, 0, callbackId)
         val collectedHandle = boundHandle.asCollector(Array<Any?>::class.java, key.parameterKinds.size)
         val exactHandle =
             collectedHandle.asType(
@@ -309,43 +319,23 @@ private object ComCallbacks {
         require(key.resultKind == ComAbiValueKind.Int32) {
             "Only int32-return callbacks are supported."
         }
-        require(key.parameterKinds.size <= 7) {
+        require(key.parameterKinds.size <= RAW_WORD_COUNT) {
             "Raw-word COM callbacks support at most seven carriers, got ${key.parameterKinds}."
         }
         require(key.parameterKinds.none { it is ComAbiValueKind.Struct }) {
             "Raw-word callbacks do not materialize by-value struct carriers: ${key.parameterKinds}."
         }
 
-        var target =
-            lookup.findStatic(
-                ComCallbacks::class.java,
-                "invokeRawWordCallbackDirect",
-                MethodType.methodType(
-                    Int::class.javaPrimitiveType,
-                    ComRawWordCallback::class.java,
-                    Long::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                    Long::class.javaPrimitiveType,
-                ),
-            )
-        target = MethodHandles.insertArguments(target, 0, callback)
-        while (target.type().parameterCount() > key.parameterKinds.size) {
-            target = MethodHandles.insertArguments(target, key.parameterKinds.size, 0L)
+        // callbackParameterKinds() owns the list. Each filter already has the exact FFM carrier type.
+        val count = key.parameterKinds.size
+        var target = WordBridge.handle.bindTo(callback)
+        if (count < RAW_WORD_COUNT) {
+            target = MethodHandles.insertArguments(target, count, *Array(RAW_WORD_COUNT - count) { 0L })
         }
-        target = MethodHandles.filterArguments(
+        val exactHandle = MethodHandles.filterArguments(
             target,
             0,
-            *key.parameterKinds.map(::rawWordFilter).toTypedArray(),
-        )
-        val exactHandle = target.asType(
-            MethodType.methodType(
-                Int::class.javaPrimitiveType,
-                key.parameterKinds.map(::carrierClass),
-            ),
+            *Array(count) { rawWordFilter(key.parameterKinds[it]) },
         )
         val callbackArena = Arena.ofShared()
         return try {
@@ -420,23 +410,27 @@ private object ComCallbacks {
         }
     }
 
+    // Only unbound filters for the seven primitive carriers enter this map.
+    @Synchronized
     private fun rawWordFilter(kind: ComAbiValueKind): MethodHandle =
-        when (kind) {
-            ComAbiValueKind.Pointer -> rawWordFilter("rawPointerWord", MemorySegment::class.java)
-            ComAbiValueKind.Int8 -> rawWordFilter("rawInt8Word", Byte::class.javaPrimitiveType!!)
-            ComAbiValueKind.Int16 -> rawWordFilter("rawInt16Word", Short::class.javaPrimitiveType!!)
-            ComAbiValueKind.Int32 -> rawWordFilter("rawInt32Word", Int::class.javaPrimitiveType!!)
-            ComAbiValueKind.Int64 -> MethodHandles.identity(Long::class.javaPrimitiveType!!)
-            ComAbiValueKind.Float -> rawWordFilter("rawFloatWord", Float::class.javaPrimitiveType!!)
-            ComAbiValueKind.Double -> rawWordFilter("rawDoubleWord", Double::class.javaPrimitiveType!!)
-            is ComAbiValueKind.Struct -> error("Struct callbacks use the compatibility callback path.")
+        wordFilters.getOrPut(kind) {
+            when (kind) {
+                ComAbiValueKind.Pointer -> rawWordFilter("rawPointerWord", kind)
+                ComAbiValueKind.Int8 -> rawWordFilter("rawInt8Word", kind)
+                ComAbiValueKind.Int16 -> rawWordFilter("rawInt16Word", kind)
+                ComAbiValueKind.Int32 -> rawWordFilter("rawInt32Word", kind)
+                ComAbiValueKind.Int64 -> MethodHandles.identity(Long::class.javaPrimitiveType!!)
+                ComAbiValueKind.Float -> rawWordFilter("rawFloatWord", kind)
+                ComAbiValueKind.Double -> rawWordFilter("rawDoubleWord", kind)
+                is ComAbiValueKind.Struct -> error("Struct callbacks use the compatibility callback path.")
+            }
         }
 
-    private fun rawWordFilter(name: String, carrier: Class<*>): MethodHandle =
+    private fun rawWordFilter(name: String, kind: ComAbiValueKind): MethodHandle =
         lookup.findStatic(
             ComCallbacks::class.java,
             name,
-            MethodType.methodType(Long::class.javaPrimitiveType, carrier),
+            MethodType.methodType(Long::class.javaPrimitiveType, carrierClass(kind)),
         )
 
     @JvmStatic
