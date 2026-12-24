@@ -436,6 +436,7 @@ internal object ValueBoxingMetadata {
         declaredElementType?.let { return descriptorForClass(it) ?: BuiltInValueTypes.objectMetadata }
         var inferredDescriptor: WinRTValueTypeMetadata? = null
         val generation = referenceArgumentGeneration
+        var intrinsic: KClass<*>? = null
         value.forEach { element ->
             if (element == null) {
                 return@forEach
@@ -443,11 +444,22 @@ internal object ValueBoxingMetadata {
             // Reuse only an exact class within this scan. A registration can
             // change the descriptor even when the next class is unchanged.
             val previous = inferredDescriptor
-            val actual = if (previous != null) element::class else null
-            if (previous != null && previous.projectedClass == actual && generation === referenceArgumentGeneration) {
-                return@forEach
+            var actual: KClass<*>? = null
+            if (previous != null && generation === referenceArgumentGeneration) {
+                // All built-in scalars are final. Custom types need an exact
+                // match to keep a subclass's own ABI descriptor.
+                val known = intrinsic
+                if (known != null) {
+                    if (known.isInstance(element)) return@forEach
+                } else {
+                    actual = element::class
+                    if (previous.projectedClass == actual) return@forEach
+                }
             }
             val descriptor = descriptorForValue(element, actual) ?: return BuiltInValueTypes.objectMetadata
+            if (previous == null && descriptor.propertyType?.let(BuiltInValueTypes::scalarProperty) === descriptor) {
+                intrinsic = descriptor.projectedClass
+            }
             if (previous != null && previous != descriptor) {
                 return BuiltInValueTypes.objectMetadata
             }
