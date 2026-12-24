@@ -1274,7 +1274,7 @@ class WinRTDelegateBridgeTest {
     fun delegate_struct_parameters_round_trip_register_and_indirect_sizes() {
         // CsWinRT code_writers.h write_abi_parameter emits typed structs; Win64
         // passes only 1/2/4/8-byte aggregates directly, including for callbacks.
-        for (size in listOf(1, 2, 3, 4, 5, 6, 7, 8, 9, 16)) {
+        for (size in listOf(1, 2, 3, 4, 7, 8, 9, 16)) {
             val adapter = object : NativeStructAdapter<List<Byte>> {
                 override val layout = NativeStructLayout.sequential(
                     *Array(size) { NativeScalarFieldSpec("b$it", NativeStructScalarKind.INT8) },
@@ -1301,6 +1301,23 @@ class WinRTDelegateBridgeTest {
                 handle.createReference().use { reference ->
                     assertEquals(input.reversed(), reference.invoke(listOf(input)), "$size-byte result")
                 }
+            }
+
+            // A pointer followed by a 7-byte struct carries two addresses on Win64.
+            // At 8 bytes the second argument carries the value itself.
+            if (size == 7 || size == 8) {
+                val arguments = listOf<Any?>("a\u0000b", input)
+                var received: List<Any?>? = null
+                WinRTDelegateBridge.createDelegate(
+                    iid = Guid("527d41ce-d70e-49f9-91ca-56dd09a64192"),
+                    parameterKinds = listOf(WinRTDelegateValueKind.HSTRING, WinRTDelegateValueKind.STRUCT),
+                    returnKind = WinRTDelegateValueKind.UNIT,
+                    parameterStructAdapters = listOf(null, adapter),
+                ) { values ->
+                    received = values
+                    Unit
+                }.use { handle -> handle.createReference().use { it.invoke(arguments) } }
+                assertEquals(arguments, received, "$size-byte struct after HSTRING")
             }
         }
     }

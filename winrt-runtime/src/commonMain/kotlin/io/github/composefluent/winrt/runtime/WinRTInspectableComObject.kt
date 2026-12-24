@@ -104,6 +104,14 @@ class WinRTInspectableMethodDefinition private constructor(
 
     internal constructor(
         signature: ComMethodSignature,
+        abiEntryPoint: RawAddress,
+        managedRawWordHandler: ManagedComRawWordCallback,
+    ) : this(signature, managedRawWordHandler) {
+        this.abiEntryPoint = abiEntryPoint
+    }
+
+    internal constructor(
+        signature: ComMethodSignature,
         handler: (List<Any?>) -> Int,
         rawWordHandler: ComRawWordCallback,
     ) : this(

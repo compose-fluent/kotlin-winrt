@@ -56,6 +56,40 @@ internal object WinRTDelegateAbiMarshaller {
         ) { index, _ -> descriptor.parameterStructAdapter(index) }
     }
 
+    fun hasFixedPair(kinds: List<WinRTDelegateValueKind>): Boolean =
+        arrayViewType.isInstance(kinds) && kinds.size == 2
+
+    // Each callback can retain its own read-only list across reentrant calls.
+    private class ArgumentPair(private val first: Any?, private val second: Any?) : AbstractList<Any?>(), RandomAccess {
+        override val size: Int get() = 2
+
+        override fun get(index: Int): Any? = when (index) {
+            0 -> first
+            1 -> second
+            else -> throw IndexOutOfBoundsException(index.toString())
+        }
+    }
+
+    // A fixed array view can still change its elements during a reentrant first projection.
+    fun decodeIndirectPair(descriptor: WinRTDelegateDescriptor, first: RawAddress, second: RawAddress): List<Any?> {
+        fun decode(index: Int, value: RawAddress): Any? {
+            val kind = descriptor.parameterKinds[index]
+            if (kind == WinRTDelegateValueKind.UINT8_ARRAY) {
+                // A changed descriptor must fail at the same read as the boxed decoder.
+                val words = arrayListOf(first, second)
+                return decodeUInt8Array(words[index], words[index + 1])
+            }
+            val adapter = descriptor.parameterStructAdapter(index)
+            return when (kind) {
+                WinRTDelegateValueKind.OBJECT -> WinRTObjectMarshaller.fromAbi(value)
+                WinRTDelegateValueKind.GUID -> PlatformAbi.readGuid(value)
+                WinRTDelegateValueKind.STRUCT -> adapter?.readProjected(value) ?: value
+                else -> decodeArgument(kind, value, adapter)
+            }
+        }
+        return ArgumentPair(decode(0, first), decode(1, second))
+    }
+
     internal fun decodeRawWordArgument(
         kind: WinRTDelegateValueKind,
         word: Long,

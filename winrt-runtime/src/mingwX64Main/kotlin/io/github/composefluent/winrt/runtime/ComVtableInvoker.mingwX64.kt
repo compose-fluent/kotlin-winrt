@@ -517,6 +517,17 @@ private object NativeCallbackRegistry {
 private fun NativeAbiLayout.isWin64RegisterStruct(): Boolean =
     byteSize in 1L..8L && (byteSize and (byteSize - 1L)) == 0L
 
+internal actual fun platformIndirectStructDelegateEntry(signature: ComMethodSignature): RawAddress {
+    val kinds = signature.explicitParameterKinds
+    if (signature.resultKind != ComAbiValueKind.Int32 || kinds.size != 2 ||
+        kinds[0] != ComAbiValueKind.Pointer
+    ) return RawAddress.Null
+    val layout = (kinds[1] as? ComAbiValueKind.Struct)?.layout ?: return RawAddress.Null
+    if (layout.isWin64RegisterStruct()) return RawAddress.Null
+    // Invoke is the first custom IUnknown slot. Only its physical Win64 carriers are pointers.
+    return platformManagedComPointerMethodEntry(0, ComMethodSignatures.HResult_Ptr_Ptr)
+}
+
 private class RegisteredNativeCallback(
     val parameterKinds: List<ComAbiValueKind>,
     val callback: (List<Any?>) -> Int,

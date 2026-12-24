@@ -65,6 +65,8 @@ internal actual fun platformManagedComBaseTrustEntry(): RawAddress =
 
 internal actual fun platformManagedComPointerMethodEntry(index: Int, signature: ComMethodSignature): RawAddress = RawAddress.Null
 
+internal actual fun platformIndirectStructDelegateEntry(signature: ComMethodSignature): RawAddress = RawAddress.Null
+
 internal actual fun platformCreateInspectableQueryInterfaceCallback(): NativeCallbackHandle =
     ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) {
             thisWord, interfaceIdWord, resultWord, _, _, _, _ ->

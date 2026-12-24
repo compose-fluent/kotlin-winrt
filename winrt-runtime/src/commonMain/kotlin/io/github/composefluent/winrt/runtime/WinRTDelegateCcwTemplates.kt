@@ -80,14 +80,13 @@ internal object WinRTDelegateCcwTemplates {
                 signature = descriptor.functionSignature,
                 abiEntryPoint = entryPoint,
             )
-        } ?: WinRTInspectableMethodDefinition(
-            signature = descriptor.functionSignature,
-            managedRawWordHandler = if (rawWords) rawInvoke else WinRTDelegateInvocationSupport.scalarCallback(descriptor),
-        ) { managedValue, rawArguments ->
-            // The vtable bridge gives this method an independent list on every invocation.
-            WinRTDelegateInvocationSupport.invoke(
-                descriptor, boxedDelegateCallback(managedValue), rawArguments, ownsArgumentList = true,
-            )
+        } ?: run {
+            val words = if (rawWords) rawInvoke else WinRTDelegateInvocationSupport.scalarCallback(descriptor)
+            if (words == null) WinRTDelegateInvocationSupport.indirectStructMethod(descriptor)?.let { return@run it }
+            WinRTInspectableMethodDefinition(descriptor.functionSignature, managedRawWordHandler = words) { target, args ->
+                // The vtable bridge gives this method an independent list on every invocation.
+                WinRTDelegateInvocationSupport.invoke(descriptor, boxedDelegateCallback(target), args, ownsArgumentList = true)
+            }
         }
         val definition = WinRTCcwDefinition(
             interfaceDefinitions = listOf(
@@ -128,6 +127,7 @@ internal object WinRTDelegateCcwTemplates {
 }
 
 internal expect fun platformCreateDelegateReferenceValueCallback(): NativeCallbackHandle
+internal expect fun platformIndirectStructDelegateEntry(signature: ComMethodSignature): RawAddress
 
 /** CsWinRT code_writers.h write_reference_impl emits a fixed pointer-out entry for delegates. */
 internal fun invokeDelegateReferenceValueCallback(thisPointer: RawAddress, resultPointer: RawAddress): Int {
@@ -170,6 +170,26 @@ internal object WinRTDelegateInvocationSupport {
                 }
                 val value = boxedDelegateCallback(target)(arguments)
                 if (hasResult) WinRTDelegateAbiMarshaller.writeReturnValue(descriptor, value, RawAddress(result))
+                KnownHResults.S_OK.value
+            }
+        }
+    }
+
+    // Install the direct two-address entry on this method only. A raw event or an
+    // ordinary CCW can have the same signature but require the boxed struct path.
+    fun indirectStructMethod(descriptor: WinRTDelegateDescriptor): WinRTInspectableMethodDefinition? {
+        if (FeatureSwitches.traceCcw || descriptor.interfaceId == IID.IReferenceTrackerTarget ||
+            descriptor.returnKind != WinRTDelegateValueKind.UNIT ||
+            descriptor.parameterTypeHandles !== emptyList<WinRTTypeHandle?>() ||
+            !WinRTDelegateAbiMarshaller.hasFixedPair(descriptor.parameterKinds)
+        ) return null
+        val entry = platformIndirectStructDelegateEntry(descriptor.functionSignature)
+        if (PlatformAbi.isNull(entry)) return null
+        return WinRTInspectableMethodDefinition(descriptor.functionSignature, entry) { target, a, b, _, _, _, _ ->
+            invokeSafely(descriptor) {
+                boxedDelegateCallback(target)(
+                    WinRTDelegateAbiMarshaller.decodeIndirectPair(descriptor, RawAddress(a), RawAddress(b)),
+                )
                 KnownHResults.S_OK.value
             }
         }
