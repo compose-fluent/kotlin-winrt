@@ -121,7 +121,10 @@ class WinRTFreshDelegateOwnershipTest {
             parameterStructAdapters = listOf(adapter, adapter, null),
         )
         var calls = 0
-        WinRTDelegateBridge.createDelegate(descriptor) { calls++; Unit }.use { handle ->
+        WinRTDelegateBridge.createDelegate(descriptor) {
+            calls++
+            throw WinRTAccessDeniedException("denied", KnownHResults.E_ACCESSDENIED)
+        }.use { handle ->
             handle.createReference().use { reference ->
                 val bad = listOf(11, 22, "invalid Int32")
                 for (call in listOf<() -> Unit>(
@@ -133,9 +136,16 @@ class WinRTFreshDelegateOwnershipTest {
                     assertSame(cleanupFailure, failure.suppressedExceptions.single())
                     disposed.clear()
                 }
+                assertEquals(0, calls)
+                assertEquals(KnownHResults.E_ACCESSDENIED, reference.invokeAbi(listOf(11, 23, 7)))
+                assertEquals(listOf(23, 11), disposed)
+                disposed.clear()
+                val denied = assertFailsWith<WinRTAccessDeniedException> { reference.invoke(listOf(11, 22, 7)) }
+                assertEquals(listOf(22, 11), disposed)
+                assertSame(cleanupFailure, denied.suppressedExceptions.single())
             }
         }
-        assertEquals(0, calls)
+        assertEquals(2, calls)
     }
 
     @Test

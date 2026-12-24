@@ -270,15 +270,15 @@ class WinRTDelegateReference internal constructor(
         require(arguments.size == descriptor.parameterKinds.size) {
             "ABI argument count ${arguments.size} must match delegate parameter count ${descriptor.parameterKinds.size}."
         }
-        return invokeAbiWithValidatedArguments(arguments)
+        return invokeAbiWithValidatedArguments(arguments, checked = false)
     }
 
-    private fun invokeAbiWithValidatedArguments(arguments: List<Any?>): HResult {
+    private fun invokeAbiWithValidatedArguments(arguments: List<Any?>, checked: Boolean): HResult {
         if (descriptor.parameterKinds.isEmpty() && descriptor.returnKind == WinRTDelegateValueKind.UNIT) {
-            return HResult(comPtr.withCallPointer { ComVtableInvoker.invoke(it, WinRTDelegateVftblSlots.Invoke) })
+            return invokeSlot(checked) { ComVtableInvoker.invoke(it, WinRTDelegateVftblSlots.Invoke) }
         }
         return WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = false) { words ->
-            comPtr.withCallPointer { HResult(descriptor.preparedCall.invoke(it, WinRTDelegateVftblSlots.Invoke, words)) }
+            invokeSlot(checked) { descriptor.preparedCall.invoke(it, WinRTDelegateVftblSlots.Invoke, words) }
         }
     }
 
@@ -295,7 +295,7 @@ class WinRTDelegateReference internal constructor(
         }
         return when (descriptor.returnKind) {
             WinRTDelegateValueKind.UNIT -> {
-                invokeAbiWithValidatedArguments(arguments).requireSuccess()
+                invokeAbiWithValidatedArguments(arguments, checked = true)
                 Unit
             }
             WinRTDelegateValueKind.GUID ->
@@ -312,22 +312,38 @@ class WinRTDelegateReference internal constructor(
         }
     }
 
+    // Typed Invoke must translate a failing HRESULT before releasing the receiver or any input.
+    // Raw invokeAbi returns it unchanged. Use a concrete Int across try to avoid Native boxing.
+    private inline fun invokeSlot(
+        checked: Boolean,
+        crossinline onSuccess: () -> Unit = {},
+        crossinline call: (RawComPtr) -> Int,
+    ): HResult {
+        val lease = beginCallWithState()
+        val result = try {
+            val hr = call(pointerForCallState(lease))
+            if (checked) {
+                WinRTPlatformApi.checkSucceededRaw(hr)
+                onSuccess()
+            }
+            hr
+        } catch (failure: Throwable) {
+            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(lease) }
+        }
+        endCallWithState(lease)
+        return HResult(result)
+    }
+
     private fun invokeReturning(arguments: List<Any?>, resultOut: RawAddress): Any? {
         var initialized = false
         try {
             WinRTDelegateAbiMarshaller.withArgumentWords(descriptor, arguments, hasResultSlot = true) { words ->
                 words[words.lastIndex] = resultOut.value
-                val lease = beginCallWithState()
-                try {
-                    val hr = descriptor.preparedCall.invoke(pointerForCallState(lease), WinRTDelegateVftblSlots.Invoke, words)
-                    // Capture the ABI failure before a final Release can replace it.
-                    WinRTPlatformApi.checkSucceededRaw(hr)
-                } catch (failure: Throwable) {
-                    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(lease) }
+                // A successful result is ours even if ending the receiver lease fails.
+                invokeSlot(checked = true, onSuccess = { initialized = true }) { pointer ->
+                    descriptor.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
                 }
-                // Even if ending the receiver lease fails, a successful STRUCT is now ours.
-                initialized = true
-                endCallWithState(lease)
+                Unit
             }
         } catch (failure: Throwable) {
             WinRTDelegateAbiMarshaller.discardReturnAfterFailure(descriptor, resultOut, initialized, failure)
