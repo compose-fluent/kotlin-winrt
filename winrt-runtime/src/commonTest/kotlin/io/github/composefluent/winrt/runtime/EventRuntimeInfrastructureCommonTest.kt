@@ -31,10 +31,7 @@ class EventRuntimeInfrastructureCommonTest {
         RuntimeScope.initializeMultithreaded().use {
             TestEventHost(retainHandler = true).use { host ->
                 host.createReference().use { owner ->
-                    val source = EventHandlerEventSource<Int>(
-                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                    )
+                    val source = preparedIntSource(owner)
                     val event = WinRTEvent.fromXamlEventSource(source)
                     val order = mutableListOf<Int>()
                     val lifetime = WinRTLifetime()
@@ -72,10 +69,7 @@ class EventRuntimeInfrastructureCommonTest {
         RuntimeScope.initializeMultithreaded().use {
             TestEventHost(retainHandler = true).use { host ->
                 host.createReference().use { owner ->
-                    val source = EventHandlerEventSource<Int>(
-                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                    )
+                    val source = preparedIntSource(owner)
                     val event = WinRTEvent.fromXamlEventSource(source)
                     val shared = WinRTEvent.fromEventSource(source)
                     val calls = mutableListOf<Int>()
@@ -130,10 +124,7 @@ class EventRuntimeInfrastructureCommonTest {
         RuntimeScope.initializeMultithreaded().use {
             TestEventHost(retainHandler = true).use { host ->
                 host.createReference().use { owner ->
-                    val source = EventHandlerEventSource<Int>(
-                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                    )
+                    val source = preparedIntSource(owner)
                     fun facade() = if (direct) WinRTEvent.fromEventSource(source) else WinRTEvent(source)
                     val first = facade()
                     val second = facade()
@@ -147,12 +138,7 @@ class EventRuntimeInfrastructureCommonTest {
                     val b = EqualHandler(2)
                     fun dispatch(): List<Int> {
                         calls.clear()
-                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                            instance = host.retainedHandler.asRawComPtr(),
-                            slot = WinRTDelegateVftblSlots.Invoke,
-                            signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                            args = longArrayOf(0L, 7L),
-                        ))
+                        host.invokeStatic(7)
                         return calls.toList()
                     }
                     val one = first.add(a)
@@ -218,10 +204,7 @@ class EventRuntimeInfrastructureCommonTest {
         RuntimeScope.initializeMultithreaded().use {
             TestEventHost(retainHandler = true).use { host ->
                 host.createReference().use { owner ->
-                    val source = EventHandlerEventSource<Int>(
-                        owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                        testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                    )
+                    val source = preparedIntSource(owner)
                     val first = WinRTEvent.fromEventSource(source)
                     val second = WinRTEvent.fromEventSource(source)
                     val observed = mutableListOf<Int>()
@@ -239,12 +222,7 @@ class EventRuntimeInfrastructureCommonTest {
                     second += handlers[0]
                     first.remove(windows.foundation.EventRegistrationToken(Long.MIN_VALUE + 2))
                     first.remove(windows.foundation.EventRegistrationToken(Long.MIN_VALUE))
-                    assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                        instance = host.retainedHandler.asRawComPtr(),
-                        slot = WinRTDelegateVftblSlots.Invoke,
-                        signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                        args = longArrayOf(0L, 7L),
-                    ))
+                    host.invokeStatic(7)
                     assertEquals(listOf(1, 2, 3, 0), observed)
                     assertTrue(second.remove(handlers[0]))
                     // Refill after removal, then promote five active registrations to the token index.
@@ -278,10 +256,7 @@ class EventRuntimeInfrastructureCommonTest {
             for (direct in listOf(false, true)) {
                 TestEventHost(retainHandler = true).use { host ->
                     host.createReference().use { owner ->
-                        val source = EventHandlerEventSource<Int>(
-                            owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                            testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                        )
+                        val source = preparedIntSource(owner)
                         val event = if (direct) WinRTEvent.fromEventSource(source) else WinRTEvent(source)
                         val observed = mutableListOf<Int>()
                         val handlers = List(32) { id -> windows.foundation.EventHandler<Int> { _, _ -> observed += id } }
@@ -311,12 +286,7 @@ class EventRuntimeInfrastructureCommonTest {
                         assertEquals(handlers.size, registrations.map { it.second }.toSet().size)
                         assertEquals(1, host.registrations)
                         registrations.filter { it.first % 2 == 0 }.forEach { event.remove(it.second) }
-                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                            instance = host.retainedHandler.asRawComPtr(),
-                            slot = WinRTDelegateVftblSlots.Invoke,
-                            signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                            args = longArrayOf(0L, 7L),
-                        ))
+                        host.invokeStatic(7)
                         val remaining = (1 until handlers.size step 2).toList()
                         assertEquals(remaining, observed.sorted())
                         remaining.forEach { assertTrue(event.remove(handlers[it])) }
@@ -664,28 +634,16 @@ class EventRuntimeInfrastructureCommonTest {
                             winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
                             testIntEventDescriptor,
                         )
-                        else -> EventHandlerEventSource<Int>(
-                            owner, WinRTDelegateValueKind.INT32,
-                            IInspectableVftblSlots.FirstCustom, testIntEventDescriptor,
-                            winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                        )
+                        else -> preparedIntSource(owner)
                     }
                     val received = mutableListOf<Int>()
                     val handler = windows.foundation.EventHandler<Int> { sender, value ->
                         assertNull(sender)
                         received += value
                     }
-                    fun dispatch(value: Int) {
-                        assertEquals(KnownHResults.S_OK.value, ComVtableInvoker.invokeGeneric(
-                            instance = host.retainedHandler.asRawComPtr(),
-                            slot = WinRTDelegateVftblSlots.Invoke,
-                            signature = WinRTDelegateAbiMarshaller.functionSignature(testIntEventDescriptor),
-                            args = longArrayOf(0L, value.toLong()),
-                        ))
-                    }
                     host.failNextAdd = true
                     assertTrue(runCatching { source.subscribe(handler) }.isFailure)
-                    host.afterTokenWrite = { dispatch(-13) }
+                    host.afterTokenWrite = { host.invokeStatic(-13) }
                     source.subscribe(handler)
                     host.afterTokenWrite = null
                     assertEquals(listOf(-13), received)
@@ -704,9 +662,9 @@ class EventRuntimeInfrastructureCommonTest {
                     }
                     source.subscribe(handler)
                     assertEquals(1, host.registrations)
-                    dispatch(7)
+                    host.invokeStatic(7)
                     source.unsubscribe(handler)
-                    dispatch(9)
+                    host.invokeStatic(9)
                     assertEquals(listOf(7, 7, 9), received)
                     source.unsubscribe(handler)
                     assertEquals(host.token, host.lastRemovedToken)
@@ -1171,10 +1129,7 @@ class EventRuntimeInfrastructureCommonTest {
         // A publisher may accept an event token without keeping the delegate.
         TestEventHost(retainHandler = false).use { host ->
             host.createReference().use { owner ->
-                val source = EventHandlerEventSource<Int>(
-                    owner, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-                    testIntEventDescriptor, winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
-                )
+                val source = preparedIntSource(owner)
                 val handler = windows.foundation.EventHandler<Int> { _, _ -> }
                 // Observe the state during the add call. The publisher owns no
                 // pointer on return, and the allocator can already reuse it.
