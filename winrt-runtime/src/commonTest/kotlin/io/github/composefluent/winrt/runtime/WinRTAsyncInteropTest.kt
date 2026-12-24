@@ -1073,14 +1073,20 @@ class WinRTAsyncInteropTest {
     fun async_info_progress_uses_delegate_guid_abi() {
         runBlocking {
             val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var capturedProgress: Guid? = null
+            lateinit var reporter: WinRTAsyncProgressReporter<Guid>
+            val captured = mutableListOf<Guid>()
             val expected = Guid("12345678-1234-5678-9abc-123456789abc")
+            val nested = Guid("fedcba98-7654-3210-81fe-dcba98765432")
             val progressSignature = WinRTTypeSignature.guidValue()
             val progressHandler = WinRTDelegateBridge.createUnitDelegate(
                 iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature),
                 parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.GUID),
             ) { args ->
-                capturedProgress = args[1] as Guid
+                captured += args[1] as Guid
+                if (captured.size == 1) {
+                    reporter.report(nested)
+                    captured += args[1] as Guid
+                }
             }
 
             progressHandler.use { handler ->
@@ -1090,6 +1096,7 @@ class WinRTAsyncInteropTest {
                     progressValueKind = WinRTDelegateValueKind.GUID,
                 ) { _, progress ->
                     gate.await()
+                    reporter = progress
                     progress.report(expected)
                 }.use { action ->
                     action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
@@ -1098,7 +1105,7 @@ class WinRTAsyncInteropTest {
                     handler.createReference().use(action::setProgressHandler)
                     gate.complete(Unit)
                     action.await()
-                    assertEquals(expected, capturedProgress)
+                    assertEquals(listOf(expected, nested, expected), captured)
                     assertEquals(WinRTAsyncStatus.Completed, action.status())
                 }
             }

@@ -30,7 +30,7 @@ class WinRTAsyncProgressReporter<T> internal constructor(
 
     internal fun invokeHandler(pointer: RawComPtr, iid: Guid, sender: RawAddress, value: Any?) {
         // Both signed and unsigned progress use the same 32-bit ABI carrier.
-        // Keep all other representations on the delegate marshaller's validation path.
+        // Other progress values still use their projected delegate signature.
         val word = when {
             progressValueKind == WinRTDelegateValueKind.INT32 && value is Int -> value
             progressValueKind == WinRTDelegateValueKind.UINT32 && value is UInt -> value.toInt()
@@ -44,9 +44,18 @@ class WinRTAsyncProgressReporter<T> internal constructor(
         val current = descriptor
         val selected = if (current != null && current.interfaceId == iid) current else
             WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, progressValueKind)).also { descriptor = it }
-        WinRTDelegateAbiMarshaller.withArgumentWords(selected, listOf(sender, value), hasResultSlot = false) { words ->
+        fun call(words: LongArray) {
             val hr = selected.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
             WinRTPlatformApi.checkSucceededRaw(hr)
+        }
+        // Keep the by-value GUID signature. Its address is valid only through this Invoke.
+        if (progressValueKind == WinRTDelegateValueKind.GUID && value is Guid) {
+            acquireNativeStructScratchFrame(Guid.BYTE_SIZE.toLong(), Long.SIZE_BYTES.toLong(), clear = false).use { frame ->
+                frame.writeGuid(value)
+                call(longArrayOf(sender.value, frame.pointer.value))
+            }
+        } else {
+            WinRTDelegateAbiMarshaller.withArgumentWords(selected, listOf(sender, value), hasResultSlot = false) { call(it) }
         }
     }
 }
