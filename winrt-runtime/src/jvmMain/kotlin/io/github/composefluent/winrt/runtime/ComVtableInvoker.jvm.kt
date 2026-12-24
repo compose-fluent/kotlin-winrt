@@ -377,10 +377,10 @@ private object ComCallbacks {
     ): Int {
         val registered = callbackEntries[callbackId] ?: return KnownHResults.E_POINTER.value
         return try {
-            val converted =
-                registered.signature.parameterKinds.zip(rawArguments.asList()).map { (kind, value) ->
-                    fromCarrier(kind, value)
-                }
+            val kinds = registered.signature.parameterKinds
+            val converted = List(minOf(kinds.size, rawArguments.size)) { index ->
+                fromCarrier(kinds[index], rawArguments[index])
+            }
             registered.callback(converted)
         } catch (error: Throwable) {
             platformSetErrorInfo(error)
