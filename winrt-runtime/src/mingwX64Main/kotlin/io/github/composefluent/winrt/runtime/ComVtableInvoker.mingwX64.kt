@@ -1095,6 +1095,29 @@ private class Win64CodeBuffer {
         bytes[size++] = value
     }
 
+    // Avoid a vararg array for every callback emit. Longer recipes use the vararg extension.
+    fun emit(a: Int) = add(a.toByte())
+
+    fun emit(a: Int, b: Int) {
+        emit(a)
+        emit(b)
+    }
+
+    fun emit(a: Int, b: Int, c: Int) {
+        emit(a, b)
+        emit(c)
+    }
+
+    fun emit(a: Int, b: Int, c: Int, d: Int) {
+        emit(a, b)
+        emit(c, d)
+    }
+
+    fun emit(a: Int, b: Int, c: Int, d: Int, e: Int) {
+        emit(a, b, c)
+        emit(d, e)
+    }
+
     operator fun set(index: Int, value: Byte) {
         if (index !in 0 until size) throw IndexOutOfBoundsException()
         bytes[index] = value
