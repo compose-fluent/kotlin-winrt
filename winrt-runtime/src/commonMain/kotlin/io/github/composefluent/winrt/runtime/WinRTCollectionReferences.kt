@@ -252,10 +252,16 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         capacity: Int,
     ): List<IUnknownReference?> =
         RawObjectAbiSupport.objectGetManyResult(capacity) { itemsOut, countOut ->
-            if (startIndex == null) {
-                invokeSlot(slot, capacity, itemsOut, countOut)
-            } else {
-                invokeSlot(slot, startIndex, capacity, itemsOut, countOut)
+            throwIfDisposed()
+            comPtr.withCallPointer { receiver ->
+                val hr = if (startIndex == null) {
+                    ComVtableInvoker.invokeArgs(receiver, slot, capacity, itemsOut, countOut)
+                } else {
+                    ComVtableInvoker.invokeArgs(receiver, slot, startIndex, capacity, itemsOut, countOut)
+                }
+                // A reentrant close can replace the thread's error info at final Release.
+                // Check here so the outer rollback also covers a failing receiver cleanup.
+                WinRTPlatformApi.checkSucceededRaw(hr)
             }
         }
 

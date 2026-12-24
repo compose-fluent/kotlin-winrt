@@ -63,8 +63,41 @@ class WinRTCollectionReferenceVtableTest {
         }
     }
 
+    @Test
+    fun get_many_preserves_the_call_error_when_the_receiver_closes_reentrantly() {
+        val hr = KnownHResults.E_FAIL
+        fun install(text: String) {
+            val info = WinRTRestrictedErrorInfo(text, text, null, null)
+            ExceptionHelpers.setErrorInfo(WinRTRuntimeException(text, hr, restrictedErrorInfo = info))
+        }
+
+        val previous = WinRTPlatformApi.borrowRestrictedErrorInfoRaw()
+        try {
+            lateinit var owner: WinRTVectorViewReference
+            var releases = 0
+            withGetManyView({ _, _, _, _ ->
+                owner.close()
+                install("GetMany")
+                hr.value
+            }, cleanup = {
+                releases++
+                install("Release")
+            }) { view ->
+                owner = view
+                val failure = assertFailsWith<WinRTRuntimeException> { view.getMany(0u, 1) }
+                assertEquals(hr, failure.hResult)
+                assertEquals("GetMany", failure.restrictedErrorInfo?.description)
+                assertEquals(1, releases)
+            }
+        } finally {
+            WinRTPlatformApi.setRestrictedErrorInfoRaw(previous ?: RawAddress.Null)
+            if (previous != null) WinRTPlatformApi.releaseRaw(previous)
+        }
+    }
+
     private fun withGetManyView(
         getMany: (Int, Int, RawAddress, RawAddress) -> Int,
+        cleanup: ((Any?) -> Unit)? = null,
         block: (WinRTVectorViewReference) -> Unit,
     ) {
         val iid = Guid("65f3b56c-cebc-4f25-8bc2-c7dffcc411ea")
@@ -74,8 +107,9 @@ class WinRTCollectionReferenceVtableTest {
             }
         WinRTInspectableComObject(
             listOf(WinRTInspectableInterfaceDefinition(iid, methods)), defaultInterfaceId = iid,
+            cleanupAction = cleanup,
         ).use { host ->
-            WinRTVectorViewReference(host.acquireReference(iid), iid).use(block)
+            WinRTVectorViewReference(host.detachReference(iid), iid).use(block)
         }
     }
 

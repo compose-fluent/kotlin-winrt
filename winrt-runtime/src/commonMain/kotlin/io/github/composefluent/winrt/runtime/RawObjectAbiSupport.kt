@@ -137,7 +137,7 @@ internal object RawObjectAbiSupport {
 
     inline fun objectGetManyResult(
         capacity: Int,
-        crossinline invoke: (itemsOut: RawAddress, countOut: RawAddress) -> Int,
+        crossinline invokeChecked: (itemsOut: RawAddress, countOut: RawAddress) -> Unit,
     ): List<IUnknownReference?> {
         require(capacity >= 0) { "capacity must be non-negative." }
         val layout = NativeAbiLayout.ADDRESS
@@ -158,7 +158,7 @@ internal object RawObjectAbiSupport {
             val count = PlatformAbi.slice(items, bytes, Int.SIZE_BYTES.toLong())
             var adopted: ArrayList<IUnknownReference?>? = null
             try {
-                WinRTPlatformApi.checkSucceededRaw(invoke(items, count))
+                invokeChecked(items, count)
                 val actual = PlatformAbi.readInt32(count)
                 check(actual in 0..capacity) { "GetMany returned ${actual.toUInt()} items for capacity $capacity" }
                 val result = ArrayList<IUnknownReference?>(actual)
