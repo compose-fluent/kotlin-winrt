@@ -730,6 +730,13 @@ internal class CollectionLayouts<T>(private val element: WinRTReferenceValueAdap
     val viewType: WinRTTypeHandle
         get() = cachedViewType ?: vectorViewTypeHandle(element).also { cachedViewType = it }
 
+    // Marshaling a view only needs its type. Create the mapping on the first projection back into Kotlin.
+    @kotlin.concurrent.Volatile
+    private var cachedViewShape: ClosedProjectionShape? = null
+    val viewShape: ClosedProjectionShape
+        get() = cachedViewShape ?: ClosedProjectionShape(viewType.interfaceId, element.projectionMapping)
+            .also { cachedViewShape = it }
+
     @kotlin.concurrent.Volatile
     private var cachedVectorDescriptor: WinRTListProjection.Descriptor<T>? = null
     val vectorDescriptor: WinRTListProjection.Descriptor<T>
@@ -936,8 +943,9 @@ object WinRTReadOnlyListProjection {
         val signature = WinRTCollectionInterfaceIds.vectorViewSignature(element.typeSignature)
         val iid = ParameterizedInterfaceId.createFromSignature(signature)
         val type = vectorViewTypeHandle(element, iid)
-        return OwnedInterfaceAdapter(name, signature, type, ClosedProjectionShape(iid, element.projectionMapping),
-            { read(it, element, iid) { type } ?: emptyList() },
+        val shape = ClosedProjectionShape(iid, element.projectionMapping)
+        return OwnedInterfaceAdapter(name, signature, type, shape,
+            { read(it, element, shape) { type } ?: emptyList() },
             { value ->
                 acquireProjectedAbiOr(value, type) { element.collections.hosts.viewLayout.detachCollection(value) }
             })
@@ -1007,7 +1015,9 @@ object WinRTReadOnlyListProjection {
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
         interfaceId: Guid,
-    ): FromAbiHelper<T>? = read(pointer, elementAdapter, interfaceId) { vectorViewTypeHandle(elementAdapter, interfaceId) }
+    ): FromAbiHelper<T>? = read(pointer, elementAdapter, ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping)) {
+        vectorViewTypeHandle(elementAdapter, interfaceId)
+    }
 
     private fun <T> readAbi(
         pointer: RawAddress,
@@ -1015,33 +1025,31 @@ object WinRTReadOnlyListProjection {
         borrowed: Boolean,
     ): FromAbiHelper<T>? {
         if (PlatformAbi.isNull(pointer)) return null
-        val type = elementAdapter.collections.viewType
-        return read(pointer, elementAdapter, type.interfaceId, borrowed = borrowed) { type }
+        val layouts = elementAdapter.collections
+        return read(pointer, elementAdapter, layouts.viewShape, borrowed) { layouts.viewType }
     }
 
     fun <T> ownedReader(
         elementAdapter: WinRTReferenceValueAdapter<T>,
         interfaceId: Guid,
     ): WinRTClosedCollectionReader<List<T>> {
-        return OwnedReader(elementAdapter, interfaceId, vectorViewTypeHandle(elementAdapter, interfaceId))
+        return OwnedReader(elementAdapter, vectorViewTypeHandle(elementAdapter, interfaceId))
     }
 
     internal class OwnedReader<T>(
         private val element: WinRTReferenceValueAdapter<T>,
-        interfaceId: Guid,
         private val handle: WinRTTypeHandle,
     ) : WinRTClosedCollectionReader<List<T>> {
-        val shape = ClosedProjectionShape(interfaceId, element.projectionMapping)
+        val shape = ClosedProjectionShape(handle.interfaceId, element.projectionMapping)
 
         override fun fromAbi(pointer: RawAddress): List<T>? =
-            read(pointer, element, shape.interfaceId, shape) { handle }
+            read(pointer, element, shape) { handle }
     }
 
     private inline fun <T> read(
         pointer: RawAddress,
         elementAdapter: WinRTReferenceValueAdapter<T>,
-        interfaceId: Guid,
-        shape: ClosedProjectionShape = ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping),
+        shape: ClosedProjectionShape,
         borrowed: Boolean = false,
         crossinline typeHandleFactory: () -> WinRTTypeHandle,
     ): FromAbiHelper<T>? {
