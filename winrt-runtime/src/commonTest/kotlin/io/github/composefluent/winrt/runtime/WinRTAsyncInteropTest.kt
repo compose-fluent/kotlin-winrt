@@ -924,23 +924,24 @@ class WinRTAsyncInteropTest {
     fun async_info_factory_exposes_progress_action_and_reports_progress() {
         runBlocking {
             val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var capturedProgress: Int? = null
-            val progressSignature = WinRTTypeSignature.int32()
+            var capturedProgress: UInt? = null
+            val expected = 0xf0000007u
+            val progressSignature = WinRTTypeSignature.uint32()
             val progressHandler = WinRTDelegateBridge.createUnitDelegate(
                 iid = WinRTAsyncActionWithProgressReference.progressHandlerInterfaceId(progressSignature),
-                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.INT32),
+                parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, WinRTDelegateValueKind.UINT32),
             ) { args ->
-                capturedProgress = args[1] as Int
+                capturedProgress = args[1] as UInt
             }
 
             progressHandler.use { handler ->
-                AsyncInfo.runActionWithProgress<Int>(
+                AsyncInfo.runActionWithProgress<UInt>(
                     scope = this,
                     progressSignature = progressSignature,
-                    progressValueKind = WinRTDelegateValueKind.INT32,
+                    progressValueKind = WinRTDelegateValueKind.UINT32,
                 ) { _, progress ->
                     gate.await()
-                    progress.report(7)
+                    progress.report(expected)
                 }.use { action ->
                     action.queryInterface(WinRTAsyncInterfaceIds.IAsyncInfo).getOrThrow().use { asyncInfo ->
                         assertEquals(WinRTAsyncInterfaceIds.IAsyncInfo, asyncInfo.interfaceId)
@@ -948,7 +949,7 @@ class WinRTAsyncInteropTest {
                     handler.createReference().use(action::setProgressHandler)
                     gate.complete(Unit)
                     action.await()
-                    assertEquals(7, capturedProgress)
+                    assertEquals(expected, capturedProgress)
                     assertEquals(WinRTAsyncStatus.Completed, action.status())
                 }
             }

@@ -87,6 +87,13 @@ expect object ComVtableInvoker {
         arg1: RawAddress,
     ): Int
 
+    internal fun invokeArgs(
+        instance: RawComPtr,
+        slot: Int,
+        arg0: RawAddress,
+        arg1: Int,
+    ): Int
+
     fun invokeArgs(
         instance: RawComPtr,
         slot: Int,

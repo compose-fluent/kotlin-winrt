@@ -28,10 +28,26 @@ class WinRTAsyncProgressReporter<T> internal constructor(
         adapter.reportProgress(value, this)
     }
 
-    internal fun descriptorFor(iid: Guid): WinRTDelegateDescriptor {
-        descriptor?.let { if (it.interfaceId == iid) return it }
-        return WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, progressValueKind))
-            .also { descriptor = it }
+    internal fun invokeHandler(pointer: RawComPtr, iid: Guid, sender: RawAddress, value: Any?) {
+        // Both signed and unsigned progress use the same 32-bit ABI carrier.
+        // Keep all other representations on the delegate marshaller's validation path.
+        val word = when {
+            progressValueKind == WinRTDelegateValueKind.INT32 && value is Int -> value
+            progressValueKind == WinRTDelegateValueKind.UINT32 && value is UInt -> value.toInt()
+            else -> return invokeProjectedHandler(pointer, iid, sender, value)
+        }
+        val hr = ComVtableInvoker.invokeArgs(pointer, WinRTDelegateVftblSlots.Invoke, sender, word)
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    }
+
+    private fun invokeProjectedHandler(pointer: RawComPtr, iid: Guid, sender: RawAddress, value: Any?) {
+        val current = descriptor
+        val selected = if (current != null && current.interfaceId == iid) current else
+            WinRTDelegateDescriptor(iid, listOf(WinRTDelegateValueKind.OBJECT, progressValueKind)).also { descriptor = it }
+        WinRTDelegateAbiMarshaller.withArgumentWords(selected, listOf(sender, value), hasResultSlot = false) { words ->
+            val hr = selected.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        }
     }
 }
 
@@ -470,13 +486,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
         reserveHandler({ activeProgressHandler() }) { handler, lease ->
             // An IWinRTObject argument can replace the selected handler while it is marshaled.
             invokeReservedHandler(handler, lease) { pointer, sender ->
-                val descriptor = reporter.descriptorFor(handler.interfaceId)
-                WinRTDelegateAbiMarshaller.withArgumentWords(
-                    descriptor, listOf(sender, value), hasResultSlot = false,
-                ) { words ->
-                    val hr = descriptor.preparedCall.invoke(pointer, WinRTDelegateVftblSlots.Invoke, words)
-                    WinRTPlatformApi.checkSucceededRaw(hr)
-                }
+                reporter.invokeHandler(pointer, handler.interfaceId, sender, value)
             }
         }
     }
@@ -550,12 +560,7 @@ internal class WinRTTaskToAsyncInfoAdapter<T> private constructor(
             throw failure
         }
         invokeReservedHandler(handler, lease) { pointer, sender ->
-            val hr = ComVtableInvoker.invokeGeneric(
-                instance = pointer,
-                slot = WinRTDelegateVftblSlots.Invoke,
-                signature = ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Int32),
-                args = longArrayOf(sender.value, completedStatus.abiValue.toLong()),
-            )
+            val hr = ComVtableInvoker.invokeArgs(pointer, WinRTDelegateVftblSlots.Invoke, sender, completedStatus.abiValue)
             WinRTPlatformApi.checkSucceededRaw(hr)
         }
     }

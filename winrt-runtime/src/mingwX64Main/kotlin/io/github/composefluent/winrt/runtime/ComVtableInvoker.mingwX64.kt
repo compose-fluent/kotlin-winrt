@@ -165,6 +165,13 @@ actual object ComVtableInvoker {
     ): Int =
         nativeInvokeHResultPointer2(instance, slot, arg0.toOpaquePointer(), arg1.toOpaquePointer())
 
+    internal actual fun invokeArgs(
+        instance: RawComPtr,
+        slot: Int,
+        arg0: RawAddress,
+        arg1: Int,
+    ): Int = invokeHResultWords(instance, slot, arg0.value, arg1.toLong())
+
     actual fun invokeArgs(
         instance: RawComPtr,
         slot: Int,

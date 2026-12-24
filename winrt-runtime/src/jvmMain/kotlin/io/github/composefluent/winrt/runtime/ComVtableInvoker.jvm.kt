@@ -65,6 +65,10 @@ actual object ComVtableInvoker {
         invokeArgs(instance, slot, arg0.asRawAddress(), arg1)
 
     @WinRTAbiCallSite
+    internal actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: RawAddress, arg1: Int): Int =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTAbiCallSite
     actual fun invokeArgs(instance: RawComPtr, slot: Int, arg0: Int, arg1: RawAddress): Int =
         TODO("Lowered while building winrt-runtime")
 
