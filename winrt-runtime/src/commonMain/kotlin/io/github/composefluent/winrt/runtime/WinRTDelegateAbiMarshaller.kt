@@ -353,6 +353,12 @@ internal object WinRTDelegateAbiMarshaller {
             cleanup += copy
             return copy.pointerForCurrentContext().asRawAddress()
         }
+        if (cleanup.scoped) {
+            return WinRTObjectMarshaller.handOffCallInput(abiValue) { input, owner ->
+                cleanup += owner
+                input
+            }
+        }
         val marshaler = WinRTObjectMarshaller.createMarshaler(abiValue)
         cleanup += marshaler
         return marshaler.abi

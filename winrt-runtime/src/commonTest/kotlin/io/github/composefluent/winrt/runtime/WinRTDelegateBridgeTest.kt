@@ -246,6 +246,12 @@ class WinRTDelegateBridgeTest {
                     assertEquals(KnownHResults.S_OK, reference.invokeAbi(listOf(objectReference)))
                     assertEquals(before + 1u, during)
                     assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(observed))
+                    assertSame(payload, captured)
+                    captured = null
+                    during = 0u
+                    assertEquals(KnownHResults.S_OK, reference.invokeAbi(listOf(payload)))
+                    assertEquals(before, during)
+                    assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(observed))
                 }
             }
         }
