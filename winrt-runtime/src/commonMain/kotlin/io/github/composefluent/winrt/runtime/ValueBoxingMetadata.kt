@@ -186,7 +186,7 @@ internal object ValueBoxingMetadata {
         declaredElementType: KClass<*>? = null,
     ): String? = boxedName(value, arrayDescriptor(value, declaredElementType))
 
-    private fun boxedName(value: Any, array: WinRTValueTypeMetadata?): String? =
+    fun boxedName(value: Any, array: WinRTValueTypeMetadata?): String? =
         array?.let { descriptor ->
             descriptor.referenceArrayInterfaceId?.let { interfaceId ->
                 boxedReferenceArrayRuntimeClassName(interfaceId, descriptor)
@@ -226,12 +226,12 @@ internal object ValueBoxingMetadata {
     // An erased array can change between calls. Its type and name on one
     // IPropertyValue must come from the same scan of the elements.
     inline fun <T> withPropertyMetadata(
-        value: Any, compatibleOnly: Boolean, create: (PropertyType, String?) -> T,
+        value: Any, compatibleOnly: Boolean, create: (PropertyType, WinRTValueTypeMetadata?) -> T,
     ): T? {
         val array = arrayDescriptor(value)
         val type = propertyType(value, array)
         if (compatibleOnly && type.asCompatiblePropertyType() == null) return null
-        return create(type, boxedName(value, array))
+        return create(type, array)
     }
 
     private fun propertyType(value: Any, array: WinRTValueTypeMetadata?): PropertyType {
@@ -260,22 +260,27 @@ internal object ValueBoxingMetadata {
     fun normalizedManagedArrayElements(value: Any): Array<*>? =
         value as? Array<*> ?: WinRTTypeClassifier.boxPrimitiveArray(value)
 
+    fun arrayHostDefinition(array: WinRTValueTypeMetadata, propertyOnly: Boolean): WinRTCcwDefinition {
+        // A name can be remapped independently of the descriptor. A late writer
+        // can populate only the record for the name it observed.
+        val name = TypeNameSupport.getNameForType(array.projectedClass)
+        val prepared = array.preparedArrayHost?.takeIf { it.elementName == name }
+            ?: PreparedReferenceArrayHost(name).also { array.preparedArrayHost = it }
+        if (propertyOnly) {
+            return prepared.property ?: syntheticValueHostDefinition(
+                ValueHostShapeKind.PROPERTY_VALUE, null, array.propertyTypeArray ?: PropertyType.OtherTypeArray,
+                prepared.runtimeClassName,
+            ).also { prepared.property = it }
+        }
+        return prepared.reference ?: syntheticValueHostDefinition(
+            ValueHostShapeKind.REFERENCE_ARRAY, array.referenceArrayInterfaceId,
+            array.propertyTypeArray?.asCompatiblePropertyType(), prepared.runtimeClassName,
+        ).also { prepared.reference = it }
+    }
+
     fun valueHostDefinition(value: Any, type: KClass<*>, declaredElementType: KClass<*>?): WinRTCcwDefinition? {
         val array = arrayDescriptor(value, declaredElementType, type)
-        val arrayId = array?.referenceArrayInterfaceId
-        if (arrayId != null) {
-            // An erased array can change element type. Reuse the layout only after
-            // selecting this value's descriptor and observing the current projected name.
-            val elementName = TypeNameSupport.getNameForType(array.projectedClass)
-            val prepared = array.preparedArrayHost
-            if (prepared != null && prepared.elementName == elementName) return prepared.definition
-            val definition = syntheticValueHostDefinition(
-                ValueHostShapeKind.REFERENCE_ARRAY, arrayId, array.propertyTypeArray?.asCompatiblePropertyType(),
-                WinRTReferenceTypeNames.boxedReferenceArray(elementName),
-            )
-            array.preparedArrayHost = PreparedReferenceArrayHost(elementName, definition)
-            return definition
-        }
+        if (array?.referenceArrayInterfaceId != null) return arrayHostDefinition(array, propertyOnly = false)
         val scalar = descriptorForValue(value, type)
         val enum = if (array == null) enumMetadataForClass(type) else null
         val propertyType = (if (array != null) array.propertyTypeArray else enum?.propertyType ?: scalar?.propertyType)

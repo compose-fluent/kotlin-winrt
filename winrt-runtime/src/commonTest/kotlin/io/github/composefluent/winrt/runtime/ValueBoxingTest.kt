@@ -825,7 +825,14 @@ class ValueBoxingTest {
             registerProjectedPointBoxing()
             val values = arrayOf(ProjectedPoint(1f, 2f))
             fun host() = requireNotNull(createSyntheticValueCcwDefinition(values, ProjectedPoint::class))
+            fun property() = ValueBoxingMetadata.arrayHostDefinition(
+                ValueBoxingMetadata.classifyReferenceArray(values), propertyOnly = true,
+            )
             val first = host()
+            val firstProperty = property()
+            kotlin.test.assertNotSame(first, firstProperty)
+            assertEquals(first.runtimeClassName, firstProperty.runtimeClassName)
+            assertEquals(listOf(IID.IPropertyValue), firstProperty.interfaceDefinitions.map { it.interfaceId })
             assertEquals(WinRTReferenceTypeNames.boxedReferenceArray("Windows.Foundation.Point"), first.runtimeClassName)
             val previous = requireNotNull(WinRTTypeRegistry.findByClass(ProjectedPoint::class))
             WinRTTypeRegistry.register(previous.copy(projectedTypeName = "Tests.RenamedPoint"))
@@ -833,6 +840,10 @@ class ValueBoxingTest {
             assertEquals(WinRTReferenceTypeNames.boxedReferenceArray("Tests.RenamedPoint"), remapped.runtimeClassName)
             assertEquals(first.defaultInterfaceId, remapped.defaultInterfaceId)
             assertSame(remapped, host())
+            val renamed = property()
+            kotlin.test.assertNotSame(firstProperty, renamed)
+            assertEquals(remapped.runtimeClassName, renamed.runtimeClassName)
+            assertSame(renamed, property())
         } finally {
             ComWrappersSupport.clearRegistriesForTests()
         }
