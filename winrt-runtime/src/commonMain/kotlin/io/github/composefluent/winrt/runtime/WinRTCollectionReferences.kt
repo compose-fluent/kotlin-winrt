@@ -251,10 +251,20 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
         startIndex: UInt?,
         capacity: Int,
     ): List<IUnknownReference?> =
+        readObjectBatch(slot, startIndex ?: 0u, capacity, indexed = startIndex != null)
+
+    // Vector and view callers have a concrete UInt. Keep the nullable entry
+    // above for iterators and existing subclasses, including UInt.MAX_VALUE.
+    internal fun readObjectBatch(
+        slot: Int,
+        startIndex: UInt,
+        capacity: Int,
+        indexed: Boolean,
+    ): List<IUnknownReference?> =
         RawObjectAbiSupport.objectGetManyResult(capacity) { itemsOut, countOut ->
             throwIfDisposed()
             comPtr.withCallPointer { receiver ->
-                val hr = if (startIndex == null) {
+                val hr = if (!indexed) {
                     ComVtableInvoker.invokeArgs(receiver, slot, capacity, itemsOut, countOut)
                 } else {
                     ComVtableInvoker.invokeArgs(receiver, slot, startIndex, capacity, itemsOut, countOut)
@@ -518,7 +528,7 @@ open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
         slot: Int,
         startIndex: UInt,
         capacity: Int,
-    ): List<IUnknownReference?> = invokeObjectGetMany(slot, startIndex, capacity)
+    ): List<IUnknownReference?> = readObjectBatch(slot, startIndex, capacity, indexed = true)
 }
 
 open class WinRTVectorReference : WinRTCollectionReferenceBase {
@@ -628,7 +638,7 @@ open class WinRTVectorReference : WinRTCollectionReferenceBase {
         slot: Int,
         startIndex: UInt,
         capacity: Int,
-    ): List<IUnknownReference?> = invokeObjectGetMany(slot, startIndex, capacity)
+    ): List<IUnknownReference?> = readObjectBatch(slot, startIndex, capacity, indexed = true)
 
     protected open fun invokeReplaceAll(slot: Int, items: List<ComObjectReference>) {
         invokeReplaceAllObjectArray(slot, items)

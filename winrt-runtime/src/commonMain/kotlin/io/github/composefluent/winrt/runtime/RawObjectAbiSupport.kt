@@ -156,18 +156,21 @@ internal object RawObjectAbiSupport {
         }
         return storage.use {
             val count = PlatformAbi.slice(items, bytes, Int.SIZE_BYTES.toLong())
-            var adopted: ArrayList<IUnknownReference?>? = null
+            var adopted: Array<IUnknownReference?>? = null
             try {
                 invokeChecked(items, count)
                 val actual = PlatformAbi.readInt32(count)
                 check(actual in 0..capacity) { "GetMany returned ${actual.toUInt()} items for capacity $capacity" }
-                val result = ArrayList<IUnknownReference?>(actual)
+                if (actual == 0) return@use emptyList()
+                // Record each adopted owner at its ABI index so a later failure can
+                // still distinguish wrapped pointers from untouched output slots.
+                val result = arrayOfNulls<IUnknownReference>(actual)
                 adopted = result
                 repeat(actual) { index ->
                     val pointer = PlatformAbi.readPointerAt(items, index)
-                    result.add(if (PlatformAbi.isNull(pointer)) null else IUnknownReference(pointer.asRawComPtr()))
+                    if (!PlatformAbi.isNull(pointer)) result[index] = IUnknownReference(pointer.asRawComPtr())
                 }
-                result
+                result.asList()
             } catch (failure: Throwable) {
                 releaseGetManyResults(failure, items, capacity, adopted)
             }
@@ -175,7 +178,7 @@ internal object RawObjectAbiSupport {
     }
 
     private fun releaseGetManyResults(
-        failure: Throwable, items: RawAddress, capacity: Int, adopted: List<IUnknownReference?>?,
+        failure: Throwable, items: RawAddress, capacity: Int, adopted: Array<IUnknownReference?>?,
     ): Nothing {
         // A failed call may have filled only some slots and left count unset. The
         // wrapper owns each completed entry. Every remaining slot is still raw.

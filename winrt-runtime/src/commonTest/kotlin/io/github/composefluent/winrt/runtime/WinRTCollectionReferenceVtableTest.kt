@@ -40,6 +40,7 @@ class WinRTCollectionReferenceVtableTest {
             var calls = 0
             withGetManyView({ start, capacity, items, count ->
                 calls++
+                if (capacity == 0) assertEquals(-1, start)
                 PlatformAbi.writeInt32(count, capacity)
                 if (start == 0) {
                     PlatformAbi.writePointerAt(items, 1, item.acquireReference(IID.IInspectable))
@@ -53,7 +54,7 @@ class WinRTCollectionReferenceVtableTest {
                     assertEquals(null, values[0])
                     assertEquals(baseline + 1, item.currentReferenceCount())
                     assertEquals(listOf(null, null), view.getMany(1u, 2))
-                    assertEquals(emptyList(), view.getMany(1u, 0))
+                    assertEquals(emptyList(), view.getMany(UInt.MAX_VALUE, 0))
                     assertEquals(4, calls)
                 } finally {
                     values.forEach { it?.close() }
