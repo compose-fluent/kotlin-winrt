@@ -484,7 +484,7 @@ internal actual inline val preferDirectVectorSlots: Boolean get() = false
 internal actual fun ComPtr.appendProjectedString(value: String) =
     WinRTProjectionIntrinsic.setString(WinRTVectorReference(this), WinRTCollectionSlots.VectorAppend, value)
 
-internal actual fun <T : Any> singleValueList(value: T): List<T> = java.util.Collections.singletonList(value)
+internal actual fun <T> singleValueList(value: T): List<T> = java.util.Collections.singletonList(value)
 
 // Kotlin's general array helpers are expensive to initialize on the first ABI
 // read. Keep the snapshot in the original array and copy it in bulk for Java.

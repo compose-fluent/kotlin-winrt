@@ -76,7 +76,7 @@ private fun invalidByteIndex(index: Int): Nothing = throw IndexOutOfBoundsExcept
 private fun exhaustedByteIterator(): Nothing = throw NoSuchElementException()
 
 // Both views own their Kotlin snapshots and never reference the ABI buffer.
-internal expect fun <T : Any> singleValueList(value: T): List<T>
+internal expect fun <T> singleValueList(value: T): List<T>
 internal expect fun decodedValueList(values: Array<Any?>): List<Any?>
 
 private inline fun readValueArray(

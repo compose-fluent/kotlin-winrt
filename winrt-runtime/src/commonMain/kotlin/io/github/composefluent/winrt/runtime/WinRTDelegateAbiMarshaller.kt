@@ -629,11 +629,12 @@ internal object WinRTDelegateAbiMarshaller {
         val count = parameterKinds.size
         // Only the fixed-size stdlib view guarantees we will replace every raw slot.
         // Custom lists can yield fewer elements than their size, even with RandomAccess.
-        val decoded = if (reuse && count >= 2 && count == abiArguments.size &&
+        var decoded = if (reuse && count >= 2 && count == abiArguments.size &&
             abiArguments is ArrayList<Any?> && arrayViewType.isInstance(parameterKinds)
         ) {
             abiArguments
-        } else ArrayList<Any?>(count)
+        } else if (reuse && count == 1) null else ArrayList<Any?>(count)
+        var first: Any? = null
         var abiIndex = 0
         val kinds = if (decoded === abiArguments) null else parameterKinds.iterator()
         var parameterIndex = 0
@@ -653,11 +654,17 @@ internal object WinRTDelegateAbiMarshaller {
                     ComWrappersSupport.createRcwForComObject(pointer, typeHandle)
                 }
             }
-            if (decoded === abiArguments) decoded[parameterIndex] = value else decoded.add(value)
+            // Custom descriptor lists can report one element and yield another count.
+            // Keep the iterator contract even when the first value is null.
+            when {
+                decoded == null -> if (parameterIndex == 0) first = value else decoded = arrayListOf(first, value)
+                decoded === abiArguments -> decoded[parameterIndex] = value
+                else -> decoded.add(value)
+            }
             abiIndex += if (expanded) 2 else 1
             parameterIndex++
         }
-        return decoded
+        return decoded ?: if (parameterIndex == 0) emptyList() else singleValueList(first)
     }
 
     private val arrayViewType = arrayOf<Any?>(null, null).asList()::class
