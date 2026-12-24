@@ -219,6 +219,16 @@ internal class ObjectReferenceContext private constructor(
         Context.callInContext(callback, token, release, onFail = release, state = state)
     }
 
+    // Only a scoped input owns its +1 directly through the context. Release that
+    // original pointer before the proxies and the captured callback, even on failure.
+    internal fun releaseScopedInput() = releaseInOriginalContext(this) { context ->
+        try {
+            WinRTPlatformApi.releaseRaw(context.originalPointer.asRawAddress())
+        } finally {
+            context.close()
+        }
+    }
+
     fun deferToOriginalContext(action: ApartmentRelease) {
         DeferredContextActions.enqueue(PlatformAbi.pointerKey(token), action)
     }

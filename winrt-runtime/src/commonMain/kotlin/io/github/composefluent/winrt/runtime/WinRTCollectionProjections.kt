@@ -386,17 +386,22 @@ object WinRTReferenceValueAdapters {
                 action: RawAddressPairAction<R>,
             ): R {
                 if (value is ComObjectReference && value !is WinRTProjectedDelegate) {
-                    return value.withScopedInspectableInput { input ->
-                        acquireNativeScalarScratchFrame().use { frame -> action.invoke(input, frame.pointer) }
+                    return value.withScopedInspectableInput { action.withOutput(it) }
+                }
+                // Keep the concrete owner visible to HotSpot in the map lookup loop.
+                if (inlineManagedProjectionCalls && value != null) {
+                    return WinRTObjectMarshaller.handOffCallInput(value) { input, owner ->
+                        owner.use { action.withOutput(input) }
                     }
                 }
                 val key = if (value == null) null else createInputMarshaler(value)
-                return key.use {
-                    acquireNativeScalarScratchFrame().use { frame ->
-                        action.invoke(if (key == null) RawAddress.Null else key.abi, frame.pointer)
-                    }
-                }
+                return key.use { action.withOutput(if (key == null) RawAddress.Null else key.abi) }
             }
+
+            // A separate Native call here adds a GC frame to every explicit interface lookup.
+            @Suppress("NOTHING_TO_INLINE")
+            private inline fun <R> RawAddressPairAction<R>.withOutput(input: RawAddress): R =
+                acquireNativeScalarScratchFrame().use { frame -> invoke(input, frame.pointer) }
 
             override fun detachOutputAbi(value: Any?): RawAddress =
                 WinRTObjectMarshaller.fromManaged(value)

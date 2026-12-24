@@ -1767,7 +1767,8 @@ class WinRTCollectionProjectionTest {
     @Test
     fun object_dictionary_rcw_and_ccw_preserve_null_keys_and_values() {
         val adapter = WinRTReferenceValueAdapters.object_
-        val readOnlyManaged = linkedMapOf<Any?, Any?>(null to null)
+        val managedKey = Any()
+        val readOnlyManaged = linkedMapOf<Any?, Any?>(null to null, managedKey to managedKey)
         val mutableManaged = linkedMapOf<Any?, Any?>(null to null)
         val readOnlyAbi = WinRTReadOnlyDictionaryProjection.fromManaged(readOnlyManaged, adapter, adapter)
         val mutableAbi = WinRTDictionaryProjection.fromManaged(mutableManaged, adapter, adapter)
@@ -1790,6 +1791,11 @@ class WinRTCollectionProjectionTest {
                     )!!.use { projected ->
                         assertTrue(projected.containsKey(null))
                         assertEquals(null, projected[null])
+                        WinRTObjectMarshaller.createMarshaler(managedKey).use { outer ->
+                            val count = checkNotNull(WinRTInspectableComObject.tryProbeReferenceCount(outer.abi))
+                            assertSame(managedKey, projected[managedKey])
+                            assertEquals(count, WinRTInspectableComObject.tryProbeReferenceCount(outer.abi))
+                        }
                     }
                 }
             }

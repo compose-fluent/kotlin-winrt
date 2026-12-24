@@ -996,16 +996,16 @@ class ReferenceTrackerInteropTest {
                     val values = WinRTReferenceValueAdapters.string
                     val abi = WinRTReadOnlyDictionaryProjection.fromManaged(mapOf<Any?, String>(token to "value"), keys, values)
                     checkNotNull(WinRTReadOnlyDictionaryProjection.fromAbi(abi, keys, values)).use { view ->
-                        WinRTInspectableComObject(
+                        fun verify(agile: Boolean) = WinRTInspectableComObject(
                             interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
-                            hiddenInterfaceDefinitions = listOf(
+                            hiddenInterfaceDefinitions = if (agile) listOf(
                                 WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
-                            ),
+                            ) else emptyList(),
                             defaultInterfaceId = IID.IInspectable, managedValue = token,
                         ).use { box ->
                             val owned = box.acquireReference(IID.IInspectable)
                             winRTAdoptProjectedInterfaceReference(owned, IID.IInspectable).use { key ->
-                                assertTrue(key.canFinalizeOwnedPointer)
+                                assertEquals(agile, key.canFinalizeOwnedPointer)
                                 val before = box.currentReferenceCount()
                                 var during = -1
                                 host.onReferenceTrackingStarted = {
@@ -1025,6 +1025,8 @@ class ReferenceTrackerInteropTest {
                                 assertEquals(before, box.currentReferenceCount())
                             }
                         }
+                        verify(agile = true)
+                        verify(agile = false)
                     }
                 }
             }

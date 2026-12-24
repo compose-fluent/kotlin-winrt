@@ -436,19 +436,27 @@ private fun adoptScopedInspectableInput(
 
 internal inline fun <R> ComObjectReference.withScopedInspectableInput(crossinline action: (RawAddress) -> R): R {
     val threading = copyMarshalingType()
-    val owned = acquireOwnedInterfaceAbi(IID.IInspectable)
-    if (threading == WinRTObjectReferenceMarshalingType.Agile) {
-        val result = ComWrappersSupport.withProjectionFailureCleanup(cleanup = { releaseAgileInput(owned) }) {
-            action(owned)
+    val iid = IID.IInspectable
+    val owned = acquireOwnedInterfaceAbi(iid)
+    // This private copy has no call leases, Cleaner or tracker of its own. Keep
+    // the normal agility probe and apartment on the acquired interface.
+    val context = if (threading === WinRTObjectReferenceMarshalingType.Agile) null else
+        ComWrappersSupport.withProjectionFailureCleanup(owned) {
+            val raw = owned.asRawComPtr()
+            ObjectReferenceContext.capture(raw, iid.abiLowBits, iid.abiHighBits, iid, ComThreadingSupport.isFreeThreaded(raw))
         }
-        releaseAgileInput(owned)
-        return result
+    val result = ComWrappersSupport.withProjectionFailureCleanup(cleanup = { releaseScopedInput(owned, context) }) {
+        action(if (context == null) owned else context.pointerForCurrentContext().asRawAddress())
     }
-    return adoptScopedInspectableInput(owned, threading).use { action(it.pointerForCurrentContext().asRawAddress()) }
+    releaseScopedInput(owned, context)
+    return result
 }
 
-private fun releaseAgileInput(pointer: RawAddress) =
-    releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
+private fun releaseScopedInput(owned: RawAddress, context: ObjectReferenceContext?) = releaseAfterTracking {
+    // Keep the unsigned Release count out of a common result with Unit.
+    if (context != null) return@releaseAfterTracking context.releaseScopedInput()
+    WinRTPlatformApi.releaseRaw(owned)
+}
 
 internal fun <T : ComObjectReference> T.useAndGetRef(): RawAddress = use { it.acquireOwnedPointer().asRawAddress() }
 
