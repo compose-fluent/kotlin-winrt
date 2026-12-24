@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
+
 data class WinRTDelegateDescriptor(
     val interfaceId: Guid,
     val parameterKinds: List<WinRTDelegateValueKind>,
@@ -31,15 +33,20 @@ data class WinRTDelegateDescriptor(
 
     internal val preparedCall = prepareComMethodCall(functionSignature)
 
-    /**
-     * Closed `IReference<TDelegate>` IID, matching CsWinRT's once-per-type
-     * `ABI.System.Nullable<T>.PIID` metadata.
-     */
-    val referenceInterfaceId: Guid =
-        ParameterizedInterfaceId.createFromParameterizedInterface(
+    private val referenceId = atomic<Guid?>(null)
+
+    /** The closed `IReference<TDelegate>` IID is only needed when boxing or building a new CCW template. */
+    val referenceInterfaceId: Guid
+        get() = referenceId.value ?: publishReferenceId()
+
+    private fun publishReferenceId(): Guid {
+        val id = ParameterizedInterfaceId.createFromParameterizedInterface(
             IID.IReference,
             WinRTTypeSignature.delegate(interfaceId),
         )
+        // Concurrent callers of either getter must observe the same Guid instance.
+        return if (referenceId.compareAndSet(null, id)) id else checkNotNull(referenceId.value)
+    }
 
     init {
         require(parameterTypeHandles.isEmpty() || parameterTypeHandles.size == parameterKinds.size) {
