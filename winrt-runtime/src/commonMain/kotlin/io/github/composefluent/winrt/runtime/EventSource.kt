@@ -83,8 +83,11 @@ abstract class EventSource<T : Any> private constructor(
                     if (layout != null) {
                         val pointer = layout.createEventReference(state)
                         try {
-                            state.initializeCompactEvent()
+                            state.initializeCompactEvent(pointer)
                             registerPointer(state, pointer, knownPublisher)
+                        } catch (error: Throwable) {
+                            state.abortCompactPublication()
+                            throw error
                         } finally {
                             disposeComAbi(pointer)
                         }

@@ -17,6 +17,9 @@ internal interface CompactManagedCcwOwner : AutoCloseable {
 
 internal expect val useCompactManagedCcwOwner: Boolean
 
+// The event lock keeps the publishing call's transferred reference alive.
+internal expect fun compactEventHasOtherReferences(pointer: RawAddress): Boolean
+
 internal expect fun createCompactManagedCcwOwner(
     value: Any,
     definition: WinRTCcwDefinition,

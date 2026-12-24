@@ -168,6 +168,7 @@ abstract class EventSourceState<T : Any> private constructor(
     private var eventInvokeHost: ManagedComHostState? = null
     private var managedReferenceCount = 1u
     private var compactEvent = false
+    private var publishingPointer = RawAddress.Null
     private var shutdownRegistration: AutoCloseable? = null
 
     // A vtable subscription only passes the token back to COM. Custom
@@ -337,10 +338,18 @@ abstract class EventSourceState<T : Any> private constructor(
         handle.addCleanupAction(cacheEntry)
     }
 
-    // A transferred callback has no managed baseline. Until adoption the last
-    // native Release closes this state, so no raw address is needed for liveness.
-    internal fun initializeCompactEvent() {
+    // GetWeakReference can release the publisher's delegate and subscribe again
+    // while registerPointer still owns its temporary reference.
+    internal fun initializeCompactEvent(pointer: RawAddress) {
         compactEvent = true
+        publishingPointer = pointer
+    }
+
+    internal fun abortCompactPublication() {
+        lock.withLock {
+            publishingPointer = RawAddress.Null
+            compactEvent = false
+        }
     }
 
     internal fun adoptEventHost(host: ManagedComHostState) {
@@ -359,6 +368,7 @@ abstract class EventSourceState<T : Any> private constructor(
     internal fun transferDelegateToNativeOwnership() {
         val handle =
             lock.withLock {
+                publishingPointer = RawAddress.Null
                 managedReferenceCount = 0u
                 eventInvokeHandle
             } ?: return
@@ -384,15 +394,14 @@ abstract class EventSourceState<T : Any> private constructor(
         toClose?.close()
     }
 
-    internal fun hasComReferences(): Boolean {
-        var managedCount = 0u
-        val host = lock.withLock {
-            managedCount = managedReferenceCount
-            eventInvokeHost ?: return compactEvent
+    internal fun hasComReferences(): Boolean = lock.withLock {
+        val host = eventInvokeHost ?: run {
+            if (publishingPointer == RawAddress.Null) return@withLock compactEvent
+            return@withLock compactEventHasOtherReferences(publishingPointer)
         }
-        // The registration already knows its host. Reading its two counts preserves
-        // tracker-only subscriptions and remains valid after the ABI address is retired.
-        return host.currentReferenceCount().toUInt() > managedCount || host.currentTrackerReferenceCount() > 0
+        // Transfer changes the threshold before returning the temporary reference.
+        // A count read after unlocking could mistake the publisher's last owner for that temporary.
+        host.currentReferenceCount().toUInt() > managedReferenceCount || host.currentTrackerReferenceCount() > 0
     }
 
     override fun close() {
@@ -403,6 +412,7 @@ abstract class EventSourceState<T : Any> private constructor(
             registrations = null
             handlerStorage = null
             eventInvokeHost = null
+            publishingPointer = RawAddress.Null
             compactEvent = false
             handle = eventInvokeHandle
             invocation?.handle = null
@@ -422,7 +432,7 @@ abstract class EventSourceState<T : Any> private constructor(
         private val objectPointerKey: Long,
         val index: Int,
         state: EventSourceState<*>,
-    ) : EventSourceShutdownRegistry.Registration(), () -> Unit, (Any?) -> Unit {
+    ) : EventSourceShutdownRegistry.Registration(ACTIVE), () -> Unit, (Any?) -> Unit {
         override val cacheRecord: CacheReference get() = this
         internal var removeHandlerSlot = 0
 
@@ -448,9 +458,6 @@ abstract class EventSourceState<T : Any> private constructor(
             return marker
         }
 
-        // Close publishes this before cache eviction. Admission reads it under a different lock.
-        @kotlin.concurrent.Volatile
-        var phase = ACTIVE
         val disposed: Boolean get() = phase == CLOSED
 
         private val target = ManagedWeakTarget.of(state)
@@ -482,9 +489,9 @@ abstract class EventSourceState<T : Any> private constructor(
     }
 
     companion object {
-        private const val ACTIVE = 0
-        private const val REMOVING = 1
-        private const val CLOSED = 2
+        private const val ACTIVE: Byte = 0
+        private const val REMOVING: Byte = 1
+        private const val CLOSED: Byte = 2
 
         private val emptyToken = EventRegistrationToken()
         private val finalizationHook = FinalizationHook()

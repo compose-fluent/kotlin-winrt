@@ -2,6 +2,9 @@ package io.github.composefluent.winrt.runtime
 
 internal actual val useCompactManagedCcwOwner: Boolean = false
 
+internal actual fun compactEventHasOtherReferences(pointer: RawAddress): Boolean =
+    error("The JVM does not allocate compact event owners.")
+
 internal actual fun createCompactManagedCcwOwner(
     value: Any,
     definition: WinRTCcwDefinition,

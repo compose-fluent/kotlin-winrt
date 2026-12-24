@@ -783,6 +783,38 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun reentrant_subscribe_during_weak_publication_replaces_a_released_delegate() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            for (prepared in listOf(false, true)) {
+                TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                    host.createReference().use { owner ->
+                        val source = if (prepared) preparedIntSource(owner) else rawIntSource(owner)
+                        var received = 0
+                        val replacement = windows.foundation.EventHandler<Int> { _, value -> received += value }
+                        host.failWeakReference = {
+                            host.failWeakReference = null
+                            // Only the local reference guarding publication survives this Release.
+                            host.releaseHandler()
+                            host.token = EventRegistrationToken(8)
+                            source.subscribe(replacement)
+                        }
+                        val failure = assertFailsWith<WinRTRuntimeException> { source.subscribe { _, _ -> received++ } }
+                        assertEquals(KnownHResults.E_INVALIDARG, failure.hResult)
+                        assertEquals(2, host.registrations, "prepared=$prepared")
+                        assertFalse(PlatformAbi.isNull(host.retainedHandler))
+                        host.invokeStatic(42)
+                        assertEquals(42, received)
+                        source.unsubscribe(replacement)
+                        assertEquals(host.token, host.lastRemovedToken)
+                        assertTrue(PlatformAbi.isNull(host.retainedHandler))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun failed_event_publication_revokes_once_without_touching_a_reentrant_replacement() {
         if (!PlatformRuntime.isWindows) return
         RuntimeScope.initializeMultithreaded().use {
@@ -950,11 +982,11 @@ class EventRuntimeInfrastructureCommonTest {
 
     @Test
     fun raw_event_weak_resolution_owns_the_registered_delegate_identity() =
-        checkResolvedDelegateIdentity { owner ->
-            EventHandlerEventSource<Int>(
-                owner, testIntEventDescriptor.interfaceId, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
-            )
-        }
+        checkResolvedDelegateIdentity(::rawIntSource)
+
+    private fun rawIntSource(owner: ComObjectReference) = EventHandlerEventSource<Int>(
+        owner, testIntEventDescriptor.interfaceId, WinRTDelegateValueKind.INT32, IInspectableVftblSlots.FirstCustom,
+    )
 
     private fun checkWeakResolveArguments(weak: WeakReferenceReference) {
         val sentinel = weak.pointer.asRawAddress()

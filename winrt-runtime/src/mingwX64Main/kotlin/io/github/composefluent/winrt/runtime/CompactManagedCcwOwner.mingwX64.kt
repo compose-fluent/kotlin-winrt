@@ -395,6 +395,19 @@ private fun disposeCompactManagedOwnerDescriptor(address: Long) {
     address.toCPointer<COpaque>()!!.asStableRef<CompactManagedOwnerDescriptor>().dispose()
 }
 
+internal actual fun compactEventHasOtherReferences(pointer: RawAddress): Boolean {
+    val counter = readNativeWord(pointer.value + managedComReferenceCounterSlot * Long.SIZE_BYTES)
+    while (true) {
+        // A zero-to-zero comparison observes the aligned counter without taking the type lock.
+        val state = compareExchangeManagedComReferenceCount(nativeAddressBits(counter), 0L, 0L)
+        if (state == managedComRootTransitionCount) continue
+        // The raw count includes the retired baseline and registration's temporary reference.
+        if ((state and managedComReferenceCountMask) > 2L) return true
+        // A tracker requires an adopted host. Only inspect an existing binding.
+        return (existingCompactManagedOwnerBinding(pointer.value)?.host?.currentTrackerReferenceCount() ?: 0) > 0
+    }
+}
+
 private fun existingCompactManagedOwnerBinding(address: Long): ManagedComInboundBinding? {
     val binding = compactBindingHandle(address)
     return if (binding == 0L) null else binding.toCPointer<COpaque>()!!

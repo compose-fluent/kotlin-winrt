@@ -93,8 +93,12 @@ internal object EventSourceShutdownRegistry {
         }
     }
 
-    internal abstract class Registration : AutoCloseable {
+    internal abstract class Registration(initialPhase: Byte) : AutoCloseable {
         protected abstract val cacheRecord: EventSourceState.CacheReference
+        // Close publishes this before cache eviction. Admission reads it under a different lock.
+        @kotlin.concurrent.Volatile
+        var phase = initialPhase
+
         private val closed = atomic(0)
         private var publisher = ManagedWeakTarget.of<ComObjectReference>(null)
         private lateinit var interfaceId: Guid
