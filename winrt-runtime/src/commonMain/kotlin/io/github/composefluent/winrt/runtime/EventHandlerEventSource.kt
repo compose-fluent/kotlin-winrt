@@ -65,8 +65,13 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         if (hasStaticEntryPoint) preparedCompactDelegateLayout(WinRTDelegateCcwTemplates.static(delegateDescriptor, abiEntryPoint))
         else null
 
-    internal override fun createRegistrationHost(handler: EventHandler<TArgs>): WinRTInspectableComObject? {
-        if (!hasStaticEntryPoint) return null
+    internal override fun createRegistrationHost(handler: EventHandler<TArgs>): WinRTInspectableComObject {
+        // The raw template exposes the same boxed callable as createMarshaler.
+        // The vtable path owns the host directly through token publication.
+        if (!hasStaticEntryPoint) return createPreparedDelegateCcwHost(
+            delegateDescriptor, RawEventCallback(handler, argsKind), WinRTDelegateCcwTemplates.rawWords(delegateDescriptor),
+            initialNativeReference = true,
+        )
         return createPreparedDelegateCcwHost(
             delegateDescriptor, handler, WinRTDelegateCcwTemplates.static(delegateDescriptor, abiEntryPoint),
             initialNativeReference = true,
