@@ -35,10 +35,11 @@ class WinRTVectorListAdapter<T> private constructor(
     override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter, elementMarshaller)
     override fun contains(element: T): Boolean = indexOf(element) >= 0
     override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
-    override fun set(index: Int, element: T): T = vector.listSet(index, element, elementAdapter)
+    override fun set(index: Int, element: T): T =
+        updateVectorAt(index) { vector.setElement(it, element, elementAdapter) }
     override fun add(element: T): Boolean = vector.listAdd(element, elementAdapter)
     override fun add(index: Int, element: T) = vector.listAdd(index, element, elementAdapter)
-    override fun removeAt(index: Int): T = vector.listRemoveAt(index, elementAdapter)
+    override fun removeAt(index: Int): T = updateVectorAt(index) { vector.removeAt(it) }
     override fun clear() = vector.clear()
     override fun close() = vector.close()
 }
@@ -70,9 +71,11 @@ internal fun WinRTVectorReference.listRemove(index: Int): Boolean {
     return true
 }
 
-internal fun <T> WinRTVectorReference.listSet(index: Int, element: T, adapter: WinRTReferenceValueAdapter<T>): T {
-    val previous = listGet(index, adapter)
-    setElement(index.toUInt(), element, adapter)
+// Let the list choose its normal GetAt path and validate the index. The read
+// may reenter close, so the mutation still makes a separate vector call.
+internal inline fun <T> MutableList<T>.updateVectorAt(index: Int, update: (UInt) -> Unit): T {
+    val previous = get(index)
+    update(index.toUInt())
     return previous
 }
 
@@ -85,12 +88,6 @@ internal fun <T> WinRTVectorReference.listAdd(index: Int, element: T, adapter: W
     require(index >= 0) { "index must be non-negative." }
     if (index == listSize()) appendElement(element, adapter)
     else setElement(index.toUInt(), element, adapter, insert = true)
-}
-
-internal fun <T> WinRTVectorReference.listRemoveAt(index: Int, adapter: WinRTReferenceValueAdapter<T>): T {
-    val previous = listGet(index, adapter)
-    removeAt(index.toUInt())
-    return previous
 }
 
 class WinRTMapViewAdapter<K, V> internal constructor(

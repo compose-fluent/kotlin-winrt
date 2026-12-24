@@ -1845,13 +1845,15 @@ class WinRTCollectionProjectionTest {
                     val projected = checkNotNull(WinRTListProjection.fromAbi(borrowed.acquireOwnedPointer().asRawAddress(), adapter))
                     projected.use {
                         it.add("four")
-                        assertEquals(listOf("updated", "three", "four"), it.toList())
+                        assertEquals("three", it.set(1, "replacement"))
+                        assertEquals("replacement", it.removeAt(1))
+                        assertEquals(listOf("updated", "four"), it.toList())
                     }
                     // C++/WinRT dispatches through the vector the projection owns. A
                     // previously initialized adapter must share its disposal and call leases.
                     assertFailsWith<WinRTObjectDisposedException> { projected[0] }
                     assertFailsWith<WinRTObjectDisposedException> { projected.size }
-                    assertEquals(listOf("updated", "three", "four"), managed)
+                    assertEquals(listOf("updated", "four"), managed)
                 }
             }
         } finally {

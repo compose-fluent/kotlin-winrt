@@ -1138,7 +1138,8 @@ object WinRTListProjection {
         override fun indexOf(element: T): Int = vector.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
         override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
-        override fun set(index: Int, element: T): T = vector.listSet(index, element, elementAdapter)
+        override fun set(index: Int, element: T): T =
+            updateVectorAt(index) { vector.setElement(it, element, elementAdapter) }
         override fun add(element: T): Boolean {
             // Caller-supplied vectors must still dispatch through their virtual append().
             if (directStrings && element is String) {
@@ -1149,7 +1150,7 @@ object WinRTListProjection {
         }
 
         override fun add(index: Int, element: T) = vector.listAdd(index, element, elementAdapter)
-        override fun removeAt(index: Int): T = vector.listRemoveAt(index, elementAdapter)
+        override fun removeAt(index: Int): T = updateVectorAt(index) { vector.removeAt(it) }
         override fun clear() = vector.clear()
         override fun close() = vector.close()
     }
