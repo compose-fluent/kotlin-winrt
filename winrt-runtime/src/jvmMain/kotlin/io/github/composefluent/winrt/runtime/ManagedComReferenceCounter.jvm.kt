@@ -16,14 +16,8 @@ internal actual fun initializeManagedComInterfaceRecords(
     bindingPointer: RawAddress,
     counterPointer: RawAddress,
     tablePointer: RawAddress,
-) {
-    for (index in 0 until count) {
-        val offset = index * managedComInterfaceObjectSizeBytes
-        storage.writePointer(offset, PlatformAbi.readPointerAt(vtables, index))
-        storage.writePointer(offset + managedComInboundBindingSlot * Long.SIZE_BYTES, bindingPointer)
-        storage.writePointer(offset + managedComReferenceCounterSlot * Long.SIZE_BYTES, counterPointer)
-        storage.writePointer(offset + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES, tablePointer)
-    }
+) = initializeManagedComInterfaceRecords(storage, count, bindingPointer, counterPointer, tablePointer) { index ->
+    PlatformAbi.readPointerAt(vtables, index)
 }
 
 internal actual typealias ManagedComReferenceCounterStorage = PlatformManagedComReferenceCounter

@@ -195,9 +195,7 @@ internal class WinRTInspectableComObject private constructor(
     interfaceObjectBaseWord = hostOwnedMemory.pointer.value,
     interfaceObjectSizeBytes = ccwShape.interfaceObjectMemorySizeBytes,
     borrowReady = borrowReady,
-    referenceCounterStorage = RawAddress(hostOwnedMemory.pointer.value + ccwShape.interfaceObjectMemorySizeBytes),
     referenceCounterStorageView = hostOwnedMemory,
-    referenceCounterStorageOffsetBytes = ccwShape.interfaceObjectMemorySizeBytes,
     initializeReferenceCounter = initializeReferenceCounter,
 ), ManagedReferenceHost, WinRTDelegateHandleStorage, AutoCloseable {
     // ComputeVtables owns the immutable shape. One dispatch instance owns the target,
@@ -208,11 +206,9 @@ internal class WinRTInspectableComObject private constructor(
     internal override val platformHandle: RawAddress
     private val referencesAreAgile get() = ccwShape.referencesAreAgile
     internal val primaryInterfaceId get() = ccwShape.primaryInterfaceId
-    private val referenceCounterStorageOffsetBytes get() = ccwShape.interfaceObjectMemorySizeBytes
     internal fun numericPayloadAddress(): RawAddress =
-        RawAddress(interfaceObjectMemory.value + referenceCounterStorageOffsetBytes + Long.SIZE_BYTES)
+        RawAddress(interfaceObjectBaseWord + interfaceObjectSizeBytes + Long.SIZE_BYTES)
 
-    private val interfaceObjectMemory get() = hostOwnedMemory.pointer
     private val canonicalObjectMemory = interfaceObjectPointer(ccwShape.primaryInterfaceIndex)
 
     @PublishedApi
@@ -262,7 +258,6 @@ internal class WinRTInspectableComObject private constructor(
     }
 
     private fun attachRecords(reserveNumericPayload: Boolean, publishInboundBinding: Boolean, forwardTarget: RawAddress) {
-        val bulkAttachment = useBulkManagedComInterfaceAttachment
         val storage = hostOwnedMemory
         val queryInterfaceTableStorageOffsetBytes = ccwShape.queryTableOffset(reserveNumericPayload)
         val fixedLayout = optionalState.value == null
@@ -276,65 +271,27 @@ internal class WinRTInspectableComObject private constructor(
             false
         }
         if (!reused) {
-            initializeManagedComQueryInterfaceTable(
+            val tablePointer = writeManagedComQueryInterfaceTable(
                 storage = storage,
                 storageOffsetBytes = queryInterfaceTableStorageOffsetBytes,
                 shape = ccwShape.queryInterfaceTableShape,
-                interfaceObjectMemory = storage,
-                interfaceObjectMemoryOffsetBytes = 0L,
-                interfaceObjectCount = ccwShape.interfaceCount,
-                interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
+                interfaceObjectMemory = RawAddress(interfaceObjectBaseWord),
                 forwardTarget = forwardTarget,
-                attachToInterfaces = !bulkAttachment,
                 // ComputeVtables is authoritative without custom QI. Installing a forwarder publishes
                 // a new table that can fall back; a reader always finishes against its own snapshot.
                 rejectUnlistedIids = rejectUnlistedIids,
             )
-            val bindingPointer = platformHandle
-            val counterPointer = RawAddress(storage.pointer.value + referenceCounterStorageOffsetBytes)
-            val tablePointer = RawAddress(storage.pointer.value + queryInterfaceTableStorageOffsetBytes)
-            val sharedVtables = if (bulkAttachment) {
-                ccwShape.queryInterfaceTableShape.sharedInterfaceVtablesPointer
-            } else {
-                RawAddress.Null
-            }
+            val counterPointer = RawAddress(interfaceObjectBaseWord + interfaceObjectSizeBytes)
+            val sharedVtables = ccwShape.queryInterfaceTableShape.sharedInterfaceVtablesPointer
             if (!PlatformAbi.isNull(sharedVtables)) {
                 initializeManagedComInterfaceRecords(
-                    storage, sharedVtables, ccwShape.interfaceCount, bindingPointer, counterPointer, tablePointer,
+                    storage, sharedVtables, ccwShape.interfaceCount, platformHandle, counterPointer, tablePointer,
                 )
             } else {
-                var index = 0
-                while (index < ccwShape.interfaceCount) {
-                    val objectMemoryOffsetBytes = index * managedComInterfaceObjectSizeBytes
-                    storage.writePointer(
-                        objectMemoryOffsetBytes,
-                        RawAddress(ccwShape.vtablePointerValues[index]),
-                    )
-                    if (bulkAttachment) {
-                        storage.writePointer(
-                            objectMemoryOffsetBytes + managedComInboundBindingSlot * Long.SIZE_BYTES, bindingPointer,
-                        )
-                        storage.writePointer(
-                            objectMemoryOffsetBytes + managedComReferenceCounterSlot * Long.SIZE_BYTES, counterPointer,
-                        )
-                        storage.writePointer(
-                            objectMemoryOffsetBytes + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES, tablePointer,
-                        )
-                    } else {
-                        val objectMemory = interfaceObjectPointer(index)
-                        attach(
-                            objectMemory = objectMemory,
-                            objectMemoryView = storage,
-                            objectMemoryOffsetBytes = objectMemoryOffsetBytes,
-                        )
-                        state.attachReferenceCounter(
-                            objectMemory = objectMemory,
-                            objectMemoryView = storage,
-                            objectMemoryOffsetBytes = objectMemoryOffsetBytes,
-                        )
-                    }
-                    index += 1
-                }
+                val vtables = ccwShape.vtablePointerValues
+                initializeManagedComInterfaceRecords(
+                    storage, vtables.size, platformHandle, counterPointer, tablePointer,
+                ) { index -> RawAddress(vtables[index]) }
             }
             if (fixedLayout) {
                 rememberManagedComHostLayout(
@@ -580,9 +537,8 @@ internal class WinRTInspectableComObject private constructor(
         val publisher = external.tablePublisher
             ?: ManagedComQueryInterfaceTablePublisher(
                 shape = ccwShape.queryInterfaceTableShape,
-                interfaceObjectMemory = interfaceObjectMemory,
+                interfaceObjectMemory = hostOwnedMemory,
                 interfaceObjectCount = ccwShape.interfaceCount,
-                interfaceObjectStrideBytes = managedComInterfaceObjectSizeBytes,
             ).also { external.tablePublisher = it }
         // Published forwarding tables replace the fixed pointers in the ABI records.
         invalidateManagedComHostLayout(hostOwnedMemory)
@@ -690,7 +646,7 @@ internal class WinRTInspectableComObject private constructor(
 
     @Suppress("NOTHING_TO_INLINE")
     private inline fun interfaceObjectPointer(index: Int): RawAddress =
-        RawAddress(interfaceObjectMemory.value + index * managedComInterfaceObjectSizeBytes)
+        RawAddress(interfaceObjectBaseWord + index * managedComInterfaceObjectSizeBytes)
 
     // This is the same local QI table as queryInterface. The acquired owner can
     // transfer directly to any local sibling. Hold it across a foreign fallback.

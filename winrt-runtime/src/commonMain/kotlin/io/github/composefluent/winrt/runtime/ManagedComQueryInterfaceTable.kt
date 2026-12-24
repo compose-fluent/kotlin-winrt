@@ -93,155 +93,25 @@ internal const val managedComQueryInterfaceTableObjectBaseWord = 3
 internal const val managedComQueryInterfaceTableHeaderWordCount = 4
 internal const val managedComQueryInterfaceTableEntryWordCount = 3
 
-internal fun initializeManagedComQueryInterfaceTable(
-    storage: RawAddress,
-    shape: ManagedComQueryInterfaceTableShape,
-    interfaceObjectMemory: RawAddress,
-    interfaceObjectCount: Int,
-    interfaceObjectStrideBytes: Long,
-    forwardTarget: RawAddress,
-) {
-    writeManagedComQueryInterfaceTable(storage, shape, interfaceObjectMemory, forwardTarget)
-    attachManagedComQueryInterfaceTable(
-        storage = storage,
-        interfaceObjectMemory = interfaceObjectMemory,
-        interfaceObjectCount = interfaceObjectCount,
-        interfaceObjectStrideBytes = interfaceObjectStrideBytes,
-    )
-}
-
-/**
- * Allocation-backed construction variant. It keeps the common table layout identical to the raw
- * address path while allowing JVM to write through the segment returned by Arena.allocate.
- */
-internal fun initializeManagedComQueryInterfaceTable(
+// Complete the table before installing its address in any dispatch record.
+// A fresh host embeds the table. A forwarding update owns a separate snapshot.
+internal fun writeManagedComQueryInterfaceTable(
     storage: OwnedNativeAllocation,
     storageOffsetBytes: Long,
-    shape: ManagedComQueryInterfaceTableShape,
-    interfaceObjectMemory: OwnedNativeAllocation,
-    interfaceObjectMemoryOffsetBytes: Long,
-    interfaceObjectCount: Int,
-    interfaceObjectStrideBytes: Long,
-    forwardTarget: RawAddress,
-    attachToInterfaces: Boolean = true,
-    rejectUnlistedIids: Boolean = false,
-) {
-    writeManagedComQueryInterfaceTable(
-        storage = storage,
-        storageOffsetBytes = storageOffsetBytes,
-        shape = shape,
-        interfaceObjectMemory = interfaceObjectMemory,
-        interfaceObjectMemoryOffsetBytes = interfaceObjectMemoryOffsetBytes,
-        forwardTarget = forwardTarget,
-        rejectUnlistedIids = rejectUnlistedIids,
-    )
-    if (attachToInterfaces) {
-        attachManagedComQueryInterfaceTable(
-            storage = storage,
-            storageOffsetBytes = storageOffsetBytes,
-            interfaceObjectMemory = interfaceObjectMemory,
-            interfaceObjectMemoryOffsetBytes = interfaceObjectMemoryOffsetBytes,
-            interfaceObjectCount = interfaceObjectCount,
-            interfaceObjectStrideBytes = interfaceObjectStrideBytes,
-        )
-    }
-}
-
-internal class ManagedComQueryInterfaceTablePublisher(
-    private val shape: ManagedComQueryInterfaceTableShape,
-    private val interfaceObjectMemory: RawAddress,
-    private val interfaceObjectCount: Int,
-    private val interfaceObjectStrideBytes: Long,
-) : AutoCloseable {
-    private val allocations = mutableListOf<OwnedNativeAllocation>()
-
-    fun publish(forwardTarget: RawAddress) {
-        val allocation = PlatformAbi.allocateBytesOwned(
-            sizeBytes = shape.instanceStorageSizeBytes,
-            alignmentBytes = Long.SIZE_BYTES.toLong(),
-        )
-        writeManagedComQueryInterfaceTable(
-            storage = allocation.pointer,
-            shape = shape,
-            interfaceObjectMemory = interfaceObjectMemory,
-            forwardTarget = forwardTarget,
-        )
-        allocations += allocation
-        attachManagedComQueryInterfaceTable(
-            storage = allocation.pointer,
-            interfaceObjectMemory = interfaceObjectMemory,
-            interfaceObjectCount = interfaceObjectCount,
-            interfaceObjectStrideBytes = interfaceObjectStrideBytes,
-        )
-    }
-
-    override fun close() {
-        allocations.forEach(OwnedNativeAllocation::close)
-        allocations.clear()
-    }
-}
-
-private fun writeManagedComQueryInterfaceTable(
-    storage: RawAddress,
-    shape: ManagedComQueryInterfaceTableShape,
-    interfaceObjectMemory: RawAddress,
-    forwardTarget: RawAddress,
-) {
-    writeTableWords(storage, shape, interfaceObjectMemory, forwardTarget) { index, value ->
-        writeTableWord(storage, index, value)
-    }
-}
-
-private fun attachManagedComQueryInterfaceTable(
-    storage: RawAddress,
-    interfaceObjectMemory: RawAddress,
-    interfaceObjectCount: Int,
-    interfaceObjectStrideBytes: Long,
-) {
-    var index = 0
-    while (index < interfaceObjectCount) {
-        PlatformAbi.writePointerAt(
-            array = RawAddress(interfaceObjectMemory.value + index * interfaceObjectStrideBytes),
-            index = managedComQueryInterfaceTableSlot,
-            value = storage,
-        )
-        index += 1
-    }
-}
-
-private fun writeManagedComQueryInterfaceTable(
-    storage: OwnedNativeAllocation,
-    storageOffsetBytes: Long,
-    shape: ManagedComQueryInterfaceTableShape,
-    interfaceObjectMemory: OwnedNativeAllocation,
-    interfaceObjectMemoryOffsetBytes: Long,
-    forwardTarget: RawAddress,
-    rejectUnlistedIids: Boolean,
-) {
-    writeTableWords(
-        RawAddress(storage.pointer.value + storageOffsetBytes),
-        shape,
-        RawAddress(interfaceObjectMemory.pointer.value + interfaceObjectMemoryOffsetBytes),
-        forwardTarget,
-        rejectUnlistedIids,
-    ) { index, value ->
-        writeTableWord(storage, storageOffsetBytes, index, value)
-    }
-}
-
-private inline fun writeTableWords(
-    storage: RawAddress,
     shape: ManagedComQueryInterfaceTableShape,
     interfaceObjectMemory: RawAddress,
     forwardTarget: RawAddress,
     rejectUnlistedIids: Boolean = false,
-    writeWord: (Int, Long) -> Unit,
-) {
+): RawAddress {
+    val table = RawAddress(storage.pointer.value + storageOffsetBytes)
     val shared = shape.sharedEntriesPointer
     val entries = if (PlatformAbi.isNull(shared)) {
-        RawAddress(storage.value + managedComQueryInterfaceTableHeaderWordCount * Long.SIZE_BYTES)
+        RawAddress(table.value + managedComQueryInterfaceTableHeaderWordCount * Long.SIZE_BYTES)
     } else shared
     val count = shape.entryCount.toLong()
+    fun writeWord(index: Int, value: Long) {
+        storage.writeInt64(storageOffsetBytes + index.toLong() * Long.SIZE_BYTES, value)
+    }
     writeWord(managedComQueryInterfaceTableEntryCountWord, if (rejectUnlistedIids) count or (1L shl Int.SIZE_BITS) else count)
     writeWord(managedComQueryInterfaceTableForwardTargetWord, forwardTarget.value)
     writeWord(managedComQueryInterfaceTableEntriesWord, entries.value)
@@ -250,6 +120,44 @@ private inline fun writeTableWords(
         writeEntryWords(shape) { index, value ->
             writeWord(managedComQueryInterfaceTableHeaderWordCount + index, value)
         }
+    }
+    return table
+}
+
+internal class ManagedComQueryInterfaceTablePublisher(
+    private val shape: ManagedComQueryInterfaceTableShape,
+    private val interfaceObjectMemory: OwnedNativeAllocation,
+    private val interfaceObjectCount: Int,
+) : AutoCloseable {
+    private val allocations = mutableListOf<OwnedNativeAllocation>()
+
+    fun publish(forwardTarget: RawAddress) {
+        val allocation = PlatformAbi.allocateBytesOwned(
+            sizeBytes = shape.instanceStorageSizeBytes,
+            alignmentBytes = Long.SIZE_BYTES.toLong(),
+        )
+        val table: RawAddress
+        try {
+            table = writeManagedComQueryInterfaceTable(
+                allocation, 0L, shape, interfaceObjectMemory.pointer, forwardTarget,
+            )
+            allocations += allocation
+        } catch (error: Throwable) {
+            allocation.close()
+            throw error
+        }
+        // Keep all earlier snapshots alive until the host is closed.
+        for (index in 0 until interfaceObjectCount) {
+            interfaceObjectMemory.writePointer(
+                index * managedComInterfaceObjectSizeBytes + managedComQueryInterfaceTableSlot * Long.SIZE_BYTES,
+                table,
+            )
+        }
+    }
+
+    override fun close() {
+        allocations.forEach(OwnedNativeAllocation::close)
+        allocations.clear()
     }
 }
 
@@ -262,45 +170,4 @@ private inline fun writeEntryWords(shape: ManagedComQueryInterfaceTableShape, wr
         writeWord(offset + 2, shape.targetOffsetsBytes[index])
         index += 1
     }
-}
-
-private fun attachManagedComQueryInterfaceTable(
-    storage: OwnedNativeAllocation,
-    storageOffsetBytes: Long,
-    interfaceObjectMemory: OwnedNativeAllocation,
-    interfaceObjectMemoryOffsetBytes: Long,
-    interfaceObjectCount: Int,
-    interfaceObjectStrideBytes: Long,
-) {
-    val storagePointer = RawAddress(storage.pointer.value + storageOffsetBytes)
-    var index = 0
-    while (index < interfaceObjectCount) {
-        interfaceObjectMemory.writePointer(
-            interfaceObjectMemoryOffsetBytes +
-                index * interfaceObjectStrideBytes +
-                managedComQueryInterfaceTableSlot * Long.SIZE_BYTES,
-            storagePointer,
-        )
-        index += 1
-    }
-}
-
-private fun writeTableWord(
-    storage: RawAddress,
-    wordIndex: Int,
-    value: Long,
-) {
-    PlatformAbi.writeInt64(
-        RawAddress(storage.value + wordIndex * Long.SIZE_BYTES.toLong()),
-        value,
-    )
-}
-
-private fun writeTableWord(
-    storage: OwnedNativeAllocation,
-    storageOffsetBytes: Long,
-    wordIndex: Int,
-    value: Long,
-) {
-    storage.writeInt64(storageOffsetBytes + wordIndex * Long.SIZE_BYTES.toLong(), value)
 }
