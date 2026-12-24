@@ -117,7 +117,7 @@ internal object WinRTDelegateAbiMarshaller {
         val values = ArrayList<Any?>(descriptor.functionSignature.explicitParameterKinds.size)
         val lease = EncodedDelegateArguments(arguments.size, scoped = false, values = values)
         return ComWrappersSupport.withProjectionFailureCleanup(lease) {
-            forEachEncodedArgument(descriptor, arguments, lease) { values.add(it) }
+            forEachEncodedArgument(descriptor, arguments, lease, emitAddress = { values.add(it) }) { values.add(it) }
             lease
         }
     }
@@ -148,7 +148,15 @@ internal object WinRTDelegateAbiMarshaller {
         val kinds = descriptor.functionSignature.explicitParameterKinds
         val words = LongArray(kinds.size)
         var index = 0
-        forEachEncodedArgument(descriptor, arguments, cleanup) { value ->
+        forEachEncodedArgument(descriptor, arguments, cleanup, emitAddress = { address ->
+            // Pointer and struct words both carry an address. If the parameter list
+            // changed after the signature was closed, retain the dynamic type check.
+            val kind = kinds[index]
+            words[index] = if (kind === ComAbiValueKind.Pointer || kind is ComAbiValueKind.Struct) {
+                ComAbiWord.pointer(address)
+            } else ComAbiWord.fromDynamic(kind, address)
+            index++
+        }) { value ->
             words[index] = ComAbiWord.fromDynamic(kinds[index], value)
             index++
         }
@@ -293,17 +301,8 @@ internal object WinRTDelegateAbiMarshaller {
             WinRTDelegateValueKind.HSTRING -> decodeHString(abiValue)
         }
 
-    private fun encodeArgument(
-        kind: WinRTDelegateValueKind,
-        abiValue: Any?,
-        cleanup: EncodedDelegateArguments?,
-        adapter: NativeStructAdapter<*>?,
-    ): Any? =
+    private fun encodeScalarArgument(kind: WinRTDelegateValueKind, abiValue: Any?): Any =
         when (kind) {
-            WinRTDelegateValueKind.UNIT -> error("UNIT is not a valid ABI parameter kind.")
-            WinRTDelegateValueKind.OBJECT -> encodeObject(abiValue, checkNotNull(cleanup))
-            WinRTDelegateValueKind.IUNKNOWN,
-            WinRTDelegateValueKind.IINSPECTABLE -> borrowInterfaceArgument(kind, abiValue)
             WinRTDelegateValueKind.BOOLEAN -> encodeBoolean(abiValue)
             WinRTDelegateValueKind.INT8 -> int8Carrier(abiValue, outbound = true)
             WinRTDelegateValueKind.UINT8 -> uint8Carrier(abiValue, outbound = true)
@@ -316,10 +315,7 @@ internal object WinRTDelegateAbiMarshaller {
             WinRTDelegateValueKind.FLOAT -> floatCarrier(abiValue, outbound = true)
             WinRTDelegateValueKind.DOUBLE -> doubleCarrier(abiValue, outbound = true)
             WinRTDelegateValueKind.CHAR16 -> char16Carrier(abiValue, outbound = true)
-            WinRTDelegateValueKind.GUID -> encodeGuidArgument(abiValue, cleanup)
-            WinRTDelegateValueKind.STRUCT -> encodeStructArgument(abiValue, cleanup, adapter)
-            WinRTDelegateValueKind.UINT8_ARRAY -> error("UINT8_ARRAY argument encode requires flattened length and data ABI arguments.")
-            WinRTDelegateValueKind.HSTRING -> encodeHStringArgument(abiValue, cleanup)
+            else -> error("Expected a scalar delegate argument, got $kind.")
         }
 
     private fun decodeObject(abiValue: Any?): Any? = when (abiValue) {
@@ -670,20 +666,43 @@ internal object WinRTDelegateAbiMarshaller {
         descriptor: WinRTDelegateDescriptor,
         arguments: List<Any?>,
         cleanup: EncodedDelegateArguments?,
+        emitAddress: (RawAddress) -> Unit,
         emit: (Any?) -> Unit,
     ) {
         val parameterKinds = descriptor.parameterKinds
-        val input = arguments.iterator()
-        parameterKinds.forEachIndexed { index, kind ->
-            val value = input.next()
+        // Only stdlib array views have the fixed indexing contract we need here.
+        // A custom list can observe iterator order even when it is RandomAccess.
+        val indexed = arrayViewType.isInstance(arguments) && arrayViewType.isInstance(parameterKinds) &&
+            arguments.size == parameterKinds.size
+        val input = if (indexed) null else arguments.iterator()
+        val kinds = if (indexed) null else parameterKinds.iterator()
+        var next = 0
+        while (if (kinds == null) next < parameterKinds.size else kinds.hasNext()) {
+            val index = next++
+            val kind = if (kinds == null) parameterKinds[index] else kinds.next()
+            val value = if (input == null) arguments[index] else input.next()
             if (kind == WinRTDelegateValueKind.UINT8_ARRAY) {
                 withUInt8ArrayArgument(value, checkNotNull(cleanup)) { length, data ->
                     emit(length)
-                    emit(data)
+                    emitAddress(data)
                 }
-            } else {
-                emit(encodeArgument(kind, value, cleanup, descriptor.parameterStructAdapter(index)))
+                continue
             }
+            val adapter = descriptor.parameterStructAdapter(index)
+            val address = when (kind) {
+                WinRTDelegateValueKind.UNIT -> error("UNIT is not a valid ABI parameter kind.")
+                WinRTDelegateValueKind.OBJECT -> encodeObject(value, checkNotNull(cleanup))
+                WinRTDelegateValueKind.IUNKNOWN,
+                WinRTDelegateValueKind.IINSPECTABLE -> borrowInterfaceArgument(kind, value)
+                WinRTDelegateValueKind.GUID -> encodeGuidArgument(value, cleanup)
+                WinRTDelegateValueKind.STRUCT -> encodeStructArgument(value, cleanup, adapter)
+                WinRTDelegateValueKind.HSTRING -> encodeHStringArgument(value, cleanup)
+                else -> {
+                    emit(encodeScalarArgument(kind, value))
+                    continue
+                }
+            }
+            emitAddress(address)
         }
     }
 
