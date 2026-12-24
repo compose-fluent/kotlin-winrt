@@ -96,7 +96,7 @@ internal object WinRTDelegateAbiMarshaller {
         adapter: NativeStructAdapter<*>? = null,
     ): Any? =
         when (kind) {
-            WinRTDelegateValueKind.OBJECT,
+            WinRTDelegateValueKind.OBJECT -> WinRTObjectMarshaller.fromAbi(RawAddress(word))
             WinRTDelegateValueKind.HSTRING,
             WinRTDelegateValueKind.IUNKNOWN,
             WinRTDelegateValueKind.IINSPECTABLE -> decodeArgument(kind, RawAddress(word), adapter)
