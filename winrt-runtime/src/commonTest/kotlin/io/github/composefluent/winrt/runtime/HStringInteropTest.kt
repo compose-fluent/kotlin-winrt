@@ -177,10 +177,11 @@ class HStringInteropTest {
             }
         }
 
-        withNativeHStringReferenceAbi("recovered") { handle, pointerOut ->
+        // Keep the retry within the failed input's capacity. A larger JVM frame can move.
+        withNativeHStringReferenceAbi("retry") { handle, pointerOut ->
             assertEquals(failedOut, PlatformAbi.pointerKey(pointerOut))
             assertEquals(0L, PlatformAbi.pointerKey(PlatformAbi.readPointer(pointerOut)))
-            assertEquals("recovered", NativeStringMarshaller.fromAbi(handle))
+            assertEquals("retry", NativeStringMarshaller.fromAbi(handle))
         }
     }
 
