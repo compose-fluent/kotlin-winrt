@@ -147,8 +147,8 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     actual fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
         val hot = lookup.reader
         if (hot != null) {
-            return if (hot.reference.key == pointerKey && hot.shape == shape) {
-                hot.reference.getHotValue() as IWinRTObject?
+            return if (hot.key == pointerKey && hot.shape == shape) {
+                hot.getHotValue() as IWinRTObject?
             } else null
         }
         if (pointerKey != lookup.pointerKey) return null
@@ -506,11 +506,20 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             if (!persist) retireEntry(this, index)
         }
 
-        fun reader(index: Int, value: Any): RcwIdentityReference {
+        fun reader(index: Int, value: Any): RcwIdentityReference =
+            promoteReader(index) { RcwIdentityReference(key(index), value) }
+
+        // Each storage instance is either entirely closed projections or ordinary RCWs.
+        fun closedReader(index: Int, value: IWinRTObject): ClosedInterfaceRcwLookup.Reader =
+            promoteReader(index) {
+                ClosedInterfaceRcwLookup.Reader(key(index), value, shapes!![index]!!)
+            } as ClosedInterfaceRcwLookup.Reader
+
+        private inline fun promoteReader(index: Int, create: () -> RcwIdentityReference): RcwIdentityReference {
             val page = writablePage(index)
             val offset = index and 63
             page[offset]?.let { return it }
-            val reader = RcwIdentityReference(key(index), value)
+            val reader = create()
             val bits = handle(index)
             page[offset] = reader
             setHandle(index, bits and Long.MIN_VALUE)
@@ -758,7 +767,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             if (index < 0) return@withLock null
             val value = slots.value(index) as IWinRTObject?
             if (value == null) retireClearedLookup(index)
-            else if (hotOnly && lookup.observed) lookup.remember(key, shape, slots.reader(index, value))
+            else if (hotOnly && lookup.observed) lookup.remember(key, shape, slots.closedReader(index, value))
             else lookup.observe(key, shape)
             value
         }
@@ -1116,7 +1125,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
 }
 
-internal actual class RcwIdentityReference(actual val key: Long, value: Any) {
+internal actual open class RcwIdentityReference(actual val key: Long, value: Any) {
     // The shard supplies a live target before publishing the reader. Only retirement
     // writes the slot afterwards, so an earlier read cannot republish a stale target.
     @Volatile

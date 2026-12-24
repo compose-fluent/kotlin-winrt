@@ -42,7 +42,7 @@ class RcwIdentityMapNativeTest {
             val shape = shapes[i % 2]
             assertNull(cache.publishIfAbsent(key, shape, owner))
             assertNull(cache.getHot(key, shapes[1 - i % 2]))
-            if (i % 3 == 0) assertSame(owner, cache.getHot(key, shape))
+            if (i % 3 == 0) cache.promote(key, shape, owner)
         }
         assertEquals(owners.size, cache.size)
         owners.forEachIndexed { i, owner ->
@@ -50,12 +50,15 @@ class RcwIdentityMapNativeTest {
         }
         val replacement = ClosedValue()
         assertSame(owners[0], cache.publishIfAbsent(1L, shapes[0], replacement))
+        cache.promote(1L, shapes[0].copy(), owners[0])
+        assertNull(cache.getHot(1L, shapes[1]))
         cache[1L, shapes[0]] = replacement
         cache.removeIfSame(1L, shapes[0], owners[0])
-        assertSame(replacement, cache.getHot(1L, shapes[0]))
+        cache.promote(1L, shapes[0], replacement)
         cache.removeIfSame(1L, shapes[0], replacement)
         assertNull(cache[1L, shapes[0]])
         assertSame(owners[1], cache[1L, shapes[1]])
+        cache.promote(1L, shapes[1], owners[1])
         cache.clear()
         assertNull(cache.getHot(1L, shapes[1]))
         assertEquals(0, cache.size)

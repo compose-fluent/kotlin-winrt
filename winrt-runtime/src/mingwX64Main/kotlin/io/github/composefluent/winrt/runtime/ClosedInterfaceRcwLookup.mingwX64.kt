@@ -6,7 +6,9 @@ import kotlin.concurrent.Volatile
 // same pointer. The next lookup can be the one that evicts a closed
 // wrapper. Keep its weak handle in the table until a repeated hit.
 internal class ClosedInterfaceRcwLookup {
-    class Reader(val shape: ClosedProjectionShape, val reference: RcwIdentityReference)
+    // Publish the same reader the slot retires. A hot hit needs one immutable
+    // key and mapping together with the slot's single weak target.
+    class Reader(key: Long, value: IWinRTObject, val shape: ClosedProjectionShape) : RcwIdentityReference(key, value)
 
     @Volatile
     var pointerKey: Long = 0L
@@ -31,14 +33,9 @@ internal class ClosedInterfaceRcwLookup {
         observed = true
     }
 
-    fun remember(key: Long, mapping: ClosedProjectionShape, reference: RcwIdentityReference? = null) {
+    fun remember(key: Long, mapping: ClosedProjectionShape, reference: Reader? = null) {
         observed = reference != null
-        if (reference != null) {
-            if (reader?.reference === reference) return
-            reader = Reader(mapping, reference)
-        } else if (reader != null) {
-            reader = null
-        }
+        if (reader !== reference) reader = reference
         if (shape !== mapping) shape = mapping
         pointerKey = key
     }
