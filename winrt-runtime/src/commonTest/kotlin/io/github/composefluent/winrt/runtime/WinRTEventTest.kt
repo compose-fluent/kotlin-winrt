@@ -178,6 +178,58 @@ class WinRTEventTest {
     }
 
     @Test
+    fun reentrant_removal_cannot_take_the_same_handler_registered_again_with_its_original_token() {
+        val token = EventRegistrationToken(77)
+        val removed = mutableListOf<Long>()
+        var next = 0L
+        val event = WinRTEvent<Any>(
+            subscribe = { if (it is String) EventRegistrationToken(++next) else token },
+            unsubscribe = { removed += it.value },
+        )
+        val handler = object {
+            var armed = false
+            fun replace() {
+                event.remove(token)
+                event.add(this)
+            }
+
+            override fun hashCode(): Int {
+                if (armed) {
+                    armed = false
+                    replace()
+                }
+                return 42
+            }
+        }
+        event.add(handler)
+        fun probe(onMatch: () -> Unit) = object {
+            override fun equals(other: Any?): Boolean {
+                if (other !== handler) return false
+                onMatch()
+                return true
+            }
+            override fun hashCode() = 42
+        }
+        assertFalse(event.remove(probe { handler.replace() }))
+        event.add("second")
+
+        // Keep one registration alive. Both lookups must see the replacement
+        // even after a newer registration has already been added and removed.
+        val inner = probe {
+            handler.replace()
+            event.remove(event.add("temporary"))
+        }
+        assertFalse(event.remove(probe { assertFalse(event.remove(inner)) }))
+
+        event.add("third")
+        handler.armed = true
+        assertFalse(event.remove(handler))
+        assertTrue(event.remove(handler))
+        assertFalse(event.remove(handler))
+        assertEquals(listOf(77L, 77L, 2L, 77L, 77L), removed)
+    }
+
+    @Test
     fun repeated_handler_growth_preserves_reverse_removal_after_token_removal() {
         var next = 0L
         val removed = mutableListOf<Long>()
