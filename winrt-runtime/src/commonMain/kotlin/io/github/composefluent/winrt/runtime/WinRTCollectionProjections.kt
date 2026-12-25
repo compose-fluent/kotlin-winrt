@@ -993,6 +993,9 @@ object WinRTReadOnlyListProjection {
         ) : this(vectorView, elementAdapter, primaryTypeHandle, false)
 
         override val nativeObject: ComObjectReference get() = vectorView
+        override fun iterator(): Iterator<T> =
+            if (directSlots) VectorBatchIterator(vectorView.comPtr, 9, elementAdapter)
+            else super.iterator()
         override val size: Int get() = vectorView.listSize()
         override fun get(index: Int): T =
             if (directSlots) vectorView.projectedListGet(index, elementAdapter)
@@ -1169,6 +1172,9 @@ object WinRTListProjection {
         private val directStrings get() = preferDirectVectorSlots && layout.directStrings
         override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
         override val nativeObject: ComObjectReference get() = vector
+        override fun iterator(): MutableIterator<T> =
+            if (layout.directSlots) VectorBatchIterator(vector.comPtr, 16, elementAdapter, this)
+            else super.iterator()
         override val size: Int get() = if (directStrings) owner.projectedVectorSize() else vector.listSize()
         @Suppress("UNCHECKED_CAST")
         override fun get(index: Int): T = when {
