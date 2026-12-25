@@ -81,7 +81,7 @@ internal object WinRTDelegateCcwTemplates {
                 abiEntryPoint = entryPoint,
             )
         } ?: run {
-            val words = if (rawWords) rawInvoke else WinRTDelegateInvocationSupport.scalarCallback(descriptor)
+            val words = if (rawWords) rawInvoke else WinRTDelegateInvocationSupport.wordCallback(descriptor)
             if (words == null) WinRTDelegateInvocationSupport.indirectStructMethod(descriptor)?.let { return@run it }
             WinRTInspectableMethodDefinition(descriptor.functionSignature, managedRawWordHandler = words) { target, args ->
                 // The vtable bridge gives this method an independent list on every invocation.
@@ -155,10 +155,29 @@ private fun boxedDelegateCallback(target: Any?): (List<Any?>) -> Any? =
     target as? (List<Any?>) -> Any? ?: error("Delegate CCW host does not contain its callback.")
 
 internal object WinRTDelegateInvocationSupport {
-    // A closed delegate supplies its parameter readers once. The raw vtable thunk
-    // already carries scalar bits and the optional out pointer in separate words.
-    fun scalarCallback(descriptor: WinRTDelegateDescriptor): ManagedComRawWordCallback? {
+    fun wordCallback(descriptor: WinRTDelegateDescriptor): ManagedComRawWordCallback? {
         if (FeatureSwitches.traceCcw || descriptor.interfaceId == IID.IReferenceTrackerTarget) return null
+        // Preserve reader selection when the descriptor changed since the ABI layout was built.
+        scalarCallback(descriptor)?.let { return it }
+        if (descriptor.returnKind != WinRTDelegateValueKind.UNIT) return null
+        val layout = descriptor.functionSignature.explicitParameterKinds
+        if (layout.singleOrNull() == ComAbiValueKind.Pointer) {
+            // The ABI slot is fixed, but the descriptor can still change between calls.
+            return ManagedComRawWordCallback { target, pointer, _, _, _, _, _ ->
+                invokeSafely(descriptor) {
+                    boxedDelegateCallback(target)(
+                        WinRTDelegateAbiMarshaller.decodePointerArguments(descriptor, RawAddress(pointer)),
+                    )
+                    KnownHResults.S_OK.value
+                }
+            }
+        }
+        return null
+    }
+
+    // A closed delegate supplies its scalar readers once. The raw vtable thunk
+    // already carries scalar bits and the optional out pointer in separate words.
+    private fun scalarCallback(descriptor: WinRTDelegateDescriptor): ManagedComRawWordCallback? {
         if (descriptor.functionSignature.explicitParameterKinds.size > 6 ||
             descriptor.parameterTypeHandles.any { it != null }) return null
         val readers = descriptor.parameterKinds.map { it.scalarReader ?: return null }
