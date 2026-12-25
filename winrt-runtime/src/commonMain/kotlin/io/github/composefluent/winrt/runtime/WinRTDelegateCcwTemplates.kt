@@ -232,22 +232,17 @@ internal object WinRTDelegateInvocationSupport {
             val slots = descriptor.functionSignature.explicitParameterKinds.size
             WinRTDelegateAbiMarshaller.requireArgumentCount(rawArguments, slots)
             val hasResult = descriptor.returnKind != WinRTDelegateValueKind.UNIT
+            val inputSlots = if (hasResult) slots - 1 else slots
             val out = if (hasResult) {
-                val address = rawArguments.last() as? RawAddress
+                val address = rawArguments[inputSlots] as? RawAddress
                     ?: error("Non-unit delegate invocation requires a trailing ABI return buffer.")
                 if (PlatformAbi.isNull(address)) return@invokeSafely KnownHResults.E_POINTER.value
                 address
             } else RawAddress.Null
 
-            // A mutable descriptor can expand an input while another argument is being
-            // projected. Never expose the output address to the input readers.
-            val inputs = when {
-                !hasResult -> rawArguments
-                slots == 1 -> emptyList()
-                ownsArgumentList && rawArguments is ArrayList<Any?> -> rawArguments.apply { removeAt(lastIndex) }
-                else -> rawArguments.subList(0, slots - 1)
-            }
-            val arguments = WinRTDelegateAbiMarshaller.decodeInvocationArguments(descriptor, inputs, ownsArgumentList)
+            val arguments = WinRTDelegateAbiMarshaller.decodeInvocationArguments(
+                descriptor, rawArguments, ownsArgumentList, inputSlots,
+            )
             val value = callback(arguments)
             if (hasResult) WinRTDelegateAbiMarshaller.writeReturnValue(descriptor, value, out)
             KnownHResults.S_OK.value

@@ -14,8 +14,9 @@ internal object WinRTDelegateAbiMarshaller {
         parameterKinds: List<WinRTDelegateValueKind>,
         abiArguments: List<Any?>,
     ): List<Any?> {
-        requireArgumentCount(abiArguments, expectedAbiArgumentCount(parameterKinds))
-        return decodeArgumentList(parameterKinds, abiArguments)
+        val slots = parameterKinds.sumOf { it.abiSlotCount }
+        requireArgumentCount(abiArguments, slots)
+        return decodeArgumentList(parameterKinds, abiArguments, slots)
     }
 
     fun decodeArguments(
@@ -23,8 +24,9 @@ internal object WinRTDelegateAbiMarshaller {
         abiArguments: List<Any?>,
     ): List<Any?> {
         val resultSlots = if (descriptor.returnKind == WinRTDelegateValueKind.UNIT) 0 else 1
-        requireArgumentCount(abiArguments, descriptor.functionSignature.explicitParameterKinds.size - resultSlots)
-        return decodeInvocationArguments(descriptor, abiArguments, reuse = false)
+        val slots = descriptor.functionSignature.explicitParameterKinds.size - resultSlots
+        requireArgumentCount(abiArguments, slots)
+        return decodeInvocationArguments(descriptor, abiArguments, reuse = false, inputSlots = slots)
     }
 
     fun requireArgumentCount(arguments: List<Any?>, expectedSize: Int) {
@@ -33,12 +35,13 @@ internal object WinRTDelegateAbiMarshaller {
         }
     }
 
-    // The caller has validated the ABI arity and separated any output slot.
+    // The caller has validated the ABI arity. A trailing result is never an input.
     fun decodeInvocationArguments(
         descriptor: WinRTDelegateDescriptor,
-        inputs: List<Any?>,
+        arguments: List<Any?>,
         reuse: Boolean,
-    ): List<Any?> = decodeArgumentList(descriptor.parameterKinds, inputs, descriptor, reuse)
+        inputSlots: Int,
+    ): List<Any?> = decodeArgumentList(descriptor.parameterKinds, arguments, inputSlots, descriptor, reuse)
 
     fun hasFixedPair(kinds: List<WinRTDelegateValueKind>): Boolean =
         arrayViewType.isInstance(kinds) && kinds.size == 2
@@ -69,7 +72,7 @@ internal object WinRTDelegateAbiMarshaller {
     }
 
     fun decodePointerArguments(descriptor: WinRTDelegateDescriptor, pointer: RawAddress): List<Any?> =
-        decodeArgumentList(descriptor.parameterKinds, null, descriptor, reuse = true, pointer = pointer)
+        decodeArgumentList(descriptor.parameterKinds, null, 1, descriptor, reuse = true, pointer = pointer)
 
     private fun decodePointer(kind: WinRTDelegateValueKind, value: RawAddress, adapter: NativeStructAdapter<*>?): Any? =
         when (kind) {
@@ -604,14 +607,15 @@ internal object WinRTDelegateAbiMarshaller {
                 ComAbiValueKind.Struct((adapter ?: error("STRUCT ABI kind requires a NativeStructAdapter.")).layout.abiLayout)
         }
 
-    private fun expectedAbiArgumentCount(parameterKinds: List<WinRTDelegateValueKind>): Int =
-        parameterKinds.sumOf { kind -> if (kind == WinRTDelegateValueKind.UINT8_ARRAY) 2 else 1 }
+    private val WinRTDelegateValueKind.abiSlotCount: Int
+        get() = if (this == WinRTDelegateValueKind.UINT8_ARRAY) 2 else 1
 
     // A raw callback has a single pointer in place of the input list. Keep
     // descriptor reads interleaved with conversion for reentrant projections.
     private fun decodeArgumentList(
         parameterKinds: List<WinRTDelegateValueKind>,
         abiArguments: List<Any?>?,
+        inputSlots: Int,
         descriptor: WinRTDelegateDescriptor? = null,
         reuse: Boolean = false,
         pointer: RawAddress = RawAddress.Null,
@@ -619,9 +623,10 @@ internal object WinRTDelegateAbiMarshaller {
         if (parameterKinds.isEmpty()) return emptyList()
         val count = parameterKinds.size
         // Only a fixed-size stdlib view guarantees we will replace every raw slot.
-        val inPlace = if (reuse && count >= 2 && abiArguments != null && count == abiArguments.size &&
+        val inPlace = if (reuse && count >= 2 && count == inputSlots &&
             abiArguments is ArrayList<Any?> && arrayViewType.isInstance(parameterKinds)
         ) abiArguments else null
+        if (inPlace != null && inPlace.size > inputSlots) inPlace.removeAt(inputSlots)
         var decoded = inPlace ?: if (reuse && count == 1) null else ArrayList<Any?>(count)
         var first: Any? = null
         var abiIndex = 0
@@ -629,16 +634,20 @@ internal object WinRTDelegateAbiMarshaller {
         var parameterIndex = 0
         while (if (kinds == null) parameterIndex < count else kinds.hasNext()) {
             val kind = if (kinds == null) parameterKinds[parameterIndex] else kinds.next()
+            // A previous conversion can change a later kind. Check both words
+            // of an array before either read can reach the output address.
+            val width = kind.abiSlotCount
+            if (width > inputSlots - abiIndex) {
+                throw IndexOutOfBoundsException("Delegate parameter exceeds the available ABI input slots.")
+            }
             val value = if (kind == WinRTDelegateValueKind.UINT8_ARRAY) {
-                val words = abiArguments ?: singleValueList(pointer)
+                val words = checkNotNull(abiArguments)
                 decodeUInt8Array(words[abiIndex], words[abiIndex + 1])
             } else {
                 val type = descriptor?.parameterTypeHandles?.getOrNull(parameterIndex)
                 if (abiArguments == null) {
-                    // A descriptor that grew after template creation still checks the index.
-                    val raw = if (abiIndex == 0) pointer else singleValueList(pointer)[abiIndex]
-                    if (type == null) decodePointer(kind, raw, descriptor?.parameterStructAdapter(parameterIndex))
-                    else ComWrappersSupport.createRcwForComObject(raw, type)
+                    if (type == null) decodePointer(kind, pointer, descriptor?.parameterStructAdapter(parameterIndex))
+                    else ComWrappersSupport.createRcwForComObject(pointer, type)
                 } else if (type == null) {
                     decodeArgument(kind, abiArguments[abiIndex], descriptor?.parameterStructAdapter(parameterIndex))
                 } else {
@@ -654,7 +663,7 @@ internal object WinRTDelegateAbiMarshaller {
                 inPlace != null -> inPlace[parameterIndex] = value
                 else -> decoded.add(value)
             }
-            abiIndex += if (kind == WinRTDelegateValueKind.UINT8_ARRAY) 2 else 1
+            abiIndex += width
             parameterIndex++
         }
         return decoded ?: if (parameterIndex == 0) emptyList() else singleValueList(first)
