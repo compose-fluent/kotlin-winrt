@@ -32,7 +32,7 @@ internal object StandardDelegates {
     ): Long = try {
         acquireNativeScalarScratchFrame().use { tokenOut ->
             // A reentrant close may publish its own error info on the final Release.
-            objectReference.comPtr.withCallPointer { leasedPointer ->
+            objectReference.withLeasedPointer { leasedPointer ->
                 HResult(
                     ComVtableInvoker.invokeArgs(
                         instance = leasedPointer,
@@ -59,7 +59,7 @@ internal object StandardDelegates {
         removeHandlerSlot: Int,
         token: Long,
     ) {
-        objectReference.comPtr.withCallPointer { pointer ->
+        objectReference.withLeasedPointer { pointer ->
             removeEventHandlerAbi(pointer, removeHandlerSlot, token)
         }
     }

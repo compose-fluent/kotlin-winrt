@@ -52,6 +52,7 @@ internal actual class PlatformLock actual constructor() {
     }
 }
 
+internal actual fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage = createEventLock()
 internal actual typealias EventLockStorage = LongArray
 internal actual fun createEventLock(): EventLockStorage = LongArray(2).toNativePinnable()
 

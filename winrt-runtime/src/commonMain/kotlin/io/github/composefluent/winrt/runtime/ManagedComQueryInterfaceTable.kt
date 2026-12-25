@@ -90,7 +90,8 @@ internal const val managedComQueryInterfaceTableRejectUnlistedOffset = Int.SIZE_
 internal const val managedComQueryInterfaceTableForwardTargetWord = 1
 internal const val managedComQueryInterfaceTableEntriesWord = 2
 internal const val managedComQueryInterfaceTableObjectBaseWord = 3
-internal const val managedComQueryInterfaceTableHeaderWordCount = 4
+internal expect val managedComQueryInterfaceTableHeaderWordCount: Int
+internal expect val managedComFallbacks: Long
 internal const val managedComQueryInterfaceTableEntryWordCount = 3
 
 // Complete the table before installing its address in any dispatch record.
@@ -116,6 +117,7 @@ internal fun writeManagedComQueryInterfaceTable(
     writeWord(managedComQueryInterfaceTableForwardTargetWord, forwardTarget.value)
     writeWord(managedComQueryInterfaceTableEntriesWord, entries.value)
     writeWord(managedComQueryInterfaceTableObjectBaseWord, interfaceObjectMemory.value)
+    if (managedComQueryInterfaceTableHeaderWordCount > 4) writeWord(4, managedComFallbacks)
     if (PlatformAbi.isNull(shared)) {
         writeEntryWords(shape) { index, value ->
             writeWord(managedComQueryInterfaceTableHeaderWordCount + index, value)

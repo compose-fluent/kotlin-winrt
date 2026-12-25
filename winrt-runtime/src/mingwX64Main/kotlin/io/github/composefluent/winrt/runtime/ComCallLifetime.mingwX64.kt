@@ -12,23 +12,11 @@ internal actual inline fun beginComCall(reference: ComObjectReference) {
 
 @PublishedApi
 internal actual inline fun pointerForActiveComCall(reference: ComObjectReference): RawComPtr =
-    if (reference.directOwner != null) reference.directOwner.pointerForActiveCall()
-    else (reference as WinRTGeneratedDelegateReference).leasedPointer
+    reference.pointerForCallState(reference.callOwner?.eagerSupport)
 
 @PublishedApi
 internal actual inline fun beginComCall(support: RawComObjectReferenceSupport) = support.beginCall()
 
 @PublishedApi
-internal actual inline fun endComCall(reference: ComObjectReference) {
-    try {
-        val owner = reference.directOwner
-        if (owner == null) {
-            (reference as WinRTGeneratedDelegateReference).endDelegateCall()
-            return
-        }
-        val state = owner.eagerSupport
-        if (state != null) state.endCall() else owner.endCompactCall()
-    } finally {
-        winRTKeepAlive(reference)
-    }
-}
+internal actual inline fun endComCall(reference: ComObjectReference) =
+    reference.endCallWithState(reference.callOwner?.eagerSupport)

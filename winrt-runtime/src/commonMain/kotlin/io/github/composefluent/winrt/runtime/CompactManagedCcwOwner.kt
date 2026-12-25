@@ -1,8 +1,8 @@
 package io.github.composefluent.winrt.runtime
 
 // C++/WinRT root_implements keeps ordinary ABI ownership independent of its
-// optional weak/control state. Native can likewise defer the managed CCW host;
-// JVM retains its existing host and FFM lifetime implementation.
+// optional weak/control state. Native and the JVM bridge defer the managed CCW host
+// until an operation needs its weak, tracker or metadata state.
 internal interface CompactManagedCcwOwner : AutoCloseable {
     fun tryBorrowAbi(interfaceId: Guid): RawAddress
     fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress

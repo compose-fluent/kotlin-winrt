@@ -224,6 +224,20 @@ internal sealed class ComPtr private constructor(
             winRTKeepAlive(this)
         }
 
+    internal fun queryInterfaceReference(iid: Guid): IUnknownReference =
+        try {
+            val state = support
+            state.queryInterface(iid) { pointer, id, tracker, aggregated ->
+                // Decide under the QI lease, after any reentrant tracker attachment.
+                if (!aggregated && PlatformAbi.isNull(tracker) && state.canFinalizeOwnedPointer &&
+                    state.nativeObjectLifetime == null
+                ) IUnknownReference(id, pointer)
+                else IUnknownReference(consumeDerivedInterface(pointer, id, tracker, aggregated))
+            }.getOrThrow()
+        } finally {
+            winRTKeepAlive(this)
+        }
+
     fun queryInterface(requestedInterfaceId: Guid): Result<ComPtr> =
         try {
             support.queryInterface(requestedInterfaceId, ::consumeDerivedInterface)
@@ -244,28 +258,7 @@ internal sealed class ComPtr private constructor(
     internal inline fun <T> tryWithQueryInterfacePointer(
         activePointer: RawComPtr, interfaceId: Guid, block: (RawComPtr) -> T,
     ): T? =
-        withQueryInterfaceResult(activePointer.asRawAddress(), interfaceId) { hResult, pointer ->
-            if (hResult != KnownHResults.S_OK.value || PlatformAbi.isNull(pointer)) return null
-            // A distinct tear-off may disappear on Release. Only the parent's own
-            // pointer is protected by its active call for the entire callback.
-            val borrowed = isAggregated && pointer == activePointer.asRawAddress()
-            if (borrowed) WinRTPlatformApi.releaseRaw(pointer)
-            val tracker = referenceTrackerHandle
-            var trackerSourceAdded = false
-            try {
-                if (!PlatformAbi.isNull(tracker)) {
-                    invokeReferenceTrackerAddRefOnPointer(tracker)
-                    trackerSourceAdded = true
-                }
-                block(pointer.asRawComPtr())
-            } finally {
-                try {
-                    if (trackerSourceAdded) invokeReferenceTrackerReleaseOnPointer(tracker)
-                } finally {
-                    if (!borrowed) WinRTPlatformApi.releaseRaw(pointer)
-                }
-            }
-        }
+        tryWithLeasedQueryInterface(activePointer, interfaceId, { isAggregated }, { referenceTrackerHandle }, block)
 
     /**
      * CsWinRT CreateMarshaler2/AsValue(Guid) for an explicitly free-threaded, untracked parent.
@@ -586,6 +579,37 @@ internal fun invokeIUnknownReleaseOnPointer(targetPointer: RawComPtr): UInt =
         instance = targetPointer,
         slot = IUnknownVftblSlots.Release,
     ).toUInt()
+
+// The caller holds the parent lease. Read tracker state after QI, which can reenter.
+internal inline fun <T> tryWithLeasedQueryInterface(
+    activePointer: RawComPtr,
+    interfaceId: Guid,
+    isAggregated: () -> Boolean,
+    referenceTrackerHandle: () -> RawComPtr,
+    block: (RawComPtr) -> T,
+): T? =
+    withQueryInterfaceResult(activePointer.asRawAddress(), interfaceId) { hResult, pointer ->
+        if (hResult != KnownHResults.S_OK.value || PlatformAbi.isNull(pointer)) return null
+        // A distinct tear-off may disappear on Release. Only the parent's own
+        // pointer is protected by its active call for the entire callback.
+        val borrowed = isAggregated() && pointer == activePointer.asRawAddress()
+        if (borrowed) WinRTPlatformApi.releaseRaw(pointer)
+        val tracker = referenceTrackerHandle()
+        var trackerSourceAdded = false
+        try {
+            if (!PlatformAbi.isNull(tracker)) {
+                invokeReferenceTrackerAddRefOnPointer(tracker)
+                trackerSourceAdded = true
+            }
+            block(pointer.asRawComPtr())
+        } finally {
+            try {
+                if (trackerSourceAdded) invokeReferenceTrackerReleaseOnPointer(tracker)
+            } finally {
+                if (!borrowed) WinRTPlatformApi.releaseRaw(pointer)
+            }
+        }
+    }
 
 private fun invokeReferenceTrackerAddRefOnPointer(targetPointer: RawComPtr): UInt =
     ComVtableInvoker.invoke(

@@ -32,15 +32,38 @@ internal actual fun writeOwnedHString(slot: RawAddress, value: String) {
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (!PlatformRuntime.isWindows) error("HSTRING is only available on Windows.")
     if (value.isEmpty()) return RawAddress.Null
-    // FFM cannot borrow JVM String storage. Reuse the existing UTF-16 frame;
-    // WindowsCreateString copies its contents before the frame is released.
-    return acquireNativeHStringReferenceFrame(value).use { frame ->
-        WinRTPlatformApi.checkSucceededRaw(
-            WinRTPlatformApi.windowsCreateStringRaw(frame.utf16Chars, value.length, frame.transientOut),
-        )
-        PlatformAbi.readPointer(frame.transientOut)
+    val buffer = ownedStringBuffer.get()
+    val chars = buffer.chars(value.length)
+    value.toCharArray(chars, 0, 0, value.length)
+    WinRTPlatformApi.checkSucceededRaw(
+        WinRTPlatformApi.windowsCreateStringHeap(buffer.segment(chars), value.length, buffer.out),
+    )
+    return RawAddress(buffer.handle[0])
+}
+
+// WindowsCreateString copies exactly length UTF-16 units before returning.
+// Avoid retaining exceptionally large strings' backing storage on idle threads.
+private class OwnedStringBuffer {
+    private var cached = CharArray(256)
+    private var cachedSegment = MemorySegment.ofArray(cached)
+    fun segment(chars: CharArray): MemorySegment =
+        if (chars === cached) cachedSegment else MemorySegment.ofArray(chars)
+
+    val handle = LongArray(1)
+    val out: MemorySegment = MemorySegment.ofArray(handle)
+
+    fun chars(length: Int): CharArray {
+        if (length > 16_384) return CharArray(length)
+        if (length > cached.size) {
+            val grown = CharArray(maxOf(length, cached.size * 2))
+            cachedSegment = MemorySegment.ofArray(grown)
+            cached = grown
+        }
+        return cached
     }
 }
+
+private val ownedStringBuffer = ThreadLocal.withInitial(::OwnedStringBuffer)
 
 @PublishedApi
 internal actual fun consumeOwnedHString(handle: RawAddress): String {
@@ -172,15 +195,16 @@ private class JvmRuntimeClassName {
     private var text: String? = null
 
     fun decode(pointer: RawAddress, length: Int): String {
-        // Keep the view local even when the JIT compiles this decoder separately.
-        val source = pointer.utf16Segment(length)
-        val bytes = source.byteSize()
+        // The HSTRING stays alive through decode. Avoid two segment wrappers per cache hit.
+        val source = WinRTJvmFfmDowncallHandles.ALL_MEMORY
+        val start = pointer.value
+        val bytes = length.toLong() * Char.SIZE_BYTES
         val previous = text
         if (previous != null && previous.length == length &&
-            MemorySegment.mismatch(source, 0, bytes, buffer, 0, bytes) == -1L
+            MemorySegment.mismatch(source, start, start + bytes, buffer, 0, bytes) == -1L
         ) return previous
         text = null
-        MemorySegment.copy(source, 0, buffer, 0, bytes)
+        MemorySegment.copy(source, start, buffer, 0, bytes)
         return String(chars, 0, length).also { text = it }
     }
 }
@@ -824,10 +848,9 @@ internal fun RawAddress.asMemorySegment(): MemorySegment =
 internal const val IUNKNOWN_VFTBL_SIZE_BYTES: Long = 24
 
 internal fun vtableEntry(pointer: MemorySegment, slot: Int): MemorySegment {
-    val objectMemory = pointer.reinterpret(ValueLayout.ADDRESS.byteSize())
-    val vtable = objectMemory.get(ValueLayout.ADDRESS, 0)
-    val requiredBytes = maxOf(IUNKNOWN_VFTBL_SIZE_BYTES, (slot + 1L) * ValueLayout.ADDRESS.byteSize())
-    return vtable.reinterpret(requiredBytes).getAtIndex(ValueLayout.ADDRESS, slot.toLong())
+    val memory = WinRTJvmFfmDowncallHandles.ALL_MEMORY
+    val vtable = memory.get(ValueLayout.JAVA_LONG, pointer.address())
+    return MemorySegment.ofAddress(memory.get(ValueLayout.JAVA_LONG, vtable + slot.toLong() * 8L))
 }
 
 internal fun MemorySegment.asRawAddress(): RawAddress = RawAddress(address())

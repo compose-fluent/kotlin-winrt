@@ -28,7 +28,8 @@ internal actual class PlatformLock actual constructor() {
 
 // Event locks are private, recursive and always scoped to a block. Keep
 // the monitor off the published source and handler objects.
-internal actual class EventLockStorage
+internal actual typealias EventLockStorage = Any
+internal actual fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage = record
 internal actual fun createEventLock(): EventLockStorage = EventLockStorage()
 internal actual inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R = synchronized(lock, block)
 

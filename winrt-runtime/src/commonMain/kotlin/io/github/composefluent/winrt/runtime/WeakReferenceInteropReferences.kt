@@ -32,7 +32,9 @@ internal fun ComObjectReference.tryGetProjectedWeakReference(): IWinRTObject? =
         factory = { reference, type -> SingleInterfaceOptimizedObject(type, reference) },
     )
 
-internal fun ComObjectReference.readWeakReferencePointer(): RawAddress =
+internal expect fun ComObjectReference.readWeakReferencePointer(): RawAddress
+
+internal fun ComObjectReference.readWeakReferenceViaQuery(): RawAddress =
     readQueriedOwnedInterfaceGetter(IID.IWeakReferenceSource, WeakReferenceSourceVftblSlots.GetWeakReference,
         "IWeakReferenceSource.GetWeakReference") { RawAddress.Null }
 

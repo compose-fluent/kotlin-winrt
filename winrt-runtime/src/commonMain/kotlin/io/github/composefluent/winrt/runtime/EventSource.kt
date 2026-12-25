@@ -52,8 +52,13 @@ abstract class EventSource<T : Any> private constructor(
         subscribe(handler, null)
     }
 
-    internal fun subscribe(handler: T, sequence: EventSourceTokenSequence?): EventSourceRegistration? =
+    internal fun subscribe(handler: T, issuer: EventSourceTokenIssuer?): EventSourceRegistration? =
         lock.withLock {
+            // Allocate once under the source lock, before native add can reenter.
+            // The state receives only the detached sequence, never the issuer.
+            val sequence = issuer?.let { facade ->
+                facade.sequence ?: EventSourceTokenSequence().also { facade.sequence = it }
+            }
             var knownPublisher: EventSourceCache.CacheEntry? = null
             while (true) {
                 val existing = getStateUnsafe {
@@ -235,4 +240,5 @@ internal value class EventLock(private val storage: EventLockStorage = createEve
 
 internal expect class EventLockStorage
 internal expect fun createEventLock(): EventLockStorage
+internal expect fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage
 internal expect inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R

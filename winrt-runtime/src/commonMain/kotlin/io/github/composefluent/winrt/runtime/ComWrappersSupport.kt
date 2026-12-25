@@ -399,11 +399,23 @@ object ComWrappersSupport {
 
     internal fun projectOwnedInspectable(pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean): Any? {
         if (PlatformAbi.isNull(pointer)) return null
+        val directPointerKey = PlatformAbi.pointerKey(pointer)
+        val existing = withProjectionFailureCleanup(pointer) {
+            val cached = if (tryUseCache) findCachedRcw(directPointerKey) else null
+            cached ?: if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer) else null
+        }
+        if (existing != null) {
+            WinRTPlatformApi.releaseRaw(pointer)
+            return existing
+        }
+        return projectOwnedInspectableAfterMiss(pointer, directPointerKey, tryUseCache)
+    }
+
+    // Keep property decoding and canonical identity lookup out of the Native cache-hit GC frame.
+    private fun projectOwnedInspectableAfterMiss(pointer: RawAddress, directPointerKey: Long, tryUseCache: Boolean): Any? {
+        tryConsumeSystemProperty(pointer) { return it }
         var ownsRawPointer = true
         try {
-            val directPointerKey = PlatformAbi.pointerKey(pointer)
-            if (tryUseCache) findCachedRcw(directPointerKey)?.let { return it }
-            if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer)?.let { return it }
             // A canonical alias still takes precedence over any factory for the runtime class.
             ensureInspectableProjectionInteropRegistered()
             var pointerKey = directPointerKey
@@ -434,6 +446,9 @@ object ComWrappersSupport {
             RcwProjectionFactoryRegistry.resolveDynamicProjectionPlan(runtimeClassName)
         }
         // The plan selects either a factory or a value reader. Only a miss returns ownership.
+        if (plan?.valuePlan != null) {
+            withProjectionFailureCleanup(pointer) { learnPropertyTable(pointer, pointerKey) }
+        }
         plan?.valuePlan?.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
         return createOwnedInspectableWrapper(
             pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache,
@@ -1305,7 +1320,7 @@ object ComWrappersSupport {
         value: Any,
         instance: ComObjectReference,
     ) {
-        instance.comPtr.withCallPointer { pointer ->
+        instance.withLeasedPointer { pointer ->
             registerObjectForComInterface(value, pointer.asRawAddress())
         }
     }
@@ -1329,7 +1344,7 @@ object ComWrappersSupport {
 
     /** A generated wrapper already owns its native reference and can enter the identity cache. */
     fun registerRuntimeClassWrapper(value: IWinRTObject, instance: ComObjectReference) {
-        instance.comPtr.withCallPointer { pointer ->
+        instance.withLeasedPointer { pointer ->
             val address = pointer.asRawAddress()
             if (!PlatformAbi.isNull(address)) {
                 publishCacheableRcw(value, rcwCacheKey(address), PlatformAbi.pointerKey(address))
@@ -1416,8 +1431,7 @@ object ComWrappersSupport {
         marshalingType: WinRTObjectReferenceMarshalingType,
         construct: (IInspectableReference) -> T,
     ): T {
-        val owner = createProjectedResultOwner(pointer.asRawComPtr(), interfaceId, marshalingType)
-        val reference = withProjectionFailureCleanup(owner) { InspectableReference(owner) }
+        val reference = InspectableReference(pointer.asRawComPtr(), interfaceId, marshalingType)
         // A constructor may attach secondary views before failing.
         return withProjectionFailureCleanup(reference) { construct(reference) }
     }
@@ -1432,7 +1446,7 @@ object ComWrappersSupport {
         var identityKey = 0L
         var directPointerKey = 0L
         try {
-            instance.comPtr.withCallPointer { pointer ->
+            instance.withLeasedPointer { pointer ->
                 findObjectWithIdentity(pointer.asRawAddress(), staticallyDeterminedType) { identity, direct ->
                     if (publishIdentity) {
                         identityKey = identity
@@ -1491,14 +1505,18 @@ object ComWrappersSupport {
         // as ordinary activation. This applies to a native instance, not a CCW's outer.
         val inner = result.inner.asRawAddress()
         val instance = try {
-            InspectableReference(ComPtr.createForOwnedAbi(result.instance, defaultInterfaceId, marshalingType))
+            InspectableReference(result.instance, defaultInterfaceId, marshalingType)
         } catch (error: Throwable) {
             if (!PlatformAbi.isNull(inner)) WinRTPlatformApi.releaseRaw(inner)
             throw error
         }
         return try {
             if (!PlatformAbi.isNull(inner)) WinRTPlatformApi.releaseRaw(inner)
-            initializeComposableReference(instance)
+            if (instance.hasEmbeddedOwner) {
+                val tracker = tryQueryComInterface(result.instance.asRawAddress(), IID.IReferenceTracker)
+                if (!PlatformAbi.isNull(tracker)) instance.comPtr.consumeAgileActivationTracker(tracker)
+                instance
+            } else initializeComposableReference(instance)
         } catch (error: Throwable) {
             instance.close()
             throw error

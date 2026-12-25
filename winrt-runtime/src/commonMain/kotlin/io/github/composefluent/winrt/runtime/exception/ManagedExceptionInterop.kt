@@ -30,11 +30,12 @@ internal object ManagedExceptionInterop {
         retainedRestrictedErrorInfoDetails = hResult to restrictedErrorInfo
         val errorInfo = ManagedRestrictedErrorInfoComObject(hResult, restrictedErrorInfo).detachReference()
         val result = WinRTPlatformApi.setRestrictedErrorInfoRaw(errorInfo.pointer.asRawAddress())
-        if (result == null) {
+        // Windows may reject a managed implementation (E_INVALIDARG). Release
+        // it and continue to the classic IErrorInfo path on that platform.
+        if (result == null || result < 0) {
             errorInfo.close()
             return
         }
-        HResult(result).requireSuccess("SetRestrictedErrorInfo")
         retainedRestrictedErrorInfo?.close()
         retainedRestrictedErrorInfo = errorInfo
     }

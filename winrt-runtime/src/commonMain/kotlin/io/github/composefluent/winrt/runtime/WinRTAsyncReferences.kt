@@ -778,6 +778,7 @@ internal suspend inline fun WinRTAsyncActionReference.awaitActionStatus(job: Job
     return awaitPending(initialStatus, "action", { it.getResults() }) { action, callback -> action.whenCompleted(callback) }
 }
 
+@WinRTAbiContract("awaitProgressAction")
 suspend fun <TProgress> WinRTAsyncActionWithProgressReference<TProgress>.await() {
     val job = currentCoroutineContext()[Job]
     val initialStatus = initialAwaitStatus(job)
@@ -803,6 +804,7 @@ internal suspend inline fun <T> WinRTAsyncOperationReference<T>.awaitOperationSt
     return awaitPending(initialStatus, "operation", { it.getResults() }) { operation, callback -> operation.whenCompleted(callback) }
 }
 
+@WinRTAbiContract("awaitProgressOperation")
 suspend fun <T, TProgress> WinRTAsyncOperationWithProgressReference<T, TProgress>.await(): T {
     val job = currentCoroutineContext()[Job]
     val initialStatus = initialAwaitStatus(job)

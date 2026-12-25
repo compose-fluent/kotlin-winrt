@@ -253,6 +253,7 @@ int64_t kotlin_winrt_numeric_reference_entry(int32_t width) {
     }
 }
 
+#include "kotlin_winrt_recipes.h"
 #include "kotlin_winrt_pointer_cleaner.h"
 
 #include "kotlin_winrt_weak_object.h"

@@ -20,7 +20,7 @@ internal object EventSourceCache {
         if (knownPublisher != null) {
             // Keep the current apartment's publisher alive through admission. A new
             // registration or a reused address has a different immutable cache entry.
-            val reused = obj.comPtr.withCallPointer { pointer ->
+            val reused = obj.withLeasedPointer { pointer ->
                 lock.withLock {
                     if (state.disposed) return@withLock true
                     if (caches[PlatformAbi.pointerKey(pointer)] !== knownPublisher) return@withLock false

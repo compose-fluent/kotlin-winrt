@@ -128,6 +128,12 @@ class TemporaryActivationTest {
                         factory.activateDefaultInstance(activationIid, WinRTObjectReferenceMarshalingType.Agile).use {
                             assertEquals(1, probes)
                             assertEquals(base + 1, instance.currentReferenceCount())
+                            val key = beginTemporaryObjectActivation(it)
+                            try {
+                                assertTrue(it.hasEmbeddedOwner)
+                            } finally {
+                                endTemporaryObjectActivation(it, key)
+                            }
                             assertNull(it.comPtr.installedSupport)
                             if (promote) assertTrue(it.comPtr.support.callsAreFreeThreaded)
                         }

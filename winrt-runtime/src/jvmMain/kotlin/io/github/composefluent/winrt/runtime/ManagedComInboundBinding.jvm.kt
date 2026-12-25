@@ -55,19 +55,26 @@ internal actual fun platformDisposeManagedComInboundBindingHandle(
     binding: ManagedComInboundBinding,
     platformHandle: RawAddress,
 ) {
+    if (JvmNativeBridge.isAvailable) {
+        val word = PlatformAbi.readPointerAt(platformHandle, managedComInboundBindingSlot).value
+        if (word < 0) forgetAdoptedCompactOwner(word)
+    }
     binding.weakReference?.close()
     primaryBindings.compareAndSet(primaryIndex(platformHandle.value), binding, null)
     managedComInboundBindings.remove(platformHandle.value, binding)
 }
 
 internal actual fun platformManagedComBaseTrustEntry(): RawAddress =
-    allocateWin64ExecutableCode(buildManagedComBaseTrustStub(), "the managed COM BaseTrust entry")
+    managedEntry(4).pointer
 
 internal actual fun platformManagedComPointerMethodEntry(index: Int, signature: ComMethodSignature): RawAddress = RawAddress.Null
 
 internal actual fun platformIndirectStructDelegateEntry(signature: ComMethodSignature): RawAddress = RawAddress.Null
 
 internal actual fun platformCreateInspectableQueryInterfaceCallback(): NativeCallbackHandle =
+    managedEntry(0)
+
+internal fun fallbackQueryInterface(): NativeCallbackHandle =
     ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) {
             thisWord, interfaceIdWord, resultWord, _, _, _, _ ->
         when {
@@ -88,70 +95,58 @@ internal actual fun platformCreateInspectableQueryInterfaceCallback(): NativeCal
                 )
             }
         }
-    }.withManagedComFastPath(
-        description = "the JVM managed COM QueryInterface stub",
-        buildCode = ::buildManagedComQueryInterfaceStub,
-    )
+    }
 
 internal actual fun platformCreateInspectableAddRefCallback(): NativeCallbackHandle =
+    managedEntry(1)
+
+internal fun fallbackAddRef(): NativeCallbackHandle =
     ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.AddRef) { thisWord, _, _, _, _, _, _ ->
         WinRTInspectableComObject.invokeAddRefCallback(RawAddress(thisWord))
-    }.withManagedComFastPath(
-        description = "the JVM managed COM AddRef stub",
-        buildCode = { fallbackAddress ->
-            buildManagedComReferenceCountStub(
-                minimumCurrentCount = managedComAddRefFastPathMinimumCount,
-                delta = 1,
-                fallbackAddress = fallbackAddress,
-            )
-        },
-    )
+    }
 
 internal actual fun platformCreateInspectableReleaseCallback(): NativeCallbackHandle =
+    managedEntry(2)
+
+internal fun fallbackRelease(): NativeCallbackHandle =
     ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.Release) { thisWord, _, _, _, _, _, _ ->
         WinRTInspectableComObject.invokeReleaseCallback(RawAddress(thisWord))
-    }.withManagedComFastPath(
-        description = "the JVM managed COM Release stub",
-        buildCode = { fallbackAddress ->
-            buildManagedComReferenceCountStub(
-                minimumCurrentCount = managedComReleaseFastPathMinimumCount,
-                delta = -1,
-                fallbackAddress = fallbackAddress,
-            )
-        },
-    )
+    }
 
 @PublishedApi
 internal actual inline fun platformWinRTProjectionInboundBinding(
     thisWord: Long,
 ): ManagedComInboundBinding? {
-    if (thisWord == 0L) return null
-    registeredManagedBinding(thisWord)?.let { return it }
-    val canonicalObjectWord = PlatformAbi.readPointerAt(
-        RawAddress(thisWord),
-        managedComInboundBindingSlot,
-    ).value
-    return if (canonicalObjectWord == 0L) null else registeredManagedBinding(canonicalObjectWord)
+    return platformTryWinRTProjectionInboundBinding(thisWord)
 }
 
 internal actual inline fun platformReadRegisteredManagedValue(thisWord: Long, unregistered: () -> Any?): Any? {
-    val binding = platformTryWinRTProjectionInboundBinding(thisWord) ?: return unregistered()
+    val word = managedBindingWord(thisWord)
+    if (word < 0) return compactValue(word)
+    if (word == 0L) return unregistered()
+    val binding = registeredManagedBinding(word) ?: return unregistered()
     return binding.get()
 }
 
+// Only the first word belongs to arbitrary foreign objects. The vtable itself
+// (not its shared DLL prefix) must have been registered by this loader.
+internal fun managedBindingWord(thisWord: Long): Long {
+    if (thisWord == 0L) return 0
+    val objectMemory = WinRTJvmFfmDowncallHandles.ALL_MEMORY
+    val vtable = objectMemory.get(ValueLayout.JAVA_LONG, thisWord)
+    if (managedVtables[vtableBucket(vtable)]?.contains(vtable) != true) return 0
+    return objectMemory.get(ValueLayout.JAVA_LONG, thisWord + managedComInboundBindingSlot.toLong() * 8L)
+}
+
 @OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
+@PublishedApi
 internal actual fun platformTryWinRTProjectionInboundBinding(thisWord: Long): ManagedComInboundBinding? {
     if (thisWord == 0L) return null
     val hot = managedComInboundHotEntry.load()
     if (hot != null && hot.containsInterfacePointer(thisWord)) return hot
-    primaryBinding(thisWord)?.let { return it }
-    val objectMemory = RawAddress(thisWord).asMemorySegment()
-    val vtable = objectMemory.get(ValueLayout.JAVA_LONG, 0)
-    if (managedVtables[vtableBucket(vtable)]?.contains(vtable) != true) return null
-    // Primary and secondary records both point to the one registered owner.
-    // Only read this private word after proving the object's vtable is ours.
-    val canonicalObjectWord = objectMemory.getAtIndex(ValueLayout.JAVA_LONG, managedComInboundBindingSlot.toLong())
-    return if (canonicalObjectWord == 0L) null else registeredManagedBinding(canonicalObjectWord)
+    val word = managedBindingWord(thisWord)
+    if (word < 0) return compactHostOrNull(thisWord, null)
+    return if (word == 0L) null else registeredManagedBinding(word)
 }
 
 @PublishedApi
@@ -161,23 +156,14 @@ internal fun registeredManagedBinding(word: Long): ManagedComInboundBinding? =
 @PublishedApi
 internal val managedComInboundBindings = ConcurrentHashMap<Long, ManagedComInboundBinding>()
 
-private fun NativeCallbackHandle.withManagedComFastPath(
-    description: String,
-    buildCode: (Long) -> ByteArray,
-): NativeCallbackHandle =
-    try {
-        NativeCallbackHandle(
-            pointer = allocateWin64ExecutableCode(
-                code = buildCode(pointer.value),
-                description = description,
-            ),
-            onClose = ::close,
-        )
-    } catch (failure: Throwable) {
-        close()
-        throw failure
-    }
-
+@OptIn(kotlin.concurrent.atomics.ExperimentalAtomicApi::class)
 @PublishedApi
-internal actual fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? =
-    winRTProjectionInboundBinding(thisWord)?.get()
+internal actual fun platformWinRTProjectionInboundManagedValue(thisWord: Long): Any? {
+    val hot = managedComInboundHotEntry.load()
+    if (hot != null && hot.containsInterfacePointer(thisWord)) return hot.get()
+    val word = managedBindingWord(thisWord)
+    if (word < 0) return compactValue(word)
+    if (word == 0L) return null
+    val binding = registeredManagedBinding(word) ?: return null
+    return if (binding.publishHotEntry()) binding.get() else null
+}

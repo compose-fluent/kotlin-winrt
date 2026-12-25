@@ -60,4 +60,21 @@ object WinRTProjectionIntrinsic {
         @WinRTProjectionParameter(abiType = "kotlin.ULong") value: ULong,
     ): Unit =
         TODO("Lowered while building winrt-runtime")
+
+    @Suppress("NOTHING_TO_INLINE")
+    @WinRTProjectionCallSite
+    inline fun invokeVoid(reference: ComObjectReference, slot: Int): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTProjectionCallSite
+    fun setBoolean(reference: ComObjectReference, slot: Int, value: Boolean): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTProjectionCallSite
+    fun setFloat(reference: ComObjectReference, slot: Int, value: Float): Unit =
+        TODO("Lowered while building winrt-runtime")
+
+    @WinRTProjectionCallSite
+    fun setDouble(reference: ComObjectReference, slot: Int, value: Double): Unit =
+        TODO("Lowered while building winrt-runtime")
 }

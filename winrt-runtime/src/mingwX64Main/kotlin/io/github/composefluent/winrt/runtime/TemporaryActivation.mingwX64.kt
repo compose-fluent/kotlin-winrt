@@ -12,7 +12,7 @@ internal fun beginTemporaryObjectActivation(receiver: IWinRTObject): Long {
     val reference = receiver.nativeObject
     var key = 0L
     try {
-        reference.comPtr.withCallPointer { pointer ->
+        reference.withLeasedPointer { pointer ->
             key = ComWrappersSupport.publishActivation(receiver, pointer.asRawAddress(), reference.canFinalizeOwnedPointer)
         }
         return key

@@ -5,14 +5,16 @@ package io.github.composefluent.winrt.runtime
 @PublishedApi
 internal actual const val inlineManagedProjectionCalls: Boolean = false
 
-// JVM references always keep detached support. Let the JIT specialize these small
+// Let the JIT specialize these small
 // calls instead of expanding every ownership branch into each generated ABI method.
 @PublishedApi
-internal actual fun beginComCall(reference: ComObjectReference) = beginComCallJvm(reference.comPtr.support)
+internal actual fun beginComCall(reference: ComObjectReference) {
+    reference.beginCallWithState()
+}
 
 @PublishedApi
 internal actual fun pointerForActiveComCall(reference: ComObjectReference): RawComPtr =
-    reference.comPtr.support.pointerForCurrentContext()
+    reference.activePointer()
 
 @PublishedApi
 internal actual inline fun beginComCall(support: RawComObjectReferenceSupport) = beginComCallJvm(support)
@@ -26,7 +28,8 @@ internal fun beginComCallJvm(support: RawComObjectReferenceSupport) = support.be
 @PublishedApi
 internal fun endComCallJvm(reference: ComObjectReference) {
     try {
-        reference.comPtr.support.endCall()
+        val state = reference.eagerCallSupport
+        if (state != null) state.endCall() else reference.finishCompactCall()
     } finally {
         winRTKeepAlive(reference)
     }

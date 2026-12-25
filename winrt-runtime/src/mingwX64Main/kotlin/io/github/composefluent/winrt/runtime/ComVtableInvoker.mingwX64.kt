@@ -58,7 +58,7 @@ import kotlin.concurrent.atomics.AtomicReference
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlin.native.internal.GCUnsafeCall
 
-internal actual fun allocateWin64ExecutableCode(
+internal fun allocateWin64ExecutableCode(
     code: ByteArray,
     description: String,
 ): RawAddress {
@@ -755,7 +755,7 @@ internal inline fun lookupStringMapWords(instance: RawComPtr, key: String): Vect
 }
 
 @PublishedApi
-internal inline fun <T> readProjectedStringMap(
+internal actual inline fun <T> readProjectedStringMap(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, project: (RawAddress) -> T,
 ): T? {
     // Split the two words immediately. Capturing a mutable Vector128 boxes it.
@@ -901,30 +901,6 @@ internal inline fun <K, V> readSelectedMapWithPrevious(
         } as V?
     } finally {
         witness.finishSelectedRead(projected)
-    }
-}
-
-@PublishedApi
-@Suppress("UNCHECKED_CAST")
-internal actual fun <K, V> readWinRTMapWithPrevious(
-    map: Map<K, V>, key: K, previous: V?, witness: WinRTMapResultWitness,
-): V? {
-    if (witness.inUse) return map[key]
-    val priorEntry = witness.entry
-    witness.entry = null
-    witness.inUse = true
-    try {
-        if (key !is String) return map[key]
-        val values = when (map) {
-            is WinRTDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
-            is WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
-            else -> null
-        } ?: return map[key]
-        return readProjectedStringMap((map as IWinRTObject).nativeObject.comPtr, key, values) { pointer ->
-            values.projectOwnedAbiWithPrevious(pointer, previous, priorEntry, witness)
-        } as V?
-    } finally {
-        witness.inUse = false
     }
 }
 
@@ -1343,6 +1319,9 @@ private data class Win64ComRecipeThunkEntry(
     val address: RawAddress,
 )
 
+@GCUnsafeCall("kotlin_winrt_recipe_entry")
+internal external fun recipeEntry(transport: Int, count: Int, stringMask: Int): Long
+
 @OptIn(ExperimentalAtomicApi::class)
 private object Win64ComRecipeThunkCache {
     private val entries = AtomicReference<List<Win64ComRecipeThunkEntry>>(emptyList())
@@ -1352,6 +1331,15 @@ private object Win64ComRecipeThunkCache {
         inputCount: Int,
         floatingPointKinds: Long,
     ): RawAddress {
+        validateRecipe(inputCount, floatingPointKinds)
+        var strings = 0
+        for (index in 0 until inputCount) {
+            if ((floatingPointKinds ushr (2 * index)) and 3L == 3L) strings = strings or (1 shl index)
+        }
+        val entry = recipeEntry(transport.ordinal, inputCount, strings)
+        if (entry != 0L) return RawAddress(entry)
+
+        // Only dynamically supplied multi-string shapes above four inputs.
         val kinds = decodeFloatingPointKinds(inputCount, floatingPointKinds)
         val key = Win64ComRecipeThunkKey(transport, inputCount, floatingPointKinds)
         while (true) {
@@ -1369,30 +1357,7 @@ private object Win64ComRecipeThunkCache {
         }
     }
 
-    private fun rawWordAt(
-        index: Int,
-        arg0: Long,
-        arg1: Long,
-        arg2: Long,
-        arg3: Long,
-        arg4: Long,
-        arg5: Long,
-        arg6: Long,
-    ): Long = when (index) {
-        0 -> arg0
-        1 -> arg1
-        2 -> arg2
-        3 -> arg3
-        4 -> arg4
-        5 -> arg5
-        6 -> arg6
-        else -> error("Native callback word index $index exceeds the supported arity.")
-    }
-
-    private fun decodeFloatingPointKinds(
-        inputCount: Int,
-        encoded: Long,
-    ): List<Win64ComRecipeFloatingPointKind> {
+    private fun validateRecipe(inputCount: Int, encoded: Long) {
         require(inputCount in 0..maxRecipeThunkInputCount) {
             "mingw COM recipe thunks support at most $maxRecipeThunkInputCount input carriers, got $inputCount."
         }
@@ -1401,6 +1366,12 @@ private object Win64ComRecipeThunkCache {
         require(encoded and usedMask.inv() == 0L) {
             "mingw COM recipe thunk has floating-point bits outside its $inputCount input carriers."
         }
+    }
+
+    private fun decodeFloatingPointKinds(
+        inputCount: Int,
+        encoded: Long,
+    ): List<Win64ComRecipeFloatingPointKind> {
         return List(inputCount) { index ->
             val bits = ((encoded ushr (index * 2)) and 0x3L).toInt()
             Win64ComRecipeFloatingPointKind.entries.singleOrNull { kind -> kind.bits == bits }

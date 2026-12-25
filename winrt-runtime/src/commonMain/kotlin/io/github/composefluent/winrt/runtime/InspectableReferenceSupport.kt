@@ -1,5 +1,11 @@
 package io.github.composefluent.winrt.runtime
 
+internal expect fun tryActivateDefaultInstance(
+    factory: ActivationFactoryReference,
+    interfaceId: Guid,
+    marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference?
+
 internal object ActivationFactoryReferenceSupport {
     fun activateInstance(factory: ActivationFactoryReference): IInspectableReference =
         wrapActivatedInstance(activateOwnedInspectable(factory), IID.IInspectable, WinRTObjectReferenceMarshalingType.Unknown)
@@ -9,6 +15,7 @@ internal object ActivationFactoryReferenceSupport {
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
     ): IInspectableReference {
+        tryActivateDefaultInstance(factory, interfaceId, marshalingType)?.let { return it }
         val activated = activateOwnedInspectable(factory)
         try {
             return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->
@@ -34,30 +41,28 @@ internal object ActivationFactoryReferenceSupport {
             }
         }
 
-    private fun wrapActivatedInstance(
+    internal fun wrapActivatedInstance(
         pointer: RawAddress,
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
+        trackerResult: NativeStructScratchFrame? = null,
     ): IInspectableReference {
         val raw = pointer.asRawComPtr()
         val agile = marshalingType === WinRTObjectReferenceMarshalingType.Agile && !PlatformAbi.isNull(raw)
-        val owner = if (agile) {
-            createProjectedResultOwner(raw, interfaceId, marshalingType)
-        } else {
-            ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
-        }
-        return ComWrappersSupport.withProjectionFailureCleanup(owner) {
-            val reference = InspectableReference(owner)
+        val reference = if (agile) InspectableReference(raw, interfaceId, marshalingType)
+        else InspectableReference(ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType))
+        return ComWrappersSupport.withProjectionFailureCleanup(reference) {
             if (agile) {
                 try {
                     // The unpublished owner holds this default interface. A failed
                     // optional query needs neither call support nor a tracker source.
-                    val tracker = tryQueryComInterface(pointer, IID.IReferenceTracker)
-                    if (!PlatformAbi.isNull(tracker)) owner.consumeAgileActivationTracker(tracker)
+                    val tracker = if (trackerResult == null) tryQueryComInterface(pointer, IID.IReferenceTracker)
+                    else trackerResult.readPointerAt(8).also { trackerResult.writePointerAt(8, RawAddress.Null) }
+                    if (!PlatformAbi.isNull(tracker)) reference.comPtr.consumeAgileActivationTracker(tracker)
                 } finally {
-                    winRTKeepAlive(owner)
+                    winRTKeepAlive(reference)
                 }
-            } else owner.tryInitializeReferenceTracker()
+            } else reference.tryInitializeReferenceTracker()
             reference
         }
     }

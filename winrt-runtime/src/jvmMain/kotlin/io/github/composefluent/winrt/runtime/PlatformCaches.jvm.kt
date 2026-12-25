@@ -4,6 +4,8 @@ import androidx.collection.MutableLongObjectMap
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.reflect.KClass
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import java.lang.foreign.Arena
+import java.lang.foreign.ValueLayout
 import java.lang.ref.Cleaner
 import java.lang.ref.PhantomReference
 import java.lang.ref.Reference
@@ -370,16 +372,81 @@ internal object JvmReferenceReclaimer {
         startWorker("KotlinWinRT-ReferenceReclaimer")
     }
 
+    private class ReleaseBatch {
+        private val buffer = Arena.ofAuto().allocate(64L * Long.SIZE_BYTES, 8)
+        private var count = 0
+
+        fun flush() {
+            if (count == 0) return
+            val size = count
+            count = 0 // Never retry a partially completed Release loop.
+            try {
+                JvmNativeBridge.releaseBatch(buffer.address(), size)
+            } finally {
+                Reference.reachabilityFence(buffer)
+            }
+        }
+
+        fun reclaim(registration: JvmComPtrRegistration) {
+            if (registration is JvmAgilePointerRegistration) {
+                val pointer = registration.takePointer()
+                if (pointer != 0L) {
+                    if (WaitedFinalizerReleases.deferForTrackingOrWait { disposeComAbi(RawAddress(pointer)) }) {
+                        flush()
+                        return
+                    }
+                    buffer.setAtIndex(ValueLayout.JAVA_LONG, count.toLong(), pointer)
+                    if (++count == 64) flush()
+                    return
+                }
+            }
+            val support = registration.takeSupport() ?: return
+            // Only plain owners have no custom release hooks. A tracked owner, context
+            // dispatch or active lease must finish through the normal lifecycle.
+            if (support.javaClass != RawComObjectReferenceSupport::class.java ||
+                !support.canFinalizeOwnedPointer || support.loadLifetime() != 0
+            ) {
+                flush()
+                closeComPtrSupportFromFinalizer(support)
+                return
+            }
+            if (ReferenceTrackerManager.deferFinalizerRelease(support) || WaitedFinalizerReleases.defer(support)) {
+                flush()
+                return
+            }
+            val closing = Int.MIN_VALUE or RawComObjectReferenceSupport.FINALIZER_CLOSE
+            if (!support.compareAndSetLifetime(0, closing)) {
+                flush()
+                support.close(ComReleaseOrigin.Finalizer)
+                return
+            }
+            if (ReferenceTrackerManager.deferOwnerRelease(support, ComReleaseOrigin.Finalizer)) {
+                flush()
+                return
+            }
+            buffer.setAtIndex(ValueLayout.JAVA_LONG, count.toLong(), support.pointer.value)
+            if (++count == 64) flush()
+        }
+    }
+
     private fun startWorker(name: String) {
         Thread({
             var consecutive = 0
+            var batch: ReleaseBatch? = null
             while (true) {
                 try {
                     val reference = queue.poll() ?: run {
+                        batch?.flush()
                         consecutive = 0
                         queue.remove()
                     }
-                    (reference as JvmReclaimableReference).reclaim()
+                    if (reference is JvmComPtrRegistration && JvmNativeBridge.isAvailable) {
+                        val active = batch ?: ReleaseBatch().also { batch = it }
+                        active.reclaim(reference)
+                    } else {
+                        batch?.flush()
+                        (reference as JvmReclaimableReference).reclaim()
+                    }
                     if (++consecutive == 1024) startHelpers()
                 } catch (failure: Throwable) {
                     val thread = Thread.currentThread()
@@ -462,11 +529,35 @@ internal actual fun enqueueCollectedTrackerOwners(
     }
 }
 
-private class JvmComPtrRegistration(
+internal actual fun registerEmbeddedPointer(target: Any, raw: RawAddress): Any =
+    JvmAgilePointerRegistration(target, raw.value).also { Reference.reachabilityFence(target) }
+
+internal actual fun disarmEmbeddedPointer(registration: Any) {
+    check((registration as JvmAgilePointerRegistration).takePointer() != 0L)
+}
+
+private class JvmAgilePointerRegistration(target: Any, private var pointer: Long) :
+    JvmComPtrRegistration(target, null) {
+    fun takePointer(): Long = synchronized(bucket) {
+        val raw = pointer
+        if (raw != 0L) {
+            pointer = 0
+            unlink()
+        }
+        raw
+    }
+
+    override fun reclaim() {
+        val raw = takePointer()
+        if (raw != 0L) WaitedFinalizerReleases.releaseAgilePointer(RawAddress(raw))
+    }
+}
+
+private open class JvmComPtrRegistration(
     target: Any,
     private var support: RawComObjectReferenceSupport?,
 ) : PhantomReference<Any>(target, JvmReferenceReclaimer.queue), JvmReclaimableReference {
-    private val bucket = JvmComPtrRegistrations.forTarget(target)
+    protected val bucket = JvmComPtrRegistrations.forTarget(target)
     private var previous: JvmComPtrRegistration? = null
     private var next: JvmComPtrRegistration? = null
 
@@ -481,17 +572,21 @@ private class JvmComPtrRegistration(
 
     override fun reclaim() = release(fromFinalizer = true)
 
+    protected fun unlink() {
+        if (previous == null) bucket.head = next else previous!!.next = next
+        next?.previous = previous
+        previous = null
+        next = null
+        clear()
+    }
+
     fun takeSupport(): RawComObjectReferenceSupport? {
         val released = synchronized(bucket) {
             val owned = support ?: return null
-            if (previous == null) bucket.head = next else previous!!.next = next
-            next?.previous = previous
-            previous = null
-            next = null
+            unlink()
             support = null
             owned
         }
-        clear()
         return released
     }
 

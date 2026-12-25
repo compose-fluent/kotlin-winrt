@@ -7,6 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <winstring.h>
+#include "property_value_pic.h"
+
+static inline int32_t kotlin_winrt_activate_int32(uint64_t address, uint64_t low, uint64_t high,
+        int32_t create, int32_t base, int32_t slot, uint64_t storage) {
+    return kw_activate_read(address, low, high, create, base, slot, storage);
+}
+
+static inline int32_t kotlin_winrt_property_read(uint64_t receiver, int32_t slot, int32_t kind, uint64_t storage) {
+    return kw_property_read(receiver, slot, kind, storage);
+}
 
 /* The Win64 recipe result is native scratch storage, mirroring CsWinRT's
  * unmanaged out locals. Its FLS destructor may run after Kotlin thread teardown.

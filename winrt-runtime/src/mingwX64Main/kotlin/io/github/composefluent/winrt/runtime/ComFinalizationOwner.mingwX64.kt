@@ -638,40 +638,14 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     }
 }
 
-private inline fun beginAgileLease(count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit) {
-    while (true) {
-        val live = count()
-        if (live == PROMOTED) return promoted()
-        if (live < 0) throwDisposedObjectReference()
-        if (live >= RawComObjectReferenceSupport.CALL_COUNT_MASK) throwComCallLeaseOverflow()
-        if (change(live, live + 1)) return
-    }
-}
+internal actual fun registerEmbeddedPointer(target: Any, raw: RawAddress): Any =
+    createNativeAgilePointerRegistration(raw)
 
-private inline fun endAgileLease(
-    count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit, release: () -> Unit,
-) {
-    while (true) {
-        val live = count()
-        if (live == PROMOTED) return promoted()
-        if (change(live, live - 1)) {
-            if (live == Int.MIN_VALUE + 1) release()
-            return
-        }
-    }
-}
-
-private inline fun closeAgileLease(
-    count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit, release: () -> Unit,
-) {
-    while (true) {
-        val live = count()
-        if (live == PROMOTED) return promoted()
-        if (live < 0) return
-        if (change(live, live or Int.MIN_VALUE)) {
-            if (live == 0) release()
-            return
-        }
+internal actual fun disarmEmbeddedPointer(registration: Any) {
+    try {
+        check(nativeClaimPointerCleaner(nativePointerCleanerRecord(registration)))
+    } finally {
+        winRTKeepAlive(registration)
     }
 }
 
@@ -749,8 +723,6 @@ private class NativeAgilePointerOwner(interfaceId: Guid, pointer: RawComPtr, reg
 
 }
 
-private const val PROMOTED = Int.MAX_VALUE // outside the live call-count range
-
 // A closed compact owner rejects new operations even if a prior lease is still draining.
 private object ClosedAgileOwner {
     val support = RawComObjectReferenceSupport.create(
@@ -762,3 +734,9 @@ private object ClosedAgileOwner {
         knownFreeThreaded = true,
     ).also { it.close() }
 }
+
+internal actual fun exportEmbeddedPointer(id: Guid, pointer: RawComPtr, registration: Any): ComPtr.AgilePointerOwner =
+    NativeAgilePointerOwner(id, pointer, registration)
+
+internal actual fun seedEmbeddedLeases(owner: ComPtr.AgilePointerOwner, count: Int) =
+    (owner as NativeAgilePointerOwner).inheritUnpublishedLeases(count)

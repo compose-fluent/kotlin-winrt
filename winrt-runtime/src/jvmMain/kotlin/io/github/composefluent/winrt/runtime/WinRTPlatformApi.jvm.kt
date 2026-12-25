@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.exception.ManagedErrorInfoComObject
+import io.github.composefluent.winrt.runtime.exception.ManagedRestrictedErrorInfoComObject
 import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
@@ -113,6 +115,20 @@ actual object WinRTPlatformApi {
         )
     }
 
+    private val windowsCreateStringHeapHandle: MethodHandle by lazy {
+        downcall(
+            combaseLookup,
+            "WindowsCreateString",
+            FunctionDescriptor.of(
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_INT,
+                ValueLayout.ADDRESS,
+            ),
+            Linker.Option.critical(true),
+        )
+    }
+
     private val windowsCreateStringReferenceHandle: MethodHandle by lazy {
         downcall(
             combaseLookup,
@@ -124,13 +140,19 @@ actual object WinRTPlatformApi {
                 ValueLayout.ADDRESS,
                 ValueLayout.ADDRESS,
             ),
+            Linker.Option.critical(false),
         )
     }
 
     // Keep the segment overload's FFM scope checks for JVM callers. A raw
     // Win64 handle already carries exactly the word expected by combase.
     private val windowsDeleteStringWordHandle: MethodHandle by lazy {
-        downcall(combaseLookup, "WindowsDeleteString", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG))
+        downcall(
+            combaseLookup,
+            "WindowsDeleteString",
+            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
+            Linker.Option.critical(false),
+        )
     }
 
     private val windowsDeleteStringHandle: MethodHandle by lazy {
@@ -141,6 +163,7 @@ actual object WinRTPlatformApi {
                 ValueLayout.JAVA_INT,
                 ValueLayout.ADDRESS,
             ),
+            Linker.Option.critical(false),
         )
     }
 
@@ -153,6 +176,7 @@ actual object WinRTPlatformApi {
                 ValueLayout.ADDRESS,
                 ValueLayout.ADDRESS,
             ),
+            Linker.Option.critical(false),
         )
     }
 
@@ -201,6 +225,7 @@ actual object WinRTPlatformApi {
                 ValueLayout.JAVA_INT,
                 ValueLayout.ADDRESS,
             ),
+            Linker.Option.critical(false),
         )
     }
 
@@ -214,6 +239,10 @@ actual object WinRTPlatformApi {
                 ValueLayout.ADDRESS,
             ),
         )
+    }
+
+    private val getErrorInfoHandle by lazy {
+        downcall(oleaut32Lookup, "GetErrorInfo", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS))
     }
 
     private val setErrorInfoHandle: MethodHandle by lazy {
@@ -273,6 +302,7 @@ actual object WinRTPlatformApi {
         )
     }
 
+    // A process-wide IMallocSpy can receive COM callbacks during task allocation and free.
     private val coTaskMemAllocHandle: MethodHandle by lazy {
         downcall(
             ole32Lookup,
@@ -386,6 +416,7 @@ actual object WinRTPlatformApi {
             FunctionDescriptor.of(
                 ValueLayout.JAVA_INT,
             ),
+            Linker.Option.critical(false),
         )
     }
 
@@ -440,17 +471,11 @@ actual object WinRTPlatformApi {
         runtimeClassId: RawAddress,
         interfaceId: Guid,
     ): NativePointerResult =
-        Arena.ofConfined().use { arena ->
-            val iidMemory = arena.allocate(ValueLayout.JAVA_BYTE, 16)
-            writeGuidTo(interfaceId, iidMemory)
-            val factoryOut = arena.allocate(ValueLayout.ADDRESS)
-            val hr = roGetActivationFactoryHandle.invokeWithArguments(
-                runtimeClassId.asMemorySegment(),
-                iidMemory,
-                factoryOut,
+        withIidResultScratch(interfaceId, { iid, out ->
+            roGetActivationFactoryHandle.invokeExact(
+                runtimeClassId.asMemorySegment(), iid.asMemorySegment(), out.asMemorySegment(),
             ) as Int
-            NativePointerResult(hr, factoryOut.get(ValueLayout.ADDRESS, 0).asRawAddress())
-        }
+        }, ::NativePointerResult)
 
     actual fun queryInterfaceRaw(
         unknown: RawAddress,
@@ -557,8 +582,32 @@ actual object WinRTPlatformApi {
         setRestrictedErrorInfoHandle
             ?.invokeWithArguments(errorInfo.asMemorySegment()) as? Int
 
-    actual fun borrowRestrictedErrorInfoRaw(): RawAddress? =
-        borrowRestrictedErrorInfo()?.asRawAddress()
+    actual fun borrowRestrictedErrorInfoRaw(): RawAddress? {
+        // SetErrorInfo can replace the restricted object with our classic COM host.
+        // Match the restored thread error before consulting any retained fallback.
+        if (JvmNativeBridge.isAvailable) acquireNativeScalarScratchFrame().use { frame ->
+            val hr = getErrorInfoHandle.invokeExact(0, frame.pointer.asMemorySegment()) as Int
+            val classic = frame.readPointer()
+            if (hr == 0 && !PlatformAbi.isNull(classic)) {
+                val error = try {
+                    setErrorInfoRaw(classic)
+                    ManagedErrorInfoComObject.restrictedDetails(classic)
+                } finally {
+                    releaseRaw(classic)
+                }
+                val status = error?.hResult
+                val details = error?.restrictedErrorInfo
+                if (status != null && details != null) {
+                    ManagedRestrictedErrorInfoComObject(status, details).detachReference().use {
+                        val pointer = it.pointer.asRawAddress()
+                        addRefRaw(pointer)
+                        return pointer
+                    }
+                }
+            }
+        }
+        return borrowRestrictedErrorInfo()?.asRawAddress()
+    }
 
     actual fun reportUnhandledErrorRaw(errorInfo: RawAddress): Int? =
         reportUnhandledError(errorInfo.asMemorySegment())?.value
@@ -800,14 +849,15 @@ actual object WinRTPlatformApi {
 
     internal fun coCreateFreeThreadedMarshaler(outer: MemorySegment = MemorySegment.NULL): PointerResult {
         ensureWindows()
-        Arena.ofConfined().use { arena ->
-            val resultOut = arena.allocate(ValueLayout.ADDRESS)
-            val hr = coCreateFreeThreadedMarshalerHandle.invokeWithArguments(
-                outer,
-                resultOut,
-            ) as Int
-            return PointerResult(HResult(hr), resultOut.get(ValueLayout.ADDRESS, 0))
+        acquireNativeScalarScratchFrame(clear = true).use { frame ->
+            val hr = coCreateFreeThreadedMarshalerHandle.invokeExact(outer, frame.segment) as Int
+            return PointerResult(HResult(hr), frame.segment.get(ValueLayout.ADDRESS, 0))
         }
+    }
+
+    internal fun windowsCreateStringHeap(chars: MemorySegment, length: Int, out: MemorySegment): Int {
+        ensureWindows()
+        return windowsCreateStringHeapHandle.invokeExact(chars, length, out) as Int
     }
 
     fun windowsCreateString(
@@ -816,7 +866,7 @@ actual object WinRTPlatformApi {
         outHandle: MemorySegment,
     ): Int {
         ensureWindows()
-        return windowsCreateStringHandle.invoke(
+        return windowsCreateStringHandle.invokeExact(
             utf16Chars,
             length,
             outHandle,
@@ -830,7 +880,7 @@ actual object WinRTPlatformApi {
         outHandle: MemorySegment,
     ): Int {
         ensureWindows()
-        return windowsCreateStringReferenceHandle.invoke(
+        return windowsCreateStringReferenceHandle.invokeExact(
             utf16Chars,
             length,
             header,
@@ -840,12 +890,12 @@ actual object WinRTPlatformApi {
 
     fun windowsDeleteString(handle: MemorySegment) {
         ensureWindows()
-        windowsDeleteStringHandle.invoke(handle)
+        windowsDeleteStringHandle.invokeExact(handle) as Int
     }
 
     fun windowsGetStringRawBuffer(handle: MemorySegment, lengthOut: MemorySegment): MemorySegment {
         ensureWindows()
-        return windowsGetStringRawBufferHandle.invoke(handle, lengthOut) as MemorySegment
+        return windowsGetStringRawBufferHandle.invokeExact(handle, lengthOut) as MemorySegment
     }
 
     fun tryLoadLibraryExW(absolutePath: String, flags: Int): MemorySegment {
@@ -971,7 +1021,7 @@ actual object WinRTPlatformApi {
 
     fun lastErrorAsHResult(): HResult {
         ensureWindows()
-        val errorCode = getLastErrorHandle.invokeWithArguments() as Int
+        val errorCode = getLastErrorHandle.invokeExact() as Int
         return ExceptionHelpers.hResultFromWin32(errorCode)
     }
 
@@ -986,12 +1036,13 @@ actual object WinRTPlatformApi {
         lookup: SymbolLookup,
         symbolName: String,
         descriptor: FunctionDescriptor,
+        vararg options: Linker.Option,
     ): MethodHandle {
         ensureWindows()
         val symbol = lookup.find(symbolName).orElseThrow {
             IllegalStateException("Missing Win32 symbol: $symbolName")
         }
-        return linker.downcallHandle(symbol, descriptor)
+        return linker.downcallHandle(symbol, descriptor, *options)
     }
 
     private fun optionalDowncall(
@@ -1112,7 +1163,20 @@ internal actual fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: 
 }
 
 internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int? =
-    withCallPointer { active -> readOptionalQueriedInt32WithLease(active, interfaceId, slot) }
+    withCallPointer { active ->
+        if (!JvmNativeBridge.isAvailable || isAggregated || hasReferenceTracker) {
+            readOptionalQueriedInt32WithLease(active, interfaceId, slot)
+        } else {
+            val packed = JvmNativeBridge.optionalPacked32(
+                active.asRawAddress().value, interfaceId.abiLowBits, interfaceId.abiHighBits, slot,
+            )
+            val hr = winRTPackedScalarResultHResult(packed)
+            if (hr == KnownHResults.S_FALSE.value) null else {
+                WinRTPlatformApi.checkSucceededRaw(hr)
+                packed.toInt()
+            }
+        }
+    }
 
 internal actual fun readOwnedTypeNameForActiveCall(instance: RawComPtr, slot: Int): kotlin.reflect.KClass<*>? =
     withWinRTStructStorage(TypeProjection.LAYOUT.sizeBytes, TypeProjection.LAYOUT.alignmentBytes) { result ->
@@ -1125,7 +1189,10 @@ internal actual fun readOwnedTypeNameForActiveCall(instance: RawComPtr, slot: In
     }
 
 internal actual fun queryComIdentityKey(pointer: RawAddress): Long =
-    withQueryInterfaceResult(pointer, IID.IUnknown) { hResult, identity ->
+    if (JvmNativeBridge.isAvailable) acquireNativeScalarScratchFrame().use { frame ->
+        WinRTPlatformApi.checkSucceededRaw(JvmNativeBridge.queryIdentity(pointer.value, frame.pointer.value))
+        frame.readInt64()
+    } else withQueryInterfaceResult(pointer, IID.IUnknown) { hResult, identity ->
         if (hResult == KnownHResults.E_NOINTERFACE.value || PlatformAbi.isNull(identity)) {
             return@withQueryInterfaceResult PlatformAbi.pointerKey(pointer)
         }
@@ -1137,9 +1204,27 @@ internal actual fun queryComIdentityKey(pointer: RawAddress): Long =
         }
     }
 
-// Preserve the alias short-circuit before the separate JVM class-name call.
-internal actual inline fun readInspectableClassNameAfterIdentity(pointer: RawAddress, onAlias: (Long) -> Unit): String? =
-    readInspectableClassNameWithSeparateIdentity(pointer, onAlias)
+internal actual inline fun readInspectableClassNameAfterIdentity(pointer: RawAddress, onAlias: (Long) -> Unit): String? {
+    if (!JvmNativeBridge.isAvailable) return readInspectableClassNameWithSeparateIdentity(pointer, onAlias)
+    acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
+        val hr = JvmNativeBridge.queryIdentityAndClassName(pointer.value, frame.pointer.value)
+        val identity = frame.readInt64Carrier()
+        if (identity == 0L) WinRTPlatformApi.checkSucceededRaw(hr)
+        if (identity != pointer.value) {
+            // C deliberately skipped slot 4. An alias hit returns non-locally here.
+            onAlias(identity)
+            return tryReadRuntimeClassName(pointer)
+        }
+        if (hr < 0) return null
+        val name = frame.readPointerAt(8)
+        if (PlatformAbi.isNull(name)) return null
+        try {
+            return PlatformAbi.readRuntimeClassName(name)
+        } finally {
+            WinRTPlatformApi.windowsDeleteStringRaw(name)
+        }
+    }
+}
 
 internal actual fun tryReadRuntimeClassName(pointer: RawAddress): String? =
     acquireNativeScalarScratchFrame().use { frame ->
@@ -1155,20 +1240,33 @@ internal actual fun readPlatformPropertyValue(pointer: RawAddress): Any? =
 
 internal actual fun readScalarGetterBits(pointer: RawAddress, slot: Int): Long =
     acquireNativeScalarScratchFrame().use { frame ->
-        WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), slot, frame.pointer))
+        val hr = if (JvmNativeBridge.isAvailable) JvmNativeBridge.getWord64(pointer.value, slot, frame.pointer.value)
+        else ComVtableInvoker.invokeArgs(pointer.asRawComPtr(), slot, frame.pointer)
+        WinRTPlatformApi.checkSucceededRaw(hr)
         frame.readInt64()
     }
 
 internal actual fun readIndexedScalarBits(instance: RawComPtr, slot: Int, index: UInt): Long =
     acquireNativeScalarScratchFrame().use { frame ->
-        WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultUInt32Address(instance, slot, index, frame.pointer))
+        val hr = if (JvmNativeBridge.isAvailable) {
+            JvmNativeBridge.getIndexedWord64(instance.asRawAddress().value, slot, index.toInt(), frame.pointer.value)
+        } else winRTDirectInvokeHResultUInt32Address(instance, slot, index, frame.pointer)
+        WinRTPlatformApi.checkSucceededRaw(hr)
         frame.readInt64()
     }
 
 internal actual fun tryReadQueriedScalarArray(
     pointer: RawAddress, interfaceId: Guid, adapter: WinRTValueAdapter<*>,
-): Array<Any?>? = WinRTValueBoxing.withQueriedInterface(pointer, interfaceId) { reference ->
-    ValueBoxingInterop.readReferenceArrayValue(adapter, reference)
+): Array<Any?>? {
+    if (!JvmNativeBridge.isAvailable) return WinRTValueBoxing.withQueriedInterface(pointer, interfaceId) { reference ->
+        ValueBoxingInterop.readReferenceArrayValue(adapter, reference)
+    }
+    return acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
+        val status = JvmNativeBridge.readQueried(pointer.value, interfaceId, 6, 1, frame.pointer.value)
+        if (status and QUERIED_REFERENCE_VALUE_PRESENT == 0L) return null
+        WinRTPlatformApi.checkSucceededRaw(status.toInt())
+        adapter.consumeOwnedArray(frame.readInt32Carrier(), frame.readPointerAt(8))
+    }
 }
 
 internal actual fun tryConsumeQueriedScalarArray(
@@ -1184,8 +1282,13 @@ internal actual inline fun <T> readVtableArrayResult(
     alignmentBytes = NativeAbiLayout.ADDRESS.byteAlignment,
 ).use { frame ->
     val countOut = frame.pointer
-    val dataOut = PlatformAbi.slice(countOut, NativeAbiLayout.ADDRESS.byteSize, NativeAbiLayout.ADDRESS.byteSize)
-    WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, countOut, dataOut))
+    val hr = if (JvmNativeBridge.isAvailable) {
+        JvmNativeBridge.getArrayResult(instance.asRawAddress().value, slot, countOut.value)
+    } else {
+        val dataOut = PlatformAbi.slice(countOut, NativeAbiLayout.ADDRESS.byteSize, NativeAbiLayout.ADDRESS.byteSize)
+        ComVtableInvoker.invokeArgs(instance, slot, countOut, dataOut)
+    }
+    WinRTPlatformApi.checkSucceededRaw(hr)
     consume(frame.readInt32Carrier(), frame.readPointerAt(NativeAbiLayout.ADDRESS.byteSize))
 }
 
@@ -1229,7 +1332,9 @@ internal actual fun <T : Any> tryReadQueriedReferenceScalar(
     interfaceId: Guid,
     reader: WinRTScalarValueReader<T>,
 ): T? = acquireNativeScalarScratchFrame().use { frame ->
-    val status = readQueriedReferenceValue(unknown, interfaceId, frame.pointer)
+    val status = if (JvmNativeBridge.isAvailable) {
+        JvmNativeBridge.readQueried(unknown.value, interfaceId, 6, 0, frame.pointer.value)
+    } else readQueriedReferenceValue(unknown, interfaceId, frame.pointer)
     if (status and QUERIED_REFERENCE_VALUE_PRESENT == 0L) return null
     WinRTPlatformApi.checkSucceededRaw(status.toInt())
     reader.fromBits(frame.readInt64())

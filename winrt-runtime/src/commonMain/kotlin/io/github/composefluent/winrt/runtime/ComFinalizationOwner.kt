@@ -45,3 +45,47 @@ internal expect fun enqueueCollectedTrackerOwners(
     entry: ReferenceTrackerGraph.Entry,
     releases: FinalizerReleaseBatch,
 )
+
+internal expect fun registerEmbeddedPointer(target: Any, raw: RawAddress): Any
+internal expect fun disarmEmbeddedPointer(registration: Any)
+internal expect fun exportEmbeddedPointer(id: Guid, pointer: RawComPtr, registration: Any): ComPtr.AgilePointerOwner
+internal expect fun seedEmbeddedLeases(owner: ComPtr.AgilePointerOwner, count: Int)
+
+internal const val PROMOTED = Int.MAX_VALUE // outside the live call-count range
+
+internal inline fun beginAgileLease(count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit) {
+    while (true) {
+        val live = count()
+        if (live == PROMOTED) return promoted()
+        if (live < 0) throwDisposedObjectReference()
+        if (live >= RawComObjectReferenceSupport.CALL_COUNT_MASK) throwComCallLeaseOverflow()
+        if (change(live, live + 1)) return
+    }
+}
+
+internal inline fun endAgileLease(
+    count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit, release: () -> Unit,
+) {
+    while (true) {
+        val live = count()
+        if (live == PROMOTED) return promoted()
+        if (change(live, live - 1)) {
+            if (live == Int.MIN_VALUE + 1) release()
+            return
+        }
+    }
+}
+
+internal inline fun closeAgileLease(
+    count: () -> Int, change: (Int, Int) -> Boolean, promoted: () -> Unit, release: () -> Unit,
+) {
+    while (true) {
+        val live = count()
+        if (live == PROMOTED) return promoted()
+        if (live < 0) return
+        if (change(live, live or Int.MIN_VALUE)) {
+            if (live == 0) release()
+            return
+        }
+    }
+}

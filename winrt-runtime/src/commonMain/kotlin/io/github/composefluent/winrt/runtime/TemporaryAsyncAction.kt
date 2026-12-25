@@ -51,6 +51,7 @@ internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
 private suspend inline fun <T : Any> consumeTemporaryAsync(
     pointer: RawAddress,
     scalar: Boolean,
+    resultsSlot: Int = 8,
     decode: (Long) -> T,
     fallback: (RawComPtr) -> T,
     adoptStandard: (RawComPtr) -> T,
@@ -68,14 +69,14 @@ private suspend inline fun <T : Any> consumeTemporaryAsync(
         job = currentCoroutineContext()[Job]
         active = job?.isActive ?: true
         result = if (!active) null else consumeAgileAsyncIfCompleted(
-            raw, scalar, { job?.ensureActive() }, decode, fallback, { seen = it },
+            raw, scalar, resultsSlot, { job?.ensureActive() }, decode, fallback, { seen = it },
         )
     } catch (failure: Throwable) {
-        releaseOwnedAsyncAfterTracking(pointer)
+        releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
         throw failure
     }
     if (result != null) {
-        releaseOwnedAsyncAfterTracking(pointer)
+        releaseAfterTracking { WinRTPlatformApi.releaseRaw(pointer) }
         return result
     }
     return adoptAgile(raw, job, active, seen)
@@ -140,4 +141,78 @@ private suspend fun awaitAdoptedAgileAction(
 private fun adoptAction(raw: RawComPtr, marshalingType: WinRTObjectReferenceMarshalingType): WinRTAsyncActionReference {
     val owner = createProjectedResultOwner(raw, WinRTAsyncInterfaceIds.IAsyncAction, marshalingType)
     return ComWrappersSupport.withProjectionFailureCleanup(owner) { WinRTAsyncActionReference(owner) }
+}
+
+internal expect inline fun <T : Any> consumeAgileAsyncIfCompleted(
+    active: RawComPtr,
+    scalar: Boolean,
+    resultsSlot: Int,
+    checkCancellation: () -> Unit,
+    decode: (Long) -> T,
+    fallback: (RawComPtr) -> T,
+    incomplete: (WinRTAsyncStatus?) -> Unit,
+): T?
+
+@PublishedApi
+internal suspend fun awaitTemporaryProgressAction(
+    receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>,
+) = awaitOwnedProgressAction(winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot), progress.signature)
+
+@PublishedApi
+internal suspend fun awaitTemporaryProgressAction(
+    receiver: IWinRTObject, slot: Int, value: Int, progress: TemporaryOperationReader<*>,
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature)
+
+@PublishedApi
+internal suspend fun awaitTemporaryProgressAction(
+    receiver: IWinRTObject, slot: Int, value: UInt, progress: TemporaryOperationReader<*>,
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryProgressOperation(
+    receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
+) = awaitOwnedProgressOperation(winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot), progress.signature, reader)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryProgressOperation(
+    receiver: IWinRTObject, slot: Int, value: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader)
+
+@PublishedApi
+internal suspend fun <T : Any> awaitTemporaryProgressOperation(
+    receiver: IWinRTObject, slot: Int, value: UInt, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), progress.signature, reader)
+
+private suspend fun awaitOwnedProgressAction(pointer: RawAddress, progress: WinRTTypeSignature) {
+    suspend fun adopt(raw: RawComPtr) {
+        val ids = ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) {
+            val type = WinRTAsyncActionWithProgressReference
+            Triple(type.interfaceId(progress), type.progressHandlerInterfaceId(progress), type.completedHandlerInterfaceId(progress))
+        }
+        WinRTAsyncProjectionInterop.fromOwnedActionWithProgress<Any>(raw.asRawAddress(), ids.first, ids.second, ids.third).await()
+    }
+    consumeTemporaryAsync(pointer, false, WinRTAsyncActionWithProgressVftblSlots.GetResults,
+        decode = { Unit },
+        fallback = { WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(it, WinRTAsyncActionWithProgressVftblSlots.GetResults)) },
+        adoptStandard = { adopt(it) }, adoptAgile = { raw, _, _, _ -> adopt(raw) })
+}
+
+private suspend fun <T : Any> awaitOwnedProgressOperation(
+    pointer: RawAddress, progress: WinRTTypeSignature, reader: TemporaryOperationReader<T>,
+): T {
+    val slot = WinRTAsyncOperationWithProgressVftblSlots.GetResults
+    suspend fun adopt(raw: RawComPtr): T {
+        val ids = ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) {
+            val type = WinRTAsyncOperationWithProgressReference
+            val result = reader.signature
+            Triple(type.interfaceId(result, progress), type.progressHandlerInterfaceId(result, progress),
+                type.completedHandlerInterfaceId(result, progress))
+        }
+        return WinRTAsyncProjectionInterop.fromOwnedOperationWithProgress<T, Any>(
+            raw.asRawAddress(), ids.first, ids.second, ids.third,
+        ) { op -> op.comPtr.withCallPointer { reader.fromBits(readScalarGetterBits(it.asRawAddress(), slot)) } }.await()
+    }
+    return consumeTemporaryAsync(pointer, true, slot, decode = reader::fromBits,
+        fallback = { reader.fromBits(readScalarGetterBits(it.asRawAddress(), slot)) },
+        adoptStandard = { adopt(it) }, adoptAgile = { raw, _, _, _ -> adopt(raw) })
 }

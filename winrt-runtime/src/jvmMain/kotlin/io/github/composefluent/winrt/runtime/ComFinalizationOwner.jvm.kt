@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
-// JVM's existing Cleaner retains RawComObjectReferenceSupport. No extra instance state.
+import kotlinx.atomicfu.atomic
+
 @PublishedApi
 internal actual abstract class ComFinalizationOwner actual constructor() {
     internal actual fun retainFinalizerStateIfRequired(state: RawComObjectReferenceSupport) = Unit
@@ -18,15 +19,25 @@ internal actual abstract class ComFinalizationOwner actual constructor() {
 internal actual abstract class ComPtrRegistrationOwner actual constructor(
     support: RawComObjectReferenceSupport?, registration: Any?,
 ) {
-    // Every JVM pointer registration has detached lifecycle state.
-    private val state = checkNotNull(support)
-    @PublishedApi internal actual val eagerSupport: RawComObjectReferenceSupport? get() = state
-    @PublishedApi internal actual val installedSupport: RawComObjectReferenceSupport? get() = state
-    @PublishedApi internal actual val ownerIsDisposed: Boolean get() = state.isDisposed
-    protected actual fun changeCompactLeases(expected: Int, updated: Int): Boolean = false
+    @PublishedApi internal actual val eagerSupport = support
+    private val leases = atomic(0)
+    protected fun seedLeases(count: Int) { leases.value = count }
+    protected fun leaseCount(): Int = leases.value
+    protected var published: RawComObjectReferenceSupport? = null
+    @PublishedApi internal actual val installedSupport: RawComObjectReferenceSupport?
+        get() = eagerSupport ?: if (leases.value == PROMOTED) published else null
+    @PublishedApi internal actual val ownerIsDisposed: Boolean
+        get() {
+            eagerSupport?.let { return it.isDisposed }
+            val count = leases.value
+            return if (count == PROMOTED) published!!.isDisposed else count < 0
+        }
+    protected actual fun changeCompactLeases(expected: Int, updated: Int): Boolean =
+        leases.compareAndSet(expected, updated)
 
-    // Explicit close unlinks this exact phantom registration on the JVM.
-    private val registration = registration ?: createComPtrFinalizationRegistration(this, state)
+    protected var registration: Any = if (support == null) {
+        registerEmbeddedPointer(this, RawAddress(registration as Long))
+    } else createComPtrFinalizationRegistration(this, support)
 
     @kotlin.concurrent.Volatile
     private var trackerTargets: JvmTrackerTargets? = null
@@ -48,7 +59,67 @@ internal actual fun createProjectedResultOwner(
     raw: RawComPtr,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
-): ComPtr = ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
+): ComPtr {
+    if (PlatformAbi.isNull(raw) || marshalingType == WinRTObjectReferenceMarshalingType.Standard)
+        return ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType)
+    return ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) {
+        if (marshalingType == WinRTObjectReferenceMarshalingType.Agile || ComThreadingSupport.isFreeThreaded(raw))
+            JvmAgileOwner(interfaceId, raw)
+        else null
+    } ?: ComPtr.createForOwnedAbi(raw, interfaceId, WinRTObjectReferenceMarshalingType.Standard)
+}
+
+private class JvmAgileOwner(id: Guid, raw: RawComPtr) : ComPtr.AgilePointerOwner(id, raw, raw.value) {
+    fun inheritUnpublishedLeases(count: Int) = seedLeases(count)
+
+    override fun beginPointerCall() =
+        beginAgileLease({ leaseCount() }, ::changeCompactLeases, { published!!.beginCall() })
+
+    override fun endPointerCall() =
+        endAgileLease({ leaseCount() }, ::changeCompactLeases, { published!!.endCall() }, ::release)
+
+    override fun establishCallSupport(): RawComObjectReferenceSupport {
+        installedSupport?.let { return it }
+        return synchronized(this) {
+            published?.let { return it }
+            val closed = leaseCount() < 0
+            val state = RawComObjectReferenceSupport.create(
+                pointer = ownedPointer, knownInterfaceId = interfaceId,
+                interfaceIdLowBits = interfaceId.abiLowBits, interfaceIdHighBits = interfaceId.abiHighBits,
+                knownFreeThreaded = true, preventReleaseOnDispose = closed,
+            )
+            if (closed) {
+                state.close()
+                return state
+            }
+            val full = createComPtrFinalizationRegistration(this, state)
+            disarmEmbeddedPointer(registration)
+            registration = full
+            published = state
+            while (true) {
+                val count = leaseCount()
+                state.initializeUnpublishedCallCount(count)
+                if (changeCompactLeases(count, PROMOTED)) break
+            }
+            state
+        }
+    }
+
+    override fun close() {
+        var immediate = false
+        var promoted = false
+        synchronized(this) {
+            closeAgileLease({ leaseCount() }, ::changeCompactLeases, { promoted = true }, { immediate = true })
+        }
+        if (promoted) closeRegistration(published!!)
+        if (immediate) release()
+    }
+
+    private fun release() {
+        disarmEmbeddedPointer(registration)
+        releaseAfterTracking { disposeComAbi(ownedPointer.asRawAddress()) }
+    }
+}
 
 internal actual fun createEventPublisherOwner(weak: RawComPtr): ComPtr =
     createProjectedResultOwner(weak, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Unknown)
@@ -92,3 +163,9 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     internal actual fun bindingIsDisposed(): Boolean = directOwner?.isDisposed != false
     internal actual fun closeBinding() { directOwner?.close() }
 }
+
+internal actual fun exportEmbeddedPointer(id: Guid, pointer: RawComPtr, registration: Any): ComPtr.AgilePointerOwner =
+    JvmAgileOwner(id, pointer).also { disarmEmbeddedPointer(registration) }
+
+internal actual fun seedEmbeddedLeases(owner: ComPtr.AgilePointerOwner, count: Int) =
+    (owner as JvmAgileOwner).inheritUnpublishedLeases(count)

@@ -149,6 +149,10 @@ internal inline fun <R> withNativeHStringReferenceAbi(
     action: (input: RawAddress, output: RawAddress) -> R,
 ): R {
     val length = winRTStringLength(value)
+    val cached = cachedInputString(value)
+    if (cached.value != 0L || length == 0) {
+        return acquireNativeScalarScratchFrame().use { action(cached, it.pointer) }
+    }
     // This operation exposes only the handle and the separate output word.
     // TypeName acquires its own frame and needs both scratch words for its ABI value.
     val copyToScratch = length in 1 until scopedHStringScratchUnits

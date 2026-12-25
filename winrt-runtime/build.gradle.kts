@@ -12,6 +12,20 @@ plugins {
 
 description = "Kotlin/JVM and Kotlin/Native runtime for WinRT and WinUI projection"
 
+val buildBridge = System.getProperty("os.name").startsWith("Windows") &&
+    !providers.gradleProperty("kotlinWinRT.jvmBridge.skipNativeBuild").orNull.toBoolean()
+val bridgeDirectory = layout.buildDirectory.dir("generated/jvmNativeBridge")
+val buildJvmNativeBridgeWinX64 by tasks.registering(Exec::class) {
+    enabled = buildBridge
+    val script = layout.projectDirectory.file("scripts/Build-JvmNativeBridge.ps1")
+    inputs.files(layout.projectDirectory.file("src/nativeInterop/cinterop/property_value_pic.h"), script, layout.projectDirectory.file("src/jvmNative/c/kotlin_winrt_bridge.c"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
+    outputs.dir(bridgeDirectory)
+    outputs.cacheIf { true }
+    commandLine("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.asFile,
+        "-OutputDirectory", bridgeDirectory.get().asFile)
+}
+
 // Runtime validation includes the value/signature foundation that it exports.
 tasks.matching { it.name == "jvmTest" || it.name == "mingwX64Test" }.configureEach {
     dependsOn(":winrt-runtime:contracts:$name")
@@ -130,6 +144,8 @@ kotlin {
         testRuns.named("test") {
             executionTask.configure {
                 useJUnit()
+                systemProperty("kotlin.winrt.jvmBridge", providers.systemProperty("kotlin.winrt.jvmBridge").getOrElse("on"))
+                systemProperty("kotlin.winrt.test.bridgeBuilt", buildBridge)
             }
         }
     }
@@ -180,6 +196,7 @@ kotlin {
     }
 
     sourceSets {
+        if (buildBridge) jvmMain.get().resources.srcDir(buildJvmNativeBridgeWinX64)
         commonTest {
             kotlin.srcDir(callSiteIntegrationSources)
         }
@@ -216,8 +233,10 @@ kotlin {
 tasks.named("cinteropWinrtComMingwX64") {
     inputs.files(
         "src/nativeInterop/cinterop/kotlin_winrt_com.h",
+        "src/nativeInterop/cinterop/property_value_pic.h",
         "src/nativeInterop/cinterop/kotlin_winrt_full_ccw.h",
         "src/nativeInterop/cinterop/kotlin_winrt_pointer_cleaner.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_recipes.h",
         "src/nativeInterop/cinterop/kotlin_winrt_native_capture.h",
         "src/nativeInterop/cinterop/kotlin_winrt_weak_object.h",
     ).withPropertyName("localComHeaders").withPathSensitivity(PathSensitivity.RELATIVE)

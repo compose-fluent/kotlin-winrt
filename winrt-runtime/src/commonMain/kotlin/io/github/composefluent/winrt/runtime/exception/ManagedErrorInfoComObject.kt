@@ -1,7 +1,8 @@
 package io.github.composefluent.winrt.runtime.exception
 
 import io.github.composefluent.winrt.runtime.ConcurrentCacheMap
-import io.github.composefluent.winrt.runtime.ComAbiInteropBridge
+import io.github.composefluent.winrt.runtime.FixedComCallback
+import io.github.composefluent.winrt.runtime.fixedComCallback
 import io.github.composefluent.winrt.runtime.ComMethodSignature
 import io.github.composefluent.winrt.runtime.ComMethodSignatures
 import io.github.composefluent.winrt.runtime.Guid
@@ -18,6 +19,7 @@ import io.github.composefluent.winrt.runtime.PlatformAbi
 import io.github.composefluent.winrt.runtime.pointerKey
 import io.github.composefluent.winrt.runtime.RawAddress
 import io.github.composefluent.winrt.runtime.WinRTPlatformApi
+import io.github.composefluent.winrt.runtime.WinRTRuntimeException
 import io.github.composefluent.winrt.runtime.WinRTUnsupportedOperationException
 import io.github.composefluent.winrt.runtime.guidOf
 import io.github.composefluent.winrt.runtime.platformHResultFromThrowable
@@ -161,39 +163,39 @@ internal class ManagedErrorInfoComObject(
     companion object {
         private val registry = ConcurrentCacheMap<Long, ManagedErrorInfoComObject>()
         private val sharedScope = PlatformAbi.sharedScope()
-        private val queryInterfaceCallback = callbackOf(IUnknownVftbl.QueryInterface) { args ->
+        private val queryInterfaceCallback = fixedComCallback(FixedComCallback.QueryInterface, IUnknownVftbl.QueryInterface) { args ->
             hostFor(args[0] as RawAddress)?.queryInterface(
                 requestedInterfaceId = PlatformAbi.readGuid(args[1] as RawAddress),
                 resultPointer = args[2] as RawAddress,
             ) ?: KnownHResults.E_POINTER.value
         }
-        private val addRefCallback = callbackOf(IUnknownVftbl.AddRef) { args ->
+        private val addRefCallback = fixedComCallback(FixedComCallback.AddRef, IUnknownVftbl.AddRef) { args ->
             hostFor(args[0] as RawAddress)?.addReference() ?: 0
         }
-        private val releaseCallback = callbackOf(IUnknownVftbl.Release) { args ->
+        private val releaseCallback = fixedComCallback(FixedComCallback.Release, IUnknownVftbl.Release) { args ->
             hostFor(args[0] as RawAddress)?.releaseReference() ?: 0
         }
-        private val getGuidCallback = callbackOf(ComMethodSignatures.HResult_Ptr) { args ->
+        private val getGuidCallback = fixedComCallback(FixedComCallback.GetGuid, ComMethodSignatures.HResult_Ptr) { args ->
             hostFor(args[0] as RawAddress)?.getGuid(args[1] as RawAddress)
                 ?: KnownHResults.E_POINTER.value
         }
-        private val getSourceCallback = callbackOf(ComMethodSignatures.HResult_Ptr) { args ->
+        private val getSourceCallback = fixedComCallback(FixedComCallback.GetSource, ComMethodSignatures.HResult_Ptr) { args ->
             hostFor(args[0] as RawAddress)?.getSource(args[1] as RawAddress)
                 ?: KnownHResults.E_POINTER.value
         }
-        private val getDescriptionCallback = callbackOf(ComMethodSignatures.HResult_Ptr) { args ->
+        private val getDescriptionCallback = fixedComCallback(FixedComCallback.GetDescription, ComMethodSignatures.HResult_Ptr) { args ->
             hostFor(args[0] as RawAddress)?.getDescription(args[1] as RawAddress)
                 ?: KnownHResults.E_POINTER.value
         }
-        private val getHelpFileCallback = callbackOf(ComMethodSignatures.HResult_Ptr) { args ->
+        private val getHelpFileCallback = fixedComCallback(FixedComCallback.GetHelpFile, ComMethodSignatures.HResult_Ptr) { args ->
             hostFor(args[0] as RawAddress)?.getHelpFile(args[1] as RawAddress)
                 ?: KnownHResults.E_POINTER.value
         }
-        private val getHelpFileContentCallback = callbackOf(ComMethodSignatures.HResult_Ptr) { args ->
+        private val getHelpFileContentCallback = fixedComCallback(FixedComCallback.GetHelpFileContent, ComMethodSignatures.HResult_Ptr) { args ->
             hostFor(args[0] as RawAddress)?.getHelpFileContent(args[1] as RawAddress)
                 ?: KnownHResults.E_POINTER.value
         }
-        private val supportsErrorInfoCallback = callbackOf(ComMethodSignatures.HResult_Ptr) { args ->
+        private val supportsErrorInfoCallback = fixedComCallback(FixedComCallback.SupportsErrorInfo, ComMethodSignatures.HResult_Ptr) { args ->
             hostFor(args[0] as RawAddress)?.interfaceSupportsErrorInfo(args[1] as RawAddress)
                 ?: KnownHResults.E_POINTER.value
         }
@@ -224,12 +226,10 @@ internal class ManagedErrorInfoComObject(
             PlatformAbi.writePointerAt(vtable, IUnknownVftblSlots.Release, releaseCallback.pointer)
         }
 
+        internal fun restrictedDetails(pointer: RawAddress): WinRTRuntimeException? =
+            hostFor(pointer)?.error as? WinRTRuntimeException
+
         private fun hostFor(pointer: RawAddress): ManagedErrorInfoComObject? =
             registry[PlatformAbi.pointerKey(pointer)]
-
-        private fun callbackOf(
-            signature: ComMethodSignature,
-            callback: (List<Any?>) -> Int,
-        ): NativeCallbackHandle = ComAbiInteropBridge.createComMethodCallback(signature, callback)
     }
 }

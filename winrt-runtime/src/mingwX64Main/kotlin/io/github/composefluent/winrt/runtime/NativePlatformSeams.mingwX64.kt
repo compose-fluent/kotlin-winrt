@@ -405,9 +405,10 @@ internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int
 
 // Only GetResults (including its decoding) is subject to the second cancellation
 // check. A failed Status must still be translated before releasing IAsyncInfo.
-internal inline fun <T : Any> consumeAgileAsyncIfCompleted(
+internal actual inline fun <T : Any> consumeAgileAsyncIfCompleted(
     active: RawComPtr,
     scalar: Boolean,
+    resultsSlot: Int,
     checkCancellation: () -> Unit,
     decode: (Long) -> T,
     fallback: (RawComPtr) -> T,
@@ -417,7 +418,7 @@ internal inline fun <T : Any> consumeAgileAsyncIfCompleted(
     val result = kotlin_winrt_try_complete_async(
         active.value.toULong(), iid.abiLowBits.toULong(), iid.abiHighBits.toULong(),
         WinRTAsyncInfoVftblSlots.Status, WinRTAsyncStatus.Completed.abiValue,
-        if (scalar) WinRTAsyncOperationVftblSlots.GetResults else WinRTAsyncActionVftblSlots.GetResults,
+        resultsSlot,
         if (scalar) 1 else 0,
     )
     if (result.getIntAt(3) == KOTLIN_WINRT_ASYNC_RESULTS_CALLED) {
@@ -446,46 +447,8 @@ private fun throwQueriedGetterFailure(hr: Int, queried: RawAddress) {
     throwOwnedInterfaceResultFailure(hr, queried, "WinRT call")
 }
 
-/** C++/WinRT Commands().Size() keeps the returned interface in this apartment for one call. */
-@PublishedApi
-internal fun readTemporaryVectorSize(receiver: IWinRTObject, slot: Int, iidLow: Long, iidHigh: Long, view: Boolean): Int? {
-    return readTemporaryVectorSizeWithShape(receiver, slot, view) {
-        ClosedProjectionShape(Guid.fromAbiWords(iidLow, iidHigh))
-    }
-}
-
-@PublishedApi
-internal fun readTemporaryMutableVectorSize(
-    receiver: IWinRTObject,
-    slot: Int,
-    descriptor: () -> WinRTListProjection.Descriptor<*>,
-): Int? = readTemporaryVectorSizeWithShape(receiver, slot, view = false) { descriptor().cacheShape }
-
-@PublishedApi
-internal fun readTemporaryVectorViewSize(
-    receiver: IWinRTObject,
-    slot: Int,
-    reader: () -> WinRTClosedCollectionReader<List<*>>,
-): Int? = readTemporaryVectorSizeWithShape(receiver, slot, view = true) {
-    (reader() as WinRTReadOnlyListProjection.OwnedReader<*>).shape
-}
-
-private inline fun readTemporaryVectorSizeWithShape(
-    receiver: IWinRTObject,
-    slot: Int,
-    view: Boolean,
-    shape: () -> ClosedProjectionShape,
-): Int? {
-    val pointer = winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot)
-    if (PlatformAbi.isNull(pointer)) return null
-    val cached = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
-        ComWrappersSupport.lookupClosedInterfaceRcw(pointer, pointer.value, shape()) {}
-    }
-    if (cached != null) {
-        WinRTPlatformApi.releaseRaw(pointer)
-        return (cached as Collection<*>).size
-    }
-    val result = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
+internal actual fun readOwnedVectorSize(pointer: RawAddress): UInt =
+    ComWrappersSupport.withProjectionFailureCleanup(pointer) {
         val vector = pointer.asRawComPtr()
         val size = nativeVtableEntryWord(vector, WinRTCollectionSlots.VectorSize)
         val release = nativeVtableEntryWord(vector, IUnknownVftblSlots.Release)
@@ -493,8 +456,6 @@ private inline fun readTemporaryVectorSizeWithShape(
         WinRTPlatformApi.checkSucceededRaw(value.getIntAt(2))
         value.getIntAt(0).toUInt()
     }
-    return result.toIntChecked(if (view) "IVectorView.Size" else "IVector.Size")
-}
 
 // Like C++/WinRT IUnknown::operator bool, testing a nullable delegate only
 // observes the address. Its getter and terminal Release can both reenter Kotlin.
@@ -1217,6 +1178,10 @@ private external fun writeGuidWords(address: Long, low: Long, high: Long)
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
 internal actual fun ComPtr.appendProjectedString(value: String) {
+    val cached = cachedInputString(value)
+    if (cached.value != 0L || value.isEmpty()) return withCallPointer { active ->
+        WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, WinRTCollectionSlots.VectorAppend, cached))
+    }
     val length = value.length
     val pinned = winRTPinStringSpan(value, length)
     try {
@@ -2204,3 +2169,9 @@ private fun <T : Function<Int>> RawAddress.asCFunction(): CPointer<CFunction<T>>
 
 private fun RawAddress.asModuleHandle(): CPointer<HINSTANCE__>? =
     if (value == 0L) null else value.toCPointer()
+
+internal actual fun tryActivateDefaultInstance(
+    factory: ActivationFactoryReference,
+    interfaceId: Guid,
+    marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference? = null

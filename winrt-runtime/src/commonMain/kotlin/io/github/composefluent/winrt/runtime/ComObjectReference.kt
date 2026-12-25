@@ -3,23 +3,92 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.atomicfu.atomic
 
 open class ComObjectReference internal constructor(
-    @PublishedApi
-    internal val directOwner: ComPtr?,
+    private val initialOwner: ComPtr?,
+    id: Guid?,
+    private val embeddedPointer: RawComPtr,
+    consumeOnFailure: Boolean = false,
 ) : AutoCloseable {
+    internal constructor(directOwner: ComPtr?) : this(directOwner, null, PlatformAbi.nullComPtr)
+
+    private val embeddedId = if (initialOwner == null) id else null
+    private val leases = atomic(0)
+    private var promoted: ComPtr? = null
+    private var registration: Any? = if (embeddedId == null) null else try {
+        registerEmbeddedPointer(this, embeddedPointer.asRawAddress())
+    } catch (failure: Throwable) {
+        if (consumeOnFailure) ComWrappersSupport.failOwnedProjection(embeddedPointer.asRawAddress(), failure)
+        throw failure
+    }
+
+    // Older inlined callers interpret a null directOwner as a generated delegate.
+    // Exporting a ComPtr therefore promotes an embedded reference exactly once.
+    @PublishedApi
+    internal val directOwner: ComPtr?
+        get() = initialOwner ?: if (embeddedId != null) materializeEmbeddedOwner() else null
+
     @PublishedApi
     internal val comPtr: ComPtr
-        inline get() = directOwner ?: (this as WinRTGeneratedDelegateReference).materializeOwner()
+        get() = directOwner ?: (this as WinRTGeneratedDelegateReference).materializeOwner()
 
-    // An embedded delegate is agile, owns its pointer and has no tracker.
-    // Attaching a tracker or exporting ComPtr installs a separate owner first.
+    internal val hasEmbeddedOwner: Boolean get() = embeddedId != null && leases.value != PROMOTED
+
     private val ownerForInspection: ComPtr?
-        get() = directOwner ?: (this as WinRTGeneratedDelegateReference).existingBindingOwner()
+        get() = initialOwner ?: if (embeddedId == null) (this as WinRTGeneratedDelegateReference).existingBindingOwner()
+            else if (leases.value == PROMOTED) promoted else null
 
-    // An embedded generated delegate owns its incoming ABI reference. Only an
-    // explicitly borrowed ComPtr needs an extra AddRef for the duration of a call.
     @PublishedApi
     internal val borrowsNativePointer: Boolean
-        inline get() = directOwner != null && directOwner.preventReleaseOnDispose
+        get() = initialOwner?.preventReleaseOnDispose == true
+
+    private fun materializeEmbeddedOwner(): ComPtr {
+        if (leases.value == PROMOTED) return promoted!!
+        return withObjectReferenceLock(this) {
+            promoted?.let { return it }
+            // A late inspection must not resurrect an already released pointer.
+            if (leases.value < 0) {
+                return ComPtr.create(embeddedPointer, embeddedId!!, ComOwnershipMode.Borrowed, knownFreeThreaded = true)
+                    .also { it.close() }
+            }
+            val owner = exportEmbeddedPointer(embeddedId!!, embeddedPointer, registration!!)
+            registration = null
+            promoted = owner
+            // Close is excluded by the lock. Calls may enter or leave until this
+            // CAS publishes their exact count together with the detached owner.
+            while (true) {
+                val count = leases.value
+                seedEmbeddedLeases(owner, count)
+                if (leases.compareAndSet(count, PROMOTED)) break
+            }
+            owner
+        }
+    }
+
+    private fun beginNested() = beginAgileLease(
+        { leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promoted!!.beginCompactCall() },
+    )
+
+    private fun endNested() = endAgileLease(
+        { leases.value }, { old, new -> leases.compareAndSet(old, new) },
+        { promoted!!.endCompactCall() }, ::releaseEmbedded,
+    )
+
+    private fun releaseEmbedded() {
+        disarmEmbeddedPointer(registration!!)
+        registration = null
+        releaseAfterTracking { disposeComAbi(embeddedPointer.asRawAddress()) }
+    }
+
+    private fun closeOwner() {
+        initialOwner?.let { return it.close() }
+        var immediate = false
+        var owner: ComPtr? = null
+        withObjectReferenceLock(this) {
+            closeAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) },
+                { owner = promoted }, { immediate = true })
+        }
+        // Never enter COM under the promotion lock.
+        if (immediate) releaseEmbedded() else owner?.close()
+    }
 
     // A direct owner uses this slot for children and projection caches. A generated
     // delegate without a direct owner uses it for its binding until a shared reference
@@ -34,7 +103,7 @@ open class ComObjectReference internal constructor(
         referenceState.compareAndSet(expected, updated)
 
     private val interfaceOwner: ComObjectReference
-        get() = if (directOwner != null) this else (this as WinRTGeneratedDelegateReference).referenceForInterfaces()
+        get() = if (initialOwner != null || embeddedId != null) this else (this as WinRTGeneratedDelegateReference).referenceForInterfaces()
 
     private class ProjectionState(var children: Any?) : WinRTObjectState<ComObjectReference>()
 
@@ -79,18 +148,14 @@ open class ComObjectReference internal constructor(
         preventReleaseOnDispose: Boolean = false,
         isAggregated: Boolean = false,
     ) : this(
-        ComPtr.create(
-            raw = pointer,
-            interfaceId = interfaceId,
-            ownershipMode =
-                if (preventReleaseOnDispose) {
-                    ComOwnershipMode.Borrowed
-                } else {
-                    ComOwnershipMode.Owned
-                },
-            referenceTrackerPointer = referenceTrackerPointer,
-            isAggregated = isAggregated,
+        if (!preventReleaseOnDispose && !isAggregated && PlatformAbi.isNull(referenceTrackerPointer) &&
+            !PlatformAbi.isNull(pointer) && ComThreadingSupport.isFreeThreaded(pointer)
+        ) null else ComPtr.create(
+            raw = pointer, interfaceId = interfaceId,
+            ownershipMode = if (preventReleaseOnDispose) ComOwnershipMode.Borrowed else ComOwnershipMode.Owned,
+            referenceTrackerPointer = referenceTrackerPointer, isAggregated = isAggregated,
         ),
+        interfaceId, pointer,
     )
 
     /**
@@ -99,7 +164,12 @@ open class ComObjectReference internal constructor(
      * Generated calls use a call lease so concurrent or reentrant close cannot release it.
      */
     val pointer: RawComPtr
-        inline get() = if (directOwner != null) directOwner.resolvePointer() else (this as WinRTGeneratedDelegateReference).borrowPointer()
+        get() {
+            initialOwner?.let { return it.resolvePointer() }
+            if (embeddedId == null) return (this as WinRTGeneratedDelegateReference).borrowPointer()
+            if (isDisposed) throwDisposedObjectReference()
+            return embeddedPointer
+        }
 
     // Compiler-generated ABI calls use a managed lease, like CsWinRT 3 AsValue.
     // These hooks do not change the projected type or native interface ABI.
@@ -107,12 +177,28 @@ open class ComObjectReference internal constructor(
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun beginCall() = beginComCall(this)
 
-    // The choice of eager or compact ownership is immutable. Generated native
-    // calls keep it across argument conversion, ABI dispatch and release.
+    // Only the stable lease operations cross the module boundary. Native can
+    // inline the two CAS leaves without embedding the counter layout in callers.
+    @PublishedApi internal fun beginEmbeddedCall() {
+        if (!leases.compareAndSet(0, 1)) beginNested()
+    }
+
+    @PublishedApi internal fun endEmbeddedCall() {
+        if (!leases.compareAndSet(1, 0)) endNested()
+    }
+
+    @PublishedApi internal val callOwner: ComPtr? get() = initialOwner
+    @PublishedApi internal val embeddedCallPointer: RawComPtr
+        get() = if (embeddedId != null) embeddedPointer else PlatformAbi.nullComPtr
+
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun beginCallWithState(): RawComObjectReferenceSupport? {
-        val owner = directOwner
+        if (embeddedCallPointer.value != 0L) {
+            beginEmbeddedCall()
+            return null
+        }
+        val owner = callOwner
         if (owner == null) {
             (this as WinRTGeneratedDelegateReference).beginDelegateCall()
             return null
@@ -124,18 +210,21 @@ open class ComObjectReference internal constructor(
 
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
-    internal inline fun pointerForCallState(state: RawComObjectReferenceSupport?): RawComPtr =
-        if (state != null) state.pointerForCurrentContext()
-        else if (directOwner != null) (directOwner as ComPtr.AgilePointerOwner).ownedPointer
+    internal inline fun pointerForCallState(state: RawComObjectReferenceSupport?): RawComPtr {
+        if (state != null) return state.pointerForCurrentContext()
+        val raw = embeddedCallPointer
+        if (raw.value != 0L) return raw
+        val owner = callOwner
+        return if (owner != null) (owner as ComPtr.AgilePointerOwner).ownedPointer
         else (this as WinRTGeneratedDelegateReference).leasedPointer
+    }
 
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun endCallWithState(state: RawComObjectReferenceSupport?) {
         try {
             if (state != null) state.endCall()
-            else if (directOwner != null) directOwner.endCompactCall()
-            else (this as WinRTGeneratedDelegateReference).endDelegateCall()
+            else finishCompactCall()
         } finally {
             winRTKeepAlive(this)
         }
@@ -149,11 +238,28 @@ open class ComObjectReference internal constructor(
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun pointerForActiveCall(): RawComPtr = pointerForActiveComCall(this)
 
+    internal fun activePointer(): RawComPtr = pointerForCallState(initialOwner?.eagerSupport)
+    internal val eagerCallSupport: RawComObjectReferenceSupport? get() = initialOwner?.eagerSupport
+
+    @PublishedApi
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun finishCompactCall() {
+        if (embeddedCallPointer.value != 0L) return endEmbeddedCall()
+        val owner = callOwner
+        if (owner != null) owner.endCompactCall()
+        else (this as WinRTGeneratedDelegateReference).endDelegateCall()
+    }
+
     val interfaceId: Guid
-        get() = if (directOwner != null) directOwner.interfaceId else (this as WinRTGeneratedDelegateReference).primaryTypeHandle.interfaceId
+        get() = embeddedId ?: initialOwner?.interfaceId ?: (this as WinRTGeneratedDelegateReference).primaryTypeHandle.interfaceId
 
     val isDisposed: Boolean
-        inline get() = if (directOwner != null) directOwner.ownerIsDisposed else generatedDelegateIsDisposed(this)
+        get() {
+            initialOwner?.let { return it.ownerIsDisposed }
+            if (embeddedId == null) return generatedDelegateIsDisposed(this)
+            val count = leases.value
+            return if (count == PROMOTED) promoted!!.isDisposed else count < 0
+        }
 
     /**
      * Prepares this reference on its owning apartment before publishing it to another one.
@@ -242,7 +348,7 @@ open class ComObjectReference internal constructor(
     fun sameIdentity(other: ComObjectReference): Boolean =
         withLeasedPointer { left -> other.withLeasedPointer { right -> sameComIdentity(left, right) } }
 
-    private inline fun <T> withLeasedPointer(block: (RawComPtr) -> T): T {
+    internal inline fun <T> withLeasedPointer(block: (RawComPtr) -> T): T {
         val state = beginCallWithState()
         try {
             return block(pointerForCallState(state))
@@ -254,8 +360,8 @@ open class ComObjectReference internal constructor(
     override fun close() {
         // C++/WinRT releases its sole interface directly. An empty Kotlin child
         // slot likewise needs only one transition before releasing the ABI owner.
-        if (directOwner == null) return (this as WinRTGeneratedDelegateReference).closeBinding()
-        if (referenceState.compareAndSet(null, ClosedInterfaces)) directOwner.close() else closeWithInterfaceState()
+        if (initialOwner == null && embeddedId == null) return (this as WinRTGeneratedDelegateReference).closeBinding()
+        if (referenceState.compareAndSet(null, ClosedInterfaces)) closeOwner() else closeWithInterfaceState()
     }
 
     private fun closeWithInterfaceState() {
@@ -266,7 +372,7 @@ open class ComObjectReference internal constructor(
             owned
         }
         if (children == null) {
-            comPtr.close()
+            closeOwner()
             return
         }
         var failure: Throwable? = null
@@ -284,7 +390,11 @@ open class ComObjectReference internal constructor(
             val references = children.asOwnedInterfaceList()
             for (i in references.indices) closeOwned(references[i])
         }
-        closeOwned(comPtr)
+        try {
+            closeOwner()
+        } catch (error: Throwable) {
+            if (failure == null) failure = error else if (failure !== error) failure!!.addSuppressed(error)
+        }
         failure?.let { throw it }
     }
 
@@ -301,10 +411,10 @@ open class ComObjectReference internal constructor(
         val accepted = withObjectReferenceLock(this) {
             val state = referenceState.value
             if (state == null) {
-                return@withObjectReferenceLock !comPtr.isDisposed && referenceState.compareAndSet(null, reference)
+                return@withObjectReferenceLock !isDisposed && referenceState.compareAndSet(null, reference)
             }
             val owned = if (state is ProjectionState) state.children else state
-            if (owned === ClosedInterfaces || comPtr.isDisposed) {
+            if (owned === ClosedInterfaces || isDisposed) {
                 false
             } else {
                 when (owned) {
@@ -339,34 +449,23 @@ open class ComObjectReference internal constructor(
 
 }
 
-open class IUnknownReference internal constructor(
-    comPtr: ComPtr?,
-) : ComObjectReference(comPtr) {
+open class IUnknownReference : ComObjectReference {
+    internal constructor(comPtr: ComPtr?) : super(comPtr)
+    internal constructor(interfaceId: Guid, ownedAgilePointer: RawComPtr) :
+        super(null, interfaceId, ownedAgilePointer, consumeOnFailure = true)
+
     constructor(
         pointer: RawComPtr,
         interfaceId: Guid = IID.IUnknown,
         referenceTrackerPointer: RawComPtr = PlatformAbi.nullComPtr,
         preventReleaseOnDispose: Boolean = false,
         isAggregated: Boolean = false,
-    ) : this(
-        ComPtr.create(
-            raw = pointer,
-            interfaceId = interfaceId,
-            ownershipMode =
-                if (preventReleaseOnDispose) {
-                    ComOwnershipMode.Borrowed
-                } else {
-                    ComOwnershipMode.Owned
-                },
-            referenceTrackerPointer = referenceTrackerPointer,
-            isAggregated = isAggregated,
-        ),
-    )
+    ) : super(pointer, interfaceId, referenceTrackerPointer, preventReleaseOnDispose, isAggregated)
 
 }
 
 fun acquireInterfaceReference(instance: ComObjectReference, iid: Guid): IUnknownReference =
-    instance.ownInterfaceReference(IUnknownReference(instance.comPtr.queryInterface(iid).getOrThrow()))
+    instance.ownInterfaceReference(instance.comPtr.queryInterfaceReference(iid))
 
 /**
  * Transfers a wrapper constructor's owned reference to its declared WinRT interface.
@@ -441,9 +540,17 @@ class ActivationFactoryReference internal constructor(
         activateInstance(defaultInterfaceId, marshalingType)
 }
 
-class InspectableReference internal constructor(
-    comPtr: ComPtr,
-) : ComObjectReference(comPtr), IWinRTObject {
+private fun classifyProjectedOwner(raw: RawComPtr, id: Guid, type: WinRTObjectReferenceMarshalingType): ComPtr? {
+    if (!PlatformAbi.isNull(raw) && (type == WinRTObjectReferenceMarshalingType.Agile ||
+            type == WinRTObjectReferenceMarshalingType.Unknown &&
+            ComWrappersSupport.withProjectionFailureCleanup(raw.asRawAddress()) { ComThreadingSupport.isFreeThreaded(raw) })
+    ) return null
+    return ComPtr.createForOwnedAbi(raw, id, WinRTObjectReferenceMarshalingType.Standard)
+}
+
+class InspectableReference : ComObjectReference, IWinRTObject {
+    internal constructor(comPtr: ComPtr) : super(comPtr)
+
     /**
      * Attaches an ABI-owned, statically typed pointer with its WinMD marshaling
      * policy, as in CsWinRT CreateObjectReferenceUnsafe. The pointer must already
@@ -453,26 +560,16 @@ class InspectableReference internal constructor(
         pointer: RawComPtr,
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
-    ) : this(createProjectedResultOwner(pointer, interfaceId, marshalingType))
+    ) : super(
+        classifyProjectedOwner(pointer, interfaceId, marshalingType), interfaceId, pointer, consumeOnFailure = true,
+    )
 
     constructor(
         pointer: RawComPtr,
         interfaceId: Guid = IID.IInspectable,
         preventReleaseOnDispose: Boolean = false,
         isAggregated: Boolean = false,
-    ) : this(
-        ComPtr.create(
-            raw = pointer,
-            interfaceId = interfaceId,
-            ownershipMode =
-                if (preventReleaseOnDispose) {
-                    ComOwnershipMode.Borrowed
-                } else {
-                    ComOwnershipMode.Owned
-                },
-            isAggregated = isAggregated,
-        ),
-    )
+    ) : super(pointer, interfaceId, PlatformAbi.nullComPtr, preventReleaseOnDispose, isAggregated)
 
     internal override val wrapperKind: ComReferenceWrapperKind
         get() = ComReferenceWrapperKind.Inspectable
@@ -555,11 +652,12 @@ internal fun winRTReadOwnedInterfaceGetter(reference: ComObjectReference, slot: 
 internal inline fun ComObjectReference.readQueriedOwnedInterfaceGetter(
     interfaceId: Guid, slot: Int, operation: String, crossinline missing: () -> RawAddress,
 ): RawAddress {
-    val owner = comPtr
     return readOwnedAbiResult { active ->
         var owned = RawAddress.Null
         try {
-            val found = owner.tryWithQueryInterfacePointer(active, interfaceId) { queried ->
+            val found = tryWithLeasedQueryInterface(
+                active, interfaceId, { isAggregated }, { referenceTrackerHandle },
+            ) { queried ->
                 withVtablePointerResult(queried, slot) { hr, pointer ->
                     if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, operation)
                     owned = pointer
@@ -622,7 +720,7 @@ internal fun winRTAdoptInspectableFactoryResult(
 ): IInspectableReference {
     val pointer = RawAddress(pointerBits)
     if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
-    return createReferenceForOwnedInterfaceResult(pointer, interfaceId, marshalingType, ::InspectableReference)
+    return InspectableReference(pointer.asRawComPtr(), interfaceId, marshalingType)
 }
 
 @PublishedApi

@@ -89,6 +89,80 @@ class ComObjectReferenceLifetimeJvmTest {
         }
     }
 
+    private fun agileReference(cleanup: AtomicInteger) = IInspectableReference(
+        inspectableHost(cleanup).detachReference(IID.IInspectable).asRawComPtr(),
+        IID.IInspectable, WinRTObjectReferenceMarshalingType.Agile,
+    )
+
+    @Test
+    fun agilePromotionTransfersActiveCallsAndDefersConcurrentClose() {
+        val cleanup = AtomicInteger()
+        val reference = agileReference(cleanup)
+        val lease = reference.beginCallWithState()
+        try {
+            assertTrue(reference.hasEmbeddedOwner)
+            val promote = java.util.concurrent.FutureTask { reference.comPtr.support }
+            Thread(promote).start()
+            val state = promote.get()
+            assertTrue(!reference.hasEmbeddedOwner)
+            assertEquals(1, state.loadLifetime())
+            Thread { reference.close() }.apply { start(); join() }
+            assertTrue(reference.isDisposed)
+            assertEquals(0, cleanup.get())
+            kotlin.test.assertFailsWith<WinRTObjectDisposedException> { reference.beginCall() }
+        } finally {
+            reference.endCallWithState(lease)
+        }
+        assertEquals(1, cleanup.get())
+    }
+
+    @Test
+    fun promotionRacingCloseCannotReleaseAnActiveAgilePointer() {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            repeat(64) {
+                val cleanup = AtomicInteger()
+                val reference = agileReference(cleanup)
+                val state = reference.beginCallWithState()
+                try {
+                    val pointer = reference.pointerForCallState(state)
+                    val start = CountDownLatch(1)
+                    val promotion = pool.submit {
+                        start.await()
+                        reference.comPtr.support
+                    }
+                    val close = pool.submit {
+                        start.await()
+                        reference.close()
+                    }
+                    start.countDown()
+                    promotion.get()
+                    close.get()
+                    assertEquals(pointer, reference.pointerForCallState(state))
+                    assertEquals(0, cleanup.get())
+                    kotlin.test.assertFailsWith<WinRTObjectDisposedException> { reference.pointer }
+                } finally {
+                    reference.endCallWithState(state)
+                }
+                assertEquals(1, cleanup.get())
+            }
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    @Test
+    fun unpromotedAgileRegistrationsReleaseCollectedBatches() {
+        val cleanup = AtomicInteger()
+        repeat(96) { assertTrue(agileReference(cleanup).hasEmbeddedOwner) }
+        val deadline = System.nanoTime() + 10_000_000_000L
+        while (cleanup.get() < 96 && System.nanoTime() < deadline) {
+            System.gc()
+            Thread.sleep(25)
+        }
+        assertEquals(96, cleanup.get())
+    }
+
     private fun inspectableHost(cleanupCount: AtomicInteger): WinRTInspectableComObject =
         WinRTInspectableComObject(
             interfaceDefinitions = listOf(

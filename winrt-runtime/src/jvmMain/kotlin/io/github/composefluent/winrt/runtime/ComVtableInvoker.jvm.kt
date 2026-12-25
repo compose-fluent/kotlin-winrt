@@ -22,7 +22,7 @@ actual object ComVtableInvoker {
         slot: Int,
     ): RawAddress {
         val instanceSegment = asSegment(instance)
-        return (PointerResult.handle.invoke(vtableEntry(instanceSegment, slot), instanceSegment) as MemorySegment)
+        return (PointerResult.handle.invokeExact(vtableEntry(instanceSegment, slot), instanceSegment) as MemorySegment)
             .asRawAddress()
     }
 
@@ -484,12 +484,35 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
 ): Int = ComVtableInvoker.invokeArgs(instance, slot, arg0, arg1)
 
 @PublishedApi
-internal actual fun <K, V> readWinRTMapWithPrevious(
-    map: Map<K, V>, key: K, previous: V?, witness: WinRTMapResultWitness,
-): V? = map[key]
+internal actual inline fun <T> readProjectedStringMap(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, project: (RawAddress) -> T,
+): T? = acquireNativeScalarScratchFrame().use { frame ->
+    if (readStringMapEntry(owner, key, values, frame.pointer)) project(frame.readPointer()) else null
+}
+
+@PublishedApi
+internal fun readStringMapEntry(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, out: RawAddress,
+): Boolean {
+    fun lookup(input: RawAddress) = owner.tryReadMapValue(values, { PlatformAbi.readPointer(out) }) { instance ->
+        invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, input, out)
+    }
+    val cached = cachedInputString(key)
+    return if (cached.value != 0L || key.isEmpty()) lookup(cached) else withWinRTHStringReference(key) { lookup(it) }
+}
 
 internal actual fun ComPtr.hasStringMapKey(key: String): Boolean =
-    withNativeHStringReferenceAbi(key, this::invokeHasKey)
+    if (!JvmNativeBridge.isAvailable) withNativeHStringReferenceAbi(key, this::invokeHasKey)
+    else acquireNativeHStringReferenceFrame(key).use { frame ->
+        frame.initializeReference(key.length)
+        withCallPointer { instance ->
+            val result = JvmNativeBridge.mapHasKeyHString(
+                instance.asRawAddress().value, WinRTCollectionSlots.MapHasKey, frame.handle.value,
+            )
+            WinRTPlatformApi.checkSucceededRaw(result)
+            result != 0
+        }
+    }
 
 // Keep the lease separate for HotSpot, but check errors before a reentrant close
 // can issue the final Release and replace the thread's error info.
@@ -501,7 +524,17 @@ private fun ComPtr.invokeHasKey(input: RawAddress, result: RawAddress): Boolean 
 
 // The HSTRING scope's output word holds both IndexOf outputs.
 internal actual fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int =
-    withNativeHStringReferenceAbi(value) { input, output ->
+    if (JvmNativeBridge.isAvailable) acquireNativeHStringReferenceFrame(value).use { frame ->
+        frame.initializeReference(value.length)
+        withCallPointer { instance ->
+            val packed = JvmNativeBridge.vectorIndexOfHString(
+                instance.asRawAddress().value, slot, frame.handle.value,
+            )
+            val hr = winRTPackedScalarResultHResult(packed)
+            WinRTPlatformApi.checkSucceededRaw(hr)
+            if (hr == 0) packed.toUInt().toIntChecked(operation) else -1
+        }
+    } else withNativeHStringReferenceAbi(value) { input, output ->
         // A reentrant close may release the last reference and replace the thread's error info.
         val found = withCallPointer { instance ->
             RawObjectAbiSupport.invokeIndexOf(output) { indexOut, foundOut ->
@@ -514,11 +547,17 @@ internal actual fun ComPtr.projectedStringIndexOf(value: String, slot: Int, oper
 internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,
     values: WinRTReferenceValueAdapter<V>,
-): (String) -> V? = ReferenceMapLookup(reference, WinRTReferenceValueAdapters.string, values)
+): (String) -> V? {
+    val owner = reference.comPtr
+    return { key -> readProjectedStringMap(owner, key, values) { values.projectOwnedAbi(it) } }
+}
 
 internal actual fun invokeMapTryLookup(
     instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
 ): Long {
+    if (JvmNativeBridge.isAvailable) return JvmNativeBridge.mapTryLookupHString(
+        instance.value, hasKeySlot, lookupSlot, key.value, resultOut.value,
+    )
     PlatformAbi.writeInt8(resultOut, 0)
     val presentHr = ComVtableInvoker.invokeArgs(instance, hasKeySlot, key, resultOut)
     if (presentHr < 0 || PlatformAbi.readInt8(resultOut) == 0.toByte()) return presentHr.toUInt().toLong()

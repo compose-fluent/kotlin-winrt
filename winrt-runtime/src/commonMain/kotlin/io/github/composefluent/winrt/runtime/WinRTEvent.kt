@@ -501,18 +501,18 @@ open class WinRTEvent<T : Any> private constructor(
     // CsWinRT EventSourceState<T> owns the target delegate and token directly.
     // Each facade has its own token sequence. The shared native callback can serve several facades.
     private open class SourceEvent<T : Any>(private val source: EventSource<T>) :
-        WinRTEvent<T>(null) {
-        private val sequence = EventSourceTokenSequence()
+        WinRTEvent<T>(null), EventSourceTokenIssuer {
+        override var sequence: EventSourceTokenSequence? = null
 
         fun subscribeDiscardingToken(handler: T) {
-            publish(handler, subscribeSource(source, sequence, handler, discardToken = true))
+            publish(handler, subscribeSource(source, this, handler, discardToken = true))
         }
 
         override fun subscribeHandler(handler: T): EventRegistrationToken =
-            publish(handler, subscribeSource(source, sequence, handler))
+            publish(handler, subscribeSource(source, this, handler))
 
         override fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
-            if (handler != null) source.unsubscribe(sequence, token)
+            if (handler != null) source.unsubscribe(checkNotNull(sequence), token)
         }
     }
 
@@ -647,23 +647,27 @@ open class WinRTEvent<T : Any> private constructor(
 
     private class EventSourceSubscription<T : Any>(
         private val source: EventSource<T>,
-    ) : Subscription<T> {
-        private val sequence = EventSourceTokenSequence()
+    ) : Subscription<T>, EventSourceTokenIssuer {
+        override var sequence: EventSourceTokenSequence? = null
 
         override fun add(handler: T): EventRegistrationToken =
-            subscribeSource(source, sequence, handler)
+            subscribeSource(source, this, handler)
 
         override fun remove(token: EventRegistrationToken, handler: T?) {
-            if (handler != null) source.unsubscribe(sequence, token)
+            if (handler != null) source.unsubscribe(checkNotNull(sequence), token)
         }
     }
 }
 
+internal interface EventSourceTokenIssuer {
+    var sequence: EventSourceTokenSequence?
+}
+
 private fun <T : Any> subscribeSource(
-    source: EventSource<T>, sequence: EventSourceTokenSequence, handler: T, discardToken: Boolean = false,
+    source: EventSource<T>, issuer: EventSourceTokenIssuer, handler: T, discardToken: Boolean = false,
 ): EventRegistrationToken {
-    val registration = checkNotNull(source.subscribe(handler, sequence))
-    val value = sequence.reserve()
+    val registration = checkNotNull(source.subscribe(handler, issuer))
+    val value = checkNotNull(issuer.sequence).reserve()
     val token = if (discardToken && value < Long.MIN_VALUE + initialSourceTokens.size) {
         initialSourceTokens[(value - Long.MIN_VALUE).toInt()]
     } else EventRegistrationToken(value)

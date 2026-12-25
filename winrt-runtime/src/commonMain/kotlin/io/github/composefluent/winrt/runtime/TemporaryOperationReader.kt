@@ -5,7 +5,7 @@ import kotlin.concurrent.Volatile
 /** The scalar GetResults codec is selected statically. Only adoption needs the closed COM IIDs. */
 @PublishedApi
 internal class TemporaryOperationReader<T : Any>(
-    private val signature: WinRTTypeSignature,
+    val signature: WinRTTypeSignature,
     private val scalar: WinRTScalarValueReader<T>,
 ) : (WinRTAsyncOperationReference<T>) -> T {
     // Do not build a Lazy and capturing initializer per scalar on first synchronous use.
