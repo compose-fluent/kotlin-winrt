@@ -199,7 +199,7 @@ open class WinRTEvent<T : Any> private constructor(
                     val original = if (second != null && match === secondToken) second else first
                     match?.takeIf { stillRegistered(original, it) }
                 }
-                is MultipleRegistrations -> current.lastToken(handler).takeIf { registrations.value === current }
+                is MultipleRegistrations -> current.tokenForRemoval(handler).takeIf { registrations.value === current }
             } ?: return false
             if (found.value == 0L) return true
             owner = takeRegistration(found)
@@ -308,8 +308,13 @@ open class WinRTEvent<T : Any> private constructor(
 
         val isEmpty get() = pending?.isEmpty() ?: repeated?.isEmpty() ?: owners.isEmpty()
 
+        // A small registration was unique before equality released the lock.
+        // Promotion must not match a replacement installed under the same token.
         fun contains(handler: T, token: EventRegistrationToken): Boolean =
-            repeated?.any { it.first === handler && it.second == token } ?: (owners[token] === handler)
+            owners[token] === handler && isUnique(token)
+
+        private fun isUnique(token: EventRegistrationToken): Boolean =
+            (repeated?.count { it.second == token } ?: 1) == 1
 
         fun record(handler: T, token: EventRegistrationToken) {
             pending?.let {
@@ -388,22 +393,46 @@ open class WinRTEvent<T : Any> private constructor(
             update(map) { lock.outsideEventBookkeeping { map.insert(handler, token) } }
         }
 
-        fun lastToken(handler: T): EventRegistrationToken? {
+        fun tokenForRemoval(handler: T): EventRegistrationToken? {
             val entries = smallPending
             if (entries != null && hasIdentityEventHandlerEquality(handler)) {
                 val position = entries.lastIndexOf(handler)
                 return if (position < 0) null else entries[position + 1] as EventRegistrationToken
             }
-            ensureIndex()
-            val map = index
+            // A reused token needs ordered history. Avoid building an index
+            // or dropping the lock before taking the snapshot in this case.
+            val map = if (repeated == null) {
+                ensureIndex()
+                index
+            } else null
             if (map != null) {
                 var token: EventRegistrationToken? = null
                 update(map) { token = lock.outsideEventBookkeeping { map[handler]?.last } }
                 if (index === map) return token
+                // Never retry the comparison against newer registrations. A
+                // different token can be reused without invalidating this one.
+                return token?.takeIf { owners.containsKey(it) && isUnique(it) }
             }
-            val snapshot = repeated?.toList() ?: owners.map { it.value to it.key }
+            val history = repeated
+            val before = revision
+            val snapshot = history?.toList() ?: owners.map { it.value to it.key }
             val found = lock.outsideEventBookkeeping { snapshot.lastOrNull { handler == it.first } } ?: return null
-            return found.second.takeIf { contains(found.first, it) }
+            val token = found.second
+            if (history == null) return token.takeIf { contains(found.first, it) }
+            // Equality can consume the match or install a newer owner of its token.
+            if (revision != before &&
+                history.lastOrNull { it.second == token } !== snapshot.lastOrNull { it.second == token }
+            ) return null
+            val position = history.indexOfFirst { it === found }
+            if (position < 0) return null
+            if (token.value != 0L && !owners.containsKey(token)) {
+                // A reused token's last owner has already been removed. Consume
+                // this older occurrence once and forward only the token.
+                history.removeAt(position)
+                index = null
+                revision++
+            }
+            return token
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -416,28 +445,24 @@ open class WinRTEvent<T : Any> private constructor(
             }
             val handler = owners.remove(token) ?: return null
             revision++
-            val map = index
-            if (map == null) {
-                forgetRepeated(handler, token)
-            } else {
-                update(map) {
-                    forgetRepeated(handler, token)
-                    lock.outsideEventBookkeeping {
-                        if (map[handler]?.removeAndIsEmpty(token) == true) map.remove(handler)
-                    }
+            repeated?.let { history ->
+                // The owner map points at the last occurrence of this token.
+                val position = history.indexOfLast { it.second == token }
+                if (position >= 0) history.removeAt(position)
+                if (history.any { it.second == token }) {
+                    // An older occurrence now has no owner. The handler index
+                    // cannot tell it apart from a later reuse of the same token.
+                    index = null
+                    return handler
+                }
+            }
+            val map = index ?: return handler
+            update(map) {
+                lock.outsideEventBookkeeping {
+                    if (map[handler]?.removeAndIsEmpty(token) == true) map.remove(handler)
                 }
             }
             return handler
-        }
-
-        private fun forgetRepeated(handler: T, token: EventRegistrationToken) {
-            val history = repeated ?: return
-            val snapshot = history.toList()
-            val entry = lock.outsideEventBookkeeping {
-                snapshot.firstOrNull { it.second == token && handler == it.first }
-            } ?: return
-            val position = history.indexOfFirst { it === entry }
-            if (position >= 0) history.removeAt(position)
         }
     }
 

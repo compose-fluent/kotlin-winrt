@@ -79,7 +79,7 @@ class WinRTEventTest {
 
     @Test
     fun reused_token_keeps_its_last_owner_when_a_later_hash_interrupts_indexing() {
-        val tokens = listOf(1L, 2L, 3L, 1L, 4L).iterator()
+        val tokens = listOf(1L, 2L, 3L, 1L, 4L, 1L).iterator()
         val removed = mutableListOf<Any>()
         val event = WinRTEvent<Any>(
             subscribe = { EventRegistrationToken(tokens.next()) },
@@ -97,10 +97,10 @@ class WinRTEventTest {
         assertTrue(event.remove(failing))
         event.remove(EventRegistrationToken(1))
         assertFalse(event.remove("replacement"))
-        assertTrue(event.remove("first"))
+        checkReusedTokenDuringEquality(event)
         assertTrue(event.remove("second"))
         assertTrue(event.remove("third"))
-        assertEquals(listOf<Any>(failing, "replacement", 1L, "second", "third"), removed)
+        assertEquals(listOf<Any>(failing, "replacement", "new", 1L, "second", "third"), removed)
     }
 
     @Test
@@ -363,8 +363,8 @@ class WinRTEventTest {
     @Test
     fun repeated_token_from_a_custom_subscriber_preserves_last_owner() {
         val token = EventRegistrationToken(17)
-        val calls = mutableListOf<String>()
-        val event = WinRTEvent<String>(
+        val calls = mutableListOf<Any>()
+        val event = WinRTEvent<Any>(
             subscribe = { token },
             unsubscribe = { calls += "token" },
             unsubscribeHandler = { calls += it },
@@ -373,8 +373,49 @@ class WinRTEventTest {
         event.add("second")
         event.remove(token)
         assertTrue(event.remove("first"))
+        assertFalse(event.remove("first"))
         assertFalse(event.remove("second"))
-        assertEquals(listOf("second", "token"), calls)
+
+        event.add("first")
+        checkReusedTokenDuringEquality(event)
+        assertEquals(listOf<Any>("second", "token", "new", "token"), calls)
+    }
+
+    private fun checkReusedTokenDuringEquality(event: WinRTEvent<Any>) {
+        val probe = object {
+            override fun hashCode() = "first".hashCode()
+            override fun equals(other: Any?): Boolean {
+                if (other != "first") return false
+                event.add("new")
+                return true
+            }
+        }
+        assertFalse(event.remove(probe))
+        assertTrue(event.remove("new"))
+        assertTrue(event.remove("first"))
+        assertFalse(event.remove("first"))
+    }
+
+    @Test
+    fun repeated_token_preserves_the_order_of_interleaved_subscriptions() {
+        val tokens = listOf(1L, 2L, 1L, 1L).iterator()
+        val removed = mutableListOf<String>()
+        val event = WinRTEvent<String>(
+            subscribe = { EventRegistrationToken(tokens.next()) },
+            unsubscribe = { removed += "token" },
+            unsubscribeHandler = { removed += it },
+        )
+        val first = event.add("a")
+        event.add("a")
+        event.add("a")
+        event.remove(first)
+        event.add("b")
+        assertTrue(event.remove("a"))
+        assertEquals(listOf("a", "a"), removed)
+        assertTrue(event.remove("b"))
+        assertTrue(event.remove("a"))
+        assertFalse(event.remove("a"))
+        assertEquals(listOf("a", "a", "b", "token"), removed)
     }
 
     @Test
