@@ -1026,6 +1026,44 @@ class WinRTDelegateBridgeTest {
     }
 
     @Test
+    fun delegate_invoke_rejects_a_missing_result_before_running_the_callback() {
+        val descriptor = createWinRTDelegateDescriptor(
+            Guid("e7879768-1c43-42a3-8bee-d4de96a196b7"),
+            WinRTDelegateValueKind.INT32,
+            WinRTDelegateValueKind.OBJECT,
+        )
+        WinRTDelegateBridge.createDelegate(descriptor) { error("Unexpected callback") }.use { handle ->
+            handle.createReference().use { reference ->
+                val hr = ComVtableInvoker.invokeArgs(
+                    reference.pointer, WinRTDelegateVftblSlots.Invoke, RawAddress.Null, RawAddress.Null,
+                )
+                assertEquals(KnownHResults.E_POINTER, HResult(hr))
+            }
+        }
+    }
+
+    @Test
+    fun delegate_invoke_keeps_the_result_after_both_array_slots_when_the_reader_changes() {
+        val kinds = arrayOf(WinRTDelegateValueKind.UINT8_ARRAY)
+        val descriptor = WinRTDelegateDescriptor(
+            Guid("5205fe5d-8f7b-401d-b1c4-b553b3de329d"), kinds.asList(), WinRTDelegateValueKind.INT32,
+        )
+        kinds[0] = WinRTDelegateValueKind.INT32
+        WinRTDelegateBridge.createDelegate(descriptor) { (it.single() as Int) + 37 }.use { handle ->
+            handle.createReference().use { reference ->
+                PlatformAbi.confinedScope().use { scope ->
+                    val out = PlatformAbi.allocateInt64Slot(scope)
+                    val hr = ComVtableInvoker.invokeArgs(
+                        reference.pointer, WinRTDelegateVftblSlots.Invoke, 0, RawAddress.Null, out,
+                    )
+                    HResult(hr).requireSuccess()
+                    assertEquals(37, PlatformAbi.readInt32(out))
+                }
+            }
+        }
+    }
+
+    @Test
     fun delegate_invoke_returns_callback_hresult_instead_of_throwing_across_abi() {
         val handle = WinRTDelegateBridge.createUnitDelegate(
             iid = Guid("9de1c534-6ae1-11e0-84e1-18a905bcc53f"),

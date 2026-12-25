@@ -14,10 +14,7 @@ internal object WinRTDelegateAbiMarshaller {
         parameterKinds: List<WinRTDelegateValueKind>,
         abiArguments: List<Any?>,
     ): List<Any?> {
-        require(expectedAbiArgumentCount(parameterKinds) == abiArguments.size) {
-            "ABI argument count ${abiArguments.size} must match delegate ABI parameter count ${expectedAbiArgumentCount(parameterKinds)}."
-        }
-
+        requireArgumentCount(abiArguments, expectedAbiArgumentCount(parameterKinds))
         return decodeArgumentList(parameterKinds, abiArguments)
     }
 
@@ -26,30 +23,22 @@ internal object WinRTDelegateAbiMarshaller {
         abiArguments: List<Any?>,
     ): List<Any?> {
         val resultSlots = if (descriptor.returnKind == WinRTDelegateValueKind.UNIT) 0 else 1
-        return decodeDeclaredArguments(descriptor, abiArguments, descriptor.functionSignature.explicitParameterKinds.size - resultSlots)
+        requireArgumentCount(abiArguments, descriptor.functionSignature.explicitParameterKinds.size - resultSlots)
+        return decodeInvocationArguments(descriptor, abiArguments, reuse = false)
     }
 
-    // The final word of a returning Invoke is its out pointer. The closed descriptor
-    // supplies both the full arity and the input layout, including two-word arrays.
+    fun requireArgumentCount(arguments: List<Any?>, expectedSize: Int) {
+        require(arguments.size == expectedSize) {
+            "ABI argument count ${arguments.size} must match delegate ABI parameter count $expectedSize."
+        }
+    }
+
+    // The caller has validated the ABI arity and separated any output slot.
     fun decodeInvocationArguments(
         descriptor: WinRTDelegateDescriptor,
-        rawArguments: List<Any?>,
+        inputs: List<Any?>,
         reuse: Boolean,
-    ): List<Any?> =
-        decodeDeclaredArguments(descriptor, rawArguments, descriptor.functionSignature.explicitParameterKinds.size, reuse)
-
-    private fun decodeDeclaredArguments(
-        descriptor: WinRTDelegateDescriptor,
-        abiArguments: List<Any?>,
-        expectedSize: Int,
-        reuse: Boolean = false,
-    ): List<Any?> {
-        require(abiArguments.size == expectedSize) {
-            "ABI argument count ${abiArguments.size} must match delegate ABI parameter count $expectedSize."
-        }
-
-        return decodeArgumentList(descriptor.parameterKinds, abiArguments, descriptor, reuse)
-    }
+    ): List<Any?> = decodeArgumentList(descriptor.parameterKinds, inputs, descriptor, reuse)
 
     fun hasFixedPair(kinds: List<WinRTDelegateValueKind>): Boolean =
         arrayViewType.isInstance(kinds) && kinds.size == 2
