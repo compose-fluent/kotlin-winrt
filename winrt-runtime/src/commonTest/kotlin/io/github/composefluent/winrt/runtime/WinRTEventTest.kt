@@ -361,6 +361,27 @@ class WinRTEventTest {
     }
 
     @Test
+    fun removing_a_handler_consumes_a_zero_token_locally_once() {
+        val zero = EventRegistrationToken()
+        val event = WinRTEvent<String>(
+            subscribe = { zero },
+            unsubscribe = { error("A zero token cannot unsubscribe from the source.") },
+            unsubscribeHandler = { error("A zero token has no native owner.") },
+        )
+        event.add("only")
+        event.remove(zero)
+        assertTrue(event.remove("only"))
+        assertFalse(event.remove("only"))
+
+        event.add("first")
+        event.add("second")
+        assertTrue(event.remove("first"))
+        assertFalse(event.remove("first"))
+        assertTrue(event.remove("second"))
+        assertFalse(event.remove("second"))
+    }
+
+    @Test
     fun repeated_token_from_a_custom_subscriber_preserves_last_owner() {
         val token = EventRegistrationToken(17)
         val calls = mutableListOf<Any>()

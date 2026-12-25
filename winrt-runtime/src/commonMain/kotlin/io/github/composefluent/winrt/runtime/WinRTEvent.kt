@@ -149,8 +149,8 @@ open class WinRTEvent<T : Any> private constructor(
     fun remove(token: EventRegistrationToken) {
         if (token.value == 0L) return
         val first = if (token == firstSourceToken) claimFirstSourceHandler() else null
-        val handler = first ?: lockForRegistrations().withFacadeLock { takeRegistration(token) }
-        unsubscribeRegistration(token, handler)
+        if (first != null) unsubscribeRegistration(token, first)
+        else removeRegistered(token, null)
     }
 
     private fun takeRegistration(token: EventRegistrationToken): T? =
@@ -172,14 +172,18 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(handler: T?): Boolean {
         if (handler == null) return false
-        if (claimFirstSourceHandler(handler) != null) {
-            unsubscribeRegistration(firstSourceToken, handler)
-            return true
-        }
+        if (claimFirstSourceHandler(handler) == null) return removeRegistered(null, handler)
+        unsubscribeRegistration(firstSourceToken, handler)
+        return true
+    }
+
+    // Both removal forms claim the owner under the same lock and call the
+    // subscriber only after releasing it. The first source handler bypasses this lookup.
+    private fun removeRegistered(directToken: EventRegistrationToken?, handler: T?): Boolean {
         var owner: T? = null
         val lock = lockForRegistrations()
         val token = lock.withFacadeLock {
-            val found = when (val current = currentRegistrations()) {
+            val found = if (handler == null) directToken else when (val current = currentRegistrations()) {
                 null -> null
                 is SmallRegistrations -> {
                     // Equality can remove the first subscription and shift the second
@@ -200,9 +204,11 @@ open class WinRTEvent<T : Any> private constructor(
                     match?.takeIf { stillRegistered(original, it) }
                 }
                 is MultipleRegistrations -> current.tokenForRemoval(handler).takeIf { registrations.value === current }
-            } ?: return false
-            if (found.value == 0L) return true
+            }
+            if (found == null) return false
             owner = takeRegistration(found)
+            // A zero token from a custom source has no native registration.
+            if (found.value == 0L) return true
             found
         }
         unsubscribeRegistration(token, owner)
@@ -425,9 +431,10 @@ open class WinRTEvent<T : Any> private constructor(
             ) return null
             val position = history.indexOfFirst { it === found }
             if (position < 0) return null
-            if (token.value != 0L && !owners.containsKey(token)) {
-                // A reused token's last owner has already been removed. Consume
-                // this older occurrence once and forward only the token.
+            if (token.value == 0L || !owners.containsKey(token)) {
+                // The older record has no owner. Zero tokens are local only,
+                // so remove the selected occurrence even when another was added last.
+                if (token.value == 0L) owners.remove(token)
                 history.removeAt(position)
                 index = null
                 revision++
