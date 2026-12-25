@@ -70,14 +70,14 @@ private val readMutableSize = CallableId(runtimePackage, Name.identifier("readTe
 private val readViewSize = CallableId(runtimePackage, Name.identifier("readTemporaryVectorViewSize"))
 
 /** Only an immediately consumed result can use the owned interface within the calling apartment. */
-internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrPluginContext) {
-    val consumption = ProjectionConsumptionPlanner(native = true)
+internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrPluginContext, native: Boolean) {
+    val consumption = ProjectionConsumptionPlanner(native = native, temporaryResults = true)
     val typeSystem by lazy { IrTypeSystemContextImpl(plugin.irBuiltIns) }
     val noInlineName = FqName("kotlin.native.NoInline")
     val noInline by lazy { plugin.referenceConstructors(ClassId.topLevel(noInlineName)).singleOrNull() }
     module.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
         override fun visitSimpleFunction(declaration: IrSimpleFunction): IrStatement {
-            if (declaration.name.asString() == "invokeTemporaryMiss" && declaration.visibility == DescriptorVisibilities.PRIVATE) {
+            if (native && declaration.name.asString() == "invokeTemporaryMiss" && declaration.visibility == DescriptorVisibilities.PRIVATE) {
                 val owner = declaration.parent as? IrClass
                 val delegate = owner?.parent as? IrClass
                 if (owner?.isCompanion == true &&
@@ -185,12 +185,28 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
             val shape = plan.result as? OwnedProjectionResult.Async ?: return null
             val output = shape.output
             val finder = plugin.finderForSource(currentFile)
-            val reference = finder.findClass(if (output == null) actionReference else operationReference) ?: return null
+            val marker = result.symbol.owner.abiContract()
+            val progress = marker?.fact("kind", "") == "progress"
+            val referenceId = if (progress) ClassId.topLevel(runtimePackage.child(Name.identifier(
+                if (output == null) "WinRTAsyncActionWithProgressReference" else "WinRTAsyncOperationWithProgressReference"
+            ))) else if (output == null) actionReference else operationReference
+            val reference = finder.findClass(referenceId) ?: return null
             if (call.symbol.owner.parameters.single().type.classOrNull != reference ||
                 result.type.classOrNull != reference) return null
             val argument = result.arguments.getOrNull(1)
-            val arity = 2 + (if (argument != null) 1 else 0) + (if (output != null) 1 else 0)
-            val helperId = if (output == null) awaitTemporaryAction else awaitTemporaryOperation
+            val progressReader = if (progress) {
+                val scalar = OwnedProjectionResult.Scalar.fromSignature(marker?.fact("progress", "") ?: return null) ?: return null
+                val element = (result.type as? IrSimpleType)?.arguments?.lastOrNull()?.typeOrNull ?: return null
+                if (element.classOrNull?.owner?.fqNameWhenAvailable?.asString() != scalar.kotlinName) return null
+                val holder = finder.findClass(operationReaders) ?: return null
+                val getter = holder.owner.declarations.filterIsInstance<IrProperty>()
+                    .singleOrNull { it.name.asString() == scalar.name.lowercase() }?.getter ?: return null
+                holder to getter
+            } else null
+            val arity = 2 + (if (argument != null) 1 else 0) + (if (output != null) 1 else 0) + (if (progress) 1 else 0)
+            val helperId = if (progress) CallableId(runtimePackage, Name.identifier(
+                if (output == null) "awaitTemporaryProgressAction" else "awaitTemporaryProgressOperation"
+            )) else if (output == null) awaitTemporaryAction else awaitTemporaryOperation
             val helper = finder.findFunctions(helperId).singleOrNull { function ->
                 val parameters = function.owner.parameters
                 parameters.size == arity && (argument == null || parameters[2].type == argument.type)
@@ -208,7 +224,7 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
                 val typeParameter = declaration.typeParameters.singleOrNull() ?: return null
                 fun org.jetbrains.kotlin.ir.types.IrType.element() =
                     (this as? IrSimpleType)?.arguments?.singleOrNull()?.typeOrNull
-                if (result.type.element() != call.type ||
+                if ((result.type as? IrSimpleType)?.arguments?.firstOrNull()?.typeOrNull != call.type ||
                     call.type.classOrNull?.owner?.fqNameWhenAvailable?.asString() != output.kotlinName ||
                     (declaration.returnType as? IrSimpleType)?.classifier != typeParameter.symbol) return null
                 val holder = finder.findClass(operationReaders) ?: return null
@@ -229,6 +245,11 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
                 arguments[0] = plan.receiver
                 arguments[1] = builder.irInt(plan.slot)
                 if (argument != null) arguments[2] = argument
+                if (progressReader != null) {
+                    arguments[if (argument == null) 2 else 3] = builder.irCall(progressReader.second.symbol).apply {
+                        arguments[0] = builder.irGetObject(progressReader.first)
+                    }
+                }
                 if (reader != null) {
                     type = call.type
                     typeArguments[0] = call.type
@@ -243,6 +264,35 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
         override fun visitTypeOperator(expression: IrTypeOperatorCall): IrExpression {
             val op = super.visitTypeOperator(expression) as IrTypeOperatorCall
             val get = op.argument as? IrCall
+            if (op.operator == IrTypeOperator.CAST && get != null && !op.type.isNullable() &&
+                get.type == plugin.irBuiltIns.anyNType) {
+                val receiver = get.finalGetterReceiver() ?: return op
+                val marker = get.symbol.owner.abiContract() ?: return op
+                if (marker.fact("kind", "") != "inspectable") return op
+                val slot = OwnedProjectionResult.checkedSlot(marker.fact("slot", -1)) ?: return op
+                val suffix = when (op.type.classOrNull?.owner?.fqNameWhenAvailable?.asString()) {
+                    "kotlin.Int" -> "Int32"
+                    "kotlin.Long" -> "Int64"
+                    "kotlin.Double" -> "Double"
+                    "kotlin.Float" -> "Single"
+                    "kotlin.Boolean" -> "Boolean"
+                    "kotlin.String" -> "String"
+                    "kotlin.Array" -> "Array"
+                    else -> return op
+                }
+                val id = CallableId(runtimePackage, Name.identifier("readOwnedInspectableAs$suffix"))
+                val helper = plugin.finderForSource(currentFile).findFunctions(id).singleOrNull() ?: return op
+                val parameters = helper.owner.parameters
+                if (helper.owner.returnType != op.type || parameters.size != 2 ||
+                    !receiver.type.isSubtypeOfClass(parameters[0].type.classOrNull ?: return op) ||
+                    parameters[1].type != plugin.irBuiltIns.intType) return op
+                val scope = currentScope?.scope?.scopeOwnerSymbol ?: return op
+                val builder = DeclarationIrBuilder(plugin, scope, op.startOffset, op.endOffset)
+                return builder.irCall(helper).apply {
+                    arguments[0] = receiver
+                    arguments[1] = builder.irInt(slot)
+                }
+            }
             if (op.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT && get != null) {
                 delegateNullTest(get, Use.Discard)?.let { op.argument = it }
             }
@@ -283,6 +333,7 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
         }
 
         private fun foldTerminalDelegateLocals(statements: MutableList<IrStatement>) {
+            if (!native) return
             val last = statements.lastIndex
             if (last < 1 || statements[last - 1] !is IrVariable) return
             val result = statements[last] as? IrExpression ?: return
@@ -327,6 +378,27 @@ internal fun lowerTemporaryProjectionCalls(module: IrModuleFragment, plugin: IrP
 
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
+            if (call.arguments.size == 2 && (call.arguments[1] as? IrConst)?.value is String &&
+                call.symbol.owner.correspondingPropertySymbol?.owner?.setter == call.symbol.owner &&
+                call.superQualifierSymbol == null) {
+                val marker = call.symbol.owner.abiContract()
+                if (marker?.fact("kind", "") == "stringSetter") {
+                    val receiver = call.arguments[0] ?: return call
+                    val owner = call.symbol.owner.parent as? IrClass ?: return call
+                    val slot = OwnedProjectionResult.checkedSlot(marker.fact("slot", -1)) ?: return call
+                    val id = CallableId(runtimePackage, Name.identifier("writeLiteralHString"))
+                    val helper = plugin.finderForSource(currentFile).findFunctions(id).singleOrNull() ?: return call
+                    if (owner.modality != org.jetbrains.kotlin.descriptors.Modality.FINAL || receiver.type.classOrNull != owner.symbol ||
+                        !receiver.type.isSubtypeOfClass(helper.owner.parameters.first().type.classOrNull ?: return call)) return call
+                    val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
+                    val builder = DeclarationIrBuilder(plugin, scope, call.startOffset, call.endOffset)
+                    return builder.irCall(helper).apply {
+                        arguments[0] = receiver
+                        arguments[1] = builder.irInt(slot)
+                        arguments[2] = call.arguments[1]
+                    }
+                }
+            }
             immediateAsyncAwait(call)?.let { return it }
             (call.operandComparedToNull(plugin) as? IrCall)?.let { get -> delegateNullTest(get, Use.CompareNull)?.let { return it } }
             checkedVectorSize(call)?.let { return it }

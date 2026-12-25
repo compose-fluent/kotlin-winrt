@@ -26,6 +26,18 @@ import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.name.FqName
 import org.jetbrains.kotlin.name.Name
 
+private val contractName = FqName("io.github.composefluent.winrt.runtime.WinRTAbiContract")
+
+internal fun org.jetbrains.kotlin.ir.declarations.IrAnnotationContainer.abiContract(): org.jetbrains.kotlin.ir.expressions.IrConstructorCall? {
+    val marker = getAnnotation(contractName) ?: return null
+    return marker.takeIf { it.fact("version", 1) == 1 }
+}
+
+internal inline fun <reified T> org.jetbrains.kotlin.ir.expressions.IrConstructorCall.fact(name: String, default: T): T {
+    val index = symbol.owner.parameters.indexOfFirst { it.name.asString() == name }
+    return (arguments.getOrNull(index) as? IrConst)?.value as? T ?: default
+}
+
 private val delegateGetter = FqName("io.github.composefluent.winrt.runtime.WinRTDelegateResultGetter")
 private val vectorGetter = FqName("io.github.composefluent.winrt.runtime.WinRTMappedVectorResultGetter")
 private val actionResultMethod = FqName("io.github.composefluent.winrt.runtime.WinRTAsyncActionResultMethod")
@@ -66,7 +78,7 @@ internal class ProjectionConsumption(
 }
 
 /** Cache declaration facts per compilation. Use sites and their IR nodes are never cached. */
-internal class ProjectionConsumptionPlanner(private val native: Boolean) {
+internal class ProjectionConsumptionPlanner(private val native: Boolean, private val temporaryResults: Boolean = native) {
     private val producers = mutableMapOf<IrSimpleFunctionSymbol, OwnedProjectionResult?>()
 
     fun plan(call: IrCall, use: Use): ProjectionConsumption? {
@@ -74,18 +86,30 @@ internal class ProjectionConsumptionPlanner(private val native: Boolean) {
         val symbol = call.symbol
         if (symbol.owner.annotations.isEmpty()) return null
         val result = if (symbol in producers) producers[symbol] else readProducer(symbol).also { producers[symbol] = it }
-        if (result == null || !result.supports(use, native)) return null
+        if (result == null || !result.supports(use, temporaryResults && (native || use != Use.Discard))) return null
         val receiver = when (result) {
             is OwnedProjectionResult.Async -> call.finalProjectionReceiver(result.input)
             is OwnedProjectionResult.Vector, is OwnedProjectionResult.Delegate -> call.finalGetterReceiver()
         } ?: return null
-        if (!native && call.type.classOrNull?.owner?.getAnnotation(delegateType) == null) return null
+        if (!native && result is OwnedProjectionResult.Delegate && call.type.classOrNull?.owner?.getAnnotation(delegateType) == null) return null
         return ProjectionConsumption(result, receiver)
     }
 
     private fun readProducer(symbol: IrSimpleFunctionSymbol): OwnedProjectionResult? {
         val body = symbol.owner
         if (body.isSuspend || body.typeParameters.isNotEmpty()) return null
+        body.abiContract()?.let { marker ->
+            val slot = OwnedProjectionResult.checkedSlot(marker.fact("slot", -1)) ?: return null
+            when (val kind = marker.fact("kind", "")) {
+                "delegate" -> return OwnedProjectionResult.Delegate(slot)
+                "vector", "view" -> {
+                    val provider = marker.fact("readerProvider", "")
+                    if ('.' !in provider) return null
+                    return OwnedProjectionResult.Vector(slot, kind == "view", provider)
+                }
+                "async", "progress" -> return OwnedProjectionResult.async(slot, marker.fact("input", ""), marker.fact("output", ""))
+            }
+        }
         val delegate = body.getAnnotation(delegateGetter)
         val vector = body.getAnnotation(vectorGetter)
         val action = body.getAnnotation(actionResultMethod)

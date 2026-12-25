@@ -56,7 +56,12 @@ internal fun IrCall.vectorReceiverCheck(plugin: IrPluginContext): IrCall? {
 internal fun IrCall.immediateAsyncResult(plugin: IrPluginContext): IrCall? {
     val await = symbol.owner
     if (!await.isSuspend || await.fqNameWhenAvailable != asyncAwait) return null
-    if (await.typeParameters.isEmpty()) {
+    val progress = await.abiContract()?.fact("kind", "")
+    if (progress == "awaitProgressAction") {
+        if (type != plugin.irBuiltIns.unitType || await.typeParameters.size != 1) return null
+    } else if (progress == "awaitProgressOperation") {
+        if (await.typeParameters.size != 2 || typeArguments.firstOrNull() != type || type.isNullable()) return null
+    } else if (await.typeParameters.isEmpty()) {
         if (type != plugin.irBuiltIns.unitType || await.getAnnotation(actionAwaitMarker) == null) return null
     } else if (await.typeParameters.size != 1 || typeArguments.singleOrNull() != type || type.isNullable() ||
         await.getAnnotation(operationAwaitMarker) == null) return null

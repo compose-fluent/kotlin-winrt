@@ -942,6 +942,15 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         )
     }
 
+    // Only a non-inline runtime entry point crosses projection package boundaries.
+    // Older runtime dependencies keep the ordinary JVM output-frame recipe.
+    private val jvmPackedGetter by lazy {
+        resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTJvmPackedGetter",
+            listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int"), "kotlin.Long",
+        )
+    }
+
     private fun emitScalarResultInvocationIfPossible(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
@@ -951,7 +960,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         pluginContext: IrPluginContext,
         receiverPointer: () -> IrExpression,
     ): IrExpression? {
-        if (!directCallBackend.supportsNativeRecipeThunks) return null
+        val jvmGetter = if (directCallBackend.supportsNativeRecipeThunks) null else jvmPackedGetter ?: return null
         if (descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.RETURN) {
             return null
         }
@@ -988,6 +997,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 isScalarValueRecipe(resultSlot.recipe)
         if (!ownedHStringResult && factoryHandle == null && !ownedProjectionResult && !unownedScalarResult) return null
         val inputSlots = foldedSlots.dropLast(1)
+        if (jvmGetter != null && (!unownedScalarResult || inputSlots.isNotEmpty())) return null
         if (inputSlots.any { folded ->
                 val slot = folded.slot
                 slot.direction != WinRTProjectionCallSiteSlotDirection.IN ||
@@ -1018,6 +1028,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             packedScalarResultValueReader(resultCarrier)
         }
 
+        if (jvmGetter != null && packedValueReader == null) return null
         return emitScalarInputSlots(
             builder = builder,
             function = function,
@@ -1029,7 +1040,12 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             keepAliveOwners = emptyList(),
         ) { inputDirectInputs, inputKeepAliveOwners ->
             val instance = receiverPointer()
-            val packedCall = if (packedValueReader != null) {
+            val packedCall = if (jvmGetter != null) {
+                builder.irCall(jvmGetter).apply {
+                    arguments[0] = instance
+                    arguments[1] = builder.irGet(parameters[1])
+                }
+            } else if (packedValueReader != null) {
                 directCallBackend.emitPackedScalarResultDirect(
                     builder = builder,
                     pluginContext = pluginContext,

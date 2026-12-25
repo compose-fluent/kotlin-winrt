@@ -766,8 +766,10 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(bytecode.contains("Task 3 receive array fixture"))
 
         val ordinaryReturn = bytecode.methodBytecode("ordinaryReturn")
-        assertTrue(ordinaryReturn.contains("acquireNativeScalarScratchFrame"))
-        assertTrue(ordinaryReturn.contains("readInt32"))
+        assertEquals(1, ordinaryReturn.countOccurrences("winRTJvmPackedGetter"), ordinaryReturn)
+        assertFalse(ordinaryReturn.contains("acquireNativeScalarScratchFrame"))
+        assertFalse(ordinaryReturn.contains("JvmNativeBridge.INSTANCE"))
+        assertTrue(ordinaryReturn.contains("ExceptionHelpers.throwExceptionForHR"))
 
         val receiveArray = bytecode.methodBytecode("receiveArray")
         assertTrue(receiveArray.countOccurrences("acquireNativeScalarScratchFrame") >= 2)

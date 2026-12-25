@@ -135,11 +135,9 @@ fun lowerWinRTProjectionCallSites(
     val freshAdapters = lowerWinRTGenericDelegateSamReferences(moduleFragment, pluginContext, guidSignaturesByKotlinClass)
     lowerWinRTProjectionReads(moduleFragment, pluginContext)
     val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
-    if (pluginContext.platform?.isNative() == true) {
-        lowerFreshSecondaryGetters(moduleFragment, pluginContext)
-        lowerTemporaryProjectionCalls(moduleFragment, pluginContext)
-        lowerRetainedMapLookups(moduleFragment, pluginContext)
-    }
+    lowerFreshSecondaryGetters(moduleFragment, pluginContext)
+    lowerTemporaryProjectionCalls(moduleFragment, pluginContext, pluginContext.platform?.isNative() == true)
+    lowerRetainedMapLookups(moduleFragment, pluginContext)
     val nativeCaptureFunctions = lowerFreshDelegateProjectionCalls(moduleFragment, pluginContext, context, freshAdapters)
     val annotatedFunctions = mutableListOf<Pair<IrSimpleFunction, IrFunctionAccessExpression>>()
     val abiFunctions = mutableListOf<IrSimpleFunction>()
