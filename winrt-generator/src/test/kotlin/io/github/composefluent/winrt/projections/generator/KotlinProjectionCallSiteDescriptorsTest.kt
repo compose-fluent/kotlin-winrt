@@ -273,7 +273,7 @@ class KotlinProjectionCallSiteDescriptorsTest {
     }
 
     @Test
-    fun runtime_catalog_preserves_the_decided_fourteen_structured_call_sites() {
+    fun runtime_catalog_preserves_structured_call_sites() {
         val expectedNames = setOf(
             "getString",
             "getBoolean",
@@ -289,6 +289,10 @@ class KotlinProjectionCallSiteDescriptorsTest {
             "setUInt32",
             "setInt64",
             "setUInt64",
+            "setBoolean",
+            "setFloat",
+            "setDouble",
+            "invokeVoid",
         )
         val declarations = KotlinRuntimeOwnedProjectionCallSites.catalog.declarations
 
@@ -932,6 +936,20 @@ class KotlinProjectionCallSiteDescriptorsTest {
         val helper = collector.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
         val reference = requireNotNull(helper.kotlinPoetFile).referenceDeclarations().toString()
         assertTrue(reference, reference.contains("TODO("))
+    }
+
+    @Test
+    fun independently_emitted_overlay_registers_only_planned_shared_helpers() {
+        val support = KotlinModulePlatformAbiCallSupport(ClassName("sample", "OverlayAbi"), enabledCalls = emptySet())
+        val plan = modulePlan("sample.Result")
+        val call = KotlinTypedProjectionCallSiteInvocation(plan, listOf(CodeBlock.of("value")))
+        support.registerOverlayCall(call)
+        support.registerOverlayCall(call)
+        support.beginEmission()
+        support.registerOverlayCall(call)
+        val file = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet, renderContents = false).single()
+        val reference = requireNotNull(file.kotlinPoetFile).referenceDeclarations().toString()
+        assertTrue(reference, reference.contains("fun ${plan.functionName}("))
     }
 
     @Test

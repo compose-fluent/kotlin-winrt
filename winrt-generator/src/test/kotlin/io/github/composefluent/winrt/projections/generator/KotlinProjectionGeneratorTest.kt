@@ -7103,7 +7103,7 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
-    fun generator_routes_runtime_owned_floating_point_getters_directly_and_single_use_setters_inline() {
+    fun generator_routes_runtime_owned_floating_point_getters_and_setters_directly() {
         val model = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -7137,13 +7137,11 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(interfaceContents, interfaceContents.contains("private class NativeProjection("))
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getDouble"))
-        assertEquals(1, interfaceContents.projectionCallSiteCount())
-        assertTrue(interfaceContents, interfaceContents.normalizedSource().contains("val __winrtCallSiteArgument2: Double = value"))
-        assertTrue(interfaceContents, interfaceContents.normalizedSource().contains("winRTProjectionCallSiteArguments"))
+        assertEquals(0, interfaceContents.projectionCallSiteCount())
+        assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.setDouble("))
         assertFalse(interfaceContents, interfaceContents.contains("Fixed WinRT ABI call"))
 
         assertFalse(interfaceContents, interfaceContents.contains("WinRTModulePlatformAbiCall.setDouble"))
-        assertFalse(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.setDouble"))
         assertFalse(filesByName.containsKey("WinRTModulePlatformAbiCall.kt"))
         assertFalse(interfaceContents, interfaceContents.contains("wrapGeneratedInterfaceProjection(TYPE_HANDLE, instance) as IRange"))
     }
@@ -7592,7 +7590,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(interfaceContents, interfaceContents.contains("private class NativeProjection("))
         assertTrue(interfaceContents, interfaceContents.contains("fun wrap(instance: IUnknownReference): IWidget = NativeProjection(instance)"))
         assertTrue(interfaceContents, interfaceContents.contains("override fun reset()"))
-        assertEquals(2, interfaceContents.projectionCallSiteCount())
+        assertEquals(1, interfaceContents.projectionCallSiteCount())
+        assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.invokeVoid("))
         assertTrue(interfaceContents, interfaceContents.contains("winRTProjectionCallSiteArguments"))
         assertTrue(interfaceContents, interfaceContents.normalizedSource().contains("val __winrtCallSiteResult: Widget? = winRTProjectionCallSiteArguments("))
         assertFalse(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.callUnit("))
@@ -7749,7 +7748,7 @@ class KotlinProjectionGeneratorTest {
     }
 
     @Test
-    fun generator_routes_fallback_closable_close_through_descriptor_marker() {
+    fun generator_routes_fallback_closable_close_through_runtime_intrinsic() {
         val model = WinRTMetadataModel(
             namespaces = listOf(
                 WinRTNamespace(
@@ -7820,10 +7819,10 @@ class KotlinProjectionGeneratorTest {
         val closeBody = interfaceContents
             .substringAfter("override fun close()")
             .substringBefore("\n    }")
-        assertTrue(closeBody, closeBody.contains("val __winrtCallSiteArgument0: ComObjectReference = __iClosable"))
-        assertFalse(closeBody, closeBody.contains("= nativeObject"))
-        assertTrue(closeBody, closeBody.contains("val __winrtCallSiteArgument1: Int = 6"))
-        assertTrue(interfaceContents, interfaceContents.contains("winRTProjectionCallSiteArguments"))
+        assertTrue(closeBody, closeBody.contains("WinRTProjectionIntrinsic.invokeVoid("))
+        assertTrue(closeBody, closeBody.contains("__iClosable,"))
+        assertTrue(closeBody, closeBody.contains("6,"))
+        assertFalse(closeBody, closeBody.contains("nativeObject"))
         assertFalse(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.callUnit("))
         assertFalse(interfaceContents, interfaceContents.contains("ComVtableInvoker.invoke(instance = nativeObject.pointer"))
     }
@@ -13229,8 +13228,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getString("))
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getInt32("))
         assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.getBoolean("))
-        assertEquals(1, interfaceContents.projectionCallSiteCount())
-        assertTrue(interfaceContents, interfaceContents.normalizedSource().contains("winRTProjectionCallSiteArguments(" ))
+        assertEquals(0, interfaceContents.projectionCallSiteCount())
+        assertTrue(interfaceContents, interfaceContents.contains("WinRTProjectionIntrinsic.invokeVoid("))
         assertTrue(widgetContents.contains("LABEL_SLOT"))
         assertTrue(widgetContents.contains("NAME_GETTER_SLOT"))
         assertTrue(widgetContents.contains("COUNT_GETTER_SLOT"))
@@ -15924,7 +15923,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(shapeContents, shapeContents.memberBody("override fun setOpacity").contains("_defaultInterface"))
         assertTrue(shapeContents, shapeContents.memberBody("override fun setMarker").contains("_defaultInterface"))
         assertTrue(shapeContents, shapeContents.memberBody("override fun configure").contains("_defaultInterface"))
-        assertEquals(5, shapeContents.projectionCallSiteCount())
+        assertEquals(3, shapeContents.projectionCallSiteCount())
+        assertTrue(shapeContents, shapeContents.contains("WinRTProjectionIntrinsic.setFloat("))
         assertTrue(support, support.contains("val __winrtCallSiteArgument3: Short = offset"))
         assertTrue(support, support.contains("val __winrtCallSiteArgument4: Char = marker"))
         assertTrue(support, support.contains("val __winrtCallSiteArgument5: Float = opacity"))
@@ -22898,7 +22898,9 @@ class KotlinProjectionGeneratorTest {
         val eventHelpers = files.values
             .filter { file -> file.relativePath.contains("/WinRTEventProjectionHelper_") || file.relativePath.contains("/_EventSource_") }
             .joinToString("\n") { file -> file.contents }
-        assertTrue(eventHelpers, eventHelpers.contains("Guid(\"D026DD64-5F26-5F15-A86A-0DEC8A431796\")"))
+        // The helper stores the closed EventHandler IID, not the argument's default IID.
+        assertTrue(eventHelpers, eventHelpers.contains("Guid(\"ABA7F52E-2991-5BCD-BCB8-24145B8F2649\")"))
+        assertTrue(eventHelpers, eventHelpers.contains("abiType = \"Microsoft.UI.Xaml.Data.DataErrorsChangedEventArgs\""))
         assertFalse(eventHelpers, eventHelpers.contains("WinRTDataErrorsChangedEventArgs.Metadata"))
     }
 

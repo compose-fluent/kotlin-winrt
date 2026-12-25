@@ -1512,6 +1512,18 @@ class KotlinProjectionRenderer(
             KotlinProjectionCompanionKind.Metadata in plan.companionKinds) {
             builder.addType(buildMetadataCompanionShell(plan, staticMethods, staticProperties, staticEvents))
         }
+        val composition = plan.directComposition()
+        if (retainsFactories(plan) && (plan.supportsDirectActivation() || composition != null)) {
+            val iid = checkNotNull(plan.defaultInterfaceIid)
+            val base = plan.fastAbiClassDescriptor?.interfaceSlots?.firstOrNull { it.isDefault }
+            val contract = abiContract("activation", base?.let { it.vtableStartIndex + it.methodCount } ?: -1)
+                .addMember("iidLow = %LL, iidHigh = %LL", iid.abiLowBits, iid.abiHighBits)
+                .addMember("baseCount = %L", base?.hierarchyOffsetAfterDefault ?: 0)
+            if (composition == null) contract.addMember("factory = %S", "ActivationFactory")
+            else contract.addMember("factory = %S, factorySlot = %L", "ComposableFactory",
+                metadataSlotExpression(composition.owner, composition.slotName))
+            builder.addAnnotation(contract.build())
+        }
         appendCompanionShells(builder, plan, excludeKinds = setOf(KotlinProjectionCompanionKind.Metadata),
             scopedFastAbi = scopedFastAbi)
         return builder.build()

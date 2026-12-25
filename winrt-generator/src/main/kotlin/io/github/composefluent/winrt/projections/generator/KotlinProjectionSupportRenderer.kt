@@ -231,6 +231,9 @@ class KotlinProjectionSupportRenderer private constructor(
                 renderSourceAdditionCompilerInput(inventory)?.let(::add)
                 val names = projected.mapTo(hashSetOf()) { it.type.qualifiedName }
                 if (output == ProjectionOutput.ReferenceWithRecipe) {
+                    // The overlay itself is compiled independently. Its shared typed
+                    // entries must still be declared in the module's reference ABI.
+                    modulePlatformAbiCalls?.let { collectSourceAdditionCallSites(model, inventory, it) }
                     // Business KLIBs cannot rely on implementation-only module helpers.
                     // Materialize executable overlays once alongside the portable recipe.
                     val root = NativeProjectionRecipe.BUSINESS_OVERLAYS_DIRECTORY
@@ -297,7 +300,7 @@ class KotlinProjectionSupportRenderer private constructor(
                     }
                     ?: when (typeName) {
                         "winrt.interop.WindowNative", "winrt.interop.InitializeWithWindow" -> {
-                            modulePlatformAbiCalls.observe(typeRenderer.composeTypedProjectionCallSite(
+                            modulePlatformAbiCalls.registerOverlayCall(typeRenderer.composeTypedProjectionCallSite(
                                 prepareWindowInteropCall(typeName), modulePlatformAbiCalls,
                             ))
                         }

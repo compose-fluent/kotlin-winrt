@@ -91,7 +91,7 @@ internal class KotlinComInteropSourceRenderer(
         val typesByQualifiedName = model.typesByQualifiedName
         descriptor.methods.forEach { method ->
             val plan = methodPlan(descriptor, method, typesByQualifiedName)
-            modulePlatformAbiCalls.observe(prepareMethodCall(descriptor, method, plan))
+            modulePlatformAbiCalls.registerOverlayCall(prepareMethodCall(descriptor, method, plan))
         }
     }
 

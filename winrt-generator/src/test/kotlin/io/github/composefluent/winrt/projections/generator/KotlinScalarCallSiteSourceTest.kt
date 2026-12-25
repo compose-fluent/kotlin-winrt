@@ -16,11 +16,11 @@ class KotlinScalarCallSiteSourceTest {
         )
         val renderer = KotlinProjectionRenderer(modulePlatformAbiCalls = support)
         val invocation = renderer.composeTypedProjectionCallSite(renderer.requireAbiCallPlan(
-            bindingName = "sample.Close",
-            returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit"),
+            bindingName = "sample.GetShort",
+            returnBinding = KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Int16, "Short"),
             parameterBindings = emptyList(),
         ))
-        support.observe(invocation)
+        support.typedInvocation("receiver", CodeBlock.of("slot"), invocation)
         val text = support.renderFiles(KotlinProjectionGenerationLayout.SingleSourceSet)
             .joinToString("\n") { it.contents }
         assertTrue(text, text.contains("TODO("))

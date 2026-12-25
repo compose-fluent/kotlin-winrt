@@ -361,7 +361,7 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
                 primaryReceiver = usesPrimaryReceiver && method.genericParameterCount == 0 && method.genericParameters.isEmpty(),
                 parameters = callPlan.parameterSlots,
                 checked = !callPlan.suppressHResultCheck,
-            )?.let { addAnnotation(it) }
+            )?.forEach { addAnnotation(it) }
             directPlan?.let {
                 addAnnotation(it.callSiteAnnotationSpec().toBuilder()
                     .addMember("sourceGenerated = true")
@@ -599,19 +599,32 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     val (getterBinding, getterPlan) = calls.firstOrNull() ?: return null
     val propertyTypeName = property.projectedPropertyTypeName(getterBinding.ownerInterfaceQualifiedName, plan.typesByQualifiedName)
     val getter = FunSpec.getterBuilder()
+    if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() &&
+        plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
+        getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Object &&
+        getterBinding.ownerInterfaceQualifiedName == getterBinding.slotInterfaceQualifiedName &&
+        getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
+        getterBinding.slot != null && getterBinding.slot >= 6) {
+        getter.addAnnotation(abiContract("inspectable", getterBinding.slot).build())
+    }
     if (plan.fastAbiClassDescriptor != null && getterBinding.ownerCachePropertyName == "_defaultInterface" &&
         getterBinding.returnBinding.kind == KotlinProjectionAbiValueKind.Int32 &&
         getterBinding.parameterBindings.isEmpty() && !getterBinding.suppressHResultCheck &&
         getterBinding.slot != null && getterBinding.slot >= 6) {
         val index = plan.objectReferenceSurfaceDescriptor?.objectReferencePlans?.singleOrNull {
             it.isDefaultInterface && it.usesDefaultInterfaceObjRef && !it.usesInner
-        }?.defaultInterfaceHierarchyIndex
+        }?.defaultInterfaceHierarchyIndex ?: plan.fastAbiClassDescriptor.interfaceSlots
+            .firstOrNull { it.isDefault }?.hierarchyOffsetAfterDefault
         if (index != null) {
+            getter.addAnnotation(abiContract("fast", getterBinding.slot).addMember("hierarchyIndex = %L", index).build())
             getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTFastAbiInt32Getter::class)
                 .addMember("hierarchyIndex = %L, slot = %L", index, getterBinding.slot).build())
         }
     }
     if (retainsFactories(plan) && plan.supportsScopedActivation(getterBinding)) {
+        if (plan.fastAbiClassDescriptor == null) {
+            getter.addAnnotation(abiContract("default", checkNotNull(getterBinding.slot)).build())
+        }
         getter.addAnnotation(
             AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTActivationInt32Getter::class)
                 .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
@@ -628,6 +641,8 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
             it.qualifiedName == getterBinding.ownerInterfaceQualifiedName && '<' !in it.qualifiedName
         }?.iid
         if (iid != null) {
+            getter.addAnnotation(abiContract("secondary", getterBinding.slot)
+                .addMember("iidLow = %LL, iidHigh = %LL", iid.abiLowBits, iid.abiHighBits).build())
             getter.addAnnotation(AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTSecondaryInt32Getter::class)
                 .addMember("iid = %S, slot = %L", iid.value, getterBinding.slot).build())
         }
@@ -635,7 +650,7 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
     ownedResultMarker(plan, getterBinding, getterBinding.returnBinding, getter = true,
         primaryReceiver = plan.usesInnerForDefaultInterface() && getterBinding.ownerCachePropertyName == "_defaultInterface",
         parameters = emptyList(), checked = !getterBinding.suppressHResultCheck && getterBinding.parameterBindings.isEmpty(),
-    )?.let { getter.addAnnotation(it) }
+    )?.forEach { getter.addAnnotation(it) }
     val builder = PropertySpec.builder(property.name.replaceFirstChar(Char::lowercase), resolveValueTypeName(propertyTypeName))
         .mutable(!property.isReadOnly)
         .addModifiers(runtimeClassMemberModifiers(plan, getterBinding))
@@ -647,8 +662,17 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
         val setterInvocation = calls.getOrNull(1)?.let { (binding, callPlan) ->
             renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan)
         } ?: missingAbiBindingError("property ${property.name} setter")
-        builder.setter(FunSpec.setterBuilder().addParameter("value", resolveValueTypeName(propertyTypeName))
-            .addCode("%L\n", setterInvocation).build())
+        val setter = FunSpec.setterBuilder().addParameter("value", resolveValueTypeName(propertyTypeName))
+        calls.getOrNull(1)?.first?.let { binding ->
+            if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() && plan.usesInnerForDefaultInterface() &&
+                binding.ownerCachePropertyName == "_defaultInterface" && !binding.suppressHResultCheck &&
+                binding.ownerInterfaceQualifiedName == binding.slotInterfaceQualifiedName &&
+                binding.parameterBindings.singleOrNull()?.typeBinding?.kind == KotlinProjectionAbiValueKind.String &&
+                binding.slot != null && binding.slot >= 6) {
+                setter.addAnnotation(abiContract("stringSetter", binding.slot).build())
+            }
+        }
+        builder.setter(setter.addCode("%L\n", setterInvocation).build())
     }
     return builder.build()
 }

@@ -500,6 +500,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                             .build(),
                     )
                 }
+                if (plan.supportsDirectActivation()) addFunction(directFactory("_activationFactory"))
                 renderActivationFactoryCreateFunctions(plan).forEach(::addFunction)
             }
             .addFunction(
@@ -535,6 +536,9 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                     val type = ClassName(plan.packageName, plan.type.name)
                     addFunction(
                         FunSpec.builder("__winrtActivateUnpublished")
+                            // Calling the private primary constructor from this nested
+                            // factory also emits its JVM DefaultConstructorMarker bridge.
+                            .apply { if (scopedFastAbi) tag(RetainReferenceBody::class, RetainReferenceBody) }
                             .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
                             .addAnnotation(PublishedApi::class)
                             .addModifiers(KModifier.INTERNAL)
@@ -675,6 +679,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                         )
                     }
                 }
+                plan.directComposition()?.let { addFunction(directFactory(names.property(it.owner.qualifiedName))) }
                 renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = false).forEach(::addFunction)
                 renderComposableFactoryCreateFunctions(plan, names, propertySpecs, derived = true).forEach(::addFunction)
             }
@@ -717,6 +722,16 @@ internal fun KotlinProjectionRenderer.renderComposableConstructors(plan: KotlinT
             constructor.callThisConstructor(CodeBlock.of("%T.Instance", DERIVED_COMPOSED_CLASS_NAME))
             constructor.addCode("if (this::class == %T::class) {\n", ClassName(plan.packageName, plan.type.name))
             constructor.addStatement("    %L = %L.%N(%L)", native, factoryName, operation.name, arguments)
+            // Exact construction already owns the default interface. Subclasses
+            // still resolve their hierarchy slot lazily through the virtual resolver.
+            val defaultSlot = plan.fastAbiClassDescriptor?.interfaceSlots?.firstOrNull { it.isDefault }
+            if (defaultSlot != null && plan.objectReferenceSurfaceDescriptor?.objectReferencePlans?.any {
+                    it.interfaceName == plan.defaultInterfaceName && it.usesDefaultInterfaceObjRef && !it.usesInner &&
+                        it.defaultInterfaceHierarchyIndex == defaultSlot.hierarchyOffsetAfterDefault
+                } == true && !isRuntimeOwnedMappedTypeName(plan.defaultInterfaceName.orEmpty())
+            ) {
+                constructor.addStatement("    this._defaultInterfaceCache = %L", native)
+            }
             constructor.addStatement("    %T.registerComposableWrapper(this, %L)", COM_WRAPPERS_SUPPORT_CLASS_NAME, native)
             constructor.addCode("} else {\n")
             constructor.addStatement("    %T.ensureInitialized()", WINRT_AUTHORING_SUPPORT_INTRINSIC_CLASS_NAME)
@@ -1241,3 +1256,23 @@ private fun composableBaseInterfaceBinding(): KotlinProjectionAbiParameterBindin
             RAW_ADDRESS_CLASS_NAME.canonicalName,
         ),
     )
+
+private fun directFactory(property: String) =
+    FunSpec.builder("__winrtDirectFactory")
+        .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
+        .addAnnotation(PublishedApi::class)
+        .addModifiers(KModifier.INTERNAL)
+        .returns(IUNKNOWN_REFERENCE_CLASS_NAME)
+        .addStatement("return %L", property)
+        .build()
+
+internal fun KotlinTypeProjectionPlan.supportsDirectActivation() =
+    defaultInterfaceIid != null && type.genericParameterCount == 0 &&
+        KotlinProjectionCompanionKind.ActivationFactory in companionKinds &&
+        composableFactoryBindings.isEmpty() &&
+        (supportsScopedFastAbiActivation() || instanceMemberBindings.any(::supportsScopedActivation))
+
+internal fun KotlinTypeProjectionPlan.directComposition() =
+    if (fastAbiClassDescriptor == null || defaultInterfaceIid == null || type.genericParameterCount != 0 ||
+        KotlinProjectionCompanionKind.ActivationFactory in companionKinds) null
+    else composableMethods.singleOrNull { it.parameters?.isEmpty() == true && it.composable?.iid != null }

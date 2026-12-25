@@ -240,6 +240,12 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         record(invocation.plan)
     }
 
+    // The overlay is emitted in the business compilation. Resolve its module
+    // entry exactly as typedInvocation does, without retaining its Kotlin body.
+    internal fun registerOverlayCall(invocation: KotlinTypedProjectionCallSiteInvocation) {
+        invocationTarget(invocation.plan)
+    }
+
     internal fun renderFiles(
         layout: KotlinProjectionGenerationLayout,
         renderContents: Boolean = true,
