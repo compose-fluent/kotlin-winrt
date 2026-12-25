@@ -159,20 +159,21 @@ internal object WinRTDelegateInvocationSupport {
         if (FeatureSwitches.traceCcw || descriptor.interfaceId == IID.IReferenceTrackerTarget) return null
         // Preserve reader selection when the descriptor changed since the ABI layout was built.
         scalarCallback(descriptor)?.let { return it }
-        if (descriptor.returnKind != WinRTDelegateValueKind.UNIT) return null
         val layout = descriptor.functionSignature.explicitParameterKinds
-        if (layout.singleOrNull() == ComAbiValueKind.Pointer) {
-            // The ABI slot is fixed, but the descriptor can still change between calls.
-            return ManagedComRawWordCallback { target, pointer, _, _, _, _, _ ->
-                invokeSafely(descriptor) {
-                    boxedDelegateCallback(target)(
-                        WinRTDelegateAbiMarshaller.decodePointerArguments(descriptor, RawAddress(pointer)),
-                    )
-                    KnownHResults.S_OK.value
-                }
+        val hasResult = descriptor.returnKind != WinRTDelegateValueKind.UNIT
+        val slots = if (hasResult) 2 else 1
+        if (layout.size != slots || layout[0] != ComAbiValueKind.Pointer) return null
+        // The fixed signature supplies exactly one pointer input. Its reader can
+        // change between calls, but it must never consume the trailing result.
+        return ManagedComRawWordCallback { target, pointer, result, _, _, _, _ ->
+            invokeSafely(descriptor) {
+                if (hasResult && result == 0L) return@invokeSafely KnownHResults.E_POINTER.value
+                val arguments = WinRTDelegateAbiMarshaller.decodePointerArguments(descriptor, RawAddress(pointer))
+                val value = boxedDelegateCallback(target)(arguments)
+                if (hasResult) WinRTDelegateAbiMarshaller.writeReturnValue(descriptor, value, RawAddress(result))
+                KnownHResults.S_OK.value
             }
         }
-        return null
     }
 
     // A closed delegate supplies its scalar readers once. The raw vtable thunk
