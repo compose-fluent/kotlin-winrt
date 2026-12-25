@@ -24,6 +24,7 @@ internal object JvmNativeHeap {
             ValueLayout.JAVA_INT,
             ValueLayout.JAVA_LONG,
         ),
+        Linker.Option.critical(false),
     )
     private val heapFree = downcall(
         "HeapFree",
@@ -33,6 +34,7 @@ internal object JvmNativeHeap {
             ValueLayout.JAVA_INT,
             ValueLayout.ADDRESS,
         ),
+        Linker.Option.critical(false),
     )
     private val processHeap = processHeap()
 
@@ -79,8 +81,8 @@ internal object JvmNativeHeap {
             throw propagate("GetProcessHeap failed.", failure)
         }
 
-    private fun downcall(name: String, descriptor: FunctionDescriptor): MethodHandle =
-        linker.downcallHandle(kernel32.find(name).orElseThrow(), descriptor)
+    private fun downcall(name: String, descriptor: FunctionDescriptor, vararg options: Linker.Option): MethodHandle =
+        linker.downcallHandle(kernel32.find(name).orElseThrow(), descriptor, *options)
 
     private fun propagate(message: String, failure: Throwable): RuntimeException =
         when (failure) {

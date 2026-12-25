@@ -4,65 +4,58 @@ package io.github.composefluent.winrt.runtime
 
 import java.lang.ref.Reference
 import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
+import java.lang.invoke.MethodHandles
 import kotlin.concurrent.atomics.AtomicReference
 
 internal actual const val supportsConditionalRcwPublication: Boolean = false
 internal actual const val useTableOwnedDelegateResults: Boolean = false
 
 internal actual class RcwIdentityMap actual constructor() {
-    private val entries = ConcurrentHashMap<Long, RcwIdentityReference>()
-    private val owner = WeakReference(entries)
-    internal val size: Int get() = entries.size
+    private val stripes = Array(16) { RcwIdentityStripe() }
+    private fun stripe(hash: Long) = stripes[(hash ushr 60).toInt()]
+    internal val size: Int get() = stripes.sumOf { it.size }
+    internal val capacity: Int get() = stripes.sumOf { it.capacity }
 
-    actual fun reference(key: Long): RcwIdentityReference? = readEntry(key) { entry, _ -> entry }
+    actual fun reference(key: Long): RcwIdentityReference? {
+        val hash = rcwIdentityHash(key)
+        return stripe(hash).find(key, hash)?.takeIf { it.get() != null }
+    }
 
     actual fun lookupValue(key: Long, publication: RcwIdentityReaders): Any? =
         publication.get(key)?.getHotValue() ?: readValue(key, publication)
 
-    actual fun readValue(key: Long, publication: RcwIdentityReaders): Any? =
-        readEntry(key) { entry, value ->
-            publication.publish(rcwIdentityHash(key), entry)
-            value
-        }
-
-    private inline fun <T : Any> readEntry(key: Long, live: (RcwIdentityReference, Any) -> T): T? {
-        val entry = entries[key] ?: return null
-        val value = entry.get()
-        if (value == null) {
-            entries.remove(key, entry)
-            return null
-        }
-        return live(entry, value)
+    actual fun readValue(key: Long, publication: RcwIdentityReaders): Any? {
+        val hash = rcwIdentityHash(key)
+        val entry = stripe(hash).find(key, hash) ?: return null
+        // Only the queue worker unlinks collected entries. Readers never take a lock.
+        val value = entry.get() ?: return null
+        publication.publish(hash, entry)
+        return value
     }
 
     actual fun put(key: Long, value: Any): RcwIdentityReference {
-        val current = entries[key]
-        if (current != null && current.get() === value) return current
-        return RcwIdentityReference(key, value, owner).also {
-            entries[key] = it
-            // The queue worker can run as soon as the wrapper becomes unreachable.
-            Reference.reachabilityFence(value)
-        }
+        val hash = rcwIdentityHash(key)
+        val stripe = stripe(hash)
+        return synchronized(stripe) {
+            val current = stripe.find(key, hash)
+            if (current != null && current.get() === value) current else stripe.store(key, hash, value)
+        }.also { Reference.reachabilityFence(value) }
     }
 
     actual fun compareAndPublish(key: Long, expected: Any?, value: Any, publication: RcwIdentityReaders?): Any? {
-        var proposed: RcwIdentityReference? = null
-        while (true) {
-            val current = entries[key]
+        val hash = rcwIdentityHash(key)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            val current = stripe.find(key, hash)
             val target = current?.get()
             if (target != null && target !== expected) {
-                publication?.publish(rcwIdentityHash(key), current)
+                publication?.publish(hash, current)
                 return target
             }
-            val replacement = proposed ?: RcwIdentityReference(key, value, owner).also { proposed = it }
-            val stored = if (current == null) entries.putIfAbsent(key, replacement) == null
-                else entries.replace(key, current, replacement)
-            if (stored) {
-                publication?.publish(rcwIdentityHash(key), replacement)
-                Reference.reachabilityFence(value)
-                return null
-            }
+            val replacement = stripe.store(key, hash, value)
+            publication?.publish(hash, replacement)
+            Reference.reachabilityFence(value)
+            return null
         }
     }
 
@@ -73,26 +66,129 @@ internal actual class RcwIdentityMap actual constructor() {
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean = false
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) = Unit
     actual fun removeIfSame(key: Long, expected: Any): Boolean {
-        val current = entries[key] ?: return false
-        return current.get() === expected && entries.remove(key, current)
+        val hash = rcwIdentityHash(key)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            if (stripe.find(key, hash)?.get() !== expected) return false
+            stripe.remove(key, hash)
+            return true
+        }
     }
 
-    actual fun remove(key: Long): Any? = entries.remove(key)?.get()
+    actual fun remove(key: Long): Any? {
+        val hash = rcwIdentityHash(key)
+        val stripe = stripe(hash)
+        return synchronized(stripe) { stripe.remove(key, hash)?.get() }
+    }
 
-    actual fun clear() = entries.clear()
+    actual fun clear() = stripes.forEach { it.clear() }
+}
+
+private const val INITIAL_CAPACITY = 16
+private val occupiedHandle = MethodHandles.arrayElementVarHandle(ByteArray::class.java)
+private val keyHandle = MethodHandles.arrayElementVarHandle(LongArray::class.java)
+private val entryHandle = MethodHandles.arrayElementVarHandle(Array<RcwIdentityReference>::class.java)
+
+// Slot keys never change in a published table. A null entry in an occupied slot
+// is a tombstone, reusable only by that key until the next rebuild.
+private class IdentityTable(val capacity: Int) {
+    private val occupied = ByteArray(capacity)
+    private val keys = LongArray(capacity)
+    private val entries = arrayOfNulls<RcwIdentityReference>(capacity)
+    var used = 0
+    var live = 0
+
+    fun slot(key: Long, hash: Long, inserting: Boolean = false): Int {
+        val mask = capacity - 1
+        var index = (hash ushr 28).toInt() and mask
+        while (occupiedHandle.getAcquire(occupied, index) as Byte != 0.toByte()) {
+            if (keyHandle.getAcquire(keys, index) as Long == key) return index
+            index = (index + 1) and mask
+        }
+        return if (inserting) index else -1
+    }
+
+    fun entry(index: Int) = entryHandle.getAcquire(entries, index) as RcwIdentityReference?
+
+    fun find(key: Long, hash: Long): RcwIdentityReference? {
+        val index = slot(key, hash)
+        return if (index < 0) null else entry(index)
+    }
+
+    fun store(index: Int, reference: RcwIdentityReference) {
+        if (entries[index] == null) live++
+        entryHandle.setRelease(entries, index, reference)
+        if (occupied[index] == 0.toByte()) {
+            keyHandle.setRelease(keys, index, reference.key)
+            occupiedHandle.setRelease(occupied, index, 1.toByte())
+            used++
+        }
+    }
+
+    fun delete(index: Int) {
+        entryHandle.setRelease(entries, index, null as RcwIdentityReference?)
+        live--
+    }
+
+    fun rebuild(newCapacity: Int): IdentityTable {
+        val fresh = IdentityTable(newCapacity)
+        for (reference in entries) {
+            if (reference?.get() != null) fresh.store(fresh.slot(reference.key, rcwIdentityHash(reference.key), inserting = true), reference)
+        }
+        return fresh
+    }
+}
+
+internal class RcwIdentityStripe {
+    private val owner = WeakReference(this)
+    @Volatile private var table = IdentityTable(INITIAL_CAPACITY)
+    val capacity: Int get() = table.capacity
+    val size: Int get() = synchronized(this) { table.live }
+
+    fun find(key: Long, hash: Long) = table.find(key, hash)
+
+    // Caller holds this stripe's monitor for the entire check and update.
+    fun store(key: Long, hash: Long, value: Any): RcwIdentityReference {
+        var current = table
+        if (current.used >= current.capacity * 3 / 4) {
+            val grow = current.live >= current.capacity / 2
+            current = current.rebuild(if (grow) current.capacity * 2 else current.capacity)
+            table = current
+        }
+        val reference = RcwIdentityReference(key, value, owner)
+        current.store(current.slot(key, hash, inserting = true), reference)
+        return reference
+    }
+
+    fun remove(key: Long, hash: Long, expected: RcwIdentityReference? = null): RcwIdentityReference? {
+        val current = table
+        val index = current.slot(key, hash)
+        if (index < 0) return null
+        val reference = current.entry(index) ?: return null
+        if (expected != null && reference !== expected) return null
+        current.delete(index)
+        if (current.live == 0 && current.capacity > INITIAL_CAPACITY) table = IdentityTable(INITIAL_CAPACITY)
+        return reference
+    }
+
+    @Synchronized
+    fun clear() {
+        table = IdentityTable(INITIAL_CAPACITY)
+    }
 }
 
 internal actual class RcwIdentityReference(
     actual val key: Long,
     value: Any,
-    private val owner: WeakReference<ConcurrentHashMap<Long, RcwIdentityReference>>,
+    private val owner: WeakReference<RcwIdentityStripe>,
 ) : WeakReference<Any>(value, JvmReferenceReclaimer.queue), JvmReclaimableReference {
     actual override fun get(): Any? = super.get()
 
     // A collected wrapper can be replaced before its notification arrives.
     // Never retain the table through the queue or evict a newer owner.
     override fun reclaim() {
-        owner.get()?.remove(key, this)
+        val stripe = owner.get() ?: return
+        synchronized(stripe) { stripe.remove(key, rcwIdentityHash(key), this) }
     }
 }
 

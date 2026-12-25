@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import org.jetbrains.org.objectweb.asm.ClassReader
 import org.jetbrains.org.objectweb.asm.Opcodes
 import org.jetbrains.org.objectweb.asm.tree.ClassNode
+import org.jetbrains.org.objectweb.asm.tree.FieldInsnNode
 import org.jetbrains.org.objectweb.asm.tree.MethodInsnNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -41,7 +42,18 @@ class CallSiteAbiSharingTest {
             }.distinct().joinToString(File.pathSeparator)
             val pluginPaths = System.getProperty("winrt.test.callsitePluginClasspath")
                 .split(File.pathSeparator).joinToString(",")
-            fun compile(index: Int, ordered: List<File>): Map<String, String> {
+            val legacyHandles = File(directory, "LegacyHandles.kt").apply {
+                writeText("""
+                    package io.github.composefluent.winrt.runtime
+                    object WinRTJvmFfmDowncallHandles {
+                        object Words {
+                            fun createExactHResultWordHandle(vararg layouts: java.lang.foreign.MemoryLayout):
+                                java.lang.invoke.MethodHandle = TODO()
+                        }
+                    }
+                """.trimIndent())
+            }
+            fun compile(index: Int, ordered: List<File>, legacy: Boolean = false): Map<String, String> {
                 val destination = File(directory, "classes$index")
                 val output = ByteArrayOutputStream()
                 val exit = PrintStream(output).use { stream ->
@@ -49,7 +61,7 @@ class CallSiteAbiSharingTest {
                         "-no-stdlib", "-no-reflect", "-jvm-target", "17",
                         "-classpath", classpath, "-Xplugin=$pluginPaths",
                         "-module-name", "sharing-test", "-d", destination.absolutePath,
-                        *ordered.map(File::getAbsolutePath).toTypedArray(),
+                        *(if (legacy) ordered + legacyHandles else ordered).map(File::getAbsolutePath).toTypedArray(),
                     )
                 }
                 assertEquals(output.toString(), ExitCode.OK, exit)
@@ -73,6 +85,15 @@ class CallSiteAbiSharingTest {
                     assertTrue(method.access and Opcodes.ACC_PUBLIC != 0)
                     assertEquals(1, method.instructions.toArray().filterIsInstance<MethodInsnNode>()
                         .count { it.owner == "java/lang/invoke/MethodHandle" && it.name == "invokeExact" })
+                    val instructions = method.instructions.toArray()
+                    val segments = instructions.filterIsInstance<MethodInsnNode>()
+                        .filter { it.owner == "java/lang/foreign/MemorySegment" }
+                    assertEquals(if (legacy) 0 else 2, instructions.filterIsInstance<FieldInsnNode>()
+                        .count { it.opcode == Opcodes.GETSTATIC && it.name == "ALL_MEMORY" })
+                    assertEquals(if (legacy) 2 else 0, segments.count { it.name == "reinterpret" })
+                    assertEquals(if (legacy) 1 else 0, segments.count { it.name == "getAtIndex" })
+                    assertEquals(if (legacy) 0 else 2, segments.count { it.name == "get" && it.desc.endsWith(")J") })
+                    assertEquals(1, segments.count { it.name == "ofAddress" })
                     owner.name to method
                 }
                 val reads = calls.associate { method ->
@@ -106,6 +127,7 @@ class CallSiteAbiSharingTest {
             assertEquals("Ordinary pointers and Long use one JAVA_LONG word", mixed.getValue("Second"), mixed.getValue("Third"))
             assertEquals("Inline linkage stays separate", 2, mixed.values.toSet().size)
             assertEquals("Source order", mixed, compile(1, sources.reversed()))
+            assertEquals("Legacy runtime linkage", mixed, compile(5, sources, legacy = true))
             val (inlineFiles, ordinaryFiles) = sources.partition { it.nameWithoutExtension in published }
             val (longFiles, addressFiles) = ordinaryFiles.partition { it.nameWithoutExtension == "Third" }
             val separate = compile(2, inlineFiles) + compile(3, addressFiles) + compile(4, longFiles)

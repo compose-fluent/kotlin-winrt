@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.MemoryLayout
+import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
 import java.lang.invoke.MethodHandle
 
@@ -13,6 +14,9 @@ import java.lang.invoke.MethodHandle
  * New projections initialize only the raw-word factory and the signatures they actually call.
  */
 object WinRTJvmFfmDowncallHandles {
+    @JvmField
+    val ALL_MEMORY: MemorySegment = MemorySegment.NULL.reinterpret(Long.MAX_VALUE)
+
     private val linker = Linker.nativeLinker()
 
     @JvmField

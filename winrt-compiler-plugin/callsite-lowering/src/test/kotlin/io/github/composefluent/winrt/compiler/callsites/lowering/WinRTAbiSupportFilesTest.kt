@@ -42,6 +42,14 @@ class WinRTAbiSupportFilesTest {
             packageName,
             module,
         ).also { module.files += it }
+        val otherPackage = FqName("another.packageName")
+        val otherCaller = compilerIrFile(
+            NaiveSourceBasedFileEntryImpl("Caller.kt", intArrayOf(0), 0),
+            IrFileSymbolImpl(EmptyPackageFragmentDescriptor(module.descriptor, otherPackage)),
+            otherPackage,
+            module,
+        ).also { module.files += it }
+        assertSame(bootstrap, full.file(otherCaller, "jvm-hresult|ADDRESS"))
         val fallback = WinRTAbiSupportFiles()
         assertSame(source, fallback.nativeFile(source))
         assertSame(otherSource, fallback.nativeFile(otherSource))

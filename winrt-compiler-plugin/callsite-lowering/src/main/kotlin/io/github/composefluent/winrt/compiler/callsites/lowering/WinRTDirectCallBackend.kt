@@ -336,6 +336,10 @@ internal class WinRTDirectCallBackend private constructor(
 private class JvmFfmSymbols private constructor(
     private val memoryLayoutType: IrType,
     private val memorySegmentOfAddress: IrSimpleFunctionSymbol,
+    private val allMemory: IrField?,
+    private val memorySegmentGetLong: IrSimpleFunctionSymbol,
+    private val longPlus: IrSimpleFunctionSymbol,
+    private val longShl: IrSimpleFunctionSymbol,
     private val memorySegmentReinterpret: IrSimpleFunctionSymbol,
     private val memorySegmentGetAddress: IrSimpleFunctionSymbol,
     private val memorySegmentGetAtIndexAddress: IrSimpleFunctionSymbol,
@@ -405,14 +409,8 @@ private class JvmFfmSymbols private constructor(
             isMutable = false,
             origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
         )
-        val instanceSegment = irTemporary(
-            segmentFromAddressBits(builder, builder.irGet(instanceBits)),
-            nameHint = "instanceSegment",
-            isMutable = false,
-            origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
-        )
         val function = irTemporary(
-            vtableEntry(builder, builder.irGet(instanceSegment), slot),
+            vtableEntry(builder, builder.irGet(instanceBits), slot),
             nameHint = "function",
             isMutable = false,
             origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
@@ -440,9 +438,27 @@ private class JvmFfmSymbols private constructor(
 
     private fun vtableEntry(
         builder: DeclarationIrBuilder,
-        instanceSegment: IrExpression,
+        instanceBits: IrExpression,
         slot: IrExpression,
     ): IrExpression {
+        if (allMemory != null) {
+            fun readWord(offset: IrExpression) = builder.irCall(memorySegmentGetLong).apply {
+                arguments[0] = builder.irGetField(null, allMemory)
+                arguments[1] = carrierLayouts.getValue(WinRTProjectionCallSiteAbiCarrier.INT64).get(builder)
+                arguments[2] = offset
+            }
+            val address = builder.irCall(longPlus).apply {
+                arguments[0] = readWord(instanceBits)
+                arguments[1] = builder.irCall(longShl).apply {
+                    arguments[0] = builder.irCall(intToLong).apply { arguments[0] = slot }
+                    arguments[1] = builder.irInt(3)
+                }
+            }
+            return segmentFromAddressBits(builder, readWord(address))
+        }
+
+        // Older runtime jars have no global address space field.
+        val instanceSegment = segmentFromAddressBits(builder, instanceBits)
         val objectMemory = builder.irCall(memorySegmentReinterpret).apply {
             arguments[0] = instanceSegment
             arguments[1] = builder.irLong(8L)
@@ -603,6 +619,14 @@ private class JvmFfmSymbols private constructor(
                 memoryLayoutType = memoryLayout.owner.defaultType,
                 // Java platform types use nullable upper bounds in Kotlin IR.
                 memorySegmentOfAddress = memorySegment.directFunction("ofAddress", listOf("kotlin.Long"), "java.lang.foreign.MemorySegment?") ?: return null,
+                allMemory = segmentHandles.directField("ALL_MEMORY")
+                    ?: segmentHandles.owner.declarations.filterIsInstance<IrProperty>()
+                        .singleOrNull { it.name.asString() == "ALL_MEMORY" }?.backingField,
+                memorySegmentGetLong = memorySegment.directFunction(
+                    "get", listOf("java.lang.foreign.ValueLayout.OfLong?", "kotlin.Long"), "kotlin.Long",
+                ) ?: return null,
+                longPlus = pluginContext.irBuiltIns.longClass.directFunction("plus", listOf("kotlin.Long"), "kotlin.Long") ?: return null,
+                longShl = pluginContext.irBuiltIns.longClass.directFunction("shl", listOf("kotlin.Int"), "kotlin.Long") ?: return null,
                 memorySegmentReinterpret = memorySegment.directFunction("reinterpret", listOf("kotlin.Long"), "java.lang.foreign.MemorySegment?") ?: return null,
                 memorySegmentGetAddress = memorySegment.directFunction(
                     "get",
