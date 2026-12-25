@@ -1683,6 +1683,48 @@ class EventRuntimeInfrastructureCommonTest {
     }
 
     @Test
+    fun reentrant_close_preserves_event_add_error_details() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val status = HResult(0x80271202.toInt())
+            fun report(origin: String) = ExceptionHelpers.setErrorInfo(
+                WinRTRuntimeException(
+                    origin, status, restrictedErrorInfo = WinRTRestrictedErrorInfo(origin, null, null, null),
+                ),
+            )
+
+            lateinit var owner: ComObjectReference
+            var releases = 0
+            val add = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) {
+                owner.close()
+                report("add")
+                status.value
+            }
+            WinRTInspectableComObject(
+                interfaceDefinitions = listOf(
+                    WinRTInspectableInterfaceDefinition(interfaceId = testEventOwnerInterfaceId, methods = listOf(add)),
+                ),
+                runtimeClassName = "test.ReentrantEventOwner",
+            ).use { host ->
+                host.addCleanupAction {
+                    releases++
+                    report("release")
+                }
+                owner = host.createPrimaryReference()
+            }
+
+            owner.use {
+                val error = assertFailsWith<WinRTRuntimeException> {
+                    StandardDelegates.addEventHandler(owner, IInspectableVftblSlots.FirstCustom, owner)
+                }
+                assertEquals(1, releases)
+                assertEquals(status, error.hResult)
+                assertEquals("add", error.restrictedErrorInfo?.description)
+            }
+        }
+    }
+
+    @Test
     fun reentrant_event_add_preserves_both_tokens_when_the_owner_closes() {
         TestEventHost().use { host ->
             host.createReference().use { owner ->

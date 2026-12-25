@@ -31,14 +31,17 @@ internal object StandardDelegates {
         handler: RawAddress,
     ): Long = try {
         acquireNativeScalarScratchFrame().use { tokenOut ->
-            HResult(
-                objectReference.comPtr.withCallPointer { leasedPointer -> ComVtableInvoker.invokeArgs(
-                    instance = leasedPointer,
-                    slot = addHandlerSlot,
-                    arg0 = handler,
-                    arg1 = tokenOut.pointer,
-                ) },
-            ).requireSuccess("WinRT event add handler")
+            // A reentrant close may publish its own error info on the final Release.
+            objectReference.comPtr.withCallPointer { leasedPointer ->
+                HResult(
+                    ComVtableInvoker.invokeArgs(
+                        instance = leasedPointer,
+                        slot = addHandlerSlot,
+                        arg0 = handler,
+                        arg1 = tokenOut.pointer,
+                    ),
+                ).requireSuccess("WinRT event add handler")
+            }
             tokenOut.readInt64()
         }
     } finally {
