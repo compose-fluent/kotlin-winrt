@@ -24,6 +24,20 @@ class ProjectionContractJvmTest {
         }.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
             .map { it.name().stringValue() }
 
+        // Only delegating constructors can rely on immediate identity registration.
+        fun checkPublication(owner: String, factoryMethod: String, helper: String) {
+            val factory = "$owner\$ActivationFactory"
+            val specialized = "__winrtPublish_$factoryMethod"
+            assertTrue(model(owner).methods().filter { it.methodName().stringValue() == "<init>" }.any {
+                it.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
+                    .any { call -> call.name().stringValue().contains(specialized) }
+            }, owner)
+            assertTrue(calls(factory, specialized).any { it.startsWith(helper) }, factory)
+        }
+        checkPublication("/benchmarkcomponent/ClassWithMultipleInterfaces", "activate", "winRTActivateForPublication")
+        checkPublication("/benchmarkcomponent/EventOperations", "createInstance", "winRTAdoptForPublication")
+        checkPublication("/windows/foundation/Uri", "createUri", "winRTAdoptForPublication")
+
         val site = getter.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
             .single { it.name().stringValue().startsWith("callSite_") }
         assertTrue("readOwnedInspectable" in calls("/" + site.owner().asInternalName(), site.name().stringValue()))
