@@ -2872,6 +2872,17 @@ class KotlinProjectionRenderer(
         val cleanup = fields.mapIndexedNotNull { index, field ->
             nativeStructFieldDisposeAbiCode(field, nativeStructFieldSlice(index, field, "source", resolved), plan.type.namespace, plan.typesByQualifiedName)
         }
+        // Resolved layouts already guarantee non-overlap and bounds. Reject
+        // any other ownership (interfaces, custom codecs, nested cleanup).
+        val hstringMask = if (resolved && size != null && size <= 32 && cleanup.isNotEmpty()) {
+            val strings = fields.filter {
+                winRTFundamentalTypeForName(it.typeName) == WinRTFundamentalType.String &&
+                    it.abiSize == 8 && requireNotNull(it.offset) % 8 == 0
+            }
+            if (strings.size == cleanup.size) strings.fold(0) { mask, field ->
+                mask or (1 shl (requireNotNull(field.offset) / 8))
+            } else 0
+        } else 0
         // A concrete caller can eliminate the projected value across a fixed, ownership-free codec.
         val codecModifiers = if (resolved && plan.type.isBlittable && cleanup.isEmpty()) listOf(KModifier.INLINE) else emptyList()
         val layout = if (resolved) {
@@ -2915,9 +2926,10 @@ class KotlinProjectionRenderer(
             .addInitializerBlock(
                 CodeBlock.builder()
                     .addStatement(
-                        "%T.%L(%T::class, %S, %S, this, emptyArray<%T>()::class)%L",
+                        "%T.%L(%T::class, %S, %S, this, emptyArray<%T>()::class%L)%L",
                         WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME,
                         when {
+                            hstringMask != 0 -> "registerHStringStruct"
                             fieldLayout == StructFieldLayout.PackedWord -> "registerPackedStruct"
                             resolved && plan.type.isBlittable && cleanup.isEmpty() && size != null && size <= 32 ->
                                 "registerBlittableStruct"
@@ -2927,6 +2939,7 @@ class KotlinProjectionRenderer(
                         plan.type.qualifiedName,
                         nativeStructGuidSignature(plan) ?: error("Struct ${plan.type.qualifiedName} is missing a WinRT GUID signature."),
                         resolveTypeName(plan.type.qualifiedName),
+                        if (hstringMask != 0) ", hstringMask = $hstringMask" else "",
                         if (fieldLayout == StructFieldLayout.PackedWord) packedWriter(fields) else CodeBlock.of(""),
                     )
                     .build(),

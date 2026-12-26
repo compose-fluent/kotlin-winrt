@@ -225,12 +225,22 @@ class KotlinProjectionGeneratorTest {
         ), layout = WinRTTypeLayout(WinRTTypeLayoutKind.Explicit, packingSize = 4, classSize = 8), abiSize = 8, abiAlignment = 4)
         val gap = packed.copy(name = "Gap", fields = listOf(text.fields.first(), packed.fields.last()))
         val owned = packed.copy(name = "Owned", fields = listOf(text.fields.last().copy(offset = 0)),
-            isBlittable = false, abiAlignment = 8)
-        val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace("Sample", listOf(text, overlap, scalar, packed, gap, owned))))
+            isBlittable = false, abiAlignment = 8, layout = WinRTTypeLayout(WinRTTypeLayoutKind.Explicit, packingSize = 8, classSize = 8))
+        val pair = text.copy(name = "PairText", fields = text.fields + text.fields.last().copy(
+            name = "Other", rowId = 3, offset = 24,
+        ))
+        val model = WinRTMetadataModel(namespaces = listOf(WinRTNamespace("Sample",
+            listOf(text, overlap, scalar, packed, gap, owned, pair))))
         val files = KotlinProjectionGenerator().generate(model)
         val legacy = files.single { it.relativePath.endsWith("/OverlappingText.kt") }.contents.normalizedSource()
         assertTrue(legacy, legacy.contains("NativeStructLayout.sequential("))
         assertTrue(legacy, legacy.contains("layout.slice(source, 1)"))
+        assertFalse(legacy, legacy.contains(".registerHStringStruct("))
+        for ((name, mask) in listOf("Owned" to 1, "PaddedText" to 4, "PairText" to 12)) {
+            val code = files.single { it.relativePath.endsWith("/$name.kt") }.contents.normalizedSource()
+            assertTrue(code, code.contains(".registerHStringStruct("))
+            assertTrue(code, code.contains("hstringMask = $mask"))
+        }
         for (name in listOf("Scalar", "Gap", "Owned", "OverlappingText")) {
             val ordinary = files.single { it.relativePath.endsWith("/$name.kt") }.contents
             assertFalse(ordinary, ordinary.contains(".registerPackedStruct("))
@@ -265,7 +275,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(source, source.contains("NativeStringMarshaller.toOwnedAbi(value.label)"))
         assertTrue(source, source.contains("NativeStringMarshaller.fromAbi("))
         assertTrue(source, source.contains("NativeStringMarshaller.disposeAbi("))
-        assertFalse(source, source.contains("HString"))
+        assertFalse(source, Regex("""\bHString\b""").containsMatchIn(source))
         assertFalse(source, source.contains("layout.slice("))
     }
 
@@ -12037,7 +12047,8 @@ class KotlinProjectionGeneratorTest {
         assertTrue(contents, contents.contains("NativeStringMarshaller.fromAbi("))
         assertTrue(contents, contents.contains("NativeStringMarshaller.toOwnedAbi(value.name)"))
         assertTrue(contents, contents.containsIgnoringWhitespace("NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(PlatformAbi.slice(source, 8, 8)))"))
-        assertFalse(contents, contents.contains("HString"))
+        assertTrue(contents, contents.contains("hstringMask = 2"))
+        assertFalse(contents, Regex("""\bHString\b""").containsMatchIn(contents))
         assertFalse(contents, contents.containsIgnoringWhitespace("IUnknownReference((PlatformAbi.readPointer(PlatformAbi.slice(source, 8, 8))).asRawComPtr()).close()"))
     }
 
