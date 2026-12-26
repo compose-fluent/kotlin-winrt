@@ -73,7 +73,9 @@ static int64_t pack(HRESULT hr, uint32_t result) {
     return (int64_t)(((word)(uint32_t)hr << 32) | result);
 }
 
-API(uint32_t) kw_bridge_abi_version(void) { return 4u; }
+API(uint32_t) kw_bridge_abi_version(void) { return 5u; }
+/* Older ABI 5 libraries silently ignore ownership bits. */
+API(uint32_t) kw_value_box_hstring_mask(void) { return 0xFu; }
 
 #include "../../nativeInterop/cinterop/type_name_match.h"
 typedef struct { HSTRING name; int32_t kind; } kw_type_name;
@@ -276,19 +278,15 @@ static HRESULT make_string(string_arg *arg, const uint16_t *chars, int32_t len) 
 
 typedef HRESULT (__stdcall *map_fn)(word, HSTRING, void *);
 
+#include "../../nativeInterop/cinterop/map_lookup.h"
+
+API(void) kw_bump_rcw_invalidation_epoch(void) {
+    InterlockedIncrement64(&kw_rcw_invalidation_epoch);
+}
+
 API(int64_t) kw_map_try_lookup_hstring(word obj, int32_t has, int32_t lookup,
-        word hstring, int64_t *out) {
-    BYTE found = 0;
-    map_fn fn = (map_fn)entry(obj, has);
-    if (!fn || !out) return (uint32_t)E_POINTER;
-    *out = 0;
-    HRESULT hr = fn(obj, (HSTRING)(uintptr_t)hstring, &found);
-    int attempted = SUCCEEDED(hr) && found;
-    if (attempted) {
-        fn = (map_fn)entry(obj, lookup);
-        hr = fn ? fn(obj, (HSTRING)(uintptr_t)hstring, out) : E_POINTER;
-    }
-    return ((int64_t)attempted << 32) | (uint32_t)hr;
+        word hstring, int64_t *out, uint32_t flags, word expected) {
+    return kw_lookup((void*)obj, has, lookup, (void*)hstring, (void**)out, flags, expected);
 }
 
 // Negative HRESULT on failure, otherwise 0/1.
@@ -312,22 +310,13 @@ API(int64_t) kw_vector_index_of_hstring(word obj, int32_t slot, word hstring) {
 }
 
 API(int64_t) kw_map_try_lookup_utf16(word obj, int32_t has, int32_t lookup,
-        const uint16_t *chars, int32_t len, int64_t *out) {
+        const uint16_t *chars, int32_t len, int64_t *out, uint32_t flags, word expected) {
     string_arg key;
-    BYTE found = 0;
-    map_fn fn = (map_fn)entry(obj, has);
-    if (!fn || !out) return (uint32_t)E_POINTER;
-    *out = 0;
     HRESULT hr = make_string(&key, chars, len);
     if (FAILED(hr)) return (uint32_t)hr;
-    hr = fn(obj, key.handle, &found);
-    int attempted = SUCCEEDED(hr) && found;
-    if (attempted) {
-        fn = (map_fn)entry(obj, lookup);
-        hr = fn ? fn(obj, key.handle, out) : E_POINTER;
-    }
+    int64_t status = kw_map_try_lookup_hstring(obj, has, lookup, (word)key.handle, out, flags, expected);
     if (len >= 256) WindowsDeleteString(key.handle);
-    return ((int64_t)attempted << 32) | (uint32_t)hr;
+    return status;
 }
 
 // Negative HRESULT on failure, otherwise 0/1.
@@ -379,6 +368,14 @@ API(int32_t) kw_get_weak_reference(word obj, int64_t *out_weak) {
     return hr;
 }
 
+// Win64 user addresses are nonnegative. A sign-extended failing HRESULT
+// shares the return register without a thread-local FFM scratch frame.
+API(int64_t) kw_weak_result(word obj) {
+    int64_t weak;
+    HRESULT hr = kw_get_weak_reference(obj, &weak);
+    return FAILED(hr) ? (int64_t)hr : weak;
+}
+
 // Shared code, loader-local callback addresses. Tables are immutable after publication.
 typedef struct { iid_bits iid; word offset; } ccw_entry;
 typedef struct {
@@ -418,6 +415,136 @@ OFFSET(ccw_fallbacks, add, 8);
 OFFSET(ccw_fallbacks, release, 16);
 OFFSET(ccw_fallbacks, value, 24);
 _Static_assert(sizeof(ccw_record) == 32 && sizeof(ccw_table) == 40 && sizeof(ccw_entry) == 24, "CCW layout");
+
+#define KW_WEAK_CACHE_OWNER (1LL << 32)
+
+typedef struct {
+    const void *vtable;
+    volatile LONG64 references;
+    int64_t target_id;
+} kw_weak_object;
+
+typedef HRESULT (__stdcall *weak_resolver)(int64_t, const iid_bits *, word *);
+typedef void (__stdcall *weak_destructor)(int64_t);
+typedef HRESULT (__stdcall *weak_getter)(ccw_record *, word *);
+static weak_resolver resolve_target;
+static weak_destructor destroy_target;
+static weak_getter get_target;
+static iid_bits weak_unknown, weak_iid;
+
+static void weak_destroy(kw_weak_object *self) {
+    destroy_target(self->target_id);
+    HeapFree(GetProcessHeap(), 0, self);
+}
+
+static ULONG __stdcall kw_weak_add_ref(kw_weak_object *self) {
+    LONG64 old = ReadAcquire64(&self->references);
+    while ((ULONG)old && (ULONG)old < INT32_MAX) {
+        LONG64 seen = InterlockedCompareExchange64(&self->references, old + 1, old);
+        if (seen == old) return (ULONG)(old + 1);
+        old = seen;
+    }
+    return 0;
+}
+
+static ULONG __stdcall kw_weak_release(kw_weak_object *self) {
+    LONG64 old = ReadAcquire64(&self->references);
+    while ((ULONG)old) {
+        LONG64 seen = InterlockedCompareExchange64(&self->references, old - 1, old);
+        if (seen == old) {
+            if (old == 1) weak_destroy(self);
+            return (ULONG)(old - 1);
+        }
+        old = seen;
+    }
+    return 0;
+}
+
+static HRESULT __stdcall kw_weak_query(kw_weak_object *self, const iid_bits *iid, word *out) {
+    if (!out) return E_POINTER;
+    *out = 0;
+    if (!self || !iid) return E_POINTER;
+    if (memcmp(iid, &weak_unknown, 16) && memcmp(iid, &weak_iid, 16)) return E_NOINTERFACE;
+    if (!kw_weak_add_ref(self)) return E_FAIL;
+    *out = (word)self;
+    return S_OK;
+}
+
+static HRESULT __stdcall kw_weak_resolve(kw_weak_object *self, const iid_bits *iid, word *out) {
+    if (!out) return E_POINTER;
+    *out = 0;
+    if (!self || !iid) return E_POINTER;
+    return resolve_target(self->target_id, iid, out);
+}
+
+static const struct {
+    HRESULT (__stdcall *query)(kw_weak_object *, const iid_bits *, word *);
+    ULONG (__stdcall *add)(kw_weak_object *);
+    ULONG (__stdcall *release)(kw_weak_object *);
+    HRESULT (__stdcall *resolve)(kw_weak_object *, const iid_bits *, word *);
+} weak_vtable = { kw_weak_query, kw_weak_add_ref, kw_weak_release, kw_weak_resolve };
+
+API(int) kw_weak_init(weak_resolver resolve, weak_destructor destroy, word ul, word uh, word wl, word wh) {
+    // The DLL may be shared by multiple JVM class loaders. Never redirect an
+    // outstanding observer to another loader's handle table.
+    static volatile LONG claimed;
+    if (InterlockedCompareExchange(&claimed, 1, 0)) return 0;
+    resolve_target = resolve;
+    destroy_target = destroy;
+    weak_unknown.low = ul;
+    weak_unknown.high = uh;
+    weak_iid.low = wl;
+    weak_iid.high = wh;
+    return 1;
+}
+
+API(word) kw_weak_create(int64_t target_id, int cached) {
+    kw_weak_object *self = HeapAlloc(GetProcessHeap(), 0, sizeof(*self));
+    if (!self) return 0;
+    self->vtable = &weak_vtable;
+    self->references = cached ? KW_WEAK_CACHE_OWNER : 1;
+    self->target_id = target_id;
+    return (word)self;
+}
+
+API(int) kw_weak_try_acquire_idle(kw_weak_object *self) {
+    return InterlockedCompareExchange64(&self->references, KW_WEAK_CACHE_OWNER + 1,
+        KW_WEAK_CACHE_OWNER) == KW_WEAK_CACHE_OWNER;
+}
+
+API(void) kw_weak_release_cache_owner(kw_weak_object *self) {
+    if (InterlockedAnd64(&self->references, ~KW_WEAK_CACHE_OWNER) == KW_WEAK_CACHE_OWNER)
+        weak_destroy(self);
+}
+
+/* The compact allocation, including its counter, survives host adoption.
+ * A live source call protects this write-once slot against retirement. */
+static void *volatile *weak_slot(ccw_record *self) {
+    return (void *volatile *)((ccw_table *)(self->counter + 1) + 1);
+}
+
+API(void) kw_weak_publish(ccw_record *self, kw_weak_object *weak) {
+    InterlockedExchangePointer(weak_slot(self), weak);
+}
+
+static HRESULT __stdcall weak_source_get(ccw_record *self, word *out) {
+    if (!out) return E_POINTER;
+    *out = 0;
+    if (!self) return E_POINTER;
+    if ((int64_t)self->binding < 0) {
+        kw_weak_object *weak = ReadPointerAcquire(weak_slot(self));
+        if (weak && kw_weak_try_acquire_idle(weak)) {
+            *out = (word)weak;
+            return S_OK;
+        }
+    }
+    return get_target(self, out);
+}
+
+API(word) kw_weak_source(weak_getter fallback) {
+    get_target = fallback;
+    return (word)weak_source_get;
+}
 
 static const ccw_table *ccw_load(ccw_record *self) {
     return self ? (const ccw_table *)ReadPointerAcquire((void *volatile *)&self->table) : NULL;
@@ -537,13 +664,14 @@ API(word) kw_compact_allocate(compact_type *type, word handle, LONG64 initial) {
     ReleaseSRWLockExclusive(&type->lock);
     int n = type->interfaces;
     if (!base) {
-        base = HeapAlloc(GetProcessHeap(), 0, sizeof(*base) * (size_t)n + sizeof(LONG64) + sizeof(ccw_table));
+        base = HeapAlloc(GetProcessHeap(), 0, sizeof(*base) * (size_t)n + sizeof(LONG64) + sizeof(ccw_table) + sizeof(void *));
         if (!base) return 0;
     }
     LONG64 *counter = (LONG64 *)(base + n);
     *counter = initial;
     ccw_table *table = (ccw_table *)(counter + 1);
     *table = type->prototype;
+    *(void **)(table + 1) = NULL;
     table->base = (word)base;
     for (int i = 0; i < n; ++i) {
         base[i].vtable = type->vtables[i];

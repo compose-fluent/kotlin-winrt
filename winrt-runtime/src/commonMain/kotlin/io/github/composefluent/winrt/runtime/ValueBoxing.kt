@@ -18,6 +18,8 @@ internal inline fun <T : Any> consumeIfProjected(pointer: RawAddress, project: (
 
 internal object WinRTValueBoxing {
     internal sealed interface RuntimeClassProjectionPlan {
+        val referenceCode: Int get() = 0
+
         fun project(inspectablePointer: RawAddress): Any?
 
         fun projectOwnedOrReturnOnMiss(pointer: RawAddress): Any? =
@@ -33,6 +35,8 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val reader: WinRTScalarValueReader<*>,
     ) : RuntimeClassProjectionPlan {
+        override val referenceCode = BuiltInValueTypes.byNullableIid[interfaceId]?.propertyType?.code ?: 0
+
         override fun project(inspectablePointer: RawAddress): Any? =
             tryReadQueriedReferenceScalar(inspectablePointer, interfaceId, reader)
 
@@ -44,6 +48,8 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val adapter: WinRTValueAdapter<*>?,
     ) : RuntimeClassProjectionPlan {
+        override val referenceCode = if (interfaceId == propertyReferenceIid(12)) 12 else 0
+
         override fun project(inspectablePointer: RawAddress): Any? {
             val adapter = adapter
                 // Keep the optional QI probe ahead of the unsupported-adapter error.
@@ -86,6 +92,8 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val adapter: WinRTValueAdapter<*>,
     ) : RuntimeClassProjectionPlan {
+        override val referenceCode = BuiltInValueTypes.byArrayIid[interfaceId]?.propertyTypeArray?.code ?: 0
+
         override fun project(inspectablePointer: RawAddress): Any? =
             tryReadQueriedScalarArray(inspectablePointer, interfaceId, adapter)
 
@@ -97,6 +105,8 @@ internal object WinRTValueBoxing {
         val interfaceId: Guid,
         val adapter: WinRTValueAdapter<*>?,
     ) : RuntimeClassProjectionPlan {
+        override val referenceCode = if (interfaceId == propertyReferenceIid(1036)) 1036 else 0
+
         override fun project(inspectablePointer: RawAddress): Any? =
             withQueriedInterface(inspectablePointer, interfaceId) { referencePointer ->
                 if (adapter == null) ValueBoxingInterop.readReferenceArrayValue(interfaceId, referencePointer)

@@ -484,18 +484,29 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
 ): Int = ComVtableInvoker.invokeArgs(instance, slot, arg0, arg1)
 
 @PublishedApi
-internal actual inline fun <T> readProjectedStringMap(
-    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, project: (RawAddress) -> T,
+internal actual inline fun <T> readStringMapWithFlags(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
+    flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
 ): T? = acquireNativeScalarScratchFrame().use { frame ->
-    if (readStringMapEntry(owner, key, values, frame.pointer)) project(frame.readPointer()) else null
+    val bits = readStringMapEntry(owner, key, values, frame.pointer, flags, expectedPointer)
+    if (bits and MAP_FOUND != 0) project(frame.readPointer(), bits and MAP_MATCHED != 0) else null
 }
 
 @PublishedApi
 internal fun readStringMapEntry(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, out: RawAddress,
-): Boolean {
-    fun lookup(input: RawAddress) = owner.tryReadMapValue(values, { PlatformAbi.readPointer(out) }) { instance ->
-        invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, input, out)
+    flags: Int, expected: Long,
+): Int {
+    fun lookup(input: RawAddress): Int {
+        var bits = 0
+        owner.tryReadMapValue(values, { PlatformAbi.readPointer(out) }) { instance ->
+            val mode = if (owner.preferHasKey) flags or MAP_PREFER_HAS_KEY else flags
+            val status = invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
+                input, out, mode, expected)
+            bits = (status ushr 32).toInt()
+            status
+        }
+        return bits
     }
     val cached = cachedInputString(key)
     return if (cached.value != 0L || key.isEmpty()) lookup(cached) else withWinRTHStringReference(key) { lookup(it) }
@@ -554,16 +565,47 @@ internal actual fun <V> stringMapLookup(
 
 internal actual fun invokeMapTryLookup(
     instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
+    flags: Int, expected: Long,
 ): Long {
     if (JvmNativeBridge.isAvailable) return JvmNativeBridge.mapTryLookupHString(
-        instance.value, hasKeySlot, lookupSlot, key.value, resultOut.value,
+        instance.value, hasKeySlot, lookupSlot, key.value, resultOut.value, flags, expected,
     )
-    PlatformAbi.writeInt8(resultOut, 0)
-    val presentHr = ComVtableInvoker.invokeArgs(instance, hasKeySlot, key, resultOut)
-    if (presentHr < 0 || PlatformAbi.readInt8(resultOut) == 0.toByte()) return presentHr.toUInt().toLong()
+    val preflight = flags and MAP_PREFER_HAS_KEY != 0
+    val release = flags and MAP_RELEASE_EXPECTED != 0
+    val epoch = if (release) fallbackEpoch.get() else 0L
+    if (preflight) {
+        PlatformAbi.writeInt8(resultOut, 0)
+        val hr = ComVtableInvoker.invokeArgs(instance, hasKeySlot, key, resultOut)
+        if (hr < 0 || PlatformAbi.readInt8(resultOut) == 0.toByte()) return hr.toUInt().toLong()
+    }
     PlatformAbi.writePointer(resultOut, RawAddress.Null)
-    val lookupHr = ComVtableInvoker.invokeArgs(instance, lookupSlot, key, resultOut)
-    return (1L shl 32) or lookupHr.toUInt().toLong()
+    var hr = ComVtableInvoker.invokeArgs(instance, lookupSlot, key, resultOut)
+    var bits = MAP_ATTEMPTED
+    if (hr >= 0) {
+        val value = PlatformAbi.readPointer(resultOut)
+        bits = bits or MAP_FOUND
+        if (flags and MAP_CHECK_NON_NULL != 0 || release && value.value == expected && epoch == fallbackEpoch.get()) {
+            if (value.value == 0L) return 0
+            if (flags and MAP_CHECK_NON_NULL == 0) bits = bits or MAP_MATCHED
+            PlatformAbi.writePointer(resultOut, RawAddress.Null)
+            WinRTPlatformApi.releaseRaw(value)
+        }
+    } else if (!preflight && (hr == KnownHResults.E_FAIL.value || hr == 0x80070002.toInt())) {
+        acquireNativeScalarScratchFrame(clear = true).use { check ->
+            if (ComVtableInvoker.invokeArgs(instance, hasKeySlot, key, check.pointer) >= 0 &&
+                PlatformAbi.readInt8(check.pointer) == 0.toByte()) {
+                hr = KnownHResults.E_BOUNDS.value
+                bits = bits or MAP_ADAPT
+            }
+        }
+    }
+    return (bits.toLong() shl 32) or hr.toUInt().toLong()
+}
+
+private val fallbackEpoch = java.util.concurrent.atomic.AtomicLong()
+
+internal actual fun bumpRcwInvalidationEpoch() {
+    if (JvmNativeBridge.isAvailable) JvmNativeBridge.bumpEpoch() else fallbackEpoch.incrementAndGet()
 }
 
 internal actual inline fun <R> winRTDirectInvokeHStringPointerResult(

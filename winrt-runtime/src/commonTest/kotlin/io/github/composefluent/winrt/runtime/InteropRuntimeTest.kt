@@ -57,6 +57,37 @@ class InteropRuntimeTest {
     }
 
     @Test
+    fun cached_sta_pointer_remains_valid_during_concurrent_owner_close() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.activateInstance("Windows.Data.Json.JsonObject").getOrThrow().use { source ->
+                // Force the standard path even when Resolve returns an agile interface.
+                val owner = createProjectedResultOwner(
+                    source.acquireOwnedPointer(), source.interfaceId, WinRTObjectReferenceMarshalingType.Standard,
+                )
+                owner.use {
+                    runReferenceContentionWorkers(1) {
+                        RuntimeScope.initializeSingleThreaded().use {
+                            val first = owner.resolveContextPointer()
+                            owner.withCallPointer { active ->
+                                assertEquals(first, active)
+                                runReferenceContentionWorkers(1) {
+                                    RuntimeScope.initializeMultithreaded().use { owner.close() }
+                                }
+                                assertTrue(owner.isDisposed)
+                                val identity = tryQueryComInterface(active.asRawAddress(), IID.IUnknown)
+                                assertFalse(PlatformAbi.isNull(identity))
+                                WinRTPlatformApi.releaseRaw(identity)
+                            }
+                            assertFailsWith<WinRTObjectDisposedException> { owner.resolveContextPointer() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun resolved_contexts_keep_one_owned_proxy_per_token() {
         if (!PlatformRuntime.isWindows) return
         // C++/WinRT agile_ref resolves a typed owner. The Kotlin cache additionally

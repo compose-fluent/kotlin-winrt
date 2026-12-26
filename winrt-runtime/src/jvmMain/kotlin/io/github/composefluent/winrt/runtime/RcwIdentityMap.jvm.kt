@@ -63,6 +63,8 @@ internal actual class RcwIdentityMap actual constructor() {
     actual fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean = false
     actual fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean = false
 
+    actual fun tryPublishOwnedAgileObject(key: Long, target: IWinRTObject): Boolean = false
+    actual fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean) = Unit
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean = false
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) = Unit
     actual fun removeIfSame(key: Long, expected: Any): Boolean {
@@ -116,7 +118,7 @@ private class IdentityTable(val capacity: Int) {
     }
 
     fun store(index: Int, reference: RcwIdentityReference) {
-        if (entries[index] == null) live++
+        if (entries[index] == null) live++ else entries[index]?.retire()
         entryHandle.setRelease(entries, index, reference)
         if (occupied[index] == 0.toByte()) {
             keyHandle.setRelease(keys, index, reference.key)
@@ -126,8 +128,13 @@ private class IdentityTable(val capacity: Int) {
     }
 
     fun delete(index: Int) {
+        entries[index]?.retire()
         entryHandle.setRelease(entries, index, null as RcwIdentityReference?)
         live--
+    }
+
+    fun retireAll() {
+        for (entry in entries) entry?.retire()
     }
 
     fun rebuild(newCapacity: Int): IdentityTable {
@@ -173,6 +180,7 @@ internal class RcwIdentityStripe {
 
     @Synchronized
     fun clear() {
+        table.retireAll()
         table = IdentityTable(INITIAL_CAPACITY)
     }
 }
@@ -182,6 +190,14 @@ internal actual class RcwIdentityReference(
     value: Any,
     private val owner: WeakReference<RcwIdentityStripe>,
 ) : WeakReference<Any>(value, JvmReferenceReclaimer.queue), JvmReclaimableReference {
+    @Volatile internal var retired = false
+        private set
+
+    fun retire() {
+        retired = true
+        if (get() != null) bumpRcwInvalidationEpoch()
+    }
+
     actual override fun get(): Any? = super.get()
 
     // A collected wrapper can be replaced before its notification arrives.
@@ -240,4 +256,5 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
 private data class ClosedInterfaceRcwIdentityKey(val pointerKey: Long, val shape: ClosedProjectionShape)
 
 @Suppress("NOTHING_TO_INLINE")
-internal actual inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any? = getHotValue()
+internal actual inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any? =
+    if (retired) null else getHotValue()?.takeIf { previous == null || it === previous }

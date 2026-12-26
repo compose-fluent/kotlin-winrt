@@ -667,7 +667,7 @@ class WinRTCollectionProjectionTest {
                         IInspectableReference(address, preventReleaseOnDispose = true).use { borrowed ->
                             val before = box.currentReferenceCount()
                             var during = -1
-                            fixture.onHasKey = {
+                            fixture.onLookup = {
                                 source.close()
                                 during = box.currentReferenceCount()
                             }
@@ -677,14 +677,14 @@ class WinRTCollectionProjectionTest {
                             assertEquals(before - 1, box.currentReferenceCount())
                         }
                     }
-                    fixture.onHasKey = null
-                    fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                    fixture.onLookup = null
+                    fixture.lookupHr = KnownHResults.E_FAIL.value
                     box.createReference(IID.IUnknown).use { unknown ->
                         val before = box.currentReferenceCount()
-                        assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { view[unknown] }.hResult)
+                        assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view[unknown] }.hResult)
                         assertEquals(before, box.currentReferenceCount())
                     }
-                    assertEquals("HLH", fixture.trace.toString())
+                    assertEquals("LLH", fixture.trace.toString())
                     assertEquals(1, box.currentReferenceCount())
                 }
             }
@@ -693,7 +693,7 @@ class WinRTCollectionProjectionTest {
 
     @Test
     fun string_dictionary_keys_preserve_the_complete_borrowed_utf16_value() {
-        // C++/WinRT param::hstring and the CsWinRT TryGetValue HasKey/Lookup pair.
+        // The borrowed key must survive the complete Lookup call.
         val strings = WinRTReferenceValueAdapters.string
         val mapType = mapTypeHandleFor(strings, strings)
         val viewType = mapViewTypeHandleFor(strings, strings)
@@ -703,7 +703,7 @@ class WinRTCollectionProjectionTest {
             WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), strings, strings, mapType).use { projected ->
                 val observed = mutableListOf<String>()
                 fixture.present = true
-                fixture.onHasKey = { observed += NativeStringMarshaller.fromAbi(fixture.keySeen) }
+                fixture.onLookup = { observed += NativeStringMarshaller.fromAbi(fixture.keySeen) }
                 for (key in keys) assertEquals("previous", projected[key])
                 assertEquals(keys, observed)
                 assertEquals(keys.size, fixture.lookups)
@@ -712,8 +712,89 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
-    fun missing_dictionary_keys_are_not_looked_up_before_get_put_or_remove() {
-        // CsWinRT IDictionary.net5.cs / IReadOnlyDictionary.net5.cs TryGetValue preflight.
+    fun fused_map_checks_and_expected_hits_consume_exactly_one_owned_result() {
+        val keys = WinRTReferenceValueAdapters.string
+        val values = WinRTReferenceValueAdapters.object_
+        val type = keys.mapType(values, mutable = true)
+        val fallback = mapOf("k" to Any())
+        assertTrue(hasNonNullTypedWinRTMapValue(fallback, "k", null, null))
+        assertTrue(!hasNonNullTypedWinRTMapValue(fallback, "absent", null, null))
+        DictionaryLookupFixture(type.interfaceId, keys.mapType(values, mutable = false).interfaceId).use { fixture ->
+            WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), keys, values, type).use { map ->
+                val owner = map.nativeObject.comPtr
+                fun checkValue() = hasNonNullTypedWinRTMapValue(map, "key", values, owner)
+                WinRTInspectableComObject.inspectableBox(Any()).use { box ->
+                    box.createPrimaryReference().use { source ->
+                        val count = box.currentReferenceCount()
+                        val address = source.pointer.asRawAddress()
+                        fixture.present = true
+                        fixture.ownedResult = { source.acquireOwnedPointer().asRawAddress() }
+                        assertTrue(checkValue())
+                        assertEquals(count, box.currentReferenceCount())
+                        fun matched() = readStringMapWithFlags(owner, "key", values, MAP_RELEASE_EXPECTED, address.value) { out, hit ->
+                            if (hit) {
+                                assertTrue(PlatformAbi.isNull(out))
+                            } else {
+                                assertEquals(address, out)
+                                assertEquals(count + 1, box.currentReferenceCount())
+                                WinRTPlatformApi.releaseRaw(out)
+                            }
+                            hit
+                        }
+                        assertEquals(true, matched())
+                        val other = box.createPrimaryReference()
+                        fixture.onLookup = other::close
+                        assertEquals(false, matched())
+                        fixture.onLookup = null
+                        assertEquals(count, box.currentReferenceCount())
+                        fixture.ownedResult = { RawAddress.Null }
+                        assertTrue(!checkValue())
+                        fixture.ownedResult = { source.acquireOwnedPointer().asRawAddress() }
+                        fixture.writeValueOnFailure = true
+                        fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                        assertTrue(!checkValue())
+                        fixture.lookupHr = KnownHResults.E_FAIL.value
+                        assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { checkValue() }.hResult)
+                        fixture.present = false
+                        fixture.trace.clear()
+                        assertTrue(!checkValue())
+                        assertTrue(!checkValue())
+                        assertEquals("LHH", fixture.trace.toString())
+                        assertEquals(count, box.currentReferenceCount())
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun dictionary_lookup_disambiguates_only_ambiguous_failures_and_remembers_misses() {
+        val strings = WinRTReferenceValueAdapters.string
+        val mapType = mapTypeHandleFor(strings, strings)
+        val viewType = mapViewTypeHandleFor(strings, strings)
+        for (failure in listOf(KnownHResults.E_FAIL.value, 0x80070002.toInt())) {
+            DictionaryLookupFixture(mapType.interfaceId, viewType.interfaceId).use { fixture ->
+                WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), strings, strings, mapType).use { map ->
+                    fixture.present = true
+                    assertEquals("previous", map["hit"])
+                    fixture.present = false
+                    fixture.lookupHr = KnownHResults.E_BOUNDS.value
+                    assertNull(map["bounds"])
+                    assertEquals("LL", fixture.trace.toString())
+                    fixture.lookupHr = failure
+                    fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
+                    assertEquals(failure, assertFailsWith<WinRTRuntimeException> { map["error"] }.hResult?.value)
+                    fixture.hasKeyHr = KnownHResults.S_OK.value
+                    assertNull(map["missing"])
+                    assertNull(map["again"])
+                    assertEquals("LLLHLHH", fixture.trace.toString())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun missing_dictionary_keys_adapt_get_and_preflight_put_and_remove() {
         // WinUI ResourceDictionary can fail Lookup with E_FAIL rather than E_BOUNDS.
         val allocated = mutableListOf<AutoCloseable>()
         try {
@@ -726,11 +807,11 @@ class WinRTCollectionProjectionTest {
                         assertEquals(null, map["missing"])
                         assertEquals(null, map.remove("missing"))
                         assertEquals(null, map.put("missing", "value"))
-                        assertEquals(0, fixture.lookups)
+                        assertEquals(1, fixture.lookups)
                         assertEquals("previous", map.put("missing", "replacement"))
                         assertEquals("previous", map.remove("missing"))
                         assertEquals(null, map["missing"])
-                        assertEquals(2, fixture.lookups)
+                        assertEquals(3, fixture.lookups)
                     }
                     var returned = 0
                     val viewValues = object : WinRTReferenceValueAdapter<String>(
@@ -744,11 +825,11 @@ class WinRTCollectionProjectionTest {
                     }
                     WinRTReadOnlyDictionaryProjection.FromAbiHelper(fixture.viewReference(), keyAdapter, viewValues, viewType).use { view ->
                         assertEquals(null, view["missing"])
-                        assertEquals(2, fixture.lookups)
+                        assertEquals(4, fixture.lookups)
                         fixture.present = true
-                        fixture.hasKeyHr = KnownHResults.E_BOUNDS.value
-                        assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
-                        assertEquals(2, fixture.lookups)
+                        fixture.lookupHr = KnownHResults.E_FAIL.value
+                        assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
+                        assertEquals(5, fixture.lookups)
                         fixture.hasKeyHr = KnownHResults.S_OK.value
                         // Both failures deliver an independent HSTRING. Only Lookup can own one.
                         fixture.writeValueOnFailure = true
@@ -757,7 +838,7 @@ class WinRTCollectionProjectionTest {
                         fixture.lookupHr = KnownHResults.E_FAIL.value
                         assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { view["key"] }.hResult)
                         assertEquals(2, returned)
-                        // The public adapter has a separate key factory and an overridable preflight.
+                        // The public adapter has a separate key factory and virtual lookup.
                         WinRTMapViewAdapter(
                             fixture.viewReference(),
                             viewType.interfaceId, viewType.interfaceId, viewType.interfaceId,
@@ -766,7 +847,7 @@ class WinRTCollectionProjectionTest {
                             fixture.trace.clear()
                             fixture.lookupHr = KnownHResults.E_BOUNDS.value
                             assertNull(custom["removed"])
-                            assertEquals("HL", fixture.trace.toString())
+                            assertEquals("L", fixture.trace.toString())
                             assertEquals(3, returned)
                         }
                         fixture.lookupHr = KnownHResults.S_OK.value
@@ -2052,7 +2133,9 @@ private class DictionaryLookupFixture(private val mapId: Guid, private val viewI
     var removeHr = KnownHResults.S_OK.value
     var removedWithSameKey = false
         private set
+    var onLookup: (() -> Unit)? = null
     var onHasKey: (() -> Unit)? = null
+    var ownedResult: (() -> RawAddress)? = null
     var value: String? = "previous"
     var keySeen = RawAddress.Null
         private set
@@ -2064,9 +2147,11 @@ private class DictionaryLookupFixture(private val mapId: Guid, private val viewI
         WinRTInspectableMethodDefinition(two) { args ->
             trace.append('L')
             lookups++
-            if (!present || args[0] != keySeen) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
+            keySeen = args[0] as RawAddress
+            onLookup?.invoke()
+            if (!present && lookupHr >= 0) return@WinRTInspectableMethodDefinition KnownHResults.E_FAIL.value
             if (lookupHr >= 0 || writeValueOnFailure) {
-                PlatformAbi.writePointer(args[1] as RawAddress, value?.let(::createOwnedHString) ?: RawAddress.Null)
+                PlatformAbi.writePointer(args[1] as RawAddress, ownedResult?.invoke() ?: value?.let(::createOwnedHString) ?: RawAddress.Null)
             }
             lookupHr
         },

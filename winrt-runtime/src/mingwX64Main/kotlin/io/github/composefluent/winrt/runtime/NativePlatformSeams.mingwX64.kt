@@ -7,6 +7,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_and_qi_default
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
@@ -1187,6 +1188,9 @@ actual class NativeCallbackHandle internal constructor(
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun readGuidWord(address: Long): Long = readNativeWord(address)
 
+@GCUnsafeCall("kotlin_winrt_bump_rcw_invalidation_epoch")
+internal actual external fun bumpRcwInvalidationEpoch()
+
 @GCUnsafeCall("kotlin_winrt_write_guid_words")
 private external fun writeGuidWords(address: Long, low: Long, high: Long)
 
@@ -2189,8 +2193,31 @@ internal actual fun tryActivateDefaultInstance(
     factory: ActivationFactoryReference,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference? = tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished = false)
+
+// Only the generated constructor consumes these results. Direct factory calls and
+// temporary getter activations can escape without an identity publication.
+@PublishedApi
+internal fun winRTActivateForPublication(
+    factory: ActivationFactoryReference, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference =
+    tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished = useTableOwnedDelegateResults)
+        ?: factory.activateDefaultInstance(interfaceId, marshalingType)
+
+@PublishedApi
+internal fun winRTAdoptForPublication(
+    pointerBits: Long, hr: Int, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference {
+    if (hr < 0) return winRTAdoptInspectableFactoryResult(pointerBits, hr, interfaceId, marshalingType)
+    return InspectableReference(RawAddress(pointerBits).asRawComPtr(), interfaceId, marshalingType,
+        unpublished = useTableOwnedDelegateResults)
+}
+
+private fun tryActivateDefaultInstance(
+    factory: ActivationFactoryReference, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+    unpublished: Boolean,
 ): IInspectableReference? {
-    if (marshalingType !== WinRTObjectReferenceMarshalingType.Agile || interfaceId == IID.IInspectable) return null
+    if (marshalingType === WinRTObjectReferenceMarshalingType.Unknown || interfaceId == IID.IInspectable) return null
     return acquireNativeStructScratchFrame(16, 8).use { frame ->
         val tracker = IID.IReferenceTracker
         frame.writePointerAt(8, RawAddress.Null)
@@ -2205,7 +2232,7 @@ internal actual fun tryActivateDefaultInstance(
                     if (frame.readPointerAt(8).value == 0L) "IActivationFactory.ActivateInstance" else "IUnknown.QueryInterface")
                 output
             }
-            ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame)
+            ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame, unpublished)
         } finally {
             val unclaimed = frame.readPointerAt(8)
             if (unclaimed.value != 0L) WinRTPlatformApi.releaseRaw(unclaimed)
@@ -2225,4 +2252,15 @@ internal actual object PlatformValueBox {
     actual fun table(index: Int) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_table(index)
     actual fun payload(candidate: Long, type: Long) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_payload(candidate, type)
     actual fun probe(type: Long, candidate: Long) = kw_value_box_probe(type, candidate)
+}
+
+internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
+    if (!hasEmbeddedOwner && !comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
+    return readOwnedAbiResult { active ->
+        val result = kotlin_winrt_get_weak_reference(active.asRawAddress().value.toULong())
+        val hr = result.getIntAt(2)
+        val pointer = RawAddress(result.getLongAt(0))
+        if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IWeakReferenceSource.GetWeakReference")
+        pointer
+    }
 }

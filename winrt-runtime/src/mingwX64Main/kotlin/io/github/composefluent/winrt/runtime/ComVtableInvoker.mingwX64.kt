@@ -741,13 +741,13 @@ internal inline fun readStringMapResult(owner: ComPtr, key: String): Vector128 =
 
 @PublishedApi
 @Suppress("NOTHING_TO_INLINE")
-internal inline fun lookupStringMapWords(instance: RawComPtr, key: String): Vector128 {
+internal inline fun lookupStringMapWords(instance: RawComPtr, key: String, flags: Int = 0, expected: Long = 0L): Vector128 {
     val length = key.length
     val pinned = key.toNativePinnable()
     return try {
         kotlin_winrt_hstring_map_try_lookup(
             instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
-            winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
+            winRTStringAddress(pinned, length).value.toULong(), length.toUInt(), flags.toUInt(), expected.toULong(),
         )
     } finally {
         winRTKeepAlive(pinned)
@@ -755,46 +755,21 @@ internal inline fun lookupStringMapWords(instance: RawComPtr, key: String): Vect
 }
 
 @PublishedApi
-internal actual inline fun <T> readProjectedStringMap(
-    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, project: (RawAddress) -> T,
+internal actual inline fun <T> readStringMapWithFlags(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
+    flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
 ): T? {
     // Split the two words immediately. Capturing a mutable Vector128 boxes it.
     var value = 0L
+    var matched = false
     val found = owner.tryReadMapValue(values, { RawAddress(value) }) { instance ->
-        val result = lookupStringMapWords(instance, key)
+        val mode = if (owner.preferHasKey) flags or MAP_PREFER_HAS_KEY else flags
+        val result = lookupStringMapWords(instance, key, mode, expectedPointer)
+        matched = (result.getLongAt(1) ushr 32).toInt() and MAP_MATCHED != 0
         value = result.getLongAt(0)
         result.getLongAt(1)
     }
-    return if (found) project(RawAddress(value)) else null
-}
-
-// Bind only final fields of our own projections. A string reference lookup
-// already captures these references at construction. No ABI calls, pointer
-// resolution, ownership changes or value projection take place here.
-@PublishedApi
-internal fun selectWinRTMapValues(map: Any?): WinRTReferenceValueAdapter<*>? = when (map) {
-    is WinRTDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
-    is WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *> -> map.previousStringMapValues
-    else -> null
-}
-
-@PublishedApi
-internal fun selectWinRTMapOwner(map: Any?, values: WinRTReferenceValueAdapter<*>?): ComPtr? =
-    if (values == null) null else (map as IWinRTObject).nativeObject.comPtr
-
-// Select the same generated class as projectOwnedAbi. Never retain a result
-// or consume the ABI pointer twice if the primary cache misses.
-@PublishedApi
-@Suppress("NOTHING_TO_INLINE")
-internal inline fun <K, V> readTypedWinRTMap(
-    map: Map<K, V>,
-    key: K,
-    values: WinRTReferenceValueAdapter<*>?,
-    owner: ComPtr?,
-    expected: kotlin.reflect.KClass<*>?,
-): V? {
-    if (values == null || owner == null || key !is String) return map[key]
-    return projectTypedStringMapResult(owner, key, values, expected)
+    return if (found) project(RawAddress(value), matched) else null
 }
 
 @PublishedApi
@@ -807,107 +782,11 @@ internal inline fun <V> projectStringMapResult(
     values.projectStringMapValue<V>(pointer, expected)
 }
 
-@PublishedApi
-@Suppress("NOTHING_TO_INLINE")
-internal inline fun <V> projectTypedStringMapResult(
-    owner: ComPtr,
-    key: String,
-    values: WinRTReferenceValueAdapter<*>,
-    expected: kotlin.reflect.KClass<*>?,
-): V? = readProjectedStringMap(owner, key, values) { pointer ->
-    values.projectStringMapValue<V>(pointer, expected)
-}
-
-@PublishedApi
-@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
-internal inline fun <V> WinRTReferenceValueAdapter<*>.projectStringMapValue(
-    pointer: RawAddress, expected: kotlin.reflect.KClass<*>?,
-): V? =
-    if (expected == null) projectOwnedAbi(pointer) as V?
-    else (ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(pointer, expected)
-        ?: projectMapCacheMiss(this, pointer)) as V?
-
-@PublishedApi
-internal fun projectMapCacheMiss(values: WinRTReferenceValueAdapter<*>, pointer: RawAddress): Any? =
-    values.projectAfterMapCacheMiss(pointer)
-
-// Only a generated adapter with the compiler's own class implementation
-// has a side-effect-free type test. A supplied KClass can reenter or throw.
-@PublishedApi
-internal fun selectPreviousMapType(values: WinRTReferenceValueAdapter<*>?): kotlin.reflect.KClass<*>? {
-    val type = values?.let(WinRTReferenceValueAdapters::generatedMapValueType) ?: return null
-    return if (type::class == (Any::class)::class) type else null
-}
-
-@PublishedApi
-internal fun WinRTMapResultWitness.startSelectedRead(): Boolean {
-    if (inUse) return false
-    inUse = true
-    return true
-}
-
-@PublishedApi
-internal fun WinRTMapResultWitness.finishSelectedRead(projected: Boolean) {
-    if (!projected) entry = null
-    inUse = false
-}
-
-@PublishedApi
-internal fun WinRTMapResultWitness.matchesPreviousResult(pointer: RawAddress, previous: WinRTObjectBase<*>): Boolean {
-    val prior = entry ?: return false
-    return prior.key == PlatformAbi.pointerKey(pointer) && prior.getHotValueWithPrevious(previous) != null &&
-        isLiveRuntimeClassRcwCandidate(previous)
-}
-
-@PublishedApi
-internal fun WinRTMapResultWitness.projectSelectedResult(
-    values: WinRTReferenceValueAdapter<*>, pointer: RawAddress, previous: Any?,
-): Any? {
-    val prior = entry
-    entry = null
-    return values.projectOwnedAbiWithPrevious(pointer, previous, prior, this)
-}
-
-@PublishedApi
-@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
-internal inline fun <K, V> readSelectedMapWithPrevious(
-    map: Map<K, V>,
-    key: K,
-    previous: V?,
-    witness: WinRTMapResultWitness,
-    values: WinRTReferenceValueAdapter<*>?,
-    owner: ComPtr?,
-    expected: kotlin.reflect.KClass<*>?,
-): V? {
-    if (values == null || owner == null || expected == null || key !is String || !witness.startSelectedRead()) {
-        return readWinRTMapWithPrevious(map, key, previous, witness)
-    }
-    var projected = false
-    try {
-        return readProjectedStringMap(owner, key, values) { pointer ->
-            // Only the preceding successful projection can populate this
-            // caller's slot. Check for retirement after both reentrant calls.
-            if (previous is WinRTObjectBase<*> && !PlatformAbi.isNull(pointer) &&
-                ComWrappersSupport.withProjectionFailureCleanup(pointer) {
-                    witness.matchesPreviousResult(pointer, previous) && expected.isInstance(previous)
-                }
-            ) {
-                WinRTPlatformApi.releaseRaw(pointer)
-                projected = true
-                previous
-            } else {
-                witness.projectSelectedResult(values, pointer, previous).also { projected = true }
-            }
-        } as V?
-    } finally {
-        witness.finishSelectedRead(projected)
-    }
-}
-
 internal actual fun invokeMapTryLookup(
     instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
+    flags: Int, expected: Long,
 ): Long = kotlin_winrt_map_try_lookup(
-    instance.value.toULong(), hasKeySlot, lookupSlot, key.value.toULong(), resultOut.value.toULong(),
+    instance.value.toULong(), hasKeySlot, lookupSlot, key.value.toULong(), resultOut.value.toULong(), flags.toUInt(),
 ).toLong()
 
 internal actual inline fun <R> winRTDirectInvokeHStringPointerResult(

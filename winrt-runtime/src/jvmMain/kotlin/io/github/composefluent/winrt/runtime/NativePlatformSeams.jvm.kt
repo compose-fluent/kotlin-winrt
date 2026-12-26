@@ -33,38 +33,10 @@ internal actual fun writeOwnedHString(slot: RawAddress, value: String) {
 internal actual fun createOwnedHString(value: String): RawAddress {
     if (!PlatformRuntime.isWindows) error("HSTRING is only available on Windows.")
     if (value.isEmpty()) return RawAddress.Null
-    val buffer = ownedStringBuffer.get()
-    val chars = buffer.chars(value.length)
-    value.toCharArray(chars, 0, 0, value.length)
-    WinRTPlatformApi.checkSucceededRaw(
-        WinRTPlatformApi.windowsCreateStringHeap(buffer.segment(chars), value.length, buffer.out),
-    )
-    return RawAddress(buffer.handle[0])
+    // WindowsCreateString may allocate. Keep both arguments in native storage
+    // across the ordinary (safepoint-capable) downcall.
+    acquireNativeHStringReferenceFrame(value).use { return it.createOwned(value.length) }
 }
-
-// WindowsCreateString copies exactly length UTF-16 units before returning.
-// Avoid retaining exceptionally large strings' backing storage on idle threads.
-private class OwnedStringBuffer {
-    private var cached = CharArray(256)
-    private var cachedSegment = MemorySegment.ofArray(cached)
-    fun segment(chars: CharArray): MemorySegment =
-        if (chars === cached) cachedSegment else MemorySegment.ofArray(chars)
-
-    val handle = LongArray(1)
-    val out: MemorySegment = MemorySegment.ofArray(handle)
-
-    fun chars(length: Int): CharArray {
-        if (length > 16_384) return CharArray(length)
-        if (length > cached.size) {
-            val grown = CharArray(maxOf(length, cached.size * 2))
-            cachedSegment = MemorySegment.ofArray(grown)
-            cached = grown
-        }
-        return cached
-    }
-}
-
-private val ownedStringBuffer = ThreadLocal.withInitial(::OwnedStringBuffer)
 
 @PublishedApi
 internal actual fun consumeOwnedHString(handle: RawAddress): String {
@@ -83,7 +55,17 @@ internal actual inline fun winRTConsumeOwnedHStringScalarResult(
     handleBits: Long,
     hResult: Int,
     checkHResult: Boolean,
-): String = error("Scalar native-result transport is only available on mingwX64.")
+): String {
+    val handle = RawAddress(handleBits)
+    if (checkHResult && hResult < 0) {
+        try {
+            WinRTPlatformApi.checkSucceededRaw(hResult)
+        } finally {
+            if (handleBits != 0L) WinRTPlatformApi.windowsDeleteStringRaw(handle)
+        }
+    }
+    return consumeOwnedHString(handle)
+}
 
 actual class NativeScope internal constructor(
     internal val arena: Arena,
@@ -339,6 +321,11 @@ internal actual class NativeHStringReferenceFrame internal constructor(
         return this
     }
 
+    internal fun createOwned(length: Int): RawAddress {
+        WinRTPlatformApi.checkSucceededRaw(WinRTPlatformApi.windowsCreateString(utf16Segment, length, segment))
+        return RawAddress(segment.get(ValueLayout.JAVA_LONG, 0))
+    }
+
     actual fun initializeReference(length: Int) {
         check(active) { "Native HSTRING reference frame is not active." }
         require(length >= 0) { "HSTRING length must be non-negative." }
@@ -504,10 +491,19 @@ actual class NativeCallbackHandle internal constructor(
     }
 }
 
-internal actual inline val preferDirectVectorSlots: Boolean get() = false
+internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComPtr.appendProjectedString(value: String) =
-    WinRTProjectionIntrinsic.setString(WinRTVectorReference(this), WinRTCollectionSlots.VectorAppend, value)
+internal actual fun ComPtr.appendProjectedString(value: String) {
+    fun append(input: RawAddress) = withCallPointer { instance ->
+        val slot = WinRTCollectionSlots.VectorAppend
+        val hr = if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(instance.value, slot, input.value)
+        else ComVtableInvoker.invokeArgs(instance, slot, input)
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    }
+    val cached = cachedInputString(value)
+    if (cached.value != 0L || value.isEmpty()) append(cached)
+    else withWinRTHStringReference(value) { append(it) }
+}
 
 internal actual fun <T> singleValueList(value: T): List<T> = java.util.Collections.singletonList(value)
 

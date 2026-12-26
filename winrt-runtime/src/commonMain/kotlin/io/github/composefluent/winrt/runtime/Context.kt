@@ -179,7 +179,7 @@ internal class ObjectReferenceContext private constructor(
         val contextKey = PlatformAbi.pointerKey(currentToken)
         val references = currentContextReferences.value
         references?.get(contextKey)?.let { return it.pointer }
-        val resolved = getAgileReference().getReference(interfaceId())
+        val resolved = getAgileReference().resolveForContextCache(interfaceId())
             ?: throwHResultFailure(KnownHResults.E_NOINTERFACE, "Resolving the agile reference returned no interface")
         if (references != null) return references.publish(contextKey, resolved).pointer
         if (currentContextReferences.compareAndSet(null, ForeignContextReferences(contextKey, resolved))) {

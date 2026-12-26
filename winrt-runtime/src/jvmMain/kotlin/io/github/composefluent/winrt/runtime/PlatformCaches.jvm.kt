@@ -594,9 +594,34 @@ internal actual fun closeComPtrFinalizationRegistration(
 private val runtimeCleaner: Cleaner by lazy { Cleaner.create() }
 
 
+// A CCW cleanup can follow each RCW in the same GC cycle. Keeping them
+// off the pointer queue lets the COM workers batch adjacent Releases.
+private object ProjectionCleanupQueue {
+    val queue = ReferenceQueue<Any>()
+
+    init {
+        Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false)
+            .name("KotlinWinRT-ProjectionCleanup").start {
+                while (true) {
+                    try {
+                        (queue.remove() as ManagedProjectionCcwCleanup).invoke()
+                    } catch (_: InterruptedException) {
+                        // Process-wide service, like the reference reclaimer.
+                    }
+                }
+            }
+    }
+}
+
+// The intrusive registry already roots each cleanup until reset or reclamation.
+// Use that same object as the phantom node, avoiding a Cleaner node and closure.
+// Non-injected owners have their own weak-key lifetime and are never enqueued.
+internal actual abstract class PlatformProjectionCleanup actual constructor(target: Any?) :
+    PhantomReference<Any>(target, if (target == null) null else ProjectionCleanupQueue.queue)
+
 internal actual fun createManagedProjectionCcwFinalizationRegistration(
     target: Any,
     resource: ManagedProjectionCcwCleanup,
-): Any = runtimeCleaner.register(target) { finalizeManagedProjectionCcw(resource) }
+): Any = resource.also { Reference.reachabilityFence(target) }
 
 internal actual fun armCompactCcwCollection(registration: Any?): Boolean = false

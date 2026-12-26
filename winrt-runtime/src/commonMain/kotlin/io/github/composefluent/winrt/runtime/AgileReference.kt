@@ -14,10 +14,13 @@ internal class AgileReferenceInterfaceReference(
         interfaceId: Guid = IID.IAgileReference,
     ) : this(ComPtr.create(pointer.asRawComPtr(), interfaceId, trackContext = false))
 
-    fun resolve(interfaceId: Guid): IUnknownReference? {
+    fun resolve(
+        interfaceId: Guid,
+        marshalingType: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
+    ): IUnknownReference? {
         val pointer = resolveOwnedInterface(interfaceId, "IAgileReference.Resolve")
         return if (PlatformAbi.isNull(pointer)) null else {
-            createReferenceForOwnedInterfaceResult(pointer, interfaceId) { IUnknownReference(it) }
+            createReferenceForOwnedInterfaceResult(pointer, interfaceId, marshalingType) { IUnknownReference(it) }
         }
     }
 }
@@ -128,6 +131,15 @@ class AgileReference internal constructor(
             agileReference?.resolve(IID.IUnknown)
         } else {
             git().getInterfaceFromGlobal(cookie, IID.IUnknown)
+        }
+
+    // This owner never escapes the resolving context's cache. Even a free-threaded
+    // result can be kept there and released there, without probing the proxy.
+    internal fun resolveForContextCache(interfaceId: Guid): IUnknownReference? =
+        if (PlatformAbi.isNull(cookie)) {
+            agileReference?.resolve(interfaceId, WinRTObjectReferenceMarshalingType.Standard)
+        } else {
+            git().getInterfaceFromGlobal(cookie, interfaceId)
         }
 
     internal fun getReference(typeHandle: WinRTTypeHandle): IUnknownReference? =

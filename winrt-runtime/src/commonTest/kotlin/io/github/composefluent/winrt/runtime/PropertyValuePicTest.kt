@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 
 private class ErasedPropertySource(override val nativeObject: ComObjectReference) : IWinRTObject {
     @get:WinRTAbiContract("inspectable", 6)
@@ -33,6 +34,7 @@ class PropertyValuePicTest {
                 acquireNativeStructScratchFrame(16, 8).use { frame ->
                     learnPropertyTable(pointer, queryComIdentityKey(pointer))
                     propertyRead(pointer, -4, 4, frame.pointer)
+                    propertyRead(pointer, -6, 4, frame.pointer)
                     assertEquals(0, propertyRead(pointer, -5, 4, frame.pointer))
                 }
             }
@@ -53,6 +55,54 @@ class PropertyValuePicTest {
                     assertEquals(initial, custom.currentReferenceCount())
                 }
             }
+        }
+    }
+
+    @Test
+    fun fused_getter_preserves_identity_unwraps_managed_values_and_releases_failed_results() {
+        val iid = Guid("376ade4d-5ed2-4bb3-87ab-e26471dab22b")
+        val definition = WinRTInspectableInterfaceDefinition(iid, emptyList())
+        val managed = Any()
+        var result: WinRTInspectableComObject? = null
+        var status = 0
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writePointer(args.single() as RawAddress, result?.acquireReference(iid) ?: RawAddress.Null)
+            status
+        }
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter)))).use { host ->
+            host.createReference(iid).use { owner ->
+                assertEquals(null, readOwnedInspectable(owner, 6))
+                WinRTInspectableComObject(listOf(definition), managedValue = managed).use { value ->
+                    val initial = value.currentReferenceCount()
+                    result = value
+                    assertSame(managed, readOwnedInspectable(owner, 6))
+                    assertEquals(initial, value.currentReferenceCount())
+                }
+                WinRTInspectableComObject(listOf(definition), runtimeClassName = "Tests.Fresh").use { value ->
+                    val initial = value.currentReferenceCount()
+                    result = value
+                    (readOwnedInspectable(owner, 6) as IInspectableReference).use { first ->
+                        assertSame(first, readOwnedInspectable(owner, 6))
+                    }
+                    assertEquals(initial, value.currentReferenceCount())
+                    status = KnownHResults.E_FAIL.value
+                    assertFailsWith<WinRTRuntimeException> { readOwnedInspectable(owner, 6) }
+                    assertEquals(initial, value.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun shared_compact_box_table_is_not_a_closed_reference() {
+        if (!PlatformValueBox.available) return
+        val box = checkNotNull(CompactValueBox.resolve(checkNotNull(propertyReferenceIid(4)), 789))
+        val raw = box.create(789)
+        acquireNativeStructScratchFrame(16, 8).use { frame ->
+            learnPropertyTable(raw, queryComIdentityKey(raw), 4)
+            val code = propertyRead(raw, -5, 4, frame.pointer)
+            if (code <= 0) WinRTPlatformApi.releaseRaw(raw)
+            assertEquals(0, code)
         }
     }
 
@@ -90,6 +140,19 @@ class PropertyValuePicTest {
                                 val projected = ComWrappersSupport.projectOwnedInspectable(ref, true, true)
                                 if (code == 4) assertEquals(12345, projected)
                                 else assertEquals(listOf(12345), (projected as Array<*>).toList())
+                                val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                                    WinRTPlatformApi.addRefRaw(ref)
+                                    PlatformAbi.writePointer(args.single() as RawAddress, ref)
+                                    0
+                                }
+                                val iid = Guid("376ade4d-5ed2-4bb3-87ab-e26471dab22b")
+                                WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter)))).use { host ->
+                                    host.createReference(iid).use { owner ->
+                                        val fused = readOwnedInspectable(owner, 6)
+                                        if (code == 4) assertEquals(12345, fused)
+                                        else assertEquals(listOf(12345), (fused as Array<*>).toList())
+                                    }
+                                }
                                 // -5 uses the normal direct path but cannot fall back to QI.
                                 WinRTPlatformApi.addRefRaw(ref)
                                 val hit = propertyRead(ref, -5, code, frame.pointer)
@@ -111,6 +174,65 @@ class PropertyValuePicTest {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    @Test
+    fun learned_string_results_preserve_reentrant_lease_failure() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.getActivationFactory("Windows.Foundation.PropertyValue",
+                Guid("629bdbc8-d932-4ff4-96b9-8d96c5c1e858")).getOrThrow().use { factory ->
+                acquireNativeStructScratchFrame(16, 8).use { frame ->
+                    withWinRTHStringReference("wide result") { text ->
+                        val data = PlatformAbi.slice(frame.pointer, 8, 8)
+                        PlatformAbi.writePointer(data, text)
+                        for (array in listOf(false, true)) {
+                            WinRTPlatformApi.checkSucceededRaw(if (array)
+                                ComVtableInvoker.invokeArgs(factory.pointer, 37, 1u, data, frame.pointer)
+                            else ComVtableInvoker.invokeArgs(factory.pointer, 18, text, frame.pointer))
+                            val box = frame.readPointerAt(0)
+                            try {
+                                checkReentrantStringResult(box, array)
+                            } finally {
+                                WinRTPlatformApi.releaseRaw(box)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun checkReentrantStringResult(box: RawAddress, array: Boolean) {
+        val iid = Guid("376ade4d-5ed2-4bb3-87ab-e26471dab22b")
+        learnPropertyTable(box, queryComIdentityKey(box))
+        var closeDuringCall = false
+        lateinit var source: ComObjectReference
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            WinRTPlatformApi.addRefRaw(box)
+            PlatformAbi.writePointer(args.single() as RawAddress, box)
+            if (closeDuringCall) source.close()
+            0
+        }
+        val definition = WinRTInspectableInterfaceDefinition(iid, listOf(getter))
+        WinRTInspectableComObject(listOf(definition), defaultInterfaceId = iid).use { host ->
+            val failure = IllegalStateException("inner release")
+            val inner = checkNotNull(host.tryCreateDetachedReference(iid)).asRawComPtr()
+            source = WinRTNativeObjectLifetime.create(inner) { throw failure }.use { lifetime ->
+                ComObjectReference(ComPtr.create(
+                    checkNotNull(host.tryCreateDetachedReference(iid)).asRawComPtr(), iid,
+                    nativeObjectLifetime = lifetime,
+                ))
+            }
+            source.use {
+                val result = readOwnedInspectable(source, 6)
+                assertEquals("wide result", if (array) (result as Array<*>).single() else result)
+                closeDuringCall = true
+                assertSame(failure, assertFailsWith<IllegalStateException> {
+                    readOwnedInspectable(source, 6)
+                })
             }
         }
     }

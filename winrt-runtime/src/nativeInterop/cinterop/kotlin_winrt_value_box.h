@@ -23,6 +23,7 @@ typedef struct kw_value_box_type {
     volatile LONG64 references;
     GUID ids[VB_COUNT];
     uint32_t payload_size;
+    uint32_t hstring_mask;
     int32_t property_type, property_getter_slot;
     uint8_t include_property_value, is_numeric_scalar, custom;
     HSTRING runtime_class_name;
@@ -58,6 +59,8 @@ static int vb_equal(const GUID *a, const GUID *b) {
 KW_BOX_API int64_t kw_value_box_type_create(int64_t ids, int64_t name, int32_t size,
         int32_t property, int32_t slot, int32_t flags, int64_t callback) {
     if (!ids || !callback || size < 1 || size > 32) return 0;
+    uint32_t mask = ((uint32_t)flags >> 3) & 0xFu;
+    if (mask >> (size / 8)) return 0;
     kw_value_box_type *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t));
     if (!t) return 0;
     if (name && FAILED(WindowsDuplicateString((HSTRING)name, &t->runtime_class_name))) {
@@ -67,6 +70,7 @@ KW_BOX_API int64_t kw_value_box_type_create(int64_t ids, int64_t name, int32_t s
     t->references = 1;
     memcpy(t->ids, (void *)ids, sizeof(t->ids));
     t->payload_size = (uint32_t)size;
+    t->hstring_mask = mask;
     t->property_type = property;
     t->property_getter_slot = slot;
     t->include_property_value = flags & 1;
@@ -108,6 +112,16 @@ static ULONG vb_weak_drop(vb_weak *w) {
     return (ULONG)n;
 }
 
+static void vb_clear_strings(void *payload, uint32_t mask) {
+    HSTRING *slots = (HSTRING *)payload;
+    for (; mask; mask >>= 1, ++slots) {
+        if (mask & 1) {
+            WindowsDeleteString(*slots);
+            *slots = NULL;
+        }
+    }
+}
+
 static ULONG vb_drop(kw_value_box *b) {
     LONG64 n = InterlockedDecrement64(&b->ref_count);
     if (n) return (ULONG)n;
@@ -125,16 +139,20 @@ static ULONG vb_drop(kw_value_box *b) {
         ftm->lpVtbl->Release(ftm);
         b->ftm = NULL;
     }
+    if (t->hstring_mask) vb_clear_strings(b->payload, t->hstring_mask);
     AcquireSRWLockExclusive(&t->lock);
     *b->link = b->next;
     if (b->next) b->next->link = b->link;
+    int last = !t->live;
     if (t->idle_count < 16) {
         t->idle[t->idle_count++] = b;
         b = NULL;
     }
     ReleaseSRWLockExclusive(&t->lock);
     if (b) HeapFree(GetProcessHeap(), 0, b);
-    kw_value_box_type_release((int64_t)t);
+    /* A new first checkout can already hold a separate pin. Never run
+       the descriptor cleanup callback while holding the pool lock. */
+    if (last) kw_value_box_type_release((int64_t)t);
     return 0;
 }
 
@@ -251,6 +269,23 @@ static HRESULT vb_trust(void *self, int32_t *out) {
 static HRESULT vb_value(kw_value_box *b, void *out) {
     if (!out) return E_POINTER;
     memcpy(out, b->payload, b->type->payload_size);
+    uint32_t mask = b->type->hstring_mask;
+    if (mask) {
+        const HSTRING *src = (const HSTRING *)b->payload;
+        HSTRING *dst = (HSTRING *)out;
+        /* Never leave borrowed handles in a failed out parameter. */
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!(mask & (1u << i))) continue;
+            HSTRING copy = NULL;
+            HRESULT hr = WindowsDuplicateString(src[i], &copy);
+            if (FAILED(hr)) {
+                vb_clear_strings(out, mask & ((1u << i) - 1));
+                memset(out, 0, b->type->payload_size);
+                return hr;
+            }
+            dst[i] = copy;
+        }
+    }
     return S_OK;
 }
 
@@ -369,7 +404,9 @@ static kw_value_box *vb_checkout(kw_value_box_type *t) {
         b->custom = vb_table(4);
         b->tracker = vb_table(5);
     }
-    InterlockedIncrement64(&t->references);
+    /* The nonempty live list owns one type reference. Both transitions
+       happen under the pool lock, independent of the descriptor owner. */
+    if (!t->live) InterlockedIncrement64(&t->references);
     b->ref_count = 1;
     b->link = &t->live;
     b->next = t->live;
@@ -380,11 +417,12 @@ static kw_value_box *vb_checkout(kw_value_box_type *t) {
 }
 
 KW_BOX_API int64_t kw_value_box_create_scalar(int64_t type, int64_t bits) {
-    if (!type || ((kw_value_box_type *)type)->payload_size > 8) return 0;
+    if (!type || ((kw_value_box_type *)type)->payload_size > 8 || ((kw_value_box_type *)type)->hstring_mask) return 0;
     kw_value_box *b = vb_checkout((kw_value_box_type *)type);
     if (b) memcpy(b->payload, &bits, sizeof(bits));
     return (int64_t)b;
 }
+/* A nonzero result transfers all masked handles. On failure the caller still owns them. */
 KW_BOX_API int64_t kw_value_box_create_bytes(int64_t type, int64_t payload) {
     if (!type || !payload) return 0;
     kw_value_box *b = vb_checkout((kw_value_box_type *)type);

@@ -1,6 +1,12 @@
 package io.github.composefluent.winrt.runtime
 
+import java.lang.foreign.Arena
+import java.lang.foreign.FunctionDescriptor
+import java.lang.foreign.Linker
+import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.ref.Reference
+import java.nio.file.Path
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -9,9 +15,165 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class JvmNativeBridgeTest {
+    @Test
+    fun bundled_bridge_recognizes_string_box_ownership() {
+        if (System.getProperty("kotlin.winrt.jvmBridge") == "off") {
+            assertTrue(!PlatformValueBox.available)
+        } else if (PlatformRuntime.isWindows) {
+            assertTrue(checkNotNull(JvmNativeBridge.bindings).supportsStringBoxes)
+        }
+    }
+
     @WinRTProjectedInterface
     private interface CompactProjection
     private class CompactTarget : CompactProjection
+
+    @Test
+    fun primary_reference_in_a_component_image_is_learned_on_first_projection() {
+        val path = System.getProperty("kotlin.winrt.test.propertyPicFixture") ?: return
+        RuntimeScope.initializeMultithreaded().use {
+            Arena.ofConfined().use { arena ->
+                val image = SymbolLookup.libraryLookup(Path.of(path), arena)
+                val make = Linker.nativeLinker().downcallHandle(
+                    image.find("make_int_box").orElseThrow(), FunctionDescriptor.of(JAVA_LONG),
+                )
+                fun box() = RawAddress(make.invokeExact() as Long)
+                val iid = Guid("376ade4d-5ed2-4bb3-87ab-e26471dab22b")
+                val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+                    PlatformAbi.writePointer(args.single() as RawAddress, box())
+                    0
+                }
+                WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter)))).use { host ->
+                    host.createReference(iid).use { owner ->
+                        assertEquals(789, readOwnedInspectable(owner, 6))
+                        acquireNativeStructScratchFrame(16, 8).use { frame ->
+                            val raw = box()
+                            val hit = propertyRead(raw, -5, 4, frame.pointer)
+                            if (hit <= 0) WinRTPlatformApi.releaseRaw(raw)
+                            assertEquals(4, hit)
+                            assertEquals(789, frame.readInt32Carrier())
+                        }
+                        assertEquals(789, readOwnedInspectable(owner, 6))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun borrowedAgileHandlerRetainsOneReferenceUntilClosed() {
+        if (!PlatformRuntime.isWindows) return
+        val id = Guid("6ed0cd68-7b54-4934-aba9-0d430140fa60")
+        val descriptor = WinRTDelegateDescriptor(id, emptyList())
+        ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) { _, _, _, _, _, _, _ -> 0 }.use { entry ->
+            val handle = WinRTDelegateBridge.createDelegateStatic(descriptor, Any(), entry.pointer)
+            handle.createReference().use { owner ->
+                val pointer = owner.pointer.asRawAddress()
+                fun count(): UInt {
+                    WinRTPlatformApi.addRefRaw(pointer)
+                    return WinRTPlatformApi.releaseRaw(pointer)
+                }
+                val initial = count()
+                val handler = object : WinRTBorrowedDelegateReference(pointer, id) {}
+                handler.use {
+                    assertTrue(it.hasEmbeddedOwner)
+                    assertEquals(initial + 1u, count())
+                    assertEquals(pointer, it.pointer.asRawAddress())
+                }
+                assertEquals(initial, count())
+            }
+            handle.close()
+        }
+    }
+
+    @Test
+    fun weakObserverSupportsIUnknownAndSurvivesSourceRetirement() {
+        if (!PlatformRuntime.isWindows) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val bridge = JvmNativeBridge.isAvailable
+        val before = if (bridge) CompactWeakHandles.live else 0
+        val iid = Guid("65d3fe03-4710-41ea-b257-86989474a1d7")
+        ComWrappersSupport.registerStaticCcwDefinition(CompactTarget::class, WinRTCcwDefinition(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())),
+            defaultInterfaceId = iid,
+        ))
+        fun abandon(): Pair<java.lang.ref.WeakReference<Any>, WeakReferenceReference> {
+            val target = CompactTarget()
+            val lease = ComWrappersSupport.createCCWForObjectForMarshaling(
+                target, iid, declaredReferenceArrayElementType = null, callScoped = true,
+            )
+            return lease.use {
+                val owned = tryQueryComInterface(it.abi, iid)
+                IUnknownReference(owned.asRawComPtr(), iid).use { owner ->
+                    val first = checkNotNull(owner.tryGetWeakReference()).use { weak ->
+                        val ptr = weak.pointer.asRawAddress()
+                        for (id in listOf(IID.IUnknown, IID.IWeakReference)) {
+                            val queried = tryQueryComInterface(ptr, id)
+                            assertEquals(ptr, queried)
+                            disposeComAbi(queried)
+                        }
+                        assertEquals(RawAddress.Null, tryQueryComInterface(ptr, iid))
+                        if (bridge) {
+                            assertEquals(2u, WinRTPlatformApi.addRefRaw(ptr))
+                            assertEquals(1u, WinRTPlatformApi.releaseRaw(ptr))
+                        }
+                        checkNotNull(weak.resolve(iid)).use { resolved -> assertEquals(owned, resolved.pointer.asRawAddress()) }
+                        checkNotNull(owner.tryGetWeakReference()).use { other ->
+                            assertTrue(other.pointer != weak.pointer)
+                        }
+                        ptr
+                    }
+                    if (bridge) {
+                        checkNotNull(owner.tryGetWeakReference()).use { weak ->
+                            assertEquals(first, weak.pointer.asRawAddress())
+                        }
+                        // Keep the first observer busy while another thread calls
+                        // the same source. The overlap must not replace its cache.
+                        checkNotNull(owner.tryGetWeakReference()).use { active ->
+                            val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+                            try {
+                                val other = executor.submit<RawAddress> {
+                                    acquireNativeScalarScratchFrame().use { frame ->
+                                        val hr = JvmNativeBridge.getWeakReference(owned.value, frame.pointer.value)
+                                        assertEquals(0, hr)
+                                        RawAddress(frame.readInt64())
+                                    }
+                                }.get(10, TimeUnit.SECONDS)
+                                try {
+                                    assertTrue(other != RawAddress.Null && other != active.pointer.asRawAddress())
+                                } finally {
+                                    disposeComAbi(other)
+                                }
+                            } finally {
+                                executor.shutdownNow()
+                            }
+                        }
+                        checkNotNull(compactHostOrNull(owned.value, target))
+                    }
+                    val retained = checkNotNull(owner.tryGetWeakReference())
+                    if (bridge) assertEquals(first, retained.pointer.asRawAddress())
+                    java.lang.ref.WeakReference<Any>(target) to retained
+                }
+            }
+        }
+        try {
+            val (target, observer) = abandon()
+            observer.use {
+                for (attempt in 1..100) {
+                    System.gc()
+                    Thread.sleep(20)
+                    if (target.refersTo(null)) break
+                }
+                assertTrue(target.refersTo(null))
+                assertEquals(null, it.resolve(iid))
+                ComWrappersSupport.clearRegistriesForTests()
+                assertEquals(null, it.resolve(iid))
+            }
+            if (bridge) assertTrue(CompactWeakHandles.live <= before)
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
 
     @Test
     fun compactCallsRaceWithNativeCopiesAndAdoption() {
@@ -235,20 +397,20 @@ class JvmNativeBridgeTest {
                     val chars = frame.utf16Chars.value
                     val b = JvmNativeBridge
                     assertEquals(1, b.mapHasKeyUtf16(obj, 6, chars, value.length))
-                    assertEquals(1L shl 32, b.mapTryLookupUtf16(obj, 6, 7, chars, value.length, out.value))
+                    assertEquals(3L shl 32, b.mapTryLookupUtf16(obj, 6, 7, chars, value.length, out.value, MAP_PREFER_HAS_KEY, 0L))
                     assertEquals(pointer, PlatformAbi.readPointer(out))
                     assertEquals(33L, b.vectorIndexOfUtf16(obj, 8, chars, value.length))
                     frame.initializeReference(value.length)
                     val handle = frame.handle.value
                     assertEquals(1, b.mapHasKeyHString(obj, 6, handle))
-                    assertEquals(1L shl 32, b.mapTryLookupHString(obj, 6, 7, handle, out.value))
+                    assertEquals(3L shl 32, b.mapTryLookupHString(obj, 6, 7, handle, out.value, MAP_PREFER_HAS_KEY, 0L))
                     assertEquals(pointer, PlatformAbi.readPointer(out))
                     assertEquals(33L, b.vectorIndexOfHString(obj, 8, handle))
                     expected = "absent"
                     assertEquals(0, b.mapHasKeyHString(obj, 6, handle))
-                    assertEquals(0L, b.mapTryLookupHString(obj, 6, 7, handle, out.value))
+                    assertEquals(0L, b.mapTryLookupHString(obj, 6, 7, handle, out.value, MAP_PREFER_HAS_KEY, 0L))
                     assertEquals(1L, b.vectorIndexOfHString(obj, 8, handle) ushr 32)
-                    assertEquals(0L, b.mapTryLookupUtf16(obj, 6, 7, chars, value.length, out.value))
+                    assertEquals(0L, b.mapTryLookupUtf16(obj, 6, 7, chars, value.length, out.value, MAP_PREFER_HAS_KEY, 0L))
                 }
             }
             assertEquals(8, lookups)
@@ -256,7 +418,7 @@ class JvmNativeBridgeTest {
             slot(6, p, p) { failure }
             slot(8, p, p, p) { failure }
             assertEquals(failure, JvmNativeBridge.mapHasKeyHString(obj, 6, 0L))
-            assertEquals(failure.toUInt().toLong(), JvmNativeBridge.mapTryLookupHString(obj, 6, 7, 0L, out.value))
+            assertEquals(failure.toUInt().toLong(), JvmNativeBridge.mapTryLookupHString(obj, 6, 7, 0L, out.value, MAP_PREFER_HAS_KEY, 0L))
             assertEquals(failure, winRTPackedScalarResultHResult(JvmNativeBridge.vectorIndexOfHString(obj, 8, 0L)))
         }
     }

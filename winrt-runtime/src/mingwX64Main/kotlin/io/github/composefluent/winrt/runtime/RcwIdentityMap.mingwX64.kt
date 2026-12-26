@@ -42,6 +42,7 @@ private const val RESUME_SWEEP = 2
 // on the following collection. Allow room for both cohorts in the shard budget.
 // A retained population still has to double before it requests another GC.
 private const val INITIAL_OWNERS_PER_SHARD = 512
+private const val OWNED_COM_COLLECTION_BUDGET_PER_SHARD = INITIAL_OWNERS_PER_SHARD
 
 // Closed interfaces share one table. Give it the same initial population
 // budget as all ordinary identity shards together.
@@ -52,7 +53,7 @@ private const val INITIAL_CLOSED_IDENTITIES = INITIAL_OWNERS_PER_SHARD * RCW_SHA
 private val collectionRequestedBy = atomic(0L)
 
 // Win64 user-space external weak handles leave their sign bit available to mark an owned COM reference.
-private fun ownsDelegate(bits: Long): Boolean = bits < 0L
+private fun ownsComReference(bits: Long): Boolean = bits < 0L
 
 private fun fingerprint(hash: Long): Long = ((hash ushr 32) and 0x7fL) or 0x80L
 
@@ -63,7 +64,7 @@ private fun zeroByteBits(word: Long): Long =
 
 internal actual const val supportsConditionalRcwPublication: Boolean = true
 
-// Startup-only scheduling for weak identities is independent of delegate ownership.
+// Startup-only scheduling for weak identities is independent of COM ownership.
 @OptIn(ExperimentalStdlibApi::class)
 private object IdentityHeap {
     @Volatile var awaitingFirstCollection = GC.lastGCInfo == null
@@ -107,8 +108,19 @@ internal actual class RcwIdentityMap actual constructor() {
         withShard(key) { store, hash -> store.tryPublishScoped(key, hash, value) }
     actual fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean =
         withShard(key) { store, hash -> store.retireUnobserved(key, hash, value, activation) }
+    actual fun tryPublishOwnedAgileObject(key: Long, target: IWinRTObject): Boolean {
+        if (key == 0L || !useTableOwnedDelegateResults) return false
+        // Eviction reads this property under the shard lock. Custom accessors
+        // can reenter the map, acquire the object lock or return a different owner.
+        if (target !is WinRTObjectBase<*> && target !is InspectableReference) return false
+        val reference = target.nativeObject
+        if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != key) return false
+        return withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, reference) }
+    }
+    actual fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean) =
+        withShard(key) { store, hash -> store.detachIdentityOwnership(key, hash, target, persist) }
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean =
-        target.hasUnpublishedBinding() && withShard(key) { store, hash -> store.tryPublishOwnedDelegate(key, hash, target) }
+        target.hasUnpublishedBinding() && withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, null) }
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
         withShard(key) { store, hash -> store.detachIdentityOwnership(key, hash, target, persist) }
     actual fun removeIfSame(key: Long, expected: Any): Boolean =
@@ -241,15 +253,15 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         if (retiredPointers == null) releaseRcwStorageLock(lockWord) else unlockAndReleasePointers()
     }
 
-    private var ownedDelegateCount = 0
-    private var nextOwnershipCollection = INITIAL_OWNERS_PER_SHARD
+    private var ownedComCount = 0
+    private var nextOwnershipCollection = OWNED_COM_COLLECTION_BUDGET_PER_SHARD
 
     // Kotlin/Native schedules collections from its own heap. The COM objects held
     // by these weak entries live outside it. After a sweep, budget new growth
     // against the survivors so a large retained cohort does not repeatedly collect.
     private fun budgetOwnershipGrowth() {
-        val growth = maxOf(ownedDelegateCount, INITIAL_OWNERS_PER_SHARD)
-        nextOwnershipCollection = minOf(Int.MAX_VALUE.toLong(), ownedDelegateCount.toLong() + growth).toInt()
+        val growth = maxOf(ownedComCount, OWNED_COM_COLLECTION_BUDGET_PER_SHARD)
+        nextOwnershipCollection = minOf(Int.MAX_VALUE.toLong(), ownedComCount.toLong() + growth).toInt()
     }
 
     private fun deferPointer(key: Long) {
@@ -287,7 +299,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         return try { action() } finally { exit() }
     }
     // Under the map lock a live slot holds either an external weak handle or a
-    // published reader. The sign bit tracks delegate ownership in either form.
+    // published reader. The sign bit tracks COM ownership in either form.
     private inner class Slots(val size: Int) {
         // Under the storage lock, only between complete sweeps of this table.
         var sparseSurvivors = 0
@@ -475,14 +487,14 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             else dereferenceExternalRCRefOrNull(nativeAddressBits(bits and Long.MAX_VALUE))
         }
 
-        // The sign bit records delegate ownership. Transfer a separate
+        // The sign bit records COM ownership. Transfer a separate
         // Cleaner only when a live target loses its entry or exports its ComPtr.
         fun prepareReplacement(index: Int, current: Any?) {
             val bits = handle(index)
-            if (!ownsDelegate(bits)) return
-            if (current == null) deferPointer(key(index)) else (current as WinRTGeneratedDelegateReference).detachBindingFromIdentity(persist = true)
+            if (!ownsComReference(bits)) return
+            if (current == null) deferPointer(key(index)) else detachOwned(current as IWinRTObject, persist = true)
             setHandle(index, bits and Long.MAX_VALUE)
-            ownedDelegateCount--
+            ownedComCount--
         }
 
         // A cleared external weak handle never becomes live again. Do not resolve
@@ -490,17 +502,22 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         fun prepareDead(index: Int) = prepareReplacement(index, null)
 
         fun detachAllOwned() = forEachLive { index ->
-            if (ownsDelegate(handle(index))) prepareReplacement(index, value(index))
+            if (ownsComReference(handle(index))) prepareReplacement(index, value(index))
         }
 
-        fun detachTarget(index: Int, target: WinRTGeneratedDelegateReference, persist: Boolean) {
+        private fun detachOwned(target: IWinRTObject, persist: Boolean) {
+            if (target is WinRTGeneratedDelegateReference) target.detachBindingFromIdentity(persist)
+            else target.nativeObject.detachEmbeddedFromIdentity(target, persist)
+        }
+
+        fun detachTarget(index: Int, target: IWinRTObject, persist: Boolean) {
             val bits = handle(index)
-            if (!ownsDelegate(bits)) return
+            if (!ownsComReference(bits)) return
             val weak = bits and Long.MAX_VALUE
             if (value(index) !== target) return
-            target.detachBindingFromIdentity(persist)
+            detachOwned(target, persist)
             setHandle(index, weak)
-            ownedDelegateCount--
+            ownedComCount--
             if (!persist) retireEntry(this, index)
         }
 
@@ -809,7 +826,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     val closedSize: Int get() = withLock { count }
     val capacity: Int get() = lookupSlots.size
 
-    fun tryPublishOwnedDelegate(key: Long, hash: Long, target: WinRTGeneratedDelegateReference): Boolean {
+    fun tryPublishOwned(key: Long, hash: Long, target: IWinRTObject, reference: ComObjectReference?): Boolean {
         val requestCollection = withLock {
             assistGcCleanup()
             observeActive(key, hash)
@@ -822,10 +839,15 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             }
             if (found >= 0) slots.prepareDead(index)
             val handle = createUnretainedExternalRCRef(target)
-            target.transferBindingToIdentity()
+            if (reference == null) {
+                (target as WinRTGeneratedDelegateReference).transferBindingToIdentity()
+            } else if (!reference.transferEmbeddedToIdentity(target)) {
+                disposeExternalRCRef(handle)
+                return false
+            }
             storeEntry(index, key, hash, handle.toLong() or Long.MIN_VALUE, replacing = found >= 0)
-            ownedDelegateCount++
-            if (ownedDelegateCount < nextOwnershipCollection) return@withLock false
+            ownedComCount++
+            if (ownedComCount < nextOwnershipCollection) return@withLock false
             budgetOwnershipGrowth()
             // Claim while cleanup is armed and before a clear can empty this shard.
             useTableOwnedDelegateResults && collectionRequestedBy.compareAndSet(0L, lockWord)
@@ -834,7 +856,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         return true
     }
 
-    fun detachIdentityOwnership(key: Long, hash: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) = withLock {
+    fun detachIdentityOwnership(key: Long, hash: Long, target: IWinRTObject, persist: Boolean) = withLock {
         val index = slots.locate(key, hash)
         if (index >= 0) slots.detachTarget(index, target, persist)
     }
@@ -988,7 +1010,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         lookupSlots = next
         lastReadKeys.fill(0L)
         repeatedReadSlots = 0
-        nextOwnershipCollection = INITIAL_OWNERS_PER_SHARD
+        nextOwnershipCollection = OWNED_COM_COLLECTION_BUDGET_PER_SHARD
         count = 0
         occupied = 0
         sweepGroupCursor = 0
@@ -1129,6 +1151,7 @@ internal actual open class RcwIdentityReference(actual val key: Long, value: Any
 
     internal fun retire() {
         weakTarget = null
+        bumpRcwInvalidationEpoch()
     }
 }
 

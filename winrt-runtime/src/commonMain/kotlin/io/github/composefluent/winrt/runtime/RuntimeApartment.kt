@@ -6,17 +6,20 @@ import kotlinx.atomicfu.atomic
 internal class RuntimeApartment private constructor(val token: RawAddress, private val type: ApartmentType) {
     private var depth = 1
     private var callback: SharedContextCallback? = null
+    private val pressure = if (type == ApartmentType.SingleThreaded) staReferencePressure() else null
 
     // CoGetObjectContext gives each caller an owning pointer to the same context.
     // Keep one COM owner for this token and lend its callback to captured references.
     // Only this thread creates leases. Final release of a lease can occur on another thread.
     fun acquireCallback(): ContextCallbackReference? {
         val shared = callback ?: Context.readContextCallback(true, ::SharedContextCallback)?.also { callback = it }
+        if (shared != null) pressure?.observe(shared.captures)
         return shared?.retainCapture()
     }
 
     private class SharedContextCallback(pointer: RawAddress) : ContextCallbackReference(pointer) {
         private val leases = atomic(1) // one pin belongs to the initializing thread
+        val captures: Int get() = leases.value - 1
         val hasCapturedReferences: Boolean get() = leases.value > 1
 
         fun retainCapture(): ContextCallbackReference {
@@ -68,3 +71,9 @@ internal class RuntimeApartment private constructor(val token: RawAddress, priva
         }
     }
 }
+
+internal fun interface StaReferencePressure {
+    fun observe(captures: Int)
+}
+
+internal expect fun staReferencePressure(): StaReferencePressure?

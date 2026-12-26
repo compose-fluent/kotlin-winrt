@@ -2,22 +2,53 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
 
+private object UnpublishedEmbeddedRegistration
+private object ReleasedEmbeddedRegistration
+
 open class ComObjectReference internal constructor(
     private val initialOwner: ComPtr?,
     id: Guid?,
     private val embeddedPointer: RawComPtr,
     consumeOnFailure: Boolean = false,
+    unpublished: Boolean = false,
 ) : AutoCloseable {
     internal constructor(directOwner: ComPtr?) : this(directOwner, null, PlatformAbi.nullComPtr)
 
     private val embeddedId = if (initialOwner == null) id else null
     private val leases = atomic(0)
     private var promoted: ComPtr? = null
-    private var registration: Any? = if (embeddedId == null) null else try {
+    // The table weakly observes the wrapper. Retaining its nativeObject must keep
+    // that same wrapper alive until the tracing collector can reclaim both.
+    private val registration = atomic<Any?>(if (embeddedId == null) null else if (unpublished) {
+        UnpublishedEmbeddedRegistration
+    } else try {
         registerEmbeddedPointer(this, embeddedPointer.asRawAddress())
     } catch (failure: Throwable) {
         if (consumeOnFailure) ComWrappersSupport.failOwnedProjection(embeddedPointer.asRawAddress(), failure)
         throw failure
+    })
+
+    internal val isUnpublishedEmbeddedAgile: Boolean
+        get() = registration.value === UnpublishedEmbeddedRegistration
+
+    internal fun ownsEmbeddedIdentity(target: IWinRTObject): Boolean = registration.value === target
+
+    internal fun transferEmbeddedToIdentity(target: IWinRTObject): Boolean =
+        registration.compareAndSet(UnpublishedEmbeddedRegistration, target)
+
+    internal fun persistUnpublishedEmbeddedRegistration() {
+        if (isUnpublishedEmbeddedAgile) replaceRegistration(UnpublishedEmbeddedRegistration)
+    }
+
+    private fun replaceRegistration(expected: Any) {
+        val cleaner = registerEmbeddedPointer(this, embeddedPointer.asRawAddress())
+        if (!registration.compareAndSet(expected, cleaner)) disarmEmbeddedPointer(cleaner)
+    }
+
+    // Called under the shard lock. Never enter the object lock here.
+    internal fun detachEmbeddedFromIdentity(target: IWinRTObject, persist: Boolean) {
+        if (persist) replaceRegistration(target)
+        else check(registration.compareAndSet(target, UnpublishedEmbeddedRegistration))
     }
 
     // Older inlined callers interpret a null directOwner as a generated delegate.
@@ -45,12 +76,19 @@ open class ComObjectReference internal constructor(
         return withObjectReferenceLock(this) {
             promoted?.let { return it }
             // A late inspection must not resurrect an already released pointer.
-            if (leases.value < 0) {
+            if (leases.value < 0 || registration.value === ReleasedEmbeddedRegistration) {
                 return ComPtr.create(embeddedPointer, embeddedId!!, ComOwnershipMode.Borrowed, knownFreeThreaded = true)
                     .also { it.close() }
             }
-            val owner = exportEmbeddedPointer(embeddedId!!, embeddedPointer, registration!!)
-            registration = null
+            var current = registration.value
+            while (current is IWinRTObject || current === UnpublishedEmbeddedRegistration) {
+                if (current is IWinRTObject) {
+                    ComWrappersSupport.detachEmbeddedIdentityOwnership(embeddedPointer.value, current, persist = true)
+                } else persistUnpublishedEmbeddedRegistration()
+                current = registration.value
+            }
+            val owner = exportEmbeddedPointer(embeddedId!!, embeddedPointer, checkNotNull(current))
+            registration.value = null
             promoted = owner
             // Close is excluded by the lock. Calls may enter or leave until this
             // CAS publishes their exact count together with the detached owner.
@@ -73,13 +111,23 @@ open class ComObjectReference internal constructor(
     )
 
     private fun releaseEmbedded() {
-        disarmEmbeddedPointer(registration!!)
-        registration = null
-        releaseAfterTracking { disposeComAbi(embeddedPointer.asRawAddress()) }
+        while (true) {
+            val current = registration.value ?: return
+            if (current === ReleasedEmbeddedRegistration) return
+            if (current is IWinRTObject) {
+                ComWrappersSupport.detachEmbeddedIdentityOwnership(embeddedPointer.value, current, persist = false)
+                continue
+            }
+            if (!registration.compareAndSet(current, ReleasedEmbeddedRegistration)) continue
+            if (current !== UnpublishedEmbeddedRegistration) disarmEmbeddedPointer(current)
+            releaseAfterTracking { disposeComAbi(embeddedPointer.asRawAddress()) }
+            return
+        }
     }
 
     private fun closeOwner() {
         initialOwner?.let { return it.close() }
+        bumpRcwInvalidationEpoch()
         var immediate = false
         var owner: ComPtr? = null
         withObjectReferenceLock(this) {
@@ -509,6 +557,15 @@ open class ComObjectReference internal constructor(
 }
 
 open class IUnknownReference : ComObjectReference {
+    internal constructor(pointer: RawComPtr, iid: Guid, unpublished: Boolean) :
+        this(pointer, iid, WinRTObjectReferenceMarshalingType.Unknown, unpublished)
+
+    internal constructor(
+        pointer: RawComPtr, iid: Guid, policy: WinRTObjectReferenceMarshalingType, unpublished: Boolean,
+    ) : super(
+        classifyProjectedOwner(pointer, iid, policy), iid, pointer,
+        consumeOnFailure = true, unpublished = unpublished,
+    )
     internal constructor(comPtr: ComPtr?) : super(comPtr)
     internal constructor(interfaceId: Guid, ownedAgilePointer: RawComPtr) :
         super(null, interfaceId, ownedAgilePointer, consumeOnFailure = true)
@@ -609,6 +666,10 @@ private fun classifyProjectedOwner(raw: RawComPtr, id: Guid, type: WinRTObjectRe
 }
 
 class InspectableReference : ComObjectReference, IWinRTObject {
+    internal constructor(
+        pointer: RawComPtr, iid: Guid, type: WinRTObjectReferenceMarshalingType, unpublished: Boolean,
+    ) : super(classifyProjectedOwner(pointer, iid, type), iid, pointer, consumeOnFailure = true, unpublished = unpublished)
+
     internal constructor(comPtr: ComPtr) : super(comPtr)
 
     /**

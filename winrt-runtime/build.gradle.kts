@@ -21,6 +21,7 @@ val buildJvmNativeBridgeWinX64 by tasks.registering(Exec::class) {
     inputs.files(
         "src/nativeInterop/cinterop/com_agility.h",
         "src/nativeInterop/cinterop/property_value_pic.h",
+        "src/nativeInterop/cinterop/map_lookup.h",
         "src/nativeInterop/cinterop/kotlin_winrt_value_box.h",
         "src/nativeInterop/cinterop/type_name_match.h",
         script, "src/jvmNative/c/kotlin_winrt_bridge.c",
@@ -30,6 +31,16 @@ val buildJvmNativeBridgeWinX64 by tasks.registering(Exec::class) {
     outputs.cacheIf { true }
     commandLine("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.asFile,
         "-OutputDirectory", bridgeDirectory.get().asFile)
+}
+
+val buildPropertyPicFixture by tasks.registering(Exec::class) {
+    enabled = buildBridge
+    val script = layout.projectDirectory.file("scripts/Build-JvmNativeBridge.ps1")
+    val output = layout.buildDirectory.dir("generated/propertyPicFixture")
+    inputs.files(script, "src/jvmTest/cpp/PropertyPicFixture.cpp")
+    outputs.dir(output)
+    commandLine("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.asFile,
+        "-OutputDirectory", output.get().asFile, "-TestFixture")
 }
 
 // Runtime validation includes the value/signature foundation that it exports.
@@ -150,6 +161,13 @@ kotlin {
         testRuns.named("test") {
             executionTask.configure {
                 useJUnit()
+                if (buildBridge) {
+                    dependsOn(buildPropertyPicFixture)
+                    val fixture = buildPropertyPicFixture.get().outputs.files.singleFile
+                        .resolve("runtimes/win-x64/native/PropertyPicFixture.dll")
+                    inputs.file(fixture)
+                    systemProperty("kotlin.winrt.test.propertyPicFixture", fixture.absolutePath)
+                }
                 systemProperty("kotlin.winrt.jvmBridge", providers.systemProperty("kotlin.winrt.jvmBridge").getOrElse("on"))
                 systemProperty("kotlin.winrt.test.bridgeBuilt", buildBridge)
             }
@@ -242,6 +260,7 @@ tasks.named("cinteropWinrtComMingwX64") {
         "src/nativeInterop/cinterop/type_name_match.h",
         "src/nativeInterop/cinterop/com_agility.h",
         "src/nativeInterop/cinterop/property_value_pic.h",
+        "src/nativeInterop/cinterop/map_lookup.h",
         "src/nativeInterop/cinterop/kotlin_winrt_value_box.h",
         "src/nativeInterop/cinterop/kotlin_winrt_full_ccw.h",
         "src/nativeInterop/cinterop/kotlin_winrt_pointer_cleaner.h",

@@ -66,6 +66,8 @@ internal expect class RcwIdentityMap() {
     fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean
     // Only abandoned activations contribute to the Native startup collection.
     fun retireUnobserved(key: Long, value: Any, activation: Boolean): Boolean
+    fun tryPublishOwnedAgileObject(key: Long, target: IWinRTObject): Boolean
+    fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean)
     fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean
     fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean)
     fun removeIfSame(key: Long, expected: Any): Boolean

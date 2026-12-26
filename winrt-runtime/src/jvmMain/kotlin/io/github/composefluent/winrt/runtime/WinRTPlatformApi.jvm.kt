@@ -115,20 +115,6 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val windowsCreateStringHeapHandle: MethodHandle by lazy {
-        downcall(
-            combaseLookup,
-            "WindowsCreateString",
-            FunctionDescriptor.of(
-                ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS,
-                ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS,
-            ),
-            Linker.Option.critical(true),
-        )
-    }
-
     private val windowsCreateStringReferenceHandle: MethodHandle by lazy {
         downcall(
             combaseLookup,
@@ -140,7 +126,6 @@ actual object WinRTPlatformApi {
                 ValueLayout.ADDRESS,
                 ValueLayout.ADDRESS,
             ),
-            Linker.Option.critical(false),
         )
     }
 
@@ -151,7 +136,6 @@ actual object WinRTPlatformApi {
             combaseLookup,
             "WindowsDeleteString",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
-            Linker.Option.critical(false),
         )
     }
 
@@ -163,7 +147,6 @@ actual object WinRTPlatformApi {
                 ValueLayout.JAVA_INT,
                 ValueLayout.ADDRESS,
             ),
-            Linker.Option.critical(false),
         )
     }
 
@@ -172,7 +155,6 @@ actual object WinRTPlatformApi {
             combaseLookup,
             "WindowsGetStringRawBuffer",
             FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
-            Linker.Option.critical(false),
         )
     }
 
@@ -185,7 +167,6 @@ actual object WinRTPlatformApi {
                 ValueLayout.ADDRESS,
                 ValueLayout.ADDRESS,
             ),
-            Linker.Option.critical(false),
         )
     }
 
@@ -234,7 +215,6 @@ actual object WinRTPlatformApi {
                 ValueLayout.JAVA_INT,
                 ValueLayout.ADDRESS,
             ),
-            Linker.Option.critical(false),
         )
     }
 
@@ -425,7 +405,6 @@ actual object WinRTPlatformApi {
             FunctionDescriptor.of(
                 ValueLayout.JAVA_INT,
             ),
-            Linker.Option.critical(false),
         )
     }
 
@@ -866,11 +845,6 @@ actual object WinRTPlatformApi {
         }
     }
 
-    internal fun windowsCreateStringHeap(chars: MemorySegment, length: Int, out: MemorySegment): Int {
-        ensureWindows()
-        return windowsCreateStringHeapHandle.invokeExact(chars, length, out) as Int
-    }
-
     fun windowsCreateString(
         utf16Chars: MemorySegment,
         length: Int,
@@ -1047,13 +1021,12 @@ actual object WinRTPlatformApi {
         lookup: SymbolLookup,
         symbolName: String,
         descriptor: FunctionDescriptor,
-        vararg options: Linker.Option,
     ): MethodHandle {
         ensureWindows()
         val symbol = lookup.find(symbolName).orElseThrow {
             IllegalStateException("Missing Win32 symbol: $symbolName")
         }
-        return linker.downcallHandle(symbol, descriptor, *options)
+        return linker.downcallHandle(symbol, descriptor)
     }
 
     private fun optionalDowncall(
@@ -1346,9 +1319,11 @@ internal actual inline fun <T> withVtablePointerResult(
 ): T {
     // The frame already owns a sized segment. Keep it alive through conversion
     // and avoid reconstructing a second segment from the output address.
-    val frame = acquireNativeScalarScratchFrame()
+    val frame = acquireNativeScalarScratchFrame(clear = true)
     return try {
-        val hr = ComVtableInvoker.invokeArgs(instance, slot, index, frame.pointer)
+        val hr = if (JvmNativeBridge.isAvailable) {
+            JvmNativeBridge.getIndexedWord64(instance.value, slot, index.toInt(), frame.pointer.value)
+        } else ComVtableInvoker.invokeArgs(instance, slot, index, frame.pointer)
         consume(hr, frame.readPointer())
     } finally {
         frame.close()

@@ -8,11 +8,10 @@ sealed interface WinRTObjectReferenceOwner
  * Its callable Kotlin object owns the reference, including any apartment-specific state.
  */
 abstract class WinRTBorrowedDelegateReference protected constructor(pointer: RawAddress, interfaceId: Guid) :
-    IUnknownReference(
-        createProjectedResultOwner(
-            retainBorrowedComPointer(pointer.asRawComPtr()), interfaceId, WinRTObjectReferenceMarshalingType.Unknown,
-        ),
-    ), IWinRTObject {
+    // The callback itself is the reference. An agile handler needs only its
+    // embedded count and finalizer, while apartment-bound handlers keep a ComPtr.
+    IUnknownReference(retainBorrowedComPointer(pointer.asRawComPtr()), interfaceId, unpublished = false),
+    IWinRTObject {
     final override val nativeObject: IUnknownReference get() = this
 }
 

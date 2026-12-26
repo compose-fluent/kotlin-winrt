@@ -2078,6 +2078,131 @@ class ValueBoxingTest {
         tasks.forEach { it.await() }
     }
 
+    private data class StringPair(val left: String, val number: Int, val right: String)
+
+    @Test
+    fun string_slots_survive_independent_reads_and_pool_reuse() {
+        if (!PlatformRuntime.isWindows) return
+        val adapter = object : NativeStructAdapter<StringPair> {
+            override val layout = NativeStructLayout.sequential(
+                NativeScalarFieldSpec("left", NativeStructScalarKind.ADDRESS),
+                NativeScalarFieldSpec("number", NativeStructScalarKind.INT32),
+                NativeScalarFieldSpec("right", NativeStructScalarKind.ADDRESS),
+            )
+            override fun read(source: RawAddress) = StringPair(
+                NativeStringMarshaller.fromAbi(PlatformAbi.readPointer(source)),
+                PlatformAbi.readInt32(PlatformAbi.slice(source, 8, 4)),
+                NativeStringMarshaller.fromAbi(PlatformAbi.readPointerAt(source, 2)),
+            )
+            override fun write(value: StringPair, destination: RawAddress) {
+                PlatformAbi.zeroBytes(destination, layout.sizeBytes)
+                writeOwnedHString(destination, value.left)
+                try {
+                    PlatformAbi.writeInt32(PlatformAbi.slice(destination, 8, 4), value.number)
+                    writeOwnedHString(PlatformAbi.slice(destination, 16, 8), value.right)
+                } catch (failure: Throwable) {
+                    disposeAbi(destination)
+                    throw failure
+                }
+            }
+            override fun disposeAbi(source: RawAddress) {
+                NativeStringMarshaller.disposeAbi(PlatformAbi.readPointer(source))
+                NativeStringMarshaller.disposeAbi(PlatformAbi.readPointerAt(source, 2))
+            }
+        }
+        try {
+            WinRTValueBoxingRegistration.registerHStringStruct(StringPair::class, "Test.StringPair",
+                "struct(Test.StringPair;string;i4;string)", adapter, emptyArray<StringPair>()::class, 5)
+            val iid = assertNotNull(ValueBoxingMetadata.referenceInterfaceIdForValue(StringPair("", 0, "")))
+            val factory = WinRTReferenceProjection.prepareStructArgument<StringPair>(iid)
+            val compact = PlatformValueBox.available && !FeatureSwitches.traceCcw
+            var previous: RawAddress? = null
+            PlatformAbi.confinedScope().use { scope ->
+                val out = PlatformAbi.allocateBytes(scope, 24, 8)
+                repeat(80) { i ->
+                    val value = StringPair(if (i % 2 == 0) "" else "left$i", i, if (i % 3 == 0) "" else "right$i")
+                    val weak = factory.create(value).use { argument ->
+                        val p = argument.abi
+                        if (compact) {
+                            assertEquals(1u, probeValueBox(p))
+                            previous?.let { assertEquals(it, p) }
+                        } else assertNull(probeValueBox(p))
+                        previous = p
+                        repeat(2) {
+                            assertEquals(0, ComVtableInvoker.invokeArgs(p.asRawComPtr(), 6, out))
+                            try {
+                                assertEquals(value, adapter.read(out))
+                                assertEquals(value.left.isEmpty(), PlatformAbi.readPointer(out) == RawAddress.Null)
+                            } finally {
+                                adapter.disposeAbi(out)
+                            }
+                        }
+                        assertEquals(value, WinRTReferenceProjection.fromAbi(p, iid))
+                        IUnknownReference(p.asRawComPtr(), iid, preventReleaseOnDispose = true).use { ref ->
+                            for ((id, slot) in listOf(IID.IStringable to 6, IID.ICustomPropertyProvider to 8)) {
+                                ref.queryInterface(id).getOrThrow().use { face ->
+                                    assertEquals(0, ComVtableInvoker.invokeArgs(face.pointer, slot, out))
+                                    HString.fromHandle(PlatformAbi.readPointer(out), owner = true).use {
+                                        assertEquals(value.toString(), it.toKString())
+                                    }
+                                }
+                            }
+                            assertNotNull(ref.tryGetWeakReference())
+                        }
+                    }
+                    weak.use { if (compact) assertNull(it.resolve(iid)) }
+                    assertNull(probeValueBox(assertNotNull(previous)))
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun checked_out_boxes_keep_the_type_alive_after_descriptor_release() {
+        if (!PlatformValueBox.available) return
+        PlatformAbi.confinedScope().use { scope ->
+            val ids = PlatformAbi.allocateBytes(scope, 12 * 16L, 8)
+            val type = PlatformValueBox.prepare(ids.value, 0, 8, 0, -1, 8)
+            assertTrue(type != 0L)
+            val data = PlatformAbi.allocatePointerSlot(scope)
+            val boxes = List(40) { i ->
+                writeOwnedHString(data, "value$i")
+                RawAddress(PlatformValueBox.bytes(type, data.value)).also { assertTrue(it != RawAddress.Null) }
+            }
+            PlatformValueBox.release(type)
+            for ((i, box) in boxes.withIndex()) {
+                try {
+                    assertEquals(0, ComVtableInvoker.invokeArgs(box.asRawComPtr(), 6, data))
+                    assertEquals("value$i", consumeOwnedHString(PlatformAbi.readPointer(data)))
+                } finally {
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(box))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun compact_box_rejects_masks_extending_past_the_payload() {
+        if (!PlatformValueBox.available) return
+        PlatformAbi.confinedScope().use { scope ->
+            val ids = PlatformAbi.allocateBytes(scope, 12 * 16L, 8)
+            for (slot in 0..3) {
+                val flags = 8 shl slot
+                val size = (slot + 1) * 8
+                assertEquals(0L, PlatformValueBox.prepare(ids.value, 0, size - 1, 0, -1, flags))
+                val type = PlatformValueBox.prepare(ids.value, 0, size, 0, -1, flags)
+                assertTrue(type != 0L)
+                try {
+                    assertEquals(0L, PlatformValueBox.scalar(type, 0))
+                } finally {
+                    PlatformValueBox.release(type)
+                }
+            }
+        }
+    }
+
     private data class NonBlittable(val text: String)
 
     @Test

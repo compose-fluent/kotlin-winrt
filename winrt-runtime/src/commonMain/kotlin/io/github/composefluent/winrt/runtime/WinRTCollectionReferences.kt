@@ -60,17 +60,26 @@ internal expect fun <V> stringMapLookup(
     values: WinRTReferenceValueAdapter<V>,
 ): (String) -> V?
 
-// CsWinRT IDictionaryMethods/IReadOnlyDictionaryMethods.TryGetValue. A missing key
-// must not reach Lookup (notably XAML ResourceDictionary). Only Lookup's E_BOUNDS
-// means the key disappeared; a failure in HasKey must still propagate.
+internal expect fun bumpRcwInvalidationEpoch()
+
+@PublishedApi internal const val MAP_PREFER_HAS_KEY = 1
+@PublishedApi internal const val MAP_RELEASE_EXPECTED = 2
+@PublishedApi internal const val MAP_CHECK_NON_NULL = 4
+@PublishedApi internal const val MAP_FOUND = 1
+@PublishedApi internal const val MAP_ATTEMPTED = 2
+@PublishedApi internal const val MAP_MATCHED = 4
+@PublishedApi internal const val MAP_ADAPT = 8
+
 internal fun <T> ComPtr.tryGetProjectedMapValue(
     key: RawAddress,
     resultOut: RawAddress,
     adapter: WinRTReferenceValueAdapter<out T>,
     absent: T?,
+    preflight: Boolean = false,
 ): T? {
     val found = tryReadMapValue(adapter, { PlatformAbi.readPointer(resultOut) }) { instance ->
-        invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, key, resultOut)
+        invokeMapTryLookup(instance, WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup, key, resultOut,
+            if (preflight || preferHasKey) MAP_PREFER_HAS_KEY else 0, 0L)
     }
     return if (found) adapter.projectOwnedAbi(PlatformAbi.readPointer(resultOut)) else absent
 }
@@ -90,13 +99,14 @@ internal inline fun ComPtr.tryReadMapValue(
         try {
             val status = read(pointerForActiveCall())
             val hr = status.toInt()
-            val lookedUp = status ushr 32 != 0L
+            val bits = (status ushr 32).toInt()
+            if (bits and MAP_ADAPT != 0) preferHasKey = true
             if (hr < 0) {
                 // Capture the ABI error before the receiver's final Release.
-                if (lookedUp) values.rejectLookupValue(pointer(), hr)
+                if (bits and MAP_ATTEMPTED != 0) values.rejectLookupValue(pointer(), hr)
                 else WinRTPlatformApi.checkSucceededRaw(hr)
             }
-            found = lookedUp && hr >= 0
+            found = bits and MAP_FOUND != 0 && hr >= 0
         } catch (failure: Throwable) {
             ComWrappersSupport.rethrowAfterProjectionCleanup(failure) {
                 if (state != null) state.endCall() else endCompactCall()
@@ -105,7 +115,7 @@ internal inline fun ComPtr.tryReadMapValue(
         try {
             if (state != null) state.endCall() else endCompactCall()
         } catch (failure: Throwable) {
-            if (found) values.failElementRead(pointer(), failure)
+            if (found && !PlatformAbi.isNull(pointer())) values.failElementRead(pointer(), failure)
             throw failure
         }
         return found
@@ -134,9 +144,10 @@ internal inline fun <T> projectMapLookupResult(
     return projectWinRTLookupResult(hr, readResult(), project, absent)
 }
 
-/** Low word: HRESULT of the last call. High word: one if Lookup was called. */
+/** Low word: HRESULT of the last call. High word: lookup status bits. */
 internal expect fun invokeMapTryLookup(
     instance: RawComPtr, hasKeySlot: Int, lookupSlot: Int, key: RawAddress, resultOut: RawAddress,
+    flags: Int, expected: Long,
 ): Long
 
 open class WinRTCollectionReferenceBase : IUnknownReference {
@@ -183,13 +194,8 @@ open class WinRTCollectionReferenceBase : IUnknownReference {
     internal open fun <T> lookupProjectedOrNull(
         key: RawAddress, adapter: WinRTReferenceValueAdapter<out T>, absent: T? = null,
     ): T? = acquireNativeScalarScratchFrame(clear = true).use { frame ->
-        // A custom key marshaler already performed the virtual HasKey.
         throwIfDisposed()
-        val found = comPtr.tryReadMapValue(adapter, { frame.readPointer() }) { active ->
-            val hr = ComVtableInvoker.invokeArgs(active, WinRTCollectionSlots.MapLookup, key, frame.pointer)
-            (1L shl 32) or hr.toUInt().toLong()
-        }
-        if (found) adapter.projectOwnedAbi(frame.readPointer()) else absent
+        comPtr.tryGetProjectedMapValue(key, frame.pointer, adapter, absent)
     }
 
     protected fun <T> invokeLookupProjectedMethodWithObjectArg(

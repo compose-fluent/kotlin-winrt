@@ -46,19 +46,20 @@ internal object ActivationFactoryReferenceSupport {
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
         trackerResult: NativeStructScratchFrame? = null,
+        unpublished: Boolean = false,
     ): IInspectableReference {
         val raw = pointer.asRawComPtr()
         val agile = marshalingType === WinRTObjectReferenceMarshalingType.Agile && !PlatformAbi.isNull(raw)
-        val reference = if (agile) InspectableReference(raw, interfaceId, marshalingType)
+        val reference = if (agile) InspectableReference(raw, interfaceId, marshalingType, unpublished)
         else InspectableReference(ComPtr.createForOwnedAbi(raw, interfaceId, marshalingType))
         return ComWrappersSupport.withProjectionFailureCleanup(reference) {
-            if (agile) {
+            if (agile || trackerResult != null && marshalingType == WinRTObjectReferenceMarshalingType.Standard) {
                 try {
                     // The unpublished owner holds this default interface. A failed
                     // optional query needs neither call support nor a tracker source.
                     val tracker = if (trackerResult == null) tryQueryComInterface(pointer, IID.IReferenceTracker)
                     else trackerResult.readPointerAt(8).also { trackerResult.writePointerAt(8, RawAddress.Null) }
-                    if (!PlatformAbi.isNull(tracker)) reference.comPtr.consumeAgileActivationTracker(tracker)
+                    if (!PlatformAbi.isNull(tracker)) reference.comPtr.consumeActivationTracker(tracker)
                 } finally {
                     winRTKeepAlive(reference)
                 }

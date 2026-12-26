@@ -674,3 +674,5 @@ private class NativeFinalizationState(
         }
     }
 }
+
+internal actual abstract class PlatformProjectionCleanup actual constructor(target: Any?)

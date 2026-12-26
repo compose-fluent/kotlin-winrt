@@ -30,6 +30,9 @@ internal sealed class ComPtr private constructor(
         }
     }
 
+    @kotlin.concurrent.Volatile
+    @PublishedApi internal var preferHasKey = false
+
     private fun attachTracker(tracker: RawComPtr, objectReference: TrackerObjectReference) {
         support.attachReferenceTracker(
             trackerPointer = tracker,
@@ -318,7 +321,7 @@ internal sealed class ComPtr private constructor(
 
     // A successful optional query transfers one tracker reference. Only this
     // branch needs the full owner and a source for the reference graph.
-    internal fun consumeAgileActivationTracker(tracker: RawAddress) {
+    internal fun consumeActivationTracker(tracker: RawAddress) {
         try {
             attachTracker(tracker.asRawComPtr(), TrackerObjectReference.Register)
         } finally {
@@ -359,6 +362,7 @@ internal sealed class ComPtr private constructor(
     }
 
     override fun close() {
+        bumpRcwInvalidationEpoch()
         closeRegistration(support)
     }
 

@@ -171,6 +171,5 @@ internal actual inline fun platformWinRTProjectionInboundManagedValue(thisWord: 
     return if (binding.publishHotEntry()) binding.get() else null
 }
 
-internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress = readWeakReferenceViaQuery()
 internal actual const val managedComQueryInterfaceTableHeaderWordCount = 4
 internal actual val managedComFallbacks: Long get() = 0L

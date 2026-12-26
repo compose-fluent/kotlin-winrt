@@ -26,11 +26,7 @@ private val projectedWeakReferenceType = WinRTTypeHandle(
 )
 
 internal fun ComObjectReference.tryGetProjectedWeakReference(): IWinRTObject? =
-    ComWrappersSupport.createRcwForOwnedComObject<IWinRTObject>(
-        pointer = readWeakReferencePointer(),
-        staticallyDeterminedType = projectedWeakReferenceType,
-        factory = { reference, type -> SingleInterfaceOptimizedObject(type, reference) },
-    )
+    ComWrappersSupport.projectOwnedWeakReference(readWeakReferencePointer(), projectedWeakReferenceType)
 
 internal expect fun ComObjectReference.readWeakReferencePointer(): RawAddress
 

@@ -79,23 +79,11 @@ static inline int64_t kotlin_winrt_owned_string_input_entry(void) {
     return (int64_t)(uintptr_t)&kotlin_winrt_call_owned_string_input;
 }
 
-/* IMap/IMapView with pointer-shaped key and value. The projection keeps the
- * receiver and key alive across both calls. COM may reenter Kotlin at either
- * slot, so this is one ordinary cinterop transition, never a GCUnsafeCall. */
+#include "map_lookup.h"
+
 static inline uint64_t kotlin_winrt_map_try_lookup(
-    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t key, uint64_t result_out) {
-    typedef int32_t (__stdcall *has_key_fn)(void*, void*, uint8_t*);
-    typedef int32_t (__stdcall *lookup_fn)(void*, void*, void**);
-    void* object = (void*)(uintptr_t)address;
-    void** vtable = *(void***)object;
-    void* input = (void*)(uintptr_t)key;
-    uint8_t found = 0;
-    int32_t hr = ((has_key_fn)vtable[has_key_slot])(object, input, &found);
-    if (hr < 0 || !found) return (uint32_t)hr;
-    void** out = (void**)(uintptr_t)result_out;
-    *out = 0;
-    hr = ((lookup_fn)vtable[lookup_slot])(object, input, out);
-    return UINT64_C(0x100000000) | (uint32_t)hr;
+    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t key, uint64_t result_out, uint32_t flags) {
+    return kw_lookup((void*)address, has_key_slot, lookup_slot, (void*)key, (void**)result_out, flags, 0);
 }
 
 /* Win64 returns a 128-bit vector in XMM0. This is the same transport as the
@@ -103,6 +91,18 @@ static inline uint64_t kotlin_winrt_map_try_lookup(
  * Both GUID and output live on the C stack, like CsWinRT QueryInterfaceUnsafe.
  * Keep an ordinary cinterop transition: QueryInterface may reenter Kotlin. */
 typedef uint64_t kotlin_winrt_query_result __attribute__((vector_size(16)));
+
+static inline kotlin_winrt_query_result kotlin_winrt_property_read_wide(
+        uint64_t receiver, int32_t slot, int32_t expected) {
+    uint64_t out[2] = {0, 0};
+    int32_t code = kw_property_read(receiver, slot, expected, (uint64_t)(uintptr_t)out);
+    // Force a pointer-width reload after the getter's 8-byte store. A widened
+    // 16-byte load here stalls store forwarding on the empty-PIC path.
+    return (kotlin_winrt_query_result){
+        *(volatile uint64_t *)&out[0],
+        ((uint64_t)(uint32_t)out[1] << 32) | (uint32_t)code
+    };
+}
 
 /* WindowsCreateString copies the counted input. Only the owned handle escapes. */
 static inline kotlin_winrt_query_result kotlin_winrt_owned_string_result(
@@ -242,15 +242,15 @@ static inline int64_t kotlin_winrt_hstring_vector_index_of(
 }
 
 static inline kotlin_winrt_query_result kotlin_winrt_hstring_map_try_lookup(
-    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t characters, uint32_t length) {
+    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t characters, uint32_t length,
+    uint32_t flags, uint64_t expected) {
     WCHAR buffer[KOTLIN_WINRT_STRING_BUFFER_UNITS];
     HSTRING_HEADER header;
     HSTRING key = 0;
     HRESULT hr = kotlin_winrt_prepare_collection_string(characters, length, buffer, &header, &key);
     if (FAILED(hr)) return (kotlin_winrt_query_result){ 0, (uint32_t)hr };
     void* value = 0;
-    uint64_t status = kotlin_winrt_map_try_lookup(address, has_key_slot, lookup_slot,
-        (uint64_t)(uintptr_t)key, (uint64_t)(uintptr_t)&value);
+    uint64_t status = kw_lookup((void*)address, has_key_slot, lookup_slot, key, &value, flags, expected);
     if (length >= KOTLIN_WINRT_STRING_BUFFER_UNITS) WindowsDeleteString(key);
     return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)value, status };
 }
@@ -446,6 +446,22 @@ static inline kotlin_winrt_query_result kotlin_winrt_release_identity_result(kot
         ((kotlin_winrt_ref_count_function)vtable[2])(identity);
     }
     return result;
+}
+
+/* Only for non-aggregated receivers without a tracker lease. Keep a failed
+ * out pointer for Kotlin cleanup and preserve the COM error across Release. */
+static inline kotlin_winrt_query_result kotlin_winrt_get_weak_reference(uint64_t address) {
+    kotlin_winrt_query_result source = kotlin_winrt_query_interface_result(address, 0x38, UINT64_C(0x46000000000000c0));
+    if (source[1] != S_OK || !source[0]) return (kotlin_winrt_query_result){0, 0};
+    kotlin_winrt_query_result weak = kotlin_winrt_pointer_result(source[0], 3);
+    IErrorInfo *error = NULL;
+    if ((int32_t)weak[1] < 0) GetErrorInfo(0, &error);
+    kotlin_winrt_release_identity_result(source);
+    if ((int32_t)weak[1] < 0) {
+        SetErrorInfo(0, error);
+        if (error) error->lpVtbl->Release(error);
+    }
+    return weak;
 }
 
 /* A nullable result test consumes the successful getter reference in this same

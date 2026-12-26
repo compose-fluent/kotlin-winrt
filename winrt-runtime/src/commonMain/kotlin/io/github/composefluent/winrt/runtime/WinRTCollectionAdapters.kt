@@ -173,7 +173,7 @@ class WinRTMapAdapter<K, V> internal constructor(
         }
 
     override fun put(key: K, value: V): V? {
-        val previous = get(key)
+        val previous = map.lookupElement(key, keyAdapter, valueAdapter, keyMarshaller, preflight = true)
         map.insertElement(key, value, keyAdapter, valueAdapter)
         return previous
     }

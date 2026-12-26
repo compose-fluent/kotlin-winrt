@@ -8,6 +8,24 @@ import kotlin.test.assertTrue
 
 class ComObjectReferenceLifetimeJvmTest {
     @Test
+    fun staPressureBacksOffForLiveOwnersAndRearmsAfterRelease() {
+        var collections = 0
+        val pressure = JvmStaReferencePressure { collections++ }
+        val budget = ReferenceTrackerSchedule.GROWTH_BUDGET
+        repeat(budget) { pressure.observe(it) }
+        assertEquals(0, collections)
+        repeat(10) { pressure.observe(budget) }
+        assertEquals(1, collections)
+        pressure.observe(budget * 2)
+        pressure.observe(budget * 3)
+        pressure.observe(budget * 4)
+        assertEquals(3, collections)
+        pressure.observe(0)
+        pressure.observe(budget)
+        assertEquals(4, collections)
+    }
+
+    @Test
     fun owned_reference_close_is_idempotent_and_releases_managed_host_once() {
         val cleanupCount = AtomicInteger(0)
         val host = inspectableHost(cleanupCount)

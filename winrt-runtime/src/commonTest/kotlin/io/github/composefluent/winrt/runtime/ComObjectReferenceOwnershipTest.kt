@@ -141,6 +141,27 @@ class ComObjectReferenceOwnershipTest {
         parent.close()
     }
 
+    @Test
+    fun sealedProjectionBalancesFailedConstructionAndRepeatedLookup() {
+        var releases = 0
+        val type = WinRTTypeHandle("test.InterfaceOwnership", IID.IInspectable)
+        val source = reference { releases++ }
+        fun project(fail: Boolean) = ComWrappersSupport.wrapOwnedSealedRuntimeClass(
+            source.acquireOwnedPointer().asRawAddress(), type, WinRTObjectReferenceMarshalingType.Agile,
+            SingleInterfaceOptimizedObject::class,
+        ) {
+            if (fail) error("construction failed")
+            SingleInterfaceOptimizedObject(type, it)
+        }
+        assertFailsWith<IllegalStateException> { project(true) }
+        val first = project(false)
+        assertSame(first, project(false))
+        source.close()
+        assertEquals(0, releases)
+        first.nativeObject.close()
+        assertEquals(1, releases)
+    }
+
     private fun reference(cleanup: () -> Unit): IInspectableReference {
         val host = WinRTInspectableComObject(
             interfaceDefinitions = listOf(IID.IInspectable, IID.IAgileObject).map { WinRTInspectableInterfaceDefinition(it, emptyList()) },

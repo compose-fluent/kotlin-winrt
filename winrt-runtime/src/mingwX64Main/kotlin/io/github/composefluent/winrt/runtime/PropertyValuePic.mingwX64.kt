@@ -1,8 +1,108 @@
-@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package io.github.composefluent.winrt.runtime
 
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_property_read
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_property_read_wide
 
 internal actual fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, storage: RawAddress): Int =
     kotlin_winrt_property_read(receiver.value.toULong(), slot, kind, storage.value.toULong())
+
+@kotlin.native.NoInline
+private fun discardWideProperty(code: Int, payload: RawAddress, count: Int, failure: Throwable): Nothing {
+    when {
+        code == 0 && payload != RawAddress.Null -> ComWrappersSupport.failOwnedProjection(payload, failure)
+        code == 12 -> failure.attemptRelease { NativeStringMarshaller.disposeAbi(payload) }
+        code > 1024 -> failure.attemptRelease {
+            checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(PropertyType.fromCode(code)))
+                .disposeOwnedArray(count, payload)
+        }
+    }
+    throw failure
+}
+
+@kotlin.native.NoInline
+private fun decodeWideProperty(code: Int, payload: RawAddress, count: Int): Any? {
+    if (code == 4) return payload.value.toInt()
+    if (code == 12) return try {
+        NativeStringMarshaller.fromAbi(payload)
+    } finally {
+        NativeStringMarshaller.disposeAbi(payload)
+    }
+    if (code == 1028) {
+        if (payload == RawAddress.Null) return null
+        return try {
+            readBoxedInt32Array(payload, count)
+        } finally {
+            WinRTPlatformApi.coTaskMemFreeRaw(payload)
+        }
+    }
+    val type = PropertyType.fromCode(code)
+    if (code > 1024) return checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(type))
+        .consumeOwnedArray(count, payload)
+    return checkNotNull(ValueBoxingInterop.adapterForPropertyType(type)?.queriedScalarReader).fromBits(payload.value)
+}
+
+internal actual inline fun tryConsumeSystemProperty(pointer: RawAddress, hit: (Any?) -> Nothing) {
+    val result = kotlin_winrt_property_read_wide(pointer.value.toULong(), -1, 0)
+    val code = result.getIntAt(2)
+    val payload = RawAddress(result.getLongAt(0))
+    if (code < 0) throwOwnedInterfaceResultFailure(code, payload, "IPropertyValue")
+    if (code > 0) hit(decodeWideProperty(code, payload, result.getIntAt(3)))
+}
+
+private inline fun <T> ComObjectReference.readWideProperty(
+    slot: Int, expected: Int, consume: (Int, RawAddress, Int) -> T,
+): T {
+    // Keep the tag and array length in one word across lease cleanup.
+    var status = 0L
+    val payload = readLeasedAddress(beginCallWithState(), { owned, failure ->
+        discardWideProperty(status.toInt(), owned, (status ushr 32).toInt(), failure)
+    }) { active ->
+        val result = kotlin_winrt_property_read_wide(active.value.toULong(), slot, expected)
+        status = result.getLongAt(1)
+        val code = status.toInt()
+        val raw = RawAddress(result.getLongAt(0))
+        if (code < 0) throwOwnedInterfaceResultFailure(code, raw, "WinRT call")
+        raw
+    }
+    return consume(status.toInt(), payload, (status ushr 32).toInt())
+}
+
+@PublishedApi
+internal actual fun readOwnedInspectable(receiver: ComObjectReference, slot: Int): Any? =
+    receiver.readWideProperty(slot, 0) { code, payload, count ->
+        if (code == 0) ComWrappersSupport.projectOwnedInspectableAfterPicMiss(payload, tryUseCache = true, unwrapManaged = true)
+        else decodeWideProperty(code, payload, count)
+    }
+
+private inline fun <T> readProperty(
+    receiver: IWinRTObject, slot: Int, expected: Int, decode: (Long) -> T, cast: (Any?) -> T,
+): T = receiver.nativeObject.readWideProperty(slot, expected) { code, payload, _ ->
+    if (code > 0) decode(payload.value)
+    else cast(ComWrappersSupport.projectOwnedInspectable(payload, tryUseCache = true, unwrapManaged = true))
+}
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsInt32(receiver: IWinRTObject, slot: Int): Int =
+    readProperty(receiver, slot, 4, { it.toInt() }, { it as Int })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsInt64(receiver: IWinRTObject, slot: Int): Long =
+    readProperty(receiver, slot, 6, { it }, { it as Long })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsSingle(receiver: IWinRTObject, slot: Int): Float =
+    readProperty(receiver, slot, 8, { Float.fromBits(it.toInt()) }, { it as Float })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsDouble(receiver: IWinRTObject, slot: Int): Double =
+    readProperty(receiver, slot, 9, { Double.fromBits(it) }, { it as Double })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsBoolean(receiver: IWinRTObject, slot: Int): Boolean =
+    readProperty(receiver, slot, 11, { it.toByte().toInt() != 0 }, { it as Boolean })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsString(receiver: IWinRTObject, slot: Int): String =
+    readProperty(receiver, slot, 12, { decodeWideProperty(12, RawAddress(it), 0) as String }, { it as String })

@@ -254,7 +254,7 @@ private class JvmCompactManagedOwner(
     override fun isUnescapedBorrowBaseline(): Boolean = slot.count() == managedComBorrowReadyBaseline
 
     override fun finishEscapedOrAdoptedCall(target: Any?) {
-        val host = slot.host ?: descriptor.lock.withLock {
+        val host = slot.host ?: synchronized(slot) {
             slot.changingRoot {
                 slot.host ?: run {
                     slot.pinEscapedReferences(target)
@@ -279,7 +279,7 @@ private class JvmCompactManagedOwner(
 
     private fun acquireOwnedInterface(index: Int, knownManagedValue: Any): RawAddress {
         if (index < 0) return RawAddress.Null
-        return descriptor.lock.withLock {
+        return synchronized(slot) {
             if (!baselineAlive) return RawAddress.Null
             retainCompactReference(address, knownManagedValue)
             interfacePointer(index)
@@ -308,14 +308,12 @@ private class JvmCompactManagedOwner(
         }
     }
 
-    override fun hostOrNull(): WinRTInspectableComObject? = descriptor.lock.withLock {
-        if (!baselineAlive) return@withLock null
+    override fun hostOrNull(): WinRTInspectableComObject? = synchronized(slot) {
+        if (!baselineAlive) return@synchronized null
         compactHostOrNull(address, null)
     }
 
-    override fun dropBaseline() = descriptor.lock.withLock {
-        releaseCompactBaseline(address)
-    }
+    override fun dropBaseline() = releaseCompactBaseline(address)
 }
 
 private fun eventState(target: Any?): EventSourceState.Callback<*> =
@@ -354,6 +352,8 @@ private object CompactHandles {
     @Synchronized fun put(slot: CompactSlot) {
         slot.strong = null
         slot.borrowReady = false
+        slot.observer?.close()
+        slot.observer = null
         slot.weak = null
         slot.host = null
         slot.descriptor = null
@@ -381,9 +381,17 @@ private class CompactSlot(val id: Int) {
     var next = 0
     var base = 0L
     @Volatile var descriptor: CompactManagedOwnerDescriptor? = null
-    var borrowReady = false
+    @Volatile var borrowReady = false
+
+    // Ordinary call owners have no delegate handle. Their own stable slot
+    // serializes adoption and retirement without blocking unrelated objects
+    // of the same type. Delegate handles still share the template lock.
+    inline fun <T> withOwnerLock(block: () -> T): T =
+        if (borrowReady) synchronized(this, block) else descriptor!!.lock.withLock(block)
+
     var retired = false
     var event = false
+    var observer: JvmWeakReferenceSlot? = null
     @Volatile var host: WinRTInspectableComObject? = null
     @Volatile var strong: Any? = null
     @Volatile var weak: WeakReference<Any>? = null
@@ -412,13 +420,30 @@ private val countHandle = JAVA_LONG.varHandle()
 private fun compactSlot(address: Long) =
     CompactHandles[PlatformAbi.readPointerAt(RawAddress(address), managedComInboundBindingSlot).value]
 
+internal fun getCompactWeakReference(receiver: Long, out: Long): Int {
+    val slot = compactSlot(receiver)
+    // Event registrations need the adopted host itself as their weak target.
+    val target = if (slot.event) compactHostOrNull(receiver, null) else slot.value()
+    if (target == null) return KnownHResults.E_POINTER.value
+    val cached = slot.withOwnerLock {
+        val observer = slot.observer ?: JvmWeakReferenceSlot(target).also {
+            slot.observer = it
+            JvmNativeBridge.bindings!!.weakPublish.invokeExact(receiver, it.pointer.value)
+        }
+        observer.tryAcquire()
+    }
+    val owned = if (cached != RawAddress.Null) cached else CompactWeakHandles.create(target, cached = false)
+    PlatformAbi.writePointer(RawAddress(out), owned)
+    return KnownHResults.S_OK.value
+}
+
 internal fun compactValue(word: Long): Any? = CompactHandles[word].value()
 
 internal fun forgetAdoptedCompactOwner(word: Long) {
     CompactHandles.put(CompactHandles[word])
 }
 
-// The descriptor lock protects root transitions, adoption and baseline
+// The owner lock protects root transitions, adoption and baseline
 // retirement. Ordinary C increments/decrements still race the CAS above 1.
 private fun retainCompactReference(address: Long, target: Any) {
     val slot = compactSlot(address)
@@ -426,7 +451,7 @@ private fun retainCompactReference(address: Long, target: Any) {
     slot.changingRoot { check(slot.retain(target) != 0) }
 }
 
-// The descriptor lock excludes adoption and other root changes. Bridge CAS
+// The owner lock excludes adoption and other root changes. Bridge CAS
 // operations can still change the borrowed count, including back to baseline.
 private fun CompactSlot.pinEscapedReferences(target: Any?) {
     while (true) {
@@ -453,8 +478,7 @@ private fun CompactSlot.retain(target: Any): Int {
 
 private fun releaseCompactBaseline(address: Long, handle: WinRTDelegateHandle? = null) {
     val slot = compactSlot(address)
-    val owner = slot.descriptor!!
-    owner.lock.withLock {
+    slot.withOwnerLock {
         val host = slot.host
         if (host != null) {
             handle?.retainObservedHost(host)
@@ -476,21 +500,19 @@ private fun releaseCompactBaseline(address: Long, handle: WinRTDelegateHandle? =
 // reference exists. Pin it without constructing a host for this transition.
 internal fun addJvmCompact(address: Long): Int {
     val slot = compactSlot(address)
-    val owner = slot.descriptor!!
-    return owner.lock.withLock {
-        slot.host?.let { return@withLock it.addBorrowedReference() }
-        val target = slot.value() ?: return@withLock 0
+    return slot.withOwnerLock {
+        slot.host?.let { return@withOwnerLock it.addBorrowedReference() }
+        val target = slot.value() ?: return@withOwnerLock 0
         slot.changingRoot { slot.retain(target) }
     }
 }
 
-// Release can reenter the event source. Never hold the descriptor lock while
+// Release can reenter the event source. Never hold the owner lock while
 // retiring a callback or running an adopted host's cleanup actions.
 internal fun releaseJvmCompact(address: Long): Int {
     val slot = compactSlot(address)
-    val owner = slot.descriptor!!
-    val host = owner.lock.withLock {
-        slot.host?.let { return@withLock it }
+    val host = slot.withOwnerLock {
+        slot.host?.let { return@withOwnerLock it }
         slot.changingRoot {
             while (true) {
                 val current = slot.count()
@@ -524,7 +546,7 @@ internal fun compactHostOrNull(address: Long, knownTarget: Any?): WinRTInspectab
     slot.host?.let { return it }
     val owner = slot.descriptor!!
     var event: EventSourceState.Callback<*>? = null
-    val host = owner.lock.withLock {
+    val host = slot.withOwnerLock {
         slot.host?.let { return it }
         val target = knownTarget ?: slot.value() ?: return null
         val storage = OwnedNativeAllocation(RawAddress(slot.base).asMemorySegment(), slot.base)
@@ -548,6 +570,7 @@ internal fun compactHostOrNull(address: Long, knownTarget: Any?): WinRTInspectab
             }
             slot.host = adopted
             slot.strong = null
+            slot.weak = null
         }
         adopted
     }

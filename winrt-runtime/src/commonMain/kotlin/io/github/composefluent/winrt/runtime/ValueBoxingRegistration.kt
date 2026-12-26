@@ -46,6 +46,16 @@ object WinRTValueBoxingRegistration {
         adapter: NativeStructAdapter<T>, arrayType: KClass<*>,
     ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = false, blittable = true)
 
+    /** Generated adapters own one HSTRING at each marked eight-byte slot and roll back partial writes. */
+    fun <T : Any> registerHStringStruct(
+        type: KClass<T>, projectedTypeName: String, signature: String,
+        adapter: NativeStructAdapter<T>, arrayType: KClass<*>, hstringMask: Int,
+    ) {
+        val size = adapter.layout.sizeBytes
+        require(size in 8L..32L && hstringMask in 1 until (1 shl (size / 8).toInt()))
+        registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = false, hstringMask = hstringMask)
+    }
+
     private fun <T : Any> registerStruct(
         type: KClass<T>,
         projectedTypeName: String,
@@ -54,6 +64,7 @@ object WinRTValueBoxingRegistration {
         arrayType: KClass<*>?,
         packed: Boolean,
         blittable: Boolean = false,
+        hstringMask: Int = 0,
         word: PackedWriter<T>? = null,
     ) {
         if (packed) {
@@ -78,6 +89,7 @@ object WinRTValueBoxingRegistration {
             projectedTypeName = projectedTypeName,
             isPackedStruct = packed,
             isBlittableStruct = blittable,
+            hstringMask = hstringMask,
         )
         val valueAdapter = directValueAdapter(
             descriptor = metadata,

@@ -45,3 +45,5 @@ internal actual object PlatformFinalization {
         drainDeferredComReleasesForCurrentContext()
     }
 }
+
+internal actual fun staReferencePressure(): StaReferencePressure? = null

@@ -7,6 +7,7 @@ import java.lang.foreign.SymbolLookup
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.util.concurrent.atomic.AtomicLongArray
+import java.util.concurrent.atomic.AtomicReference
 
 private object PropertyTables {
     private val kernel = SymbolLookup.libraryLookup("kernel32", Arena.global())
@@ -18,28 +19,60 @@ private object PropertyTables {
     private val tables = AtomicLongArray(24)
     private val references = AtomicLongArray(24)
 
-    @Volatile private var system = 0L
+    private val imageInfo = Linker.nativeLinker().downcallHandle(kernel.find("K32GetModuleInformation").orElseThrow(),
+        FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT))
+    private data class Entry(val table: Long, val match: Int)
+    private val learned = AtomicReference(emptyArray<Entry>())
 
-    fun isSystem(table: Long): Boolean {
-        val host = system.takeIf { it != 0L } ?: (module.invokeExact(name.address()) as Long).also { system = it }
-        if (host == 0L) return false
-        return acquireNativeScalarScratchFrame().use { frame ->
-            fromAddress.invokeExact(6, table, frame.pointer.value) as Int != 0 && frame.readInt64() == host
+    @Volatile private var system = 0L
+    @Volatile private var imageEnd = 0L
+
+    fun inSystemImage(table: Long): Boolean = table < imageEnd && table >= system
+
+    fun classify(table: Long): Int {
+        val owner = acquireNativeScalarScratchFrame().use { frame ->
+            if (fromAddress.invokeExact(6, table, frame.pointer.value) as Int == 0) return 0
+            frame.readInt64()
         }
+        val host = system.takeIf { it != 0L } ?: (module.invokeExact(name.address()) as Long)
+        if (host != owner) return 2
+        if (imageEnd == 0L) acquireNativeStructScratchFrame(24, 8).use { frame ->
+            if (imageInfo.invokeExact(-1L, host, frame.pointer.value, 24) as Int != 0) {
+                system = host
+                imageEnd = host + frame.readPointerAt(8).value.toUInt().toLong()
+            }
+        }
+        return 1
     }
 
-    fun learn(table: Long, kind: Int, reference: Boolean) {
+    fun learn(table: Long, kind: Int, slot: Int) {
         if (kind !in 1..12 && kind !in 1025..1036) return
-        val target = if (reference) references else tables
-        if (isSystem(table)) target.compareAndSet(if (kind > 1024) kind - 1013 else kind - 1, 0L, table)
+        if (slot == -6) {
+            acquireNativeScalarScratchFrame().use { frame ->
+                if (fromAddress.invokeExact(5, table, frame.pointer.value) as Int == 0) return
+            }
+        } else {
+            if (classify(table) != 1) return
+            val target = if (slot == -4) references else tables
+            val index = if (kind > 1024) kind - 1013 else kind - 1
+            if (!target.compareAndSet(index, 0L, table) && target.get(index) != table) return
+        }
+        val entry = Entry(table, if (slot == -2) kind else -kind)
+        while (true) {
+            val entries = learned.get()
+            if (entries.size >= (if (slot == -6) 64 else 112) || entries.any { it.table == table }) return
+            if (learned.compareAndSet(entries, entries + entry)) return
+        }
     }
 
     // Negative codes select slot 6 of a verified reference.
     fun lookup(table: Long, canonical: Boolean = false): Int {
-        for (i in 0 until 24) {
-            val code = if (i < 12) i + 1 else i + 1013
-            if (tables.get(i) == table) return if (canonical && references.get(i) == 0L) 0 else code
-            if (!canonical && references.get(i) == table) return -code
+        for (entry in learned.get()) {
+            if (entry.table != table) continue
+            val code = entry.match
+            if (!canonical) return code
+            if (code < 0 || references.get(if (code > 1024) code - 1013 else code - 1) == 0L) return 0
+            return code
         }
         return 0
     }
@@ -55,13 +88,14 @@ internal actual fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, sto
     }
     if (pointer.value == 0L) return 0
     val table = PlatformAbi.readInt64(pointer)
-    if (slot == -3) return if (PropertyTables.isSystem(table)) 1 else 0
-    if (slot == -2 || slot == -4) {
-        PropertyTables.learn(table, kind, slot == -4)
+    if (slot == -3) return PropertyTables.classify(table)
+    if (slot == -2 || slot == -4 || slot == -6) {
+        PropertyTables.learn(table, kind, slot)
         return 0
     }
+    if (slot < 0) PlatformAbi.writePointer(storage, pointer)
     val found = PropertyTables.lookup(table)
-    if (slot != -5 && found == 0 && PropertyTables.isSystem(table)) {
+    if (slot != -5 && found == 0 && PropertyTables.inSystemImage(table)) {
         return WinRTValueBoxing.withQueriedInterface(pointer, IID.IUnknown) { canonical ->
             val canonicalKind = PropertyTables.lookup(PlatformAbi.readInt64(canonical), canonical = true)
             readVerifiedProperty(pointer, canonical, kind, canonicalKind, storage)
@@ -87,3 +121,100 @@ private fun readVerifiedProperty(
     WinRTPlatformApi.releaseRaw(pointer)
     return found
 }
+
+@PublishedApi
+internal actual fun readOwnedInspectable(receiver: ComObjectReference, slot: Int): Any? =
+    if (hasPropertyTable) readFusedProperty(receiver, slot)
+    else ComWrappersSupport.projectOwnedInspectable(
+        winRTReadOwnedInterfaceGetter(receiver, slot), tryUseCache = true, unwrapManaged = true,
+    )
+
+private fun NativeStructScratchFrame.decodeProperty(code: Int): Any? {
+    if (code == 4) return readInt32Carrier()
+    if (code == 1028) {
+        val data = readPointerAt(0)
+        if (data == RawAddress.Null) return null
+        return try {
+            readBoxedInt32Array(data, readPointerAt(8).value.toInt())
+        } finally {
+            WinRTPlatformApi.coTaskMemFreeRaw(data)
+        }
+    }
+    val type = PropertyType.fromCode(code)
+    if (code > 1024) {
+        val adapter = checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(type))
+        return adapter.consumeOwnedArray(readPointerAt(8).value.toInt(), readPointerAt(0))
+    }
+    if (type == PropertyType.String) {
+        val handle = readPointerAt(0)
+        return try { NativeStringMarshaller.fromAbi(handle) } finally { NativeStringMarshaller.disposeAbi(handle) }
+    }
+    return checkNotNull(ValueBoxingInterop.adapterForPropertyType(type)).readValue(pointer)
+}
+
+internal actual inline fun tryConsumeSystemProperty(pointer: RawAddress, hit: (Any?) -> Nothing) {
+    acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
+        val code = propertyRead(pointer, -1, 0, frame.pointer)
+        if (code < 0) throwOwnedInterfaceResultFailure(code, pointer, "IPropertyValue")
+        if (code > 0) hit(frame.decodeProperty(code))
+    }
+}
+
+@Suppress("NOTHING_TO_INLINE")
+private inline fun readFusedProperty(receiver: ComObjectReference, slot: Int): Any? =
+    acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
+        var code = 0
+        val raw = receiver.readLeasedProperty(slot, 0, frame) { code = it }
+        if (code > 0) frame.decodeProperty(code)
+        else ComWrappersSupport.projectOwnedInspectableAfterPicMiss(raw, tryUseCache = true, unwrapManaged = true)
+    }
+
+private inline fun <T> readProperty(
+    receiver: IWinRTObject, slot: Int, expected: Int, decode: (NativeStructScratchFrame, Int) -> T, cast: (Any?) -> T,
+): T = acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
+    var code = 0
+    val raw = receiver.nativeObject.readLeasedProperty(slot, expected, frame) { code = it }
+    if (code > 0) decode(frame, code)
+    else cast(ComWrappersSupport.projectOwnedInspectable(raw, tryUseCache = true, unwrapManaged = true))
+}
+
+private inline fun ComObjectReference.readLeasedProperty(
+    slot: Int, expected: Int, frame: NativeStructScratchFrame, crossinline report: (Int) -> Unit,
+): RawAddress {
+    var code = 0
+    try {
+        return readOwnedAbiResult { active ->
+            code = propertyRead(active.asRawAddress(), slot, expected, frame.pointer)
+            report(code)
+            if (code < 0) throwOwnedInterfaceResultFailure(code, frame.readPointerAt(0), "WinRT call")
+            if (code == 0) frame.readPointerAt(0) else RawAddress.Null
+        }
+    } catch (failure: Throwable) {
+        if (code == 12 || code > 1024) failure.attemptRelease { frame.decodeProperty(code) }
+        throw failure
+    }
+}
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsInt32(receiver: IWinRTObject, slot: Int): Int =
+    readProperty(receiver, slot, 4, { frame, _ -> frame.readInt32Carrier() }, { it as Int })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsInt64(receiver: IWinRTObject, slot: Int): Long =
+    readProperty(receiver, slot, 6, { frame, _ -> frame.readInt64Carrier() }, { it as Long })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsSingle(receiver: IWinRTObject, slot: Int): Float =
+    readProperty(receiver, slot, 8, { frame, _ -> Float.fromBits(frame.readInt32Carrier()) }, { it as Float })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsDouble(receiver: IWinRTObject, slot: Int): Double =
+    readProperty(receiver, slot, 9, { frame, _ -> Double.fromBits(frame.readInt64Carrier()) }, { it as Double })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsBoolean(receiver: IWinRTObject, slot: Int): Boolean =
+    readProperty(receiver, slot, 11, { frame, _ -> frame.readInt8Carrier().toInt() != 0 }, { it as Boolean })
+
+@PublishedApi
+internal actual fun readOwnedInspectableAsString(receiver: IWinRTObject, slot: Int): String =
+    readProperty(receiver, slot, 12, { frame, code -> frame.decodeProperty(code) as String }, { it as String })

@@ -1151,7 +1151,7 @@ object WinRTListProjection {
             primaryTypeHandle: WinRTTypeHandle,
         ) : this(vector, Layout(elementAdapter, primaryTypeHandle, directSlots = false))
 
-        // A Native string vector can append, read and count using the original owner.
+        // A projected string vector can append, read and count using the original owner.
         // Publish one reference on first exposure. Losing views share that owner and
         // have no independent COM reference to close.
         private val source = atomic(initial)
@@ -1567,7 +1567,7 @@ object WinRTDictionaryProjection {
         override fun containsKey(key: K): Boolean = map.containsProjectedKey(key, keyAdapter, map::hasKey)
 
         override fun put(key: K, value: V): V? {
-            val previous = get(key)
+            val previous = map.lookupElement(key, keyAdapter, valueAdapter, preflight = true)
             map.insertElement(key, value, keyAdapter, valueAdapter)
             return previous
         }

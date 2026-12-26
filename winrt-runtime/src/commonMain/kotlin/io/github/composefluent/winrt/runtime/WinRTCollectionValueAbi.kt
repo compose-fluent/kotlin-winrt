@@ -345,36 +345,47 @@ private object MissingMapEntry
 
 private fun <K, V> WinRTCollectionReferenceBase.findEntry(
     key: K, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
-    keyMarshaller: ((K) -> WinRTObjectMarshaler)?, expected: Map.Entry<K, V>?, remove: Boolean,
+    keyMarshaller: ((K) -> WinRTObjectMarshaler)?, expected: Map.Entry<K, V>?, remove: Boolean, preflight: Boolean = true,
 ): Any? {
     if (keyMarshaller != null && keys.valueAbi == null && values.valueAbi == null) {
         return keyMarshaller(key).use { marshaled ->
             val keyAbi = marshaled.abi
-            val present = if (this is WinRTMapViewReference) hasKey(keyAbi) else (this as WinRTMapReference).hasKey(keyAbi)
-            if (!present) return MissingMapEntry
+            // Caller-supplied references may implement the slots in Kotlin.
+            if (preflight) {
+                val present = if (this is WinRTMapViewReference) hasKey(keyAbi) else (this as WinRTMapReference).hasKey(keyAbi)
+                if (!present) return MissingMapEntry
+            }
             val previous = lookupProjectedOrNull(keyAbi, values, MissingMapEntry)
             matchEntryWord(keyAbi.value, null, previous, expected, remove)
         }
     }
     return keys.withElementWord(key) { word ->
         val calls = keys.valueAbi?.collectionCalls
-        val previous = lookupEntryWord(word, calls, values)
+        val previous = lookupEntryWord(word, calls, values, preflight)
         matchEntryWord(word, calls, previous, expected, remove)
     }
 }
 
 private fun WinRTCollectionReferenceBase.lookupEntryWord(
-    word: Long, calls: CollectionArgumentCalls?, values: WinRTReferenceValueAdapter<*>,
+    word: Long, calls: CollectionArgumentCalls?, values: WinRTReferenceValueAdapter<*>, preflight: Boolean,
 ): Any? {
     if (calls == null && !values.usesValueAbi) {
         return acquireNativeScalarScratchFrame(clear = true).use { frame ->
-            comPtr.tryGetProjectedMapValue(RawAddress(word), frame.pointer, values, MissingMapEntry)
+            comPtr.tryGetProjectedMapValue(RawAddress(word), frame.pointer, values, MissingMapEntry, preflight)
         }
     }
-    if (!hasElementWord(word, calls)) return MissingMapEntry
+    val checkFirst = preflight || comPtr.preferHasKey
+    if (checkFirst && !hasElementWord(word, calls)) return MissingMapEntry
     return values.readElementResult { result ->
         val hr = invokeKeyResult(WinRTCollectionSlots.MapLookup, word, result, calls)
         if (hr == KnownHResults.E_BOUNDS.value) return MissingMapEntry
+        if (!checkFirst && (hr == KnownHResults.E_FAIL.value || hr == 0x80070002.toInt())) {
+            val present = try { hasElementWord(word, calls) } catch (_: WinRTRuntimeException) { true }
+            if (!present) {
+                comPtr.preferHasKey = true
+                return MissingMapEntry
+            }
+        }
         hr
     }
 }
@@ -411,9 +422,9 @@ internal fun <K, V> WinRTCollectionReferenceBase.matchesEntry(
 @Suppress("UNCHECKED_CAST")
 internal fun <K, V> WinRTCollectionReferenceBase.lookupElement(
     key: K, keys: WinRTReferenceValueAdapter<K>, values: WinRTReferenceValueAdapter<V>,
-    keyMarshaller: ((K) -> WinRTObjectMarshaler)? = null, remove: Boolean = false,
+    keyMarshaller: ((K) -> WinRTObjectMarshaler)? = null, remove: Boolean = false, preflight: Boolean = remove,
 ): V? {
-    val previous = findEntry(key, keys, values, keyMarshaller, expected = null, remove)
+    val previous = findEntry(key, keys, values, keyMarshaller, expected = null, remove, preflight)
     return if (previous === MissingMapEntry) null else previous as V?
 }
 

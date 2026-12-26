@@ -88,18 +88,29 @@ internal class CompactValueBox private constructor(
     fun create(value: Any): RawAddress {
         val raw = try {
             if (word != null) PlatformValueBox.scalar(address, word.encode(value))
-            else {
-                val layout = adapter.abiLayout
-                acquireNativeStructScratchFrame(layout.byteSize, layout.byteAlignment, clear = true).use {
-                    adapter.writeValue(value, it.pointer)
-                    PlatformValueBox.bytes(address, it.pointer.value)
-                }
-            }
+            else createBytes(value)
         } finally {
             winRTKeepAlive(cleanup)
         }
         check(raw != 0L) { "Unable to allocate IReference" }
         return RawAddress(raw)
+    }
+
+    private fun createBytes(value: Any): Long {
+        val layout = adapter.abiLayout
+        val ownsStrings = adapter.descriptor.hstringMask != 0
+        // A generated owning writer zeroes its layout and rolls back partial writes.
+        return acquireNativeStructScratchFrame(layout.byteSize, layout.byteAlignment, clear = !ownsStrings).use {
+            val pointer = it.pointer
+            adapter.writeValue(value, pointer)
+            var box = 0L
+            try {
+                box = PlatformValueBox.bytes(address, pointer.value)
+                box
+            } finally {
+                if (box == 0L && ownsStrings) adapter.disposeValue(pointer)
+            }
+        }
     }
 
     companion object {
@@ -112,7 +123,7 @@ internal class CompactValueBox private constructor(
             val adapter = if (metadata != null) {
                 val codec = ValueBoxingInterop.adapterForReferenceInterface(iid) ?: return null
                 if (codec.descriptor !== metadata) return null
-                if (!metadata.isPackedStruct && !metadata.isBlittableStruct &&
+                if (!metadata.isPackedStruct && !metadata.isBlittableStruct && metadata.hstringMask == 0 &&
                     !(BuiltInValueTypes.byNullableIid[iid] === metadata &&
                         (codec.argumentWordWriter != null || metadata.projectedClass == Guid::class))) return null
                 codec
@@ -134,7 +145,7 @@ internal class CompactValueBox private constructor(
                 ?: if (WinRTValueBoxing.isPropertyValueCompatible(value)) WinRTValueBoxing.propertyTypeOf(value) else null
             val name = WinRTValueBoxing.boxedRuntimeClassNameForReferenceInterface(iid)
                 ?: WinRTValueBoxing.boxedRuntimeClassNameForValue(value)
-            val flags = (if (property != null) 1 else 0) or
+            val flags = (adapter.descriptor.hstringMask shl 3) or (if (property != null) 1 else 0) or
                 (if (WinRTValueBoxing.isNumericScalar(value)) 2 else 0) or (if (custom) 4 else 0)
             // Keep in sync with VB_* in kotlin_winrt_value_box.h.
             val ids = arrayOf(IID.IPropertyValue, iid, IID.IStringable, IID.ICustomPropertyProvider,
