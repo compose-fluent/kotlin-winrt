@@ -100,6 +100,38 @@ class CallSiteCompilationBoundaryTest {
     }
 
     @Test
+    fun owned_runtime_class_getter_uses_the_dependency_helper_after_a_checked_cache_probe() = inDirectory { root ->
+        val library = compile(root, "owned-library", """
+            package boundary.library
+            import io.github.composefluent.winrt.runtime.*
+            class Widget(reference: InspectableReference) : WinRTObjectBase<InspectableReference>(reference, TYPE_HANDLE) {
+                companion object Metadata {
+                    val TYPE_HANDLE = WinRTTypeHandle("boundary.library.Widget", IID.IInspectable)
+                    fun wrap(reference: InspectableReference): Widget = Widget(reference)
+                    @InternalWinRTApi
+                    public fun wrapOwned(pointer: RawAddress): Widget = Widget(InspectableReference(pointer.asRawComPtr()))
+                }
+            }
+        """.trimIndent())
+        val consumer = compile(root, "owned-consumer", """
+            package boundary.consumer
+            import boundary.library.Widget
+            import io.github.composefluent.winrt.runtime.*
+            @WinRTProjectionCallSite
+            fun read(receiver: ComObjectReference, slot: Int): Widget? = TODO()
+        """.trimIndent(), library)
+        val read = consumer.walkTopDown().filter { it.extension == "class" }.flatMap { file ->
+            ClassNode().apply { ClassReader(file.readBytes()).accept(this, 0) }.methods
+        }.single { it.name == "read" }
+        val calls = read.instructions.toArray().filterIsInstance<MethodInsnNode>()
+        val probe = calls.indexOfFirst { it.name.startsWith("findRcwCandidateForOwnedRuntimeClass") }
+        val live = calls.indexOfFirst { it.name == "isDisposed" }
+        val wrap = calls.indexOfFirst { it.owner == "boundary/library/Widget\$Metadata" && it.name.startsWith("wrapOwned") }
+        assertTrue(calls.joinToString { it.name }, probe >= 0 && live > probe && wrap > live)
+        assertTrue(calls.none { it.owner.endsWith("/InspectableReference") && it.name == "<init>" })
+    }
+
+    @Test
     fun jvm_runtime_class_outputs_keep_the_existing_owned_fallback() = inDirectory { root ->
         // CsWinRT uses the declared class FromAbi. The new Native default-IID tag must not
         // change JVM's existing owning output path, including nullable returns and OUT values.

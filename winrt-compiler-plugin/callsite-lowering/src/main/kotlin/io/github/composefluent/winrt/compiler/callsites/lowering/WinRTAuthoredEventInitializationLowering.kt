@@ -37,13 +37,30 @@ internal fun lowerWinRTAuthoredEventInitialization(module: IrModuleFragment, con
         }
     })
     if (candidates.isEmpty()) return
-    // Absence of this platform capability preserves the original JVM layout.
+    // Older runtimes without the initialization helper keep eager fields.
     val lock = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),
         Name.identifier("withWinRTAuthoredEventInitialization"))).singleOrNull() ?: return
     val volatile = context.referenceConstructors(ClassId.topLevel(FqName("kotlin.concurrent.Volatile")))
         .singleOrNull() ?: return
+    val adapter = context.referenceFunctions(CallableId(FqName("io.github.composefluent.winrt.runtime"),
+        Name.identifier("winRTAuthoredTableEvent"))).singleOrNull()
     val replaced = mutableMapOf<IrField, IrSimpleFunction>()
     for ((owner, properties) in candidates) {
+        // Resolve forwarding before changing the table fields and their getters.
+        if (adapter != null) for (property in properties) {
+            val field = property.backingField ?: continue
+            val initial = field.initializer ?: continue
+            val call = initial.expression as? IrConstructorCall ?: continue
+            val add = forwardingTable(call.arguments[0], "addEventHandler", field) ?: continue
+            val remove = forwardingTable(call.arguments[1], "removeEventHandler", field) ?: continue
+            val receiver = add.capturedOwner ?: remove.capturedOwner
+            val builder = DeclarationIrBuilder(context, field.symbol, call.startOffset, call.endOffset)
+            initial.expression = builder.irCall(adapter, call.type).apply {
+                typeArguments[0] = call.typeArguments[0]
+                arguments[0] = add.table.expression
+                arguments[1] = receiver ?: builder.irNull()
+            }
+        }
         for (property in properties) {
             val field = checkNotNull(property.backingField)
             val getter = checkNotNull(property.getter)

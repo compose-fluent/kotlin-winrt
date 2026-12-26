@@ -103,25 +103,10 @@ class AuthoredEventInitializationLoweringTest {
                 File(it.protectionDomain.codeSource.location.toURI()).absolutePath
             }.distinct().joinToString(File.pathSeparator)
             val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator)
-            // Model the Native-only runtime capability for JVM IR/behavior tests.
-            // The production JVM runtime deliberately does not export this helper.
-            val helperSource = File(root, "NativeEventCapability.kt").apply { writeText("""
-                package io.github.composefluent.winrt.runtime
-                @PublishedApi internal inline fun <T> withWinRTAuthoredEventInitialization(
-                    owner: Any, action: () -> T,
-                ): T = synchronized(owner, action)
-            """.trimIndent()) }
-            val helperOutput = File(root, "native-capability")
-            val helperMessages = ByteArrayOutputStream()
-            val helperExit = PrintStream(helperMessages).use {
-                K2JVMCompiler().exec(it, "-no-stdlib", "-no-reflect", "-jvm-target", "25",
-                    "-classpath", classpath, "-d", helperOutput.absolutePath, helperSource.absolutePath)
-            }
-            assertEquals(helperMessages.toString(), ExitCode.OK, helperExit)
             val messages = ByteArrayOutputStream()
             val exit = PrintStream(messages).use {
                 K2JVMCompiler().exec(it, "-no-stdlib", "-no-reflect", "-jvm-target", "25",
-                    "-classpath", classpath + File.pathSeparator + helperOutput.absolutePath,
+                    "-classpath", classpath,
                     "-Xplugin=${plugins.joinToString(",")}",
                     "-d", output.absolutePath, source.absolutePath)
             }
@@ -141,24 +126,9 @@ class AuthoredEventInitializationLoweringTest {
                         .all { it.access and Opcodes.ACC_VOLATILE != 0 })
                 }
             }
-            URLClassLoader(arrayOf(output.toURI().toURL(), helperOutput.toURI().toURL()), javaClass.classLoader).use {
+            URLClassLoader(arrayOf(output.toURI().toURL()), javaClass.classLoader).use {
                 assertEquals(true, it.loadClass("events.EventsKt").getMethod("exercise").invoke(null))
             }
-            val jvmOutput = File(root, "jvm-unchanged")
-            val jvmMessages = ByteArrayOutputStream()
-            val jvmExit = PrintStream(jvmMessages).use {
-                K2JVMCompiler().exec(it, "-no-stdlib", "-no-reflect", "-jvm-target", "25",
-                    "-classpath", classpath, "-Xplugin=${plugins.joinToString(",")}",
-                    "-d", jvmOutput.absolutePath, source.absolutePath)
-            }
-            assertEquals(jvmMessages.toString(), ExitCode.OK, jvmExit)
-            val jvmNode = ClassNode().apply {
-                ClassReader(File(jvmOutput, "events/Empty.class").readBytes()).accept(this, 0)
-            }
-            assertEquals(1, jvmNode.methods.single { it.name == "<init>" }.instructions.toArray()
-                .filterIsInstance<MethodInsnNode>().count { it.owner.endsWith("/WinRTEvent") && it.name == "<init>" })
-            assertTrue(jvmNode.fields.filter { it.name == "table" || it.name == "event" }
-                .all { it.access and Opcodes.ACC_VOLATILE == 0 })
         } finally {
             root.deleteRecursively()
         }
