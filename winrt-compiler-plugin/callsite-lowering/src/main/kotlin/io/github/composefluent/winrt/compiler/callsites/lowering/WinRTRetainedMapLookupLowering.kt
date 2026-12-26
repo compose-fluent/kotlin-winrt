@@ -8,6 +8,8 @@ import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.builders.irBlock
 import org.jetbrains.kotlin.ir.builders.irCall
+import org.jetbrains.kotlin.ir.builders.irEquals
+import org.jetbrains.kotlin.ir.builders.irBoolean
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irTemporary
 import org.jetbrains.kotlin.ir.declarations.IrClass
@@ -59,6 +61,7 @@ private val selectValues = CallableId(witnessRuntime, Name.identifier("selectWin
 private val selectOwner = CallableId(witnessRuntime, Name.identifier("selectWinRTMapOwner"))
 private val selectType = CallableId(witnessRuntime, Name.identifier("selectPreviousMapType"))
 private val selectedRead = CallableId(witnessRuntime, Name.identifier("readSelectedMapWithPrevious"))
+private val presenceRead = CallableId(witnessRuntime, Name.identifier("hasNonNullTypedWinRTMapValue"))
 private val typedRead = CallableId(witnessRuntime, Name.identifier("readTypedWinRTMap"))
 private val runtimeClassAnnotation = witnessRuntime.child(Name.identifier("WindowsRuntimeType"))
 private val repeatId = CallableId(FqName("kotlin"), Name.identifier("repeat"))
@@ -80,7 +83,7 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                 ) || helper.returnType != value.makeNullable()) return@lazy null
             init.symbol to helper.symbol
         }
-        // An older runtime and targets without the complete Native helper set
+        // An older runtime without the complete helper set will
         // continue to use the original four-argument previous-result call.
         val selected by lazy {
             val witness = finder.findClass(witnessClassId)?.defaultType ?: return@lazy null
@@ -119,7 +122,14 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                 call.parameters.map { it.type } == listOf(builtins.mapClass.typeWith(k, v), k, values, owner, expected) &&
                     call.returnType == v.makeNullable()
             }
-            SelectedMapLookup(select, resolve, type, read, ordinary)
+            val presence = finder.findFunctions(presenceRead).singleOrNull()?.owner?.takeIf { call ->
+                if (!call.isInline || call.isSuspend || call.typeParameters.size != 2) return@takeIf false
+                val k = call.typeParameters[0].symbol.defaultType
+                val v = call.typeParameters[1].symbol.defaultType
+                call.parameters.map { it.type } == listOf(builtins.mapClass.typeWith(k, v), k, values, owner) &&
+                    call.returnType == builtins.booleanType
+            }
+            SelectedMapLookup(select, resolve, type, read, ordinary, presence)
         }
         file.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) = element.acceptChildrenVoid(this)
@@ -191,13 +201,53 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                             read.arguments[5] = irGet(owner)
                             read.arguments[6] = irGet(expected)
                         }
-                        match.current.initializer = read
+                        if (match.current == null) match.assignment.value = read else match.current.initializer = read
                         +loop
                     }
                 }
             }
         })
+        // Direct checks and loops without an invariant receiver. Kotlin represents
+        // != as Boolean.not(eqeq(...)), so the outer not stays intact.
+        file.transformChildrenVoid(object : IrElementTransformerVoid() {
+            override fun visitCall(expression: IrCall): IrExpression {
+                expression.transformChildrenVoid(this)
+                val get = expression.nullCheckedGet(plugin) ?: return expression
+                val receiver = get.arguments.firstOrNull() ?: return expression
+                val value = projectedMapValueType(plugin, get, receiver.type) ?: return expression
+                val bind = selected ?: return expression
+                val check = bind.presence ?: return expression
+                val builder = DeclarationIrBuilder(plugin, file.symbol, expression.startOffset, expression.endOffset)
+                return builder.irBlock(resultType = builtins.booleanType) {
+                    val map = irTemporary(receiver, "map")
+                    val key = irTemporary(get.arguments[1]!!, "key")
+                    val adapter = irTemporary(irCall(bind.values.symbol).apply { arguments[0] = irGet(map) })
+                    val owner = irCall(bind.owner.symbol).apply {
+                        arguments[0] = irGet(map)
+                        arguments[1] = irGet(adapter)
+                    }
+                    val present = irCall(check.symbol).apply {
+                        typeArguments[0] = builtins.stringType
+                        typeArguments[1] = value
+                        arguments[0] = irGet(map)
+                        arguments[1] = irGet(key)
+                        arguments[2] = irGet(adapter)
+                        arguments[3] = owner
+                    }
+                    +irEquals(present, irBoolean(false))
+                }
+            }
+        })
     }
+}
+
+private fun IrCall.nullCheckedGet(plugin: IrPluginContext): IrCall? {
+    if (symbol != plugin.irBuiltIns.eqeqSymbol) return null
+    return when {
+        arguments[1].isNullConstant() -> arguments[0]
+        arguments[0].isNullConstant() -> arguments[1]
+        else -> null
+    } as? IrCall
 }
 
 private class SelectedMapLookup(
@@ -206,6 +256,7 @@ private class SelectedMapLookup(
     val type: IrSimpleFunction,
     val read: IrSimpleFunction,
     val ordinary: IrSimpleFunction?,
+    val presence: IrSimpleFunction?,
 )
 
 /** Resolve immutable receiver fields once. Nested declarations may outlive this invocation. */
@@ -231,12 +282,14 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
             override fun visitClass(declaration: IrClass): IrStatement = declaration
 
             override fun visitCall(expression: IrCall): IrExpression {
-                expression.transformChildrenVoid(this)
-                if (expression.symbol.owner.name.asString() != "get") return expression
-                val receiver = (expression.arguments.firstOrNull() as? IrGetValue)
-                    ?.symbol?.owner as? IrVariable ?: return expression
-                if (receiver !in initialized) return expression
-                val value = projectedMapValueType(plugin, expression, receiver) ?: return expression
+                val checked = if (presence != null) expression.nullCheckedGet(plugin) else null
+                val get = checked ?: expression
+                if (get.symbol.owner.name.asString() != "get") return super.visitCall(expression)
+                val receiver = (get.arguments.firstOrNull() as? IrGetValue)
+                    ?.symbol?.owner as? IrVariable ?: return super.visitCall(expression)
+                if (receiver !in initialized) return super.visitCall(expression)
+                val value = projectedMapValueType(plugin, get, receiver.type) ?: return super.visitCall(expression)
+                get.transformChildrenVoid(this)
                 val (adapter, owner, expected) = locals.getOrPut(receiver) {
                     // Never move a key evaluation, call reservation or result out of the loop.
                     val adapterLocal = irTemporary(irCall(select).apply {
@@ -251,16 +304,17 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
                     }, "mapClass")
                     Triple(adapterLocal, pointerOwner, mapClass)
                 }
-                return irCall(readMap.symbol).apply {
+                val call = irCall(if (checked == null) readMap.symbol else checkNotNull(presence).symbol).apply {
                     type = expression.type
                     typeArguments[0] = plugin.irBuiltIns.stringType
                     typeArguments[1] = value
-                    arguments[0] = expression.arguments[0]
-                    arguments[1] = expression.arguments[1]
+                    arguments[0] = get.arguments[0]
+                    arguments[1] = get.arguments[1]
                     arguments[2] = irGet(adapter)
                     arguments[3] = irGet(owner)
-                    arguments[4] = irGet(expected)
+                    if (checked == null) arguments[4] = irGet(expected)
                 }
+                return if (checked == null) call else irEquals(call, irBoolean(false))
             }
         })
         +loop
@@ -270,9 +324,9 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
 
 private class RetainedLookup(
     val get: IrCall,
-    val current: IrVariable,
+    val current: IrVariable?,
     val previous: IrVariable,
-    val priorRead: IrGetValue,
+    val priorRead: IrGetValue?,
     val assignment: IrSetValue,
     val valueType: org.jetbrains.kotlin.ir.types.IrType,
 ) {
@@ -283,7 +337,7 @@ private class RetainedLookup(
         owner.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 if (!confined) return
-                if (element is IrGetValue && element.symbol == previous.symbol && element !== priorRead ||
+                if (priorRead != null && element is IrGetValue && element.symbol == previous.symbol && element !== priorRead ||
                     element is IrSetValue && element.symbol == previous.symbol && element !== assignment) confined = false
                 else element.acceptChildrenVoid(this)
             }
@@ -295,15 +349,15 @@ private class RetainedLookup(
 private fun projectedMapValueType(
     plugin: IrPluginContext,
     get: IrCall,
-    map: IrVariable,
+    receiverType: org.jetbrains.kotlin.ir.types.IrType,
 ): org.jetbrains.kotlin.ir.types.IrType? {
     val builtins = plugin.irBuiltIns
-    val mapType = map.type as? IrSimpleType ?: return null
+    val mapType = receiverType as? IrSimpleType ?: return null
     val valueType = mapType.arguments.getOrNull(1)?.typeOrNull ?: return null
     val valueClass = valueType.classOrNull?.owner ?: return null
     val annotation = valueClass.getAnnotation(runtimeClassAnnotation) ?: return null
     if (((annotation.arguments.firstOrNull() as? IrConst)?.value as? String)?.startsWith("rc(") != true ||
-        map.isVar || mapType.arguments.firstOrNull()?.typeOrNull != builtins.stringType ||
+        mapType.arguments.firstOrNull()?.typeOrNull != builtins.stringType ||
         mapType.classOrNull !in setOf(builtins.mapClass, builtins.mutableMapClass) ||
         get.symbol.owner.parent !== mapType.classOrNull?.owner || get.symbol.owner.name.asString() != "get" ||
         !get.symbol.owner.isOperator || get.superQualifierSymbol != null || get.arguments.size != 2 ||
@@ -316,6 +370,17 @@ private fun matchRetainedLookup(
     statements: List<IrStatement>,
     iterationIndex: IrValueDeclaration?,
 ): RetainedLookup? {
+    // A last-result loop can borrow the assignment target until its RHS
+    // completes. The caller may read the final result after the loop.
+    if (statements.size == 1 && iterationIndex != null) {
+        val assignment = statements.single() as? IrSetValue ?: return null
+        val previous = assignment.symbol.owner as? IrVariable ?: return null
+        val get = assignment.value as? IrCall ?: return null
+        val map = get.arguments.firstOrNull()?.localRead()?.symbol?.owner as? IrVariable ?: return null
+        if (map.isVar || !previous.isVar || !previous.initializer.isNullConstant() || previous.type != get.type) return null
+        val value = projectedMapValueType(plugin, get, map.type) ?: return null
+        return RetainedLookup(get, null, previous, null, assignment, value)
+    }
     if (statements.size != 3) return null
     val current = statements[0] as? IrVariable ?: return null
     val get = current.initializer as? IrCall ?: return null
@@ -327,7 +392,8 @@ private fun matchRetainedLookup(
         previous.type != current.type || assignment.value.localRead()?.symbol != current.symbol) return null
 
     val map = get.arguments.firstOrNull()?.localRead()?.symbol?.owner as? IrVariable ?: return null
-    val valueType = projectedMapValueType(plugin, get, map) ?: return null
+    if (map.isVar) return null
+    val valueType = projectedMapValueType(plugin, get, map.type) ?: return null
     if (current.type != get.type) return null
 
     // The comparison is unconditional, except that a null result cannot identify a

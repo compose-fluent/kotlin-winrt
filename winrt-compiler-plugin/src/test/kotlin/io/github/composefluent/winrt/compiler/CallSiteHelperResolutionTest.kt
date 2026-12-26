@@ -42,6 +42,33 @@ class CallSiteHelperResolutionTest {
         }
     }
 
+    @Test
+    fun projected_map_null_tests_use_the_fused_read_in_loops_and_direct_calls() {
+        compileFixture("""
+            package fixture
+            import io.github.composefluent.winrt.runtime.WindowsRuntimeType
+            @WindowsRuntimeType("rc(Fixture.Value)")
+            class Value
+            fun absent(map: Map<String, Value>, key: String) = map[key] == null
+            fun hits(map: Map<String, Value>): Int {
+                var n = 0
+                repeat(4) { if (map["a"] != null) n++ }
+                while (n < 8 && map["b"] != null) n++
+                return n
+            }
+            fun ordinary(map: Map<String, String>) = map["a"] != null
+        """.trimIndent()) { classes ->
+            val node = ClassNode().apply {
+                ClassReader(File(classes, "fixture/BackendFixtureKt.class").readBytes()).accept(this, 0)
+            }
+            fun reads(name: String) = node.methods.single { it.name == name }.instructions.toArray()
+                .filterIsInstance<MethodInsnNode>().count { it.name.startsWith("readStringMapEntry") }
+            assertEquals(1, reads("absent"))
+            assertEquals(2, reads("hits"))
+            assertEquals(0, reads("ordinary"))
+        }
+    }
+
     private fun compileFixture(text: String, verify: (File) -> Unit) {
         val directory = Files.createTempDirectory("winrt-backend-signatures").toFile()
         try {

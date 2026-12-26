@@ -204,7 +204,10 @@ fun lowerWinRTProjectionCallSites(
     }
     lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
 
-    if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) return
+    if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) {
+        if (pluginContext.platform?.isNative() == true) lowerPublishingConstructors(moduleFragment, pluginContext)
+        return
+    }
 
     val projectedTypes = context.projectedTypes
     val planner = runCatching { context.planner }.getOrElse { failure ->
@@ -297,6 +300,7 @@ fun lowerWinRTProjectionCallSites(
         result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = true)
         result.isInlineCallLowered = true
     }
+    if (pluginContext.platform?.isNative() == true) lowerPublishingConstructors(moduleFragment, pluginContext)
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)

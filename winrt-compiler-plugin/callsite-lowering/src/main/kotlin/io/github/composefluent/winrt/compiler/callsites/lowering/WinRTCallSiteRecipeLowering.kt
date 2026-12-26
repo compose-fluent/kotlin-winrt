@@ -700,6 +700,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
 
     private val freshDelegateInputs = java.util.IdentityHashMap<IrSimpleFunction, Set<org.jetbrains.kotlin.ir.symbols.IrValueSymbol>>()
 
+    private val readOwnedInspectable by lazy {
+        resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "readOwnedInspectable",
+            listOf(WINRT_COM_OBJECT_REFERENCE_FQ_NAME.asString(), "kotlin.Int"), "kotlin.Any?",
+        )
+    }
+
     private val readOwnedInterfaceGetter by lazy {
         resolver.topLevelFunction(
             WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTReadOwnedInterfaceGetter",
@@ -815,7 +822,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         parameters: List<IrValueParameter>,
         pluginContext: IrPluginContext,
     ): IrExpression? {
-        if (!directCallBackend.supportsNativeRecipeThunks) return null
         val slot = descriptor.slots.singleOrNull() ?: return null
         if (slot.direction != WinRTProjectionCallSiteSlotDirection.RETURN ||
             !slot.isSingleConsumingOwnedProjection(descriptor) ||
@@ -823,6 +829,15 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) return null
         val codec = slot.recipe.callables ?: return null
         if (codec.ownedGetterSymbol != null || codec.fromReferenceValueSymbol != null) return null
+        if (function.returnType == pluginContext.irBuiltIns.anyNType &&
+            slot.ownership == WinRTProjectionCallSiteOwnership.OWNED &&
+            slot.recipe.storageRecipe.kind == WinRTProjectionCallSiteRecipeKind.COM_REFERENCE
+        ) {
+            readOwnedInspectable?.let { read ->
+                return resolver.topLevelCall(builder, read, parameters.map { builder.irGet(it) })
+            }
+        }
+        if (!directCallBackend.supportsNativeRecipeThunks) return null
         val read = readOwnedInterfaceGetter ?: return null
         val owned = resolver.topLevelCall(builder, read, parameters.map { builder.irGet(it) })
         return decodeDirectResult(
