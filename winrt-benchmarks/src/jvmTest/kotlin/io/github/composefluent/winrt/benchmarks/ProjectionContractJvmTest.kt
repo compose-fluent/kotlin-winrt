@@ -24,6 +24,10 @@ class ProjectionContractJvmTest {
         }.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
             .map { it.name().stringValue() }
 
+        val site = getter.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
+            .single { it.name().stringValue().startsWith("callSite_") }
+        assertTrue("readOwnedInspectable" in calls("/" + site.owner().asInternalName(), site.name().stringValue()))
+
         val scalar = calls("ReflectionPerf", "readExistingNullable")
         assertTrue("readOwnedInspectableAsInt32" in scalar)
         assertFalse("valueOf" in scalar)

@@ -174,9 +174,8 @@ private class AbiDictionary {
     }
 
     private fun lookupOwned(dictionary: Long): Long {
-        // IMap::HasKey (8) precedes IMap::Lookup (6). Only E_BOUNDS from Lookup
-        // means the key disappeared between these calls.
-        val result = kotlin_winrt_hstring_map_try_lookup(dictionary.toULong(), 8, 6, characters, 1u)
+        // Lookup first, keeping the owned result for the ABI control's explicit Release.
+        val result = kotlin_winrt_hstring_map_try_lookup(dictionary.toULong(), 8, 6, characters, 1u, 0u, 0uL)
         val value = result.getLongAt(0)
         val hr = result.getIntAt(2)
         if (hr < 0) {
