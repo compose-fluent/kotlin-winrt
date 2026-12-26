@@ -14,6 +14,17 @@ import kotlin.test.assertSame
 
 class ProjectionConsumptionTest {
     @Test
+    fun temporary_commands_size_on_owning_sta_and_remote_caller() {
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTProjectionSupportIntrinsic.ensureInitialized()
+            createNonAgileObjectPerf().use { worker ->
+                worker.constructNonAgileObject()
+                worker.constructAndQueryNonAgileObject()
+            }
+        }
+    }
+
+    @Test
     fun exact_construction_and_escaping_receivers() {
         RuntimeScope.initializeMultithreaded().use {
             WinRTProjectionSupportIntrinsic.ensureInitialized()
