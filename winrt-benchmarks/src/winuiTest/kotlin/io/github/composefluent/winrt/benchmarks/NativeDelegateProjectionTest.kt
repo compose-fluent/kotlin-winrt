@@ -12,9 +12,45 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertSame
 
 class NativeDelegateProjectionTest {
+    @Test
+    fun held_delegate_survives_reentry_and_closed_hit_is_replaced() {
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTProjectionSupportIntrinsic.ensureInitialized()
+            val component = ClassWithMarshalingRoutines()
+            try {
+                val held = assertNotNull(component.existingIntDelegate)
+                val reference = assertIs<IWinRTObject>(held).nativeObject
+                try {
+                    component.callForInt(ProvideInt {
+                        assertSame(held, component.existingIntDelegate)
+                        component.callForInt(held)
+                        component.intProperty + 1
+                    })
+                    assertEquals(5, component.intProperty)
+                    assertSame(held, component.existingIntDelegate)
+                } finally {
+                    reference.close()
+                }
+                assertFailsWith<WinRTObjectDisposedException> { component.callForInt(held) }
+                val replacement = assertNotNull(component.existingIntDelegate)
+                try {
+                    assertNotSame(held, replacement)
+                    assertSame(replacement, component.existingIntDelegate)
+                    component.callForInt(replacement)
+                    assertEquals(4, component.intProperty)
+                } finally {
+                    assertIs<IWinRTObject>(replacement).nativeObject.close()
+                }
+            } finally {
+                component.nativeObject.close()
+            }
+        }
+    }
+
     // CsWinRT 3 write_delegate_comwrappers_callback binds typed invocation to the RCW reference;
     // WindowsRuntimeDelegateMarshaller independently retains that reference when passing it out.
     @Test
