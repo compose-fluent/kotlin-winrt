@@ -1010,6 +1010,19 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 isScalarValueRecipe(resultSlot.recipe)
         if (!ownedHStringResult && factoryHandle == null && !ownedProjectionResult && !unownedScalarResult) return null
         val inputSlots = foldedSlots.dropLast(1)
+        if (jvmGetter != null && ownedHStringResult && inputSlots.isEmpty() &&
+            descriptor.hResultPolicy == WinRTProjectionCallSiteHResultPolicy.CHECK &&
+            function.returnType == pluginContext.irBuiltIns.stringType
+        ) {
+            val getter = resolver.topLevelFunction(
+                WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTJvmGetString",
+                listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int"), "kotlin.String",
+            ) ?: return null
+            return builder.irCall(getter).apply {
+                arguments[0] = receiverPointer()
+                arguments[1] = builder.irGet(parameters[1])
+            }
+        }
         if (jvmGetter != null && (!unownedScalarResult || inputSlots.isNotEmpty())) return null
         if (inputSlots.any { folded ->
                 val slot = folded.slot

@@ -45,15 +45,30 @@ internal fun lowerPublishingConstructors(module: IrModuleFragment, plugin: IrPlu
                 val builder = DeclarationIrBuilder(plugin, copy.symbol)
                 var replacements = 0
                 copy.transformChildrenVoid(object : IrElementTransformerVoid() {
+                    // The JVM scratch path checks the HRESULT before constructing the
+                    // typed reference. Only the owned (RawComPtr, Guid, policy) shape matches.
+                    override fun visitConstructorCall(expression: IrConstructorCall): IrExpression {
+                        if (expression.symbol.owner.parentAsClass.fqNameWhenAvailable?.asString() ==
+                            "$RUNTIME.InspectableReference"
+                        ) return replace(expression, "winRTAdoptForPublication")
+                        return super.visitConstructorCall(expression)
+                    }
+
                     override fun visitCall(expression: IrCall): IrExpression {
                         val helper = when (expression.symbol.owner.fqNameWhenAvailable?.asString()) {
                             "$RUNTIME.ActivationFactoryReference.activateDefaultInstance" -> "winRTActivateForPublication"
                             "$RUNTIME.winRTAdoptInspectableFactoryResult" -> "winRTAdoptForPublication"
                             else -> return super.visitCall(expression)
                         }
+                        return replace(expression, helper)
+                    }
+
+                    private fun replace(expression: IrFunctionAccessExpression, helper: String): IrExpression {
                         val id = CallableId(FqName(RUNTIME), Name.identifier(helper))
-                        val symbol = plugin.finderForSource(file).findFunctions(id).singleOrNull() ?: return expression
-                        if (symbol.owner.returnType != expression.type || symbol.owner.parameters.size != expression.arguments.size ||
+                        val symbol = plugin.finderForSource(file).findFunctions(id).singleOrNull {
+                            it.owner.parameters.size == expression.arguments.size
+                        } ?: return expression
+                        if (symbol.owner.returnType != expression.type ||
                             symbol.owner.parameters.indices.any { expression.arguments[it]?.type != symbol.owner.parameters[it].type }
                         ) return expression
                         replacements++

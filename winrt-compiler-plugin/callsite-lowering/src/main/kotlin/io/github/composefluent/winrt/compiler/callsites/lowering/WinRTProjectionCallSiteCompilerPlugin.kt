@@ -205,7 +205,7 @@ fun lowerWinRTProjectionCallSites(
     lowerWinRTProjectionInboundCallSites(moduleFragment, pluginContext, context, nativeCaptureFunctions)
 
     if (annotatedFunctions.isEmpty() && inlineCallSites.isEmpty()) {
-        if (pluginContext.platform?.isNative() == true) lowerPublishingConstructors(moduleFragment, pluginContext)
+        lowerPublishingConstructors(moduleFragment, pluginContext)
         return
     }
 
@@ -300,7 +300,7 @@ fun lowerWinRTProjectionCallSites(
         result.initializer = function.inline(target = parent, arguments = callSite.arguments, moveBody = true)
         result.isInlineCallLowered = true
     }
-    if (pluginContext.platform?.isNative() == true) lowerPublishingConstructors(moduleFragment, pluginContext)
+    lowerPublishingConstructors(moduleFragment, pluginContext)
 }
 
 @OptIn(UnsafeDuringIrConstructionAPI::class)

@@ -91,9 +91,15 @@ class AuthoredEventInitializationLoweringTest {
                     val concurrent = Empty()
                     val barrier = java.util.concurrent.CountDownLatch(1)
                     val events = arrayOfNulls<Any>(8)
-                    val threads = List(8) { index -> Thread { barrier.await(); events[index] = concurrent.event } }
+                    val threads = List(8) { index -> Thread {
+                        barrier.await()
+                        val published = concurrent.event
+                        events[index] = published
+                        published.add(index.toString())
+                    } }
                     threads.forEach { it.start() }; barrier.countDown(); threads.forEach { it.join() }
                     check(events.all { it === concurrent.event })
+                    check(concurrent.values().toList().sorted().joinToString("") == "01234567")
                     Effect(); check(effects == 1)
                     return true
                 }
