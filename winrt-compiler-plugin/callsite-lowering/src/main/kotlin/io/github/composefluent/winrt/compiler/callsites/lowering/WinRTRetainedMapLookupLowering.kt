@@ -11,6 +11,7 @@ import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irEquals
 import org.jetbrains.kotlin.ir.builders.irBoolean
 import org.jetbrains.kotlin.ir.builders.irGet
+import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrFunction
@@ -71,6 +72,23 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
     val builtins = plugin.irBuiltIns
     for (file in module.files) {
         val finder = plugin.finderForSource(file)
+        fun helper(name: String) = finder.findFunctions(CallableId(witnessRuntime, Name.identifier(name)))
+            .singleOrNull()?.owner?.takeUnless { it.isSuspend }
+        val direct by lazy {
+            helper("readDirectLiteralWinRTMap")?.takeIf { call ->
+                val v = call.typeParameters.singleOrNull()?.symbol?.defaultType ?: return@takeIf false
+                call.parameters.map { it.type } == listOf(builtins.mapClass.typeWith(builtins.stringType, v), builtins.stringType) &&
+                    call.returnType == v.makeNullable()
+            }
+        }
+        val append by lazy {
+            helper("appendLiteralHString")?.takeIf {
+                it.typeParameters.isEmpty() && it.returnType == builtins.booleanType &&
+                    it.parameters.map { p -> p.type } == listOf(
+                        builtins.mutableListClass.typeWith(builtins.stringType), builtins.stringType,
+                    )
+            }
+        }
         val runtime by lazy {
             val witness = finder.findClass(witnessClassId) ?: return@lazy null
             val init = witness.owner.constructors.singleOrNull { it.parameters.isEmpty() } ?: return@lazy null
@@ -129,7 +147,28 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                 call.parameters.map { it.type } == listOf(builtins.mapClass.typeWith(k, v), k, values, owner) &&
                     call.returnType == builtins.booleanType
             }
-            SelectedMapLookup(select, resolve, type, read, ordinary, presence)
+            // The entire literal extension is optional, including for old runtime klibs.
+            val address = finder.findClass(ClassId.topLevel(witnessRuntime.child(Name.identifier("RawAddress"))))?.defaultType
+            val cache = helper("cachedLiteralHString")?.takeIf {
+                it.typeParameters.isEmpty() && it.parameters.map { p -> p.type } == listOf(owner, builtins.stringType) &&
+                    it.returnType == address
+            }
+            fun literal(name: String, base: IrSimpleFunction?) = helper(name)?.takeIf { call ->
+                if (cache == null || base == null || !call.isInline || call.typeParameters.size != 2) return@takeIf false
+                val k = call.typeParameters[0].symbol.defaultType
+                val v = call.typeParameters[1].symbol.defaultType
+                val prefix = listOf(builtins.mapClass.typeWith(k, v), k)
+                val rest = when (base) {
+                    read -> listOf(v.makeNullable(), witness, values, owner, expected)
+                    presence -> listOf(values, owner)
+                    else -> listOf(values, owner, expected)
+                }
+                call.parameters.map { it.type } == prefix + rest + address &&
+                    call.returnType == (if (base == presence) builtins.booleanType else v.makeNullable())
+            }
+            SelectedMapLookup(select, resolve, type, read, ordinary, presence, cache,
+                literal("readLiteralMapWithPrevious", read), literal("readLiteralWinRTMap", ordinary),
+                literal("hasLiteralWinRTMapValue", presence))
         }
         file.acceptChildrenVoid(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) = element.acceptChildrenVoid(this)
@@ -172,12 +211,15 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                         val witness = irTemporary(irCall(init), "mapResultWitness")
                         val get = match.get
                         // Read only immutable receiver fields before a nonempty
-                        // repeat. Keep every key expression inside the lookup.
-                        val receiver = (get.arguments[0] as? IrGetValue)?.symbol?.owner as? IrVariable
-                        val bind = if (loop is IrCall && receiver != null && !receiver.isVar &&
-                            receiver.initializer != null && body.statements.take(index).any { it === receiver }
+                        // repeat. Only literal strings can move with them.
+                        val receiver = (get.arguments[0] as? IrGetValue)?.symbol?.owner
+                        val bind = if (loop is IrCall && receiver != null &&
+                            (receiver in declaration.parameters || receiver is IrVariable && !receiver.isVar &&
+                                receiver.initializer != null && body.statements.take(index).any { it === receiver })
                         ) selected else null
-                        val read = irCall(bind?.read?.symbol ?: helper).apply {
+                        val literal = get.literalString()
+                        val fast = bind?.literalPrevious?.takeIf { literal != null }
+                        val read = irCall(fast?.symbol ?: bind?.read?.symbol ?: helper).apply {
                             type = get.type
                             typeArguments[0] = builtins.stringType
                             typeArguments[1] = match.valueType
@@ -200,6 +242,13 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                             read.arguments[4] = irGet(values)
                             read.arguments[5] = irGet(owner)
                             read.arguments[6] = irGet(expected)
+                            if (fast != null) {
+                                val handle = irTemporary(irCall(checkNotNull(bind.cache).symbol).apply {
+                                    arguments[0] = irGet(owner)
+                                    arguments[1] = irString(checkNotNull(literal))
+                                }, "mapKey")
+                                read.arguments[7] = irGet(handle)
+                            }
                         }
                         if (match.current == null) match.assignment.value = read else match.current.initializer = read
                         +loop
@@ -211,30 +260,64 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
         // != as Boolean.not(eqeq(...)), so the outer not stays intact.
         file.transformChildrenVoid(object : IrElementTransformerVoid() {
             override fun visitCall(expression: IrCall): IrExpression {
-                expression.transformChildrenVoid(this)
-                val get = expression.nullCheckedGet(plugin) ?: return expression
-                val receiver = get.arguments.firstOrNull() ?: return expression
-                val value = projectedMapValueType(plugin, get, receiver.type) ?: return expression
-                val bind = selected ?: return expression
-                val check = bind.presence ?: return expression
+                val checked = expression.nullCheckedGet(plugin)
+                val get = checked ?: expression
+                val literal = get.literalString()
+                val receiver = get.arguments.firstOrNull() ?: return super.visitCall(expression)
                 val builder = DeclarationIrBuilder(plugin, file.symbol, expression.startOffset, expression.endOffset)
-                return builder.irBlock(resultType = builtins.booleanType) {
-                    val map = irTemporary(receiver, "map")
+                if (literal != null && get.symbol.owner.name.asString() == "add" &&
+                    get.symbol.owner.parent === builtins.mutableListClass.owner && get.superQualifierSymbol == null &&
+                    receiver.type == builtins.mutableListClass.typeWith(builtins.stringType) &&
+                    get.type == builtins.booleanType && checked == null
+                ) {
+                    val target = append ?: return super.visitCall(expression)
+                    get.transformChildrenVoid(this)
+                    return builder.irCall(target.symbol).apply {
+                        arguments[0] = get.arguments[0]
+                        arguments[1] = get.arguments[1]
+                    }
+                }
+                if (checked == null && literal == null || get.symbol.owner.name.asString() != "get")
+                    return super.visitCall(expression)
+                val value = projectedMapValueType(plugin, get, receiver.type) ?: return super.visitCall(expression)
+                if (checked == null && literal != null) {
+                    direct?.let { target ->
+                        get.transformChildrenVoid(this)
+                        return builder.irCall(target.symbol).apply {
+                            type = get.type
+                            typeArguments[0] = value
+                            arguments[0] = get.arguments[0]
+                            arguments[1] = get.arguments[1]
+                        }
+                    }
+                }
+                val bind = selected ?: return super.visitCall(expression)
+                val fast = if (literal == null) null else if (checked == null) bind.literalRead else bind.literalPresence
+                val target = fast ?: (if (checked != null) bind.presence else null) ?: return super.visitCall(expression)
+                get.transformChildrenVoid(this)
+                return builder.irBlock(resultType = expression.type) {
+                    val map = irTemporary(get.arguments[0]!!, "map")
                     val key = irTemporary(get.arguments[1]!!, "key")
                     val adapter = irTemporary(irCall(bind.values.symbol).apply { arguments[0] = irGet(map) })
-                    val owner = irCall(bind.owner.symbol).apply {
+                    val owner = irTemporary(irCall(bind.owner.symbol).apply {
                         arguments[0] = irGet(map)
                         arguments[1] = irGet(adapter)
-                    }
-                    val present = irCall(check.symbol).apply {
+                    })
+                    val call = irCall(target.symbol).apply {
+                        type = expression.type
                         typeArguments[0] = builtins.stringType
                         typeArguments[1] = value
                         arguments[0] = irGet(map)
                         arguments[1] = irGet(key)
                         arguments[2] = irGet(adapter)
-                        arguments[3] = owner
+                        arguments[3] = irGet(owner)
+                        if (checked == null) arguments[4] = irCall(bind.type.symbol).apply { arguments[0] = irGet(adapter) }
+                        if (fast != null) arguments[arguments.size - 1] = irCall(checkNotNull(bind.cache).symbol).apply {
+                            arguments[0] = irGet(owner)
+                            arguments[1] = irGet(key)
+                        }
                     }
-                    +irEquals(present, irBoolean(false))
+                    +(if (checked == null) call else irEquals(call, irBoolean(false)))
                 }
             }
         })
@@ -250,6 +333,9 @@ private fun IrCall.nullCheckedGet(plugin: IrPluginContext): IrCall? {
     } as? IrCall
 }
 
+private fun IrCall.literalString(): String? =
+    if (arguments.size == 2) ((arguments[1] as? IrConst)?.value as? String)?.takeIf { it.isNotEmpty() } else null
+
 private class SelectedMapLookup(
     val values: IrSimpleFunction,
     val owner: IrSimpleFunction,
@@ -257,6 +343,10 @@ private class SelectedMapLookup(
     val read: IrSimpleFunction,
     val ordinary: IrSimpleFunction?,
     val presence: IrSimpleFunction?,
+    val cache: IrSimpleFunction?,
+    val literalPrevious: IrSimpleFunction?,
+    val literalRead: IrSimpleFunction?,
+    val literalPresence: IrSimpleFunction?,
 )
 
 /** Resolve immutable receiver fields once. Nested declarations may outlive this invocation. */
@@ -272,7 +362,8 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
     val initialized = body.statements.take(index).filterIsInstance<IrVariable>()
         .filterTo(mutableSetOf()) { !it.isVar && it.initializer != null }
     val builder = DeclarationIrBuilder(plugin, declaration.symbol, loop.startOffset, loop.endOffset)
-    val locals = mutableMapOf<IrVariable, Triple<IrVariable, IrVariable, IrVariable>>()
+    val locals = mutableMapOf<IrValueDeclaration, Triple<IrVariable, IrVariable, IrVariable>>()
+    val handles = mutableMapOf<Pair<IrValueDeclaration, String>, IrVariable>()
     val select = values.symbol
     val resolve = owner.symbol
     val selectClass = type.symbol
@@ -286,12 +377,12 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
                 val get = checked ?: expression
                 if (get.symbol.owner.name.asString() != "get") return super.visitCall(expression)
                 val receiver = (get.arguments.firstOrNull() as? IrGetValue)
-                    ?.symbol?.owner as? IrVariable ?: return super.visitCall(expression)
-                if (receiver !in initialized) return super.visitCall(expression)
+                    ?.symbol?.owner ?: return super.visitCall(expression)
+                if (receiver !in declaration.parameters && receiver !in initialized) return super.visitCall(expression)
                 val value = projectedMapValueType(plugin, get, receiver.type) ?: return super.visitCall(expression)
                 get.transformChildrenVoid(this)
                 val (adapter, owner, expected) = locals.getOrPut(receiver) {
-                    // Never move a key evaluation, call reservation or result out of the loop.
+                    // Never move a dynamic key evaluation, call reservation or result out of the loop.
                     val adapterLocal = irTemporary(irCall(select).apply {
                         arguments[0] = irGet(receiver)
                     }, "mapValues")
@@ -304,7 +395,16 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
                     }, "mapClass")
                     Triple(adapterLocal, pointerOwner, mapClass)
                 }
-                val call = irCall(if (checked == null) readMap.symbol else checkNotNull(presence).symbol).apply {
+                val literal = get.literalString()
+                val fast = if (literal == null) null else if (checked == null) literalRead else literalPresence
+                val target = fast ?: if (checked == null) readMap else checkNotNull(presence)
+                val handle = if (fast == null) null else handles.getOrPut(receiver to checkNotNull(literal)) {
+                    irTemporary(irCall(checkNotNull(cache).symbol).apply {
+                        arguments[0] = irGet(owner)
+                        arguments[1] = irString(literal)
+                    }, "mapKey")
+                }
+                val call = irCall(target.symbol).apply {
                     type = expression.type
                     typeArguments[0] = plugin.irBuiltIns.stringType
                     typeArguments[1] = value
@@ -313,6 +413,7 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
                     arguments[2] = irGet(adapter)
                     arguments[3] = irGet(owner)
                     if (checked == null) arguments[4] = irGet(expected)
+                    if (handle != null) arguments[arguments.size - 1] = irGet(handle)
                 }
                 return if (checked == null) call else irEquals(call, irBoolean(false))
             }
@@ -376,8 +477,8 @@ private fun matchRetainedLookup(
         val assignment = statements.single() as? IrSetValue ?: return null
         val previous = assignment.symbol.owner as? IrVariable ?: return null
         val get = assignment.value as? IrCall ?: return null
-        val map = get.arguments.firstOrNull()?.localRead()?.symbol?.owner as? IrVariable ?: return null
-        if (map.isVar || !previous.isVar || !previous.initializer.isNullConstant() || previous.type != get.type) return null
+        val map = get.arguments.firstOrNull()?.localRead()?.symbol?.owner ?: return null
+        if (map is IrVariable && map.isVar || !previous.isVar || !previous.initializer.isNullConstant() || previous.type != get.type) return null
         val value = projectedMapValueType(plugin, get, map.type) ?: return null
         return RetainedLookup(get, null, previous, null, assignment, value)
     }
@@ -391,8 +492,8 @@ private fun matchRetainedLookup(
     if (current.isVar || !previous.isVar || !previous.initializer.isNullConstant() ||
         previous.type != current.type || assignment.value.localRead()?.symbol != current.symbol) return null
 
-    val map = get.arguments.firstOrNull()?.localRead()?.symbol?.owner as? IrVariable ?: return null
-    if (map.isVar) return null
+    val map = get.arguments.firstOrNull()?.localRead()?.symbol?.owner ?: return null
+    if (map is IrVariable && map.isVar) return null
     val valueType = projectedMapValueType(plugin, get, map.type) ?: return null
     if (current.type != get.type) return null
 
