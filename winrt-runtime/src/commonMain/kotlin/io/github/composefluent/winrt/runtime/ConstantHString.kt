@@ -16,7 +16,13 @@ internal fun cachedInputString(value: String, literal: Boolean = false): RawAddr
     if (value.isEmpty() || (!literal && value.length > 1024)) return RawAddress.Null
     val slot = literalSlots[value.hashCode() and 127]
     val existing = slot.entry.value
-    if (existing != null) return if (existing.text == value) existing.handle else RawAddress.Null
+    if (existing != null) {
+        return if (existing.text === value || existing.text == value) existing.handle else RawAddress.Null
+    }
+    return publishInputString(slot, value, literal)
+}
+
+private fun publishInputString(slot: StringSlot, value: String, literal: Boolean): RawAddress {
     if (!literal && slot.candidate.getAndSet(value) !== value) return RawAddress.Null
     return withObjectReferenceLock(slot) {
         val current = slot.entry.value
@@ -29,6 +35,17 @@ internal fun cachedInputString(value: String, literal: Boolean = false): RawAddr
 }
 
 internal expect fun createConstantString(value: String): Pair<Any, RawAddress>
+
+// Only initialize a permanent reference for a selected WinRT projection.
+// A cache collision must still use the original key and scoped storage.
+@PublishedApi
+internal fun cachedLiteralHString(owner: ComPtr?, value: String): RawAddress =
+    if (owner == null) RawAddress.Null else cachedInputString(value, literal = true)
+
+@PublishedApi
+internal fun appendLiteralHString(list: MutableList<String>, value: String): Boolean =
+    if (list is WinRTListProjection.FromAbiHelper<String>) list.appendLiteral(value)
+    else list.add(value)
 
 @PublishedApi
 internal fun writeLiteralHString(receiver: IWinRTObject, slot: Int, value: String) {

@@ -12,6 +12,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_map_try_look
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_string_input_entry
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_has_key
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_try_lookup
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_literal_map_try_lookup
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_vector_index_of
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_wide_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
@@ -726,9 +727,36 @@ internal actual fun <V> stringMapLookup(
     reference: WinRTCollectionReferenceBase,
     values: WinRTReferenceValueAdapter<V>,
 ): (String) -> V? {
-    val owner = reference.comPtr
-    val expected = if (values.supportsPreviousRuntimeClass) selectPreviousMapType(values) else null
-    return { key -> projectTypedStringMapResult(owner, key, values, expected) }
+    return NativeStringMapLookup(reference.comPtr, values)
+}
+
+// The ordinary Native lookup already captures these immutable fields. Direct
+// literals can borrow the same selection without rechecking the KClass.
+private class NativeStringMapLookup<V>(
+    private val owner: ComPtr,
+    private val values: WinRTReferenceValueAdapter<V>,
+) : (String) -> V? {
+    private val expected = if (values.supportsPreviousRuntimeClass) selectPreviousMapType(values) else null
+
+    override fun invoke(key: String): V? = projectTypedStringMapResult(owner, key, values, expected)
+
+    fun literal(key: String): V? {
+        val handle = cachedInputString(key, literal = true)
+        return readStringMapWithHandle(owner, key, values, handle, 0, 0L) { pointer, _ ->
+            values.projectStringMapValue<V>(pointer, expected)
+        }
+    }
+}
+
+@PublishedApi
+@Suppress("UNCHECKED_CAST")
+internal fun <V> readDirectLiteralWinRTMap(map: Map<String, V>, key: String): V? {
+    val reader = when (map) {
+        is WinRTDictionaryProjection.FromAbiHelper<*, *> -> map.lookup
+        is WinRTReadOnlyDictionaryProjection.FromAbiHelper<*, *> -> map.lookup
+        else -> null
+    }
+    return if (reader is NativeStringMapLookup<*>) reader.literal(key) as V? else map[key]
 }
 
 // Projections compiled against the original pair of published helpers pass
@@ -758,13 +786,23 @@ internal inline fun lookupStringMapWords(instance: RawComPtr, key: String, flags
 internal actual inline fun <T> readStringMapWithFlags(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
     flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
+): T? = readStringMapWithHandle(owner, key, values, RawAddress.Null, flags, expectedPointer, project)
+
+@PublishedApi
+internal actual inline fun <T> readStringMapWithHandle(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
+    keyHandle: RawAddress, flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
 ): T? {
     // Split the two words immediately. Capturing a mutable Vector128 boxes it.
     var value = 0L
     var matched = false
     val found = owner.tryReadMapValue(values, { RawAddress(value) }) { instance ->
         val mode = if (owner.preferHasKey) flags or MAP_PREFER_HAS_KEY else flags
-        val result = lookupStringMapWords(instance, key, mode, expectedPointer)
+        val result = if (keyHandle.value == 0L) lookupStringMapWords(instance, key, mode, expectedPointer)
+        else kotlin_winrt_literal_map_try_lookup(
+            instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
+            keyHandle.value.toULong(), mode.toUInt(), expectedPointer.toULong(),
+        )
         matched = (result.getLongAt(1) ushr 32).toInt() and MAP_MATCHED != 0
         value = result.getLongAt(0)
         result.getLongAt(1)

@@ -1190,6 +1190,13 @@ object WinRTListProjection {
         override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
         override fun set(index: Int, element: T): T =
             updateVectorAt(index) { vector.setElement(it, element, elementAdapter) }
+        @Suppress("UNCHECKED_CAST")
+        internal fun appendLiteral(value: String): Boolean {
+            if (!directStrings) return add(value as T)
+            owner.appendProjectedString(value, literal = true)
+            return true
+        }
+
         override fun add(element: T): Boolean {
             // Caller-supplied vectors must still dispatch through their virtual append().
             if (directStrings && element is String) {
@@ -1409,7 +1416,7 @@ object WinRTReadOnlyDictionaryProjection {
             get() = if (keyAdapter === WinRTReferenceValueAdapters.string && valueAdapter.supportsPreviousRuntimeClass)
                 valueAdapter else null
 
-        private val lookup = projectedMapLookup(mapView, keyAdapter, valueAdapter) { key ->
+        internal val lookup = projectedMapLookup(mapView, keyAdapter, valueAdapter) { key ->
             mapView.lookupElement(key, keyAdapter, valueAdapter)
         }
 
@@ -1553,7 +1560,7 @@ object WinRTDictionaryProjection {
             get() = if (keyAdapter === WinRTReferenceValueAdapters.string && valueAdapter.supportsPreviousRuntimeClass)
                 valueAdapter else null
 
-        private val lookup = projectedMapLookup(map, keyAdapter, valueAdapter) { key ->
+        internal val lookup = projectedMapLookup(map, keyAdapter, valueAdapter) { key ->
             map.lookupElement(key, keyAdapter, valueAdapter)
         }
 

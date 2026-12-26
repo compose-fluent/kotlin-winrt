@@ -487,8 +487,14 @@ internal actual inline fun winRTDirectInvokeHResultInt32Address(
 internal actual inline fun <T> readStringMapWithFlags(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
     flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
+): T? = readStringMapWithHandle(owner, key, values, RawAddress.Null, flags, expectedPointer, project)
+
+@PublishedApi
+internal actual inline fun <T> readStringMapWithHandle(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
+    keyHandle: RawAddress, flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
 ): T? = acquireNativeScalarScratchFrame().use { frame ->
-    val bits = readStringMapEntry(owner, key, values, frame.pointer, flags, expectedPointer)
+    val bits = readStringMapEntryWithHandle(owner, key, values, frame.pointer, flags, expectedPointer, keyHandle)
     if (bits and MAP_FOUND != 0) project(frame.readPointer(), bits and MAP_MATCHED != 0) else null
 }
 
@@ -496,6 +502,12 @@ internal actual inline fun <T> readStringMapWithFlags(
 internal fun readStringMapEntry(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, out: RawAddress,
     flags: Int, expected: Long,
+): Int = readStringMapEntryWithHandle(owner, key, values, out, flags, expected, RawAddress.Null)
+
+@PublishedApi
+internal fun readStringMapEntryWithHandle(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>, out: RawAddress,
+    flags: Int, expected: Long, keyHandle: RawAddress,
 ): Int {
     fun lookup(input: RawAddress): Int {
         var bits = 0
@@ -508,6 +520,7 @@ internal fun readStringMapEntry(
         }
         return bits
     }
+    if (keyHandle.value != 0L) return lookup(keyHandle)
     val cached = cachedInputString(key)
     return if (cached.value != 0L || key.isEmpty()) lookup(cached) else withWinRTHStringReference(key) { lookup(it) }
 }

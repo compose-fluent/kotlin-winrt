@@ -48,7 +48,8 @@ internal object JvmNativeBridge {
         return target
     }
 
-    internal class Bindings(private val symbols: SymbolLookup) {
+    private object BridgeHandles {
+        private val symbols = SymbolLookup.libraryLookup(locate(), Arena.ofAuto())
         private fun bind(name: String, result: MemoryLayout?, vararg args: MemoryLayout): MethodHandle {
             val descriptor = if (result == null) FunctionDescriptor.ofVoid(*args) else FunctionDescriptor.of(result, *args)
             val symbol = symbols.find("kw_$name").orElseThrow()
@@ -64,182 +65,212 @@ internal object JvmNativeBridge {
         }
 
         init {
-            check(bind("bridge_abi_version", JAVA_INT).invokeExact() as Int == 5)
+            check(bind("bridge_abi_version", JAVA_INT).invokeExact() as Int == 6)
         }
 
         val supportsStringBoxes = symbols.find("kw_value_box_hstring_mask").isPresent
-        val boxType = bind("value_box_type_create", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
-        val boxRelease = bind("value_box_type_release", null, JAVA_LONG)
-        val boxScalar = bind("value_box_create_scalar", JAVA_LONG, JAVA_LONG, JAVA_LONG)
-        val boxBytes = bind("value_box_create_bytes", JAVA_LONG, JAVA_LONG, JAVA_LONG)
-        val boxTable = bind("value_box_table", JAVA_LONG, JAVA_INT)
-        val boxPayload = bind("value_box_payload", JAVA_LONG, JAVA_LONG, JAVA_LONG)
-        val boxProbe = bind("value_box_probe", JAVA_INT, JAVA_LONG, JAVA_LONG)
-        val putTypeName = bind("put_type_name", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val readMatchingTypeName = bind("read_matching_type_name", null,
+        @JvmField val boxType = bind("value_box_type_create", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
+        @JvmField val boxRelease = bind("value_box_type_release", null, JAVA_LONG)
+        @JvmField val boxScalar = bind("value_box_create_scalar", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        @JvmField val boxBytes = bind("value_box_create_bytes", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        @JvmField val boxTable = bind("value_box_table", JAVA_LONG, JAVA_INT)
+        @JvmField val boxPayload = bind("value_box_payload", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        @JvmField val boxProbe = bind("value_box_probe", JAVA_INT, JAVA_LONG, JAVA_LONG)
+        @JvmField val putTypeName = bind("put_type_name", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val readMatchingTypeName = bind("read_matching_type_name", null,
             JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val tryCompleted = bind("try_completed", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
-        val activateInt32 = bind("activate_int32", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
-        val propertyRead = bind("read_property", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
-        val getPacked32 = bind("get_packed32", JAVA_LONG, JAVA_LONG, JAVA_INT)
-        val invokeVoid = bind("invoke_void", JAVA_INT, JAVA_LONG, JAVA_INT)
-        val invokeI32 = bind("invoke_i32", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT)
-        val invokeI64 = bind("invoke_i64", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val invokePtr = bind("invoke_ptr", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val getWord64 = bind("get_word64", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val getIndexedWord64 = bind("get_indexed_word64", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
-        val optionalPacked32 = bind("optional_packed32", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT)
-        val readQueried = bind("read_queried", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
-        val tryQiGetPacked32 = bind("try_qi_get_packed32", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT)
-        val tryQiGetWord64 = bind("try_qi_get_word64", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val tryQiGetArray = bind("try_qi_get_array", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val getArrayResult = bind("get_array_result", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val queryIdentityAndAgility = bind("query_identity_and_agility", JAVA_INT, JAVA_LONG, JAVA_LONG)
-        val queryIdentity = bind("query_identity", JAVA_INT, JAVA_LONG, JAVA_LONG)
-        val queryIdentityAndClassName = bind("query_identity_and_class_name", JAVA_INT, JAVA_LONG, JAVA_LONG)
-        val activateAndQiDefault = bind("activate_and_qi_default", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val weakResult = bind("weak_result", JAVA_LONG, JAVA_LONG)
-        val getWeakReference = bind("get_weak_reference", JAVA_INT, JAVA_LONG, JAVA_LONG)
-        val bumpEpoch = bind("bump_rcw_invalidation_epoch", null)
-        val mapTryLookupHString = bind("map_try_lookup_hstring", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val mapHasKeyHString = bind("map_has_key_hstring", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val vectorIndexOfHString = bind("vector_index_of_hstring", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val weakInit = bind("weak_init", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
-        val weakCreate = bind("weak_create", JAVA_LONG, JAVA_LONG, JAVA_INT)
-        val weakAcquire = bind("weak_try_acquire_idle", JAVA_INT, JAVA_LONG)
-        val weakRelease = bind("weak_release_cache_owner", null, JAVA_LONG)
-        val weakSource = bind("weak_source", JAVA_LONG, JAVA_LONG)
-        val weakPublish = bind("weak_publish", null, JAVA_LONG, JAVA_LONG)
-        val compactType = bind("compact_type", JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG)
-        val compactDestroy = bind("compact_destroy", null, JAVA_LONG)
-        val compactAllocate = bind("compact_allocate", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
-        val compactRecycle = bind("compact_recycle", null, JAVA_LONG, JAVA_LONG)
+        @JvmField val asyncCall = bind("async_call_and_try_complete", JAVA_INT,
+            JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
+        @JvmField val asyncPut = bind("async_put_completed", JAVA_INT,
+            JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        @JvmField val tryCompleted = bind("try_completed", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
+        @JvmField val activateInt32 = bind("activate_int32", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
+        @JvmField val propertyRead = bind("read_property", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
+        // Optional extension to ABI 6. Older DLLs still support the ordinary getter.
+        @JvmField val ownedSize = if (symbols.find("kw_owned_size").isPresent)
+            bind("owned_size", JAVA_LONG, JAVA_LONG, JAVA_INT) else null
+        @JvmField val getPacked32 = bind("get_packed32", JAVA_LONG, JAVA_LONG, JAVA_INT)
+        @JvmField val invokeVoid = bind("invoke_void", JAVA_INT, JAVA_LONG, JAVA_INT)
+        @JvmField val invokeI32 = bind("invoke_i32", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT)
+        @JvmField val invokeI64 = bind("invoke_i64", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val invokePtr = bind("invoke_ptr", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val getWord64 = bind("get_word64", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val getIndexedWord64 = bind("get_indexed_word64", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
+        @JvmField val optionalPacked32 = bind("optional_packed32", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT)
+        @JvmField val readQueried = bind("read_queried", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
+        @JvmField val tryQiGetPacked32 = bind("try_qi_get_packed32", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT)
+        @JvmField val tryQiGetWord64 = bind("try_qi_get_word64", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val tryQiGetArray = bind("try_qi_get_array", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val getArrayResult = bind("get_array_result", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val queryIdentityAndAgility = bind("query_identity_and_agility", JAVA_INT, JAVA_LONG, JAVA_LONG)
+        @JvmField val queryIdentity = bind("query_identity", JAVA_INT, JAVA_LONG, JAVA_LONG)
+        @JvmField val queryIdentityAndClassName = bind("query_identity_and_class_name", JAVA_INT, JAVA_LONG, JAVA_LONG)
+        @JvmField val activateAndQiDefault = bind("activate_and_qi_default", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val weakResult = bind("weak_result", JAVA_LONG, JAVA_LONG)
+        @JvmField val getWeakReference = bind("get_weak_reference", JAVA_INT, JAVA_LONG, JAVA_LONG)
+        @JvmField val bumpEpoch = bind("bump_rcw_invalidation_epoch", null)
+        @JvmField val mapTryLookupHString = bind("map_try_lookup_hstring", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val mapHasKeyHString = bind("map_has_key_hstring", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val vectorIndexOfHString = bind("vector_index_of_hstring", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val weakInit = bind("weak_init", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        @JvmField val weakCreate = bind("weak_create", JAVA_LONG, JAVA_LONG, JAVA_INT)
+        @JvmField val weakAcquire = bind("weak_try_acquire_idle", JAVA_INT, JAVA_LONG)
+        @JvmField val weakRelease = bind("weak_release_cache_owner", null, JAVA_LONG)
+        @JvmField val weakSource = bind("weak_source", JAVA_LONG, JAVA_LONG)
+        @JvmField val weakPublish = bind("weak_publish", null, JAVA_LONG, JAVA_LONG)
+        @JvmField val compactType = bind("compact_type", JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG)
+        @JvmField val compactDestroy = bind("compact_destroy", null, JAVA_LONG)
+        @JvmField val compactAllocate = bind("compact_allocate", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        @JvmField val compactRecycle = bind("compact_recycle", null, JAVA_LONG, JAVA_LONG)
         val fullEntries = listOf("query", "add_ref", "release", "delegate_value", "base_trust").map {
             RawAddress(bind("full_ccw_${it}_entry", JAVA_LONG).invokeExact() as Long)
         }
-        val mapTryLookupUtf16 = bind("map_try_lookup_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
-        val mapHasKeyUtf16 = bind("map_has_key_utf16", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT)
-        val vectorIndexOfUtf16 = bind("vector_index_of_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT)
-        val releaseBatch = bind("release_batch", null, JAVA_LONG, JAVA_INT)
+        @JvmField val mapTryLookupUtf16 = bind("map_try_lookup_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val mapHasKeyUtf16 = bind("map_has_key_utf16", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT)
+        @JvmField val vectorIndexOfUtf16 = bind("vector_index_of_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT)
+        @JvmField val releaseBatch = bind("release_batch", null, JAVA_LONG, JAVA_INT)
     }
 
-    internal val bindings = runCatching {
+    val isAvailable = runCatching {
         if (System.getProperty("kotlin.winrt.jvmBridge")?.lowercase() in setOf("off", "false") ||
             !System.getProperty("os.name").startsWith("Windows") ||
             System.getProperty("os.arch").lowercase() !in setOf("amd64", "x86_64")
-        ) null else Bindings(SymbolLookup.libraryLookup(locate(), Arena.ofAuto()))
-    }.getOrNull()
+        ) null else BridgeHandles
+    }.getOrNull() != null
 
-    val isAvailable = bindings != null
+
+    val supportsStringBoxes get() = BridgeHandles.supportsStringBoxes
+    val weakPublish get() = BridgeHandles.weakPublish
+    val weakInit get() = BridgeHandles.weakInit
+    val weakCreate get() = BridgeHandles.weakCreate
+    val weakAcquire get() = BridgeHandles.weakAcquire
+    val weakRelease get() = BridgeHandles.weakRelease
+    val weakSource get() = BridgeHandles.weakSource
+    val weakResult get() = BridgeHandles.weakResult
+    val boxType get() = BridgeHandles.boxType
+    val boxRelease get() = BridgeHandles.boxRelease
+    val boxScalar get() = BridgeHandles.boxScalar
+    val boxBytes get() = BridgeHandles.boxBytes
+    val boxTable get() = BridgeHandles.boxTable
+    val boxPayload get() = BridgeHandles.boxPayload
+    val boxProbe get() = BridgeHandles.boxProbe
 
     fun putTypeName(obj: Long, slot: Int, abi: Long): Int =
-        bindings!!.putTypeName.invokeExact(obj, slot, abi) as Int
+        BridgeHandles.putTypeName.invokeExact(obj, slot, abi) as Int
 
     fun readMatchingTypeName(obj: Long, slot: Int, first: Long, firstLength: Int,
                              second: Long, secondLength: Int, out: Long) {
-        bindings!!.readMatchingTypeName.invokeExact(obj, slot, first, firstLength, second, secondLength, out)
+        BridgeHandles.readMatchingTypeName.invokeExact(obj, slot, first, firstLength, second, secondLength, out)
     }
 
+    fun asyncCall(receiver: Long, slot: Int, arg: Int, hasArg: Int, scalar: Int, allow: Int, storage: Long): Int =
+        BridgeHandles.asyncCall.invokeExact(receiver, slot, arg, hasArg, scalar, allow, storage) as Int
+
+    fun asyncPut(op: Long, iid: Guid, id: Long, callback: Long): Int =
+        BridgeHandles.asyncPut.invokeExact(op, iid.abiLowBits, iid.abiHighBits, id, callback) as Int
+
     fun tryCompleted(address: Long, slot: Int, scalar: Int, storage: Long): Int =
-        bindings!!.tryCompleted.invokeExact(address, slot, scalar, storage) as Int
+        BridgeHandles.tryCompleted.invokeExact(address, slot, scalar, storage) as Int
 
     fun activateInt32(address: Long, low: Long, high: Long, create: Int, base: Int, slot: Int, storage: Long): Int =
-        bindings!!.activateInt32.invokeExact(address, low, high, create, base, slot, storage) as Int
+        BridgeHandles.activateInt32.invokeExact(address, low, high, create, base, slot, storage) as Int
 
     fun propertyRead(receiver: Long, slot: Int, kind: Int, storage: Long): Int =
-        bindings!!.propertyRead.invokeExact(receiver, slot, kind, storage) as Int
+        BridgeHandles.propertyRead.invokeExact(receiver, slot, kind, storage) as Int
+
+    val ownedSize get() = BridgeHandles.ownedSize
 
     fun getPacked32(obj: Long, slot: Int): Long =
-        bindings!!.getPacked32.invokeExact(obj, slot) as Long
+        BridgeHandles.getPacked32.invokeExact(obj, slot) as Long
 
     fun invokeVoid(obj: Long, slot: Int): Int =
-        bindings!!.invokeVoid.invokeExact(obj, slot) as Int
+        BridgeHandles.invokeVoid.invokeExact(obj, slot) as Int
 
     fun invokeI32(obj: Long, slot: Int, arg32: Int): Int =
-        bindings!!.invokeI32.invokeExact(obj, slot, arg32) as Int
+        BridgeHandles.invokeI32.invokeExact(obj, slot, arg32) as Int
 
     fun invokeI64(obj: Long, slot: Int, arg: Long): Int =
-        bindings!!.invokeI64.invokeExact(obj, slot, arg) as Int
+        BridgeHandles.invokeI64.invokeExact(obj, slot, arg) as Int
 
     fun invokePtr(obj: Long, slot: Int, arg: Long): Int =
-        bindings!!.invokePtr.invokeExact(obj, slot, arg) as Int
+        BridgeHandles.invokePtr.invokeExact(obj, slot, arg) as Int
 
     fun getWord64(obj: Long, slot: Int, out: Long): Int =
-        bindings!!.getWord64.invokeExact(obj, slot, out) as Int
+        BridgeHandles.getWord64.invokeExact(obj, slot, out) as Int
 
     fun getIndexedWord64(obj: Long, slot: Int, index: Int, out: Long): Int =
-        bindings!!.getIndexedWord64.invokeExact(obj, slot, index, out) as Int
+        BridgeHandles.getIndexedWord64.invokeExact(obj, slot, index, out) as Int
 
     fun optionalPacked32(obj: Long, low: Long, high: Long, slot: Int): Long =
-        bindings!!.optionalPacked32.invokeExact(obj, low, high, slot) as Long
+        BridgeHandles.optionalPacked32.invokeExact(obj, low, high, slot) as Long
 
     fun readQueried(obj: Long, iid: Guid, slot: Int, array: Int, out: Long): Long =
-        bindings!!.readQueried.invokeExact(obj, iid.abiLowBits, iid.abiHighBits, slot, array, out) as Long
+        BridgeHandles.readQueried.invokeExact(obj, iid.abiLowBits, iid.abiHighBits, slot, array, out) as Long
 
     fun tryQiGetPacked32(obj: Long, low: Long, high: Long, slot: Int): Long =
-        bindings!!.tryQiGetPacked32.invokeExact(obj, low, high, slot) as Long
+        BridgeHandles.tryQiGetPacked32.invokeExact(obj, low, high, slot) as Long
 
     fun tryQiGetWord64(obj: Long, low: Long, high: Long, slot: Int, out: Long): Int =
-        bindings!!.tryQiGetWord64.invokeExact(obj, low, high, slot, out) as Int
+        BridgeHandles.tryQiGetWord64.invokeExact(obj, low, high, slot, out) as Int
 
     fun tryQiGetArray(obj: Long, low: Long, high: Long, slot: Int, out: Long): Int =
-        bindings!!.tryQiGetArray.invokeExact(obj, low, high, slot, out) as Int
+        BridgeHandles.tryQiGetArray.invokeExact(obj, low, high, slot, out) as Int
 
     fun getArrayResult(obj: Long, slot: Int, out: Long): Int =
-        bindings!!.getArrayResult.invokeExact(obj, slot, out) as Int
+        BridgeHandles.getArrayResult.invokeExact(obj, slot, out) as Int
 
     fun queryIdentityAndAgility(obj: Long, out: Long): Int =
-        bindings!!.queryIdentityAndAgility.invokeExact(obj, out) as Int
+        BridgeHandles.queryIdentityAndAgility.invokeExact(obj, out) as Int
 
     fun queryIdentity(obj: Long, out: Long): Int =
-        bindings!!.queryIdentity.invokeExact(obj, out) as Int
+        BridgeHandles.queryIdentity.invokeExact(obj, out) as Int
 
     fun queryIdentityAndClassName(obj: Long, out: Long): Int =
-        bindings!!.queryIdentityAndClassName.invokeExact(obj, out) as Int
+        BridgeHandles.queryIdentityAndClassName.invokeExact(obj, out) as Int
 
     fun activateAndQiDefault(factory: Long, low: Long, high: Long, trackerLow: Long, trackerHigh: Long, probe: Int, out: Long): Int =
-        bindings!!.activateAndQiDefault.invokeExact(factory, low, high, trackerLow, trackerHigh, probe, out) as Int
+        BridgeHandles.activateAndQiDefault.invokeExact(factory, low, high, trackerLow, trackerHigh, probe, out) as Int
 
     fun compactType(count: Int, tables: Long, size: Int, entries: Long, fallbacks: Long): Long =
-        bindings!!.compactType.invokeExact(count, tables, size, entries, fallbacks) as Long
+        BridgeHandles.compactType.invokeExact(count, tables, size, entries, fallbacks) as Long
 
     fun compactAllocate(type: Long, handle: Long, initial: Long): Long =
-        bindings!!.compactAllocate.invokeExact(type, handle, initial) as Long
+        BridgeHandles.compactAllocate.invokeExact(type, handle, initial) as Long
 
     fun compactRecycle(type: Long, base: Long) {
-        bindings!!.compactRecycle.invokeExact(type, base)
+        BridgeHandles.compactRecycle.invokeExact(type, base)
     }
 
     fun compactDestroy(type: Long) {
-        bindings!!.compactDestroy.invokeExact(type)
+        BridgeHandles.compactDestroy.invokeExact(type)
     }
 
-    fun fullEntry(index: Int): RawAddress = bindings!!.fullEntries[index]
+    fun fullEntry(index: Int): RawAddress = BridgeHandles.fullEntries[index]
 
-    fun getWeakReference(obj: Long, out: Long): Int = bindings!!.getWeakReference.invokeExact(obj, out) as Int
+    fun getWeakReference(obj: Long, out: Long): Int = BridgeHandles.getWeakReference.invokeExact(obj, out) as Int
 
-    fun bumpEpoch() { bindings!!.bumpEpoch.invokeExact() }
+    fun bumpEpoch() { BridgeHandles.bumpEpoch.invokeExact() }
 
     fun mapTryLookupHString(obj: Long, has: Int, lookup: Int, key: Long, out: Long, flags: Int, expected: Long): Long =
-        bindings!!.mapTryLookupHString.invokeExact(obj, has, lookup, key, out, flags, expected) as Long
+        BridgeHandles.mapTryLookupHString.invokeExact(obj, has, lookup, key, out, flags, expected) as Long
 
     fun mapHasKeyHString(obj: Long, slot: Int, key: Long): Int =
-        bindings!!.mapHasKeyHString.invokeExact(obj, slot, key) as Int
+        BridgeHandles.mapHasKeyHString.invokeExact(obj, slot, key) as Int
 
     fun vectorIndexOfHString(obj: Long, slot: Int, key: Long): Long =
-        bindings!!.vectorIndexOfHString.invokeExact(obj, slot, key) as Long
+        BridgeHandles.vectorIndexOfHString.invokeExact(obj, slot, key) as Long
 
     fun mapTryLookupUtf16(obj: Long, has: Int, lookup: Int, chars: Long, length: Int, out: Long, flags: Int, expected: Long): Long =
-        bindings!!.mapTryLookupUtf16.invokeExact(obj, has, lookup, chars, length, out, flags, expected) as Long
+        BridgeHandles.mapTryLookupUtf16.invokeExact(obj, has, lookup, chars, length, out, flags, expected) as Long
 
     fun mapHasKeyUtf16(obj: Long, slot: Int, chars: Long, length: Int): Int =
-        bindings!!.mapHasKeyUtf16.invokeExact(obj, slot, chars, length) as Int
+        BridgeHandles.mapHasKeyUtf16.invokeExact(obj, slot, chars, length) as Int
 
     fun vectorIndexOfUtf16(obj: Long, slot: Int, chars: Long, length: Int): Long =
-        bindings!!.vectorIndexOfUtf16.invokeExact(obj, slot, chars, length) as Long
+        BridgeHandles.vectorIndexOfUtf16.invokeExact(obj, slot, chars, length) as Long
 
     fun releaseBatch(pointers: Long, count: Int) {
-        bindings!!.releaseBatch.invokeExact(pointers, count)
+        BridgeHandles.releaseBatch.invokeExact(pointers, count)
     }
 }
 
@@ -287,10 +318,10 @@ internal actual fun tryActivateDefaultInstance(
 }
 
 internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
-    val bridge = JvmNativeBridge.bindings ?: return readWeakReferenceViaQuery()
+    if (!JvmNativeBridge.isAvailable) return readWeakReferenceViaQuery()
     if (!hasEmbeddedOwner && !comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
     return readOwnedAbiResult { active ->
-        val result = bridge.weakResult.invokeExact(active.asRawAddress().value) as Long
+        val result = JvmNativeBridge.weakResult.invokeExact(active.asRawAddress().value) as Long
         if (result < 0L) WinRTPlatformApi.checkSucceededRaw(result.toInt())
         RawAddress(result)
     }
@@ -298,7 +329,6 @@ internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
 
 internal actual object PlatformValueBox {
     actual val available get() = JvmNativeBridge.isAvailable
-    private val bridge get() = checkNotNull(JvmNativeBridge.bindings)
 
     // A descriptor may outlive its metadata owner. The stub is shared by every
     // descriptor loaded by this runtime and never captures a value or factory.
@@ -315,16 +345,16 @@ internal actual object PlatformValueBox {
         dispatchValueBox(type, payload, slot, a, b, c)
 
     actual fun prepare(ids: Long, name: Long, size: Int, property: Int, slot: Int, flags: Int): Long =
-        if (flags and 0x78 != 0 && !bridge.supportsStringBoxes) 0L
-        else bridge.boxType.invokeExact(ids, name, size, property, slot, flags, callback.address()) as Long
+        if (flags and 0x78 != 0 && !JvmNativeBridge.supportsStringBoxes) 0L
+        else JvmNativeBridge.boxType.invokeExact(ids, name, size, property, slot, flags, callback.address()) as Long
 
     actual fun release(type: Long) {
-        bridge.boxRelease.invokeExact(type)
+        JvmNativeBridge.boxRelease.invokeExact(type)
     }
 
-    actual fun scalar(type: Long, bits: Long): Long = bridge.boxScalar.invokeExact(type, bits) as Long
-    actual fun bytes(type: Long, payload: Long): Long = bridge.boxBytes.invokeExact(type, payload) as Long
-    actual fun table(index: Int): Long = bridge.boxTable.invokeExact(index) as Long
-    actual fun payload(candidate: Long, type: Long): Long = bridge.boxPayload.invokeExact(candidate, type) as Long
-    actual fun probe(type: Long, candidate: Long): Int = bridge.boxProbe.invokeExact(type, candidate) as Int
+    actual fun scalar(type: Long, bits: Long): Long = JvmNativeBridge.boxScalar.invokeExact(type, bits) as Long
+    actual fun bytes(type: Long, payload: Long): Long = JvmNativeBridge.boxBytes.invokeExact(type, payload) as Long
+    actual fun table(index: Int): Long = JvmNativeBridge.boxTable.invokeExact(index) as Long
+    actual fun payload(candidate: Long, type: Long): Long = JvmNativeBridge.boxPayload.invokeExact(candidate, type) as Long
+    actual fun probe(type: Long, candidate: Long): Int = JvmNativeBridge.boxProbe.invokeExact(type, candidate) as Int
 }

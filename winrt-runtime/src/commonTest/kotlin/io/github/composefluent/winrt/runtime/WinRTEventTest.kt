@@ -9,6 +9,34 @@ import windows.foundation.EventRegistrationToken
 /** Kotlin token bookkeeping around CsWinRT EventSource's subscribe/unsubscribe contract. */
 class WinRTEventTest {
     @Test
+    fun removing_by_handler_returns_the_original_custom_token() {
+        val issued = EventRegistrationToken(Long.MIN_VALUE)
+        val event = WinRTEvent<String>({ issued }, { assertTrue(it === issued) })
+        assertTrue(event.add("first") === issued)
+        assertTrue(event.remove("first"))
+    }
+
+    @Test
+    fun first_token_accepts_every_bit_pattern_including_reentrant_reuse() {
+        for (bits in listOf(0L, Long.MIN_VALUE, -1L, Long.MAX_VALUE)) {
+            val removed = mutableListOf<Long>()
+            lateinit var event: WinRTEvent<String>
+            event = WinRTEvent({ handler ->
+                if (handler == "outer") {
+                    event.add("inner")
+                    assertTrue(event.remove("inner"))
+                }
+                EventRegistrationToken(bits)
+            }, { removed += it.value })
+            assertEquals(bits, event.add("outer").value)
+            assertTrue(event.remove("outer"))
+            assertFalse(event.remove("inner"))
+            assertFalse(event.remove("outer"))
+            assertEquals(if (bits == 0L) emptyList() else listOf(bits, bits), removed)
+        }
+    }
+
+    @Test
     fun identity_handlers_keep_order_across_removal_refill_and_promotion() {
         val descriptor = WinRTDelegateDescriptor(Guid("397dc211-1ac5-4e36-a603-87a4728a017d"), emptyList())
         val first = adaptWinRTEventHandler<Int>({ _: Any?, _: Int -> Unit }, descriptor)

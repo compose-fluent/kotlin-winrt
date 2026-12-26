@@ -493,14 +493,14 @@ actual class NativeCallbackHandle internal constructor(
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComPtr.appendProjectedString(value: String) {
+internal actual fun ComPtr.appendProjectedString(value: String, literal: Boolean) {
     fun append(input: RawAddress) = withCallPointer { instance ->
         val slot = WinRTCollectionSlots.VectorAppend
         val hr = if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(instance.value, slot, input.value)
         else ComVtableInvoker.invokeArgs(instance, slot, input)
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
-    val cached = cachedInputString(value)
+    val cached = cachedInputString(value, literal)
     if (cached.value != 0L || value.isEmpty()) append(cached)
     else withWinRTHStringReference(value) { append(it) }
 }

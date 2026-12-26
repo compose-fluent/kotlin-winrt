@@ -133,10 +133,19 @@ internal class WinRTManagedProjectionStateBinding private constructor(
     val cache: WinRTManagedProjectionAbiSource,
     val borrowedInterfaceIdLowBits: Long,
     val borrowedInterfaceIdHighBits: Long,
-    val borrowedAbi: RawAddress,
+    borrowedAbi: RawAddress,
     val borrowedCallLease: WinRTProjectionMarshaler?,
     val inspectableAbi: RawAddress,
-) {
+) : WinRTProjectionMarshaler.PlatformOwned(borrowedAbi) {
+    // Retain the published getter and both constructors. Only the winning
+    // first call receives this snapshot as an owned marshaler. Its one-shot
+    // close state lives on the compact owner, independently of later bindings.
+    val borrowedAbi: RawAddress get() = abi
+
+    override fun close() {
+        (cache as? CompactCallOwner)?.close()
+    }
+
     // The existing constructor is also called by already compiled projection code.
     constructor(
         generation: Int,

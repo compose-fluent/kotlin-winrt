@@ -32,14 +32,14 @@ internal actual fun createCompactManagedCcwOwner(
     value: Any,
     definition: WinRTCcwDefinition,
     firstInterfaceId: Guid?,
-): CompactManagedCcwOwner? {
+): CompactCallOwner? {
     val template = compactOwnerTemplate(definition) ?: return null
     val shape = template.descriptor.shape
     val firstIndex = if (firstInterfaceId == null || firstInterfaceId == shape.primaryInterfaceId) shape.primaryInterfaceIndex
         else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
     val address = template.descriptor.allocate(value, rooted = false, transferred = false, event = false, borrowReady = true)
     return try {
-        JvmCompactManagedOwner(address, template.descriptor, firstIndex)
+        JvmCompactManagedOwner(value, address, template.descriptor, firstIndex)
     } catch (failure: Throwable) {
         releaseCompactBaseline(address)
         throw failure
@@ -237,15 +237,13 @@ private class CompactManagedOwnerTemplate(val descriptor: CompactManagedOwnerDes
 }
 
 private class JvmCompactManagedOwner(
+    value: Any,
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
     private val firstIndex: Int,
-) : CompactCallOwner(
-    RawAddress(primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes),
-) {
-    // Every prepared interface record points to the same native count and allocation.
-    // The selected interface and its first owned call share this Kotlin object.
-    private val address: Long get() = abi.value
+) : CompactCallOwner(value) {
+    private val address = primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes
+    private val abi get() = RawAddress(address)
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
 
@@ -428,7 +426,7 @@ internal fun getCompactWeakReference(receiver: Long, out: Long): Int {
     val cached = slot.withOwnerLock {
         val observer = slot.observer ?: JvmWeakReferenceSlot(target).also {
             slot.observer = it
-            JvmNativeBridge.bindings!!.weakPublish.invokeExact(receiver, it.pointer.value)
+            JvmNativeBridge.weakPublish.invokeExact(receiver, it.pointer.value)
         }
         observer.tryAcquire()
     }

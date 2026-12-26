@@ -16,32 +16,32 @@ private fun readOwnedAsyncResult(receiver: IWinRTObject, slot: Int, argument: UI
 @PublishedApi
 internal suspend fun awaitTemporaryAsyncAction(
     receiver: IWinRTObject, slot: Int,
-) = awaitOwnedAction(winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot))
+) = awaitDirectAction(receiver, slot, 0u, false)
 
 @PublishedApi
 internal suspend fun awaitTemporaryAsyncAction(
     receiver: IWinRTObject, slot: Int, value: Int,
-) = awaitOwnedAction(readOwnedAsyncResult(receiver, slot, value.toUInt()))
+) = awaitDirectAction(receiver, slot, value.toUInt(), true)
 
 @PublishedApi
 internal suspend fun awaitTemporaryAsyncAction(
     receiver: IWinRTObject, slot: Int, value: UInt,
-) = awaitOwnedAction(readOwnedAsyncResult(receiver, slot, value))
+) = awaitDirectAction(receiver, slot, value, true)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
     receiver: IWinRTObject, slot: Int, reader: TemporaryOperationReader<T>,
-): T = awaitOwnedOperation(winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot), reader)
+): T = awaitDirectOperation(receiver, slot, 0u, false, reader)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
     receiver: IWinRTObject, slot: Int, value: Int, reader: TemporaryOperationReader<T>,
-): T = awaitOwnedOperation(readOwnedAsyncResult(receiver, slot, value.toUInt()), reader)
+): T = awaitDirectOperation(receiver, slot, value.toUInt(), true, reader)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryAsyncOperation(
     receiver: IWinRTObject, slot: Int, value: UInt, reader: TemporaryOperationReader<T>,
-): T = awaitOwnedOperation(readOwnedAsyncResult(receiver, slot, value), reader)
+): T = awaitDirectOperation(receiver, slot, value, true, reader)
 
 /**
  * A non-escaping agile result stays on the caller's apartment through both cancellation checks.
@@ -82,60 +82,73 @@ private suspend inline fun <T : Any> consumeTemporaryAsync(
     return adoptAgile(raw, job, active, seen)
 }
 
-private suspend fun awaitOwnedAction(pointer: RawAddress) = consumeTemporaryAsync(
-    pointer,
-    scalar = false,
-    decode = { Unit },
-    fallback = { raw -> WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(raw, WinRTAsyncActionVftblSlots.GetResults)) },
-    adoptStandard = { raw -> adoptAction(raw, WinRTObjectReferenceMarshalingType.Standard).await() },
-    adoptAgile = { raw, job, active, seen -> awaitAdoptedAgileAction(raw, job, active, seen) },
-)
+internal const val ASYNC_STANDARD = -1
+internal const val ASYNC_INACTIVE = -2
+internal const val ASYNC_DONE = -3
+private const val RESULTS_FAILED = -4
+private const val CALL_FAILED = -6
 
-private suspend fun <T : Any> awaitOwnedOperation(pointer: RawAddress, reader: TemporaryOperationReader<T>): T =
-    consumeTemporaryAsync(
-        pointer,
-        scalar = true,
-        decode = reader::fromBits,
-        fallback = reader::read,
-        adoptStandard = { raw -> reader.adopt(raw, WinRTObjectReferenceMarshalingType.Standard).await() },
-        adoptAgile = { raw, job, active, seen -> awaitAdoptedAgileOperation(raw, reader, job, active, seen) },
-    )
+internal expect inline fun callTemporaryAsync(
+    receiver: RawComPtr, slot: Int, arg: UInt, hasArg: Boolean, scalar: Boolean, allow: Boolean,
+    consume: (Long, Int, Int) -> RawAddress,
+): RawAddress
 
-private suspend fun <T : Any> awaitAdoptedAgileOperation(
-    raw: RawComPtr,
-    reader: TemporaryOperationReader<T>,
-    job: Job?,
-    active: Boolean,
-    seen: WinRTAsyncStatus?,
-): T {
-    val operation = reader.adopt(raw, WinRTObjectReferenceMarshalingType.Agile)
-    return operation.awaitOperationStatus(job, operation.adoptedStatus(job, active, seen))
-}
-
-private fun WinRTAsyncInfoReference.adoptedStatus(
-    job: Job?, active: Boolean, seen: WinRTAsyncStatus?,
-): WinRTAsyncStatus {
-    if (!active) {
-        runCatching { cancel() }
-        checkNotNull(job).ensureActive()
-        return status()
+private suspend fun awaitDirectAction(receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean) =
+    awaitDirect<Unit>(receiver, slot, arg, hasArg, null) {
+        adoptAction(it, WinRTObjectReferenceMarshalingType.Standard).await()
     }
-    // Mirror readAsyncStatus: acquire the persistent IAsyncInfo only on a miss or Started.
-    return if (seen == null || seen == WinRTAsyncStatus.Started) {
-        WinRTAsyncStatus.fromAbi(readAsyncInfoInt32(WinRTAsyncInfoVftblSlots.Status))
-    } else seen
+
+private suspend fun <T : Any> awaitDirectOperation(
+    receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, reader: TemporaryOperationReader<T>,
+): T = awaitDirect(receiver, slot, arg, hasArg, reader) {
+    reader.adopt(it, WinRTObjectReferenceMarshalingType.Standard).await()
 }
 
-// Keep coroutine state for cancellation and pending operations out of the
-// synchronous completion frame. Adoption consumes the original reference.
-private suspend fun awaitAdoptedAgileAction(
-    raw: RawComPtr,
-    job: Job?,
-    active: Boolean,
-    seen: WinRTAsyncStatus?,
-) {
-    val action = adoptAction(raw, WinRTObjectReferenceMarshalingType.Agile)
-    return action.awaitActionStatus(job, action.adoptedStatus(job, active, seen))
+@Suppress("UNCHECKED_CAST")
+private suspend inline fun <T : Any> awaitDirect(
+    receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, reader: TemporaryOperationReader<T>?,
+    standard: (RawComPtr) -> T,
+): T {
+    val job = currentCoroutineContext()[Job]
+    val active = job?.isActive ?: true
+    var status = ASYNC_INACTIVE
+    var bits = 0L
+    // Only owned pointers cross the lease boundary. A receiver finalizer that
+    // throws must never attempt to Release the scalar returned by GetResults.
+    val pointer = receiver.nativeObject.readOwnedAbiResult { instance ->
+        callTemporaryAsync(instance, slot, arg, hasArg, reader != null,
+            active && !ReferenceTrackerManager.isCollecting) { payload, hr, tag ->
+            status = tag
+            when {
+                tag == ASYNC_DONE -> {
+                    bits = payload
+                    RawAddress.Null
+                }
+                tag == CALL_FAILED && hr < 0 ->
+                    throwOwnedInterfaceResultFailure(hr, RawAddress(payload), "WinRT call")
+                hr < 0 -> failAsyncRead(payload, hr, tag, job)
+                else -> RawAddress(payload)
+            }
+        }
+    }
+    if (status == ASYNC_DONE) {
+        job?.ensureActive()
+        return reader?.fromBits(bits) ?: (Unit as T)
+    }
+    require(!PlatformAbi.isNull(pointer)) { "Required value was null." }
+    val raw = pointer.asRawComPtr()
+    if (status == ASYNC_STANDARD) return standard(raw)
+    return awaitOwnedAgile(raw, reader, job, active, status)
+}
+
+private fun failAsyncRead(payload: Long, hr: Int, tag: Int, job: Job?): Nothing {
+    try {
+        val failure = ExceptionHelpers.exceptionFor(HResult(hr))
+        if (tag == RESULTS_FAILED) job?.ensureActive()
+        throw failure
+    } finally {
+        releaseAfterTracking { WinRTPlatformApi.releaseRaw(RawAddress(payload)) }
+    }
 }
 
 private fun adoptAction(raw: RawComPtr, marshalingType: WinRTObjectReferenceMarshalingType): WinRTAsyncActionReference {

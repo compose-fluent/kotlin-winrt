@@ -8,6 +8,46 @@ import kotlin.test.assertTrue
 
 class ManagedProjectionCcwLifetimeTest {
     @Test
+    fun first_call_close_is_idempotent_across_adoption_and_weak_resolution() {
+        if (!useCompactManagedCcwOwner) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val target: Any = Owner()
+        ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+        try {
+            val first = ComWrappersSupport.createCCWForObjectForMarshaling(target, interfaceId, null, callScoped = true)
+            val pointer = first.abi
+            var cleanups = 0
+            first.use {
+                val unknown = assertNotNull(tryQueryComInterface(pointer, IID.IUnknown))
+                IUnknownReference(unknown.asRawComPtr()).use { reference ->
+                    assertNotNull(reference.tryGetWeakReference()).use { weak ->
+                        assertNotNull(weak.resolve(interfaceId)).use { resolved ->
+                            assertEquals(pointer, resolved.pointer.asRawAddress())
+                        }
+                    }
+                }
+                val state = (target as WinRTManagedProjectionLifetimeOwner).winRTManagedProjectionState()!!
+                assertTrue(first === state.ownedBinding)
+                assertEquals(pointer, state.tryBorrowAbi(interfaceId))
+                val owner = state.ownedBinding!!.cache as CompactCallOwner
+                val host = assertNotNull(owner.hostOrNull())
+                assertTrue(host.get() === target)
+                host.addCleanupAction { cleanups++ }
+            }
+            first.close()
+            assertNotNull(ComWrappersSupport.tryAcquireCachedCCWCallLease(target, interfaceId)).use {
+                assertEquals(pointer, it.abi)
+                ManagedProjectionCcwRegistry.clear()
+                assertEquals(0, cleanups)
+            }
+            assertEquals(1, cleanups)
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+            winRTKeepAlive(target)
+        }
+    }
+
+    @Test
     fun compact_calls_keep_the_baseline_until_the_last_overlapping_call_exits() {
         if (!useCompactManagedCcwOwner) return
         ComWrappersSupport.clearRegistriesForTests()

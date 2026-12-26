@@ -185,7 +185,7 @@ class WinRTCollectionProjectionTest {
         val inputs = listOf("", "a\u0000b", "\uD83D\uDE03", "界".repeat(255), "x".repeat(256))
         projected.use { list ->
             inputs.forEach { list.add(it) }
-            list.add("outer")
+            assertTrue(appendLiteralHString(list, "outer"))
             assertEquals(inputs + listOf("nested", "outer"), list.toList())
             assertEquals(1, list.indexOf("a\u0000b"))
             assertEquals(4, list.indexOf(inputs.last()))
@@ -202,6 +202,7 @@ class WinRTCollectionProjectionTest {
             assertFailsWith<WinRTObjectDisposedException> { list[0] }
         }
         assertFailsWith<WinRTObjectDisposedException> { projected.add("closed") }
+        assertFailsWith<WinRTObjectDisposedException> { appendLiteralHString(projected, "closed") }
         assertEquals(inputs + listOf("nested", "outer"), values.toList())
     }
 
@@ -692,6 +693,26 @@ class WinRTCollectionProjectionTest {
     }
 
     @Test
+    fun owned_vector_size_consumes_one_reference_on_success_and_failure() {
+        val iid = WinRTCollectionInterfaceIds.vector(WinRTReferenceValueAdapters.string.typeSignature)
+        val unused = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Int32_Ptr) { error("unexpected GetAt") }
+        var status = KnownHResults.S_OK
+        val size = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writeInt32(args.single() as RawAddress, -1)
+            status.value
+        }
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(unused, size)))).use { vector ->
+            val initial = vector.currentReferenceCount()
+            fun read() = readOwnedVectorSize(checkNotNull(vector.tryCreateDetachedReference(iid)))
+            assertEquals(UInt.MAX_VALUE, read())
+            assertEquals(initial, vector.currentReferenceCount())
+            status = KnownHResults.E_FAIL
+            assertEquals(status, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+            assertEquals(initial, vector.currentReferenceCount())
+        }
+    }
+
+    @Test
     fun string_dictionary_keys_preserve_the_complete_borrowed_utf16_value() {
         // The borrowed key must survive the complete Lookup call.
         val strings = WinRTReferenceValueAdapters.string
@@ -713,6 +734,10 @@ class WinRTCollectionProjectionTest {
 
     @Test
     fun fused_map_checks_and_expected_hits_consume_exactly_one_owned_result() {
+        for (literal in listOf(false, true)) verifyFusedMap(literal)
+    }
+
+    private fun verifyFusedMap(literal: Boolean) {
         val keys = WinRTReferenceValueAdapters.string
         val values = WinRTReferenceValueAdapters.object_
         val type = keys.mapType(values, mutable = true)
@@ -722,7 +747,9 @@ class WinRTCollectionProjectionTest {
         DictionaryLookupFixture(type.interfaceId, keys.mapType(values, mutable = false).interfaceId).use { fixture ->
             WinRTDictionaryProjection.FromAbiHelper(fixture.mapReference(), keys, values, type).use { map ->
                 val owner = map.nativeObject.comPtr
-                fun checkValue() = hasNonNullTypedWinRTMapValue(map, "key", values, owner)
+                val handle = if (literal) cachedLiteralHString(owner, "key") else RawAddress.Null
+                fun checkValue() = if (literal) hasLiteralWinRTMapValue(map, "key", values, owner, handle)
+                    else hasNonNullTypedWinRTMapValue(map, "key", values, owner)
                 WinRTInspectableComObject.inspectableBox(Any()).use { box ->
                     box.createPrimaryReference().use { source ->
                         val count = box.currentReferenceCount()
@@ -731,7 +758,11 @@ class WinRTCollectionProjectionTest {
                         fixture.ownedResult = { source.acquireOwnedPointer().asRawAddress() }
                         assertTrue(checkValue())
                         assertEquals(count, box.currentReferenceCount())
-                        fun matched() = readStringMapWithFlags(owner, "key", values, MAP_RELEASE_EXPECTED, address.value) { out, hit ->
+                        if (literal) {
+                            assertEquals(RawAddress.Null, cachedLiteralHString(owner, ""))
+                            assertTrue(hasLiteralWinRTMapValue(map, "", values, owner, RawAddress.Null))
+                        }
+                        fun matched() = readStringMapWithHandle(owner, "key", values, handle, MAP_RELEASE_EXPECTED, address.value) { out, hit ->
                             if (hit) {
                                 assertTrue(PlatformAbi.isNull(out))
                             } else {
@@ -761,6 +792,8 @@ class WinRTCollectionProjectionTest {
                         assertTrue(!checkValue())
                         assertEquals("LHH", fixture.trace.toString())
                         assertEquals(count, box.currentReferenceCount())
+                        map.close()
+                        assertFailsWith<WinRTObjectDisposedException> { checkValue() }
                     }
                 }
             }

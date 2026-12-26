@@ -241,6 +241,14 @@ static inline int64_t kotlin_winrt_hstring_vector_index_of(
     return found ? (int64_t)index + 1 : 0;
 }
 
+static inline kotlin_winrt_query_result kotlin_winrt_literal_map_try_lookup(
+    uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t key,
+    uint32_t flags, uint64_t expected) {
+    void* value = 0;
+    uint64_t status = kw_lookup((void*)address, has_key_slot, lookup_slot, (HSTRING)key, &value, flags, expected);
+    return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)value, status };
+}
+
 static inline kotlin_winrt_query_result kotlin_winrt_hstring_map_try_lookup(
     uint64_t address, int32_t has_key_slot, int32_t lookup_slot, uint64_t characters, uint32_t length,
     uint32_t flags, uint64_t expected) {
@@ -249,10 +257,10 @@ static inline kotlin_winrt_query_result kotlin_winrt_hstring_map_try_lookup(
     HSTRING key = 0;
     HRESULT hr = kotlin_winrt_prepare_collection_string(characters, length, buffer, &header, &key);
     if (FAILED(hr)) return (kotlin_winrt_query_result){ 0, (uint32_t)hr };
-    void* value = 0;
-    uint64_t status = kw_lookup((void*)address, has_key_slot, lookup_slot, key, &value, flags, expected);
+    kotlin_winrt_query_result result = kotlin_winrt_literal_map_try_lookup(
+        address, has_key_slot, lookup_slot, (uint64_t)key, flags, expected);
     if (length >= KOTLIN_WINRT_STRING_BUFFER_UNITS) WindowsDeleteString(key);
-    return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)value, status };
+    return result;
 }
 #undef KOTLIN_WINRT_STRING_BUFFER_UNITS
 
@@ -577,6 +585,15 @@ static inline int32_t kotlin_winrt_supports_interface(uint64_t address, uint64_t
 }
 
 #include "com_agility.h"
+#include "kotlin_winrt_async_handler.h"
+static inline kotlin_winrt_query_result kw_async_call_and_try_complete(uint64_t receiver, int32_t slot,
+        uint32_t arg, int32_t has_arg, int32_t scalar, int32_t allow) {
+    kw_async_result result = kw_async_call(receiver, slot, arg, has_arg, scalar, allow);
+    return (kotlin_winrt_query_result){ result.payload, (uint32_t)result.hr | ((uint64_t)result.status << 32) };
+}
+static inline int32_t kw_async_put_completed(uint64_t op, uint64_t lo, uint64_t hi, int64_t id, uint64_t callback) {
+    return kw_async_register(op, lo, hi, id, callback);
+}
 
 static inline kotlin_winrt_query_result kotlin_winrt_classify_agility(uint64_t address) {
     uint64_t failed = 0;

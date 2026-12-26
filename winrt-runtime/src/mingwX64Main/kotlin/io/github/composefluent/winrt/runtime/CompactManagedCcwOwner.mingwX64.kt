@@ -29,17 +29,14 @@ internal actual fun createCompactManagedCcwOwner(
     value: Any,
     definition: WinRTCcwDefinition,
     firstInterfaceId: Guid?,
-): CompactManagedCcwOwner? {
+): CompactCallOwner? {
     val template = compactOwnerTemplate(definition) ?: return null
     val shape = template.descriptor.shape
     val firstIndex = if (firstInterfaceId == null || firstInterfaceId == shape.primaryInterfaceId) shape.primaryInterfaceIndex
         else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
     val address = template.allocate(value, firstNativeOwner = false, borrowReady = true)
-    // This default owner belongs to the managed target's registration. An
-    // unwrap-capable object can select a different native identity at Resolve.
-    if (value !is IWinRTObject && value !is ComObjectReference) enableRegisteredWeakSource(address)
     return try {
-        NativeCompactManagedOwner(address, template.descriptor, firstIndex)
+        NativeCompactManagedOwner(value, address, template.descriptor, firstIndex)
     } catch (failure: Throwable) {
         kotlin_winrt_managed_owner_release_baseline(address)
         throw failure
@@ -84,13 +81,10 @@ private fun rawEvent(self: EventPointer, sender: EventPointer, args: Long): Int 
     winRTProjectionInboundFailure(failure)
 }
 
-@GCUnsafeCall("kotlin_winrt_managed_owner_enable_registered_weak")
-private external fun enableRegisteredWeakSource(address: Long)
-
 // Like NativeMem allocation, this only initializes native storage. The caller
 // has already created the external root and keeps the type alive until return.
 @GCUnsafeCall("kotlin_winrt_allocate_managed_owner")
-private external fun allocateManagedOwner(type: Long, target: Long, initialCount: Long): Long
+private external fun allocateManagedOwner(type: Long, target: Long, initialCount: Long, registered: Int): Long
 
 @GCUnsafeCall("kotlin_winrt_allocate_transferred_managed_owner")
 private external fun allocateTransferredManagedOwner(type: Long, retainedTarget: Long, event: Int): Long
@@ -127,7 +121,10 @@ private class CompactManagedOwnerTemplate(val address: Long, val descriptor: Com
     fun allocate(value: Any, firstNativeOwner: Boolean, borrowReady: Boolean = false): Long {
         val target = if (firstNativeOwner) createRetainedExternalRCRef(value) else createUnretainedExternalRCRef(value)
         val initial = if (firstNativeOwner) 2L else if (borrowReady) managedComBorrowReadyBaseline else 1L
-        val primary = allocateManagedOwner(address, target.toLong(), initial)
+        // Only a compiler-owned default CCW has a registered weak source.
+        // Unwrap-capable targets can select another identity at Resolve.
+        val registered = borrowReady && value !is IWinRTObject && value !is ComObjectReference
+        val primary = allocateManagedOwner(address, target.toLong(), initial, if (registered) 1 else 0)
         return finishAllocation(primary, target, firstNativeOwner)
     }
 
@@ -302,15 +299,13 @@ private external fun readAcquireWord(counter: Long): Long
 private external fun endCompactBorrowedCall(address: Long): Int
 
 private class NativeCompactManagedOwner(
+    value: Any,
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
     private val firstIndex: Int,
-) : CompactCallOwner(
-    RawAddress(primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes),
-) {
-    // Every prepared interface record points to the same native count and allocation.
-    // The selected interface and its first owned call share this Kotlin object.
-    private val address: Long get() = abi.value
+) : CompactCallOwner(value) {
+    private val address = primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes
+    private val abi get() = RawAddress(address)
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
 

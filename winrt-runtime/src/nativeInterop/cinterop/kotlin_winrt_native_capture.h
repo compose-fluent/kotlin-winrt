@@ -533,11 +533,6 @@ static uint64_t *managed_owner_state(uintptr_t *self) {
     return (uint64_t *)self[3] + 4;
 }
 
-/* Called once before publishing a compiler-owned default CCW. */
-__attribute__((used)) void kotlin_winrt_managed_owner_enable_registered_weak(int64_t address) {
-    *managed_owner_state((uintptr_t *)(uintptr_t)address) |= MANAGED_OWNER_REGISTERED;
-}
-
 /* All readers leave the gate before calling COM or Kotlin. Disconnect while
  * the source still owns this observer and before its records can be retired. */
 static void disconnect_compact_weak_source(uint64_t state) {
@@ -549,9 +544,10 @@ static void disconnect_compact_weak_source(uint64_t state) {
 }
 
 __attribute__((used))
-int64_t kotlin_winrt_allocate_managed_owner(int64_t type_address, int64_t target_handle, uint64_t count) {
+int64_t kotlin_winrt_allocate_managed_owner(int64_t type_address, int64_t target_handle, uint64_t count, int32_t registered) {
     kotlin_winrt_capture_type *type = (kotlin_winrt_capture_type *)(uintptr_t)type_address;
     uint64_t state = (count & MANAGED_OWNER_BORROW_READY) ? MANAGED_OWNER_BORROW_CAPABLE : 0;
+    if (registered) state |= MANAGED_OWNER_REGISTERED;
     kotlin_winrt_capture_instance **slots = managed_idle_slots(type);
     for (size_t i = 0; i < type->idle_capacity; ++i) {
         if (!__atomic_load_n(&slots[i], __ATOMIC_RELAXED)) continue;
@@ -574,19 +570,19 @@ int64_t kotlin_winrt_allocate_managed_owner(int64_t type_address, int64_t target
  * publication there is no baseline, weak observer or competing owner. */
 __attribute__((used))
 int64_t kotlin_winrt_allocate_transferred_managed_owner(int64_t type_address, int64_t retained_target_handle, int32_t event) {
-    int64_t address = kotlin_winrt_allocate_managed_owner(type_address, retained_target_handle, 2);
+    int64_t address = kotlin_winrt_allocate_managed_owner(type_address, retained_target_handle, 2, 0);
     if (address) *managed_owner_state((uintptr_t *)(uintptr_t)address) =
         MANAGED_OWNER_RETIRED | (event ? MANAGED_OWNER_EVENT : 0);
     return address;
 }
 
 int64_t kotlin_winrt_managed_owner_create(int64_t type_address, int64_t target_handle) {
-    return kotlin_winrt_allocate_managed_owner(type_address, target_handle, 1);
+    return kotlin_winrt_allocate_managed_owner(type_address, target_handle, 1, 0);
 }
 
 int64_t kotlin_winrt_managed_owner_create_with_reference(int64_t type_address, int64_t retained_target_handle) {
     /* The first typed wrapper already owns one reference in addition to the baseline. */
-    return kotlin_winrt_allocate_managed_owner(type_address, retained_target_handle, 2);
+    return kotlin_winrt_allocate_managed_owner(type_address, retained_target_handle, 2, 0);
 }
 
 int64_t kotlin_winrt_managed_owner_target(int64_t address) {

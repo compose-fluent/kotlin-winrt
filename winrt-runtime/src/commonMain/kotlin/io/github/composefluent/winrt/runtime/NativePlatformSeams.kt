@@ -258,7 +258,18 @@ internal const val hStringReferenceFlag: Int = 1
 
 /** Native can read and append built-in strings through the vector owner itself. */
 internal expect val preferDirectVectorSlots: Boolean
-internal expect fun ComPtr.appendProjectedString(value: String)
+internal expect fun ComPtr.appendProjectedString(value: String, literal: Boolean = false)
+
+/** IReferenceArray<Int32> transfers the buffer even when the element count is zero. */
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun consumeOwnedInt32Array(data: RawAddress, count: Int): Array<Any?>? {
+    if (data == RawAddress.Null) return null
+    return try {
+        readBoxedInt32Array(data, count)
+    } finally {
+        WinRTPlatformApi.coTaskMemFreeRaw(data)
+    }
+}
 
 /** Signed values share immutable boxes on Native. Each returned array is independent. */
 internal expect fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?>

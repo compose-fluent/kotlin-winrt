@@ -9,7 +9,28 @@ import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
 
+internal actual fun pinExternalInspectableTable(table: Long): Boolean = PropertyTables.pinExternal(table)
+
 private object PropertyTables {
+    private val excluded by lazy {
+        excludedInspectableModules.map { Arena.global().allocateFrom(it, Charsets.UTF_16LE) }
+    }
+
+    fun pinExternal(table: Long): Boolean = acquireNativeScalarScratchFrame().use { frame ->
+        // FROM_ADDRESS | UNCHANGED_REFCOUNT for classification, then FROM_ADDRESS | PIN.
+        if (fromAddress.invokeExact(6, table, frame.pointer.value) as Int == 0) return false
+        val owner = frame.readInt64()
+        if (owner == module.invokeExact(0L) as Long) return false
+        if (PlatformValueBox.available) {
+            if (fromAddress.invokeExact(6, PlatformValueBox.table(0), frame.pointer.value) as Int == 0 ||
+                frame.readInt64() == owner) return false
+        }
+        for (name in excluded) {
+            if (module.invokeExact(name.address()) as Long == owner) return ExcludedInspectablePage.reject(table)
+        }
+        fromAddress.invokeExact(5, table, frame.pointer.value) as Int != 0 && frame.readInt64() == owner
+    }
+
     private val kernel = SymbolLookup.libraryLookup("kernel32", Arena.global())
     private val module = Linker.nativeLinker().downcallHandle(kernel.find("GetModuleHandleW").orElseThrow(),
         FunctionDescriptor.of(JAVA_LONG, JAVA_LONG))
@@ -131,15 +152,7 @@ internal actual fun readOwnedInspectable(receiver: ComObjectReference, slot: Int
 
 private fun NativeStructScratchFrame.decodeProperty(code: Int): Any? {
     if (code == 4) return readInt32Carrier()
-    if (code == 1028) {
-        val data = readPointerAt(0)
-        if (data == RawAddress.Null) return null
-        return try {
-            readBoxedInt32Array(data, readPointerAt(8).value.toInt())
-        } finally {
-            WinRTPlatformApi.coTaskMemFreeRaw(data)
-        }
-    }
+    if (code == 1028) return consumeOwnedInt32Array(readPointerAt(0), readPointerAt(8).value.toInt())
     val type = PropertyType.fromCode(code)
     if (code > 1024) {
         val adapter = checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(type))

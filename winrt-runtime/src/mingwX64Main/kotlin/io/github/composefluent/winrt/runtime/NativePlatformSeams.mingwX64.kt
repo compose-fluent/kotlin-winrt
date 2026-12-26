@@ -7,6 +7,8 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kw_async_call_and_try_complete
+import io.github.composefluent.winrt.runtime.nativeapi.kw_async_put_completed
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_and_qi_default
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
@@ -417,6 +419,20 @@ internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int
         active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(), slot,
     )
     decodeOptionalQueriedInt32(result) { it }
+}
+
+internal actual inline fun callTemporaryAsync(
+    receiver: RawComPtr, slot: Int, arg: UInt, hasArg: Boolean, scalar: Boolean, allow: Boolean,
+    consume: (Long, Int, Int) -> RawAddress,
+): RawAddress {
+    val result = kw_async_call_and_try_complete(receiver.value.toULong(), slot, arg, if (hasArg) 1 else 0,
+        if (scalar) 1 else 0, if (allow) 1 else 0)
+    return consume(result.getLongAt(0), result.getIntAt(2), result.getIntAt(3))
+}
+
+internal actual fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long) {
+    WinRTPlatformApi.checkSucceededRaw(kw_async_put_completed(raw.value.toULong(), iid.abiLowBits.toULong(),
+        iid.abiHighBits.toULong(), id, staticCFunction(::dispatchAsyncHandler).rawValue.toLong().toULong()))
 }
 
 // Only GetResults (including its decoding) is subject to the second cancellation
@@ -1196,8 +1212,8 @@ private external fun writeGuidWords(address: Long, low: Long, high: Long)
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComPtr.appendProjectedString(value: String) {
-    val cached = cachedInputString(value)
+internal actual fun ComPtr.appendProjectedString(value: String, literal: Boolean) {
+    val cached = cachedInputString(value, literal)
     if (cached.value != 0L || value.isEmpty()) return withCallPointer { active ->
         WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, WinRTCollectionSlots.VectorAppend, cached))
     }

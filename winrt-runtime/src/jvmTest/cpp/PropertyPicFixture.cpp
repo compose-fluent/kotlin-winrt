@@ -12,3 +12,75 @@ struct IntBox : winrt::implements<IntBox, winrt::Windows::Foundation::IReference
 extern "C" __declspec(dllexport) void* make_int_box() {
     return winrt::detach_abi(winrt::make<IntBox>());
 }
+
+#include <inspectable.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <atomic>
+
+namespace {
+    std::atomic<long> live{}, names{}, queries{};
+
+    // Alias and primary deliberately share one PE vtable. Each alias retains its outer.
+    template<int Kind>
+    struct Probe final : IInspectable {
+        ULONG refs = 1;
+        Probe* outer;
+        bool proxy;
+
+        Probe(Probe* owner, bool remote) : outer(owner), proxy(remote) {
+            if (outer) outer->AddRef();
+            ++live;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+        ULONG STDMETHODCALLTYPE Release() override {
+            if (--refs) return refs;
+            if (outer) outer->Release();
+            --live;
+            delete this;
+            return 0;
+        }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override {
+            *result = nullptr;
+            Probe* target = this;
+            if (iid == __uuidof(IUnknown)) {
+                if (outer) target = outer;
+            } else if (iid == __uuidof(IClientSecurity) && proxy) {
+                // Only the IUnknown prefix is used by the exclusion probe.
+            } else if (Kind == 1 && winrt::guid(iid) == winrt::guid_of<winrt::Windows::Foundation::IReference<winrt::Windows::Foundation::Point>>()) {
+                ++queries;
+            } else if (Kind == 2 && winrt::guid(iid) == winrt::guid_of<
+                winrt::Windows::Foundation::Collections::IKeyValuePair<winrt::hstring, winrt::Windows::Foundation::IInspectable>>()) {
+                ++queries;
+            } else if (iid != __uuidof(IInspectable)) return E_NOINTERFACE;
+            target->AddRef();
+            *result = target;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GetIids(ULONG*, IID**) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetTrustLevel(TrustLevel*) override { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE GetRuntimeClassName(HSTRING* result) override {
+            ++names;
+            *result = static_cast<HSTRING>(winrt::detach_abi(winrt::hstring(
+                Kind == 2 ? L"Windows.Foundation.Collections.IKeyValuePair`2<String, Object>" :
+                Kind == 1 ?
+                L"Windows.Foundation.IReference`1<Windows.Foundation.Point>" : L"test.DynamicPic")));
+            return S_OK;
+        }
+        virtual HRESULT STDMETHODCALLTYPE Value(float* value) {
+            value[0] = 3; value[1] = 5;
+            return S_OK;
+        }
+    };
+}
+
+extern "C" __declspec(dllexport) int64_t dynamic_probe(int op, int64_t outer) {
+    switch (op) {
+    case 0: return reinterpret_cast<int64_t>(new Probe<0>(reinterpret_cast<Probe<0>*>(outer), false));
+    case 1: return reinterpret_cast<int64_t>(new Probe<1>(nullptr, false));
+    case 2: return reinterpret_cast<int64_t>(new Probe<0>(nullptr, true));
+    case 3: return names.load();
+    case 4: return queries.load();
+    case 6: return reinterpret_cast<int64_t>(new Probe<2>(nullptr, false));
+    default: return live.load();
+    }
+}

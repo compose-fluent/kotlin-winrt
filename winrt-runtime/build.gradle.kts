@@ -1,3 +1,4 @@
+import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeTest
 import org.gradle.api.tasks.ClasspathNormalizer
 import io.github.composefluent.winrt.build.VerifyBinaryMarkerAbsentTask
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
@@ -20,6 +21,7 @@ val buildJvmNativeBridgeWinX64 by tasks.registering(Exec::class) {
     val script = layout.projectDirectory.file("scripts/Build-JvmNativeBridge.ps1")
     inputs.files(
         "src/nativeInterop/cinterop/com_agility.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_async_handler.h",
         "src/nativeInterop/cinterop/property_value_pic.h",
         "src/nativeInterop/cinterop/map_lookup.h",
         "src/nativeInterop/cinterop/kotlin_winrt_value_box.h",
@@ -259,6 +261,7 @@ tasks.named("cinteropWinrtComMingwX64") {
         "src/nativeInterop/cinterop/kotlin_winrt_com.h",
         "src/nativeInterop/cinterop/type_name_match.h",
         "src/nativeInterop/cinterop/com_agility.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_async_handler.h",
         "src/nativeInterop/cinterop/property_value_pic.h",
         "src/nativeInterop/cinterop/map_lookup.h",
         "src/nativeInterop/cinterop/kotlin_winrt_value_box.h",
@@ -275,3 +278,13 @@ tasks.named("cinteropWinrtStringMingwX64") {
         .withPropertyName("localStringHeader").withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
+
+tasks.named<KotlinNativeTest>("mingwX64Test") {
+    if (buildBridge) {
+        dependsOn(buildPropertyPicFixture)
+        val fixture = buildPropertyPicFixture.get().outputs.files.singleFile
+            .resolve("runtimes/win-x64/native/PropertyPicFixture.dll")
+        inputs.file(fixture)
+        environment("KOTLIN_WINRT_PIC_FIXTURE", fixture.absolutePath)
+    }
+}

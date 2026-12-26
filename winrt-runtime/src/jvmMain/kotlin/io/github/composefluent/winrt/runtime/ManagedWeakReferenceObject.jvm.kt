@@ -11,7 +11,6 @@ import java.lang.ref.WeakReference
 // Independent of CompactHandles: a weak observer may outlive its source and
 // the source's numeric slot may already have been reused when Resolve runs.
 internal object CompactWeakHandles {
-    private val bridge = checkNotNull(JvmNativeBridge.bindings)
     private class Handle(target: Any) : WeakReference<Any>(target) {
         var next = -1
     }
@@ -31,7 +30,7 @@ internal object CompactWeakHandles {
     init {
         val resolve = callback("resolve", FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG))
         val destroy = callback("destroy", FunctionDescriptor.ofVoid(JAVA_LONG))
-        registered = (bridge.weakInit.invokeExact(resolve, destroy, IID.IUnknown.abiLowBits, IID.IUnknown.abiHighBits,
+        registered = (JvmNativeBridge.weakInit.invokeExact(resolve, destroy, IID.IUnknown.abiLowBits, IID.IUnknown.abiHighBits,
             IID.IWeakReference.abiLowBits, IID.IWeakReference.abiHighBits) as Int) != 0
     }
 
@@ -45,7 +44,7 @@ internal object CompactWeakHandles {
         }
         val id = index + 1L
         try {
-            val pointer = bridge.weakCreate.invokeExact(id, if (cached) 1 else 0) as Long
+            val pointer = JvmNativeBridge.weakCreate.invokeExact(id, if (cached) 1 else 0) as Long
             if (pointer == 0L) throw OutOfMemoryError("Cannot allocate IWeakReference")
             return RawAddress(pointer)
         } catch (failure: Throwable) {
@@ -81,10 +80,10 @@ internal class JvmWeakReferenceSlot(target: Any) : ManagedWeakReferenceSlot {
     val pointer = CompactWeakHandles.create(target, cached = true)
 
     override fun tryAcquire(): RawAddress =
-        if ((JvmNativeBridge.bindings!!.weakAcquire.invokeExact(pointer.value) as Int) != 0) pointer else RawAddress.Null
+        if ((JvmNativeBridge.weakAcquire.invokeExact(pointer.value) as Int) != 0) pointer else RawAddress.Null
 
     override fun close() {
-        JvmNativeBridge.bindings!!.weakRelease.invokeExact(pointer.value)
+        JvmNativeBridge.weakRelease.invokeExact(pointer.value)
     }
 }
 
@@ -107,7 +106,6 @@ private val getWeakReferenceCallback by lazy {
 
 internal actual val managedWeakReferenceSourceEntryPoint: RawAddress by lazy {
     val fallback = getWeakReferenceCallback.pointer
-    val bridge = JvmNativeBridge.bindings
-    if (bridge == null || !CompactWeakHandles.registered) fallback
-    else RawAddress(bridge.weakSource.invokeExact(fallback.value) as Long)
+    if (!JvmNativeBridge.isAvailable || !CompactWeakHandles.registered) fallback
+    else RawAddress(JvmNativeBridge.weakSource.invokeExact(fallback.value) as Long)
 }

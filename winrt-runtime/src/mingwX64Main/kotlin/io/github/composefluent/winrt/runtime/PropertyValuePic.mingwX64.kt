@@ -29,14 +29,7 @@ private fun decodeWideProperty(code: Int, payload: RawAddress, count: Int): Any?
     } finally {
         NativeStringMarshaller.disposeAbi(payload)
     }
-    if (code == 1028) {
-        if (payload == RawAddress.Null) return null
-        return try {
-            readBoxedInt32Array(payload, count)
-        } finally {
-            WinRTPlatformApi.coTaskMemFreeRaw(payload)
-        }
-    }
+    if (code == 1028) return consumeOwnedInt32Array(payload, count)
     val type = PropertyType.fromCode(code)
     if (code > 1024) return checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(type))
         .consumeOwnedArray(count, payload)

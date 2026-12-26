@@ -21,8 +21,10 @@ internal interface CompactManagedCcwOwner : AutoCloseable {
 // The sign bit closes admission. The last reader releases a retired baseline.
 // Keep this a primitive counter: writing managed references on every cached
 // call would invoke the Native GC barrier twice per call.
-internal abstract class CompactCallOwner(abi: RawAddress) :
-    WinRTProjectionMarshaler.PlatformOwned(abi), CompactManagedCcwOwner {
+internal abstract class CompactCallOwner(value: Any) :
+    ComWrappersSupport.CachedCcwHosts(value), CompactManagedCcwOwner {
+    final override val compactLifetime: CompactManagedCcwOwner get() = this
+
     private val readers = atomic(0)
     private object Closed
     private val firstLease = atomic<Any?>(null)
@@ -86,15 +88,26 @@ internal abstract class CompactCallOwner(abi: RawAddress) :
         }
     }
 
+    // Construct before registering the cache. An unsupported IID must not
+    // poison the borrowed-interface fast path with a null address.
+    fun initialBinding(generation: Int, iid: Guid): WinRTManagedProjectionStateBinding {
+        val pointer = pointerFor(iid)
+        if (pointer == RawAddress.Null) return WinRTManagedProjectionStateBinding(generation, this)
+        return WinRTManagedProjectionStateBinding(generation, this, iid.abiLowBits, iid.abiHighBits, pointer)
+            .also { firstLease.value = it }
+    }
+
     // Preserve the first marshaler's idempotent close, including after reuse.
     override fun tryCreateFirstMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? {
-        if (firstLease.value != null) return null
+        val pending = firstLease.value
+        if (pending != null && pending !is WinRTManagedProjectionStateBinding) return null
         val pointer = pointerFor(interfaceId)
         if (pointer == RawAddress.Null) return null
         // The cache may already have been created for another tear-off.
-        val first = if (pointer == abi) this else WinRTProjectionMarshaler.owned(pointer, this)
+        val first = if (pending is WinRTManagedProjectionStateBinding && pending.abi == pointer) pending
+            else WinRTProjectionMarshaler.owned(pointer, this)
         if (!enter()) return null
-        if (!firstLease.compareAndSet(null, knownManagedValue)) {
+        if (!firstLease.compareAndSet(pending, knownManagedValue)) {
             leave()
             return null
         }
@@ -103,7 +116,7 @@ internal abstract class CompactCallOwner(abi: RawAddress) :
 
     override fun close() {
         val target = firstLease.getAndSet(Closed)
-        if (target != null && target !== Closed) {
+        if (target != null && target !== Closed && target !is WinRTManagedProjectionStateBinding) {
             releaseCall(target)
             winRTKeepAlive(target)
         }
@@ -111,6 +124,9 @@ internal abstract class CompactCallOwner(abi: RawAddress) :
 
     @kotlin.concurrent.Volatile
     private var last: CompactCallLease? = null
+
+    final override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? =
+        tryAcquireCallLease(interfaceId, knownManagedValue)
 
     override fun tryAcquireCallLease(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? {
         val pointer = pointerFor(interfaceId)
@@ -137,7 +153,7 @@ internal expect fun createCompactManagedCcwOwner(
     value: Any,
     definition: WinRTCcwDefinition,
     firstInterfaceId: Guid?,
-): CompactManagedCcwOwner?
+): CompactCallOwner?
 
 internal interface WinRTDelegateHandleStorage {
     val delegateHost: WinRTInspectableComObject?

@@ -500,6 +500,17 @@ private object AsyncCompletedHandlers {
 
     private fun descriptor(iid: Guid) = WinRTDelegateDescriptor(iid, kinds)
 
+    fun direct(iid: Guid, id: Long): WinRTDelegateHandle {
+        val target = object : AsyncCompletedCallback() {
+            override fun complete(status: WinRTAsyncStatus) = dispatchAsyncHandler(id, status.abiValue)
+        }
+        val descriptor = forInterface(iid)
+        return WinRTDelegateHandle(
+            descriptor = descriptor, callback = target, managedTarget = target,
+            definitionTemplate = WinRTDelegateCcwTemplates.static(descriptor, entryPoint),
+        )
+    }
+
     fun forInterface(iid: Guid): WinRTDelegateDescriptor = closedTypes.computeIfAbsent(iid, buildDescriptor)
 
     fun <T : WinRTAsyncInfoReference> create(
@@ -514,6 +525,18 @@ private object AsyncCompletedHandlers {
             managedTarget = target,
             definitionTemplate = WinRTDelegateCcwTemplates.static(descriptor, entryPoint),
         )
+    }
+}
+
+internal fun putManagedAsyncHandler(raw: RawComPtr, iid: Guid, id: Long) {
+    AsyncCompletedHandlers.direct(iid, id).use { handle ->
+        val pointer = handle.tryAcquireMarshalingReference()
+        check(!PlatformAbi.isNull(pointer))
+        try {
+            WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(raw, 6, pointer.asRawComPtr()))
+        } finally {
+            WinRTPlatformApi.releaseRaw(pointer)
+        }
     }
 }
 

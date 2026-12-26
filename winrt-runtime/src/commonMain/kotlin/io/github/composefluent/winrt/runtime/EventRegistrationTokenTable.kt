@@ -31,6 +31,13 @@ class EventRegistrationTokenTable<T : Any> private constructor(
     private class SingleRegistration<out T : Any>(handler: T, val token: Int) :
         EventRegistrationTokenTableSnapshot<T>(singleHandler = handler)
 
+    private class PairRegistration<T : Any>(
+        val firstToken: Int,
+        val secondToken: Int,
+        first: T,
+        second: T,
+    ) : EventRegistrationTokenTableSnapshot<T>(manyHandlers = listOf(first, second))
+
     private val published = atomic<EventRegistrationTokenTableSnapshot<T>?>(null)
     private val lock = atomic<EventRegistrationLock?>(null)
     private var tokens: MutableMap<Int, T>? = null
@@ -57,13 +64,22 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         if (handler == null) return EventRegistrationToken()
         val token = reserveToken()
         while (true) {
-            if (published.value == null) {
-                if (published.compareAndSet(null, SingleRegistration(handler, token))) {
+            when (val current = published.value) {
+                null -> if (published.compareAndSet(null, SingleRegistration(handler, token))) {
                     return EventRegistrationToken(composeTokenValue(delegateTypeHash, token))
                 }
-            } else {
-                val value = tryAddToDictionary(handler, token)
-                if (value != 0L) return EventRegistrationToken(value)
+                is SingleRegistration -> {
+                    var next = token
+                    while (next == current.token) next = reserveToken()
+                    val pair = PairRegistration(current.token, next, checkNotNull(current.singleHandler), handler)
+                    if (published.compareAndSet(current, pair)) {
+                        return EventRegistrationToken(composeTokenValue(delegateTypeHash, next))
+                    }
+                }
+                else -> {
+                    val value = tryAddToDictionary(handler, token)
+                    if (value != 0L) return EventRegistrationToken(value)
+                }
             }
         }
     }
@@ -73,7 +89,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
     private fun reserveToken(): Int = sequence.incrementAndGet()
 
     // Like C++/WinRT event, raises keep the immutable handler snapshot they
-    // observed. Only two simultaneously live registrations require a dictionary
+    // observed. Only three simultaneously live registrations require a dictionary
     // and writer lock. Zero signals a racing transition back to a single slot.
     private fun tryAddToDictionary(handler: T, reservedToken: Int): Long = withEventRegistrationLock(this) {
         var token = reservedToken
@@ -85,14 +101,15 @@ class EventRegistrationTokenTable<T : Any> private constructor(
             return@withEventRegistrationLock composeTokenValue(delegateTypeHash, token)
         }
 
-        val single = published.value as? SingleRegistration<T> ?: return@withEventRegistrationLock 0L
-        val previous = checkNotNull(single.singleHandler)
-        while (token == single.token) token = reserveToken()
+        val pair = published.value as? PairRegistration<T> ?: return@withEventRegistrationLock 0L
+        val previous = checkNotNull(pair.manyHandlers)
+        while (token == pair.firstToken || token == pair.secondToken) token = reserveToken()
         val dictionary = linkedMapOf<Int, T>()
-        dictionary[single.token] = previous
+        dictionary[pair.firstToken] = previous[0]
+        dictionary[pair.secondToken] = previous[1]
         dictionary[token] = handler
-        val snapshot = EventRegistrationTokenTableSnapshot(manyHandlers = listOf(previous, handler))
-        if (!published.compareAndSet(single, snapshot)) return@withEventRegistrationLock 0L
+        val snapshot = EventRegistrationTokenTableSnapshot(manyHandlers = listOf(previous[0], previous[1], handler))
+        if (!published.compareAndSet(pair, snapshot)) return@withEventRegistrationLock 0L
         // Other writers must now acquire this lock before touching the map.
         tokens = dictionary
         composeTokenValue(delegateTypeHash, token)
@@ -103,6 +120,17 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         val low = lower32Bits(token)
         while (true) {
             val current = published.value ?: return null
+            if (current is PairRegistration<T>) {
+                val handlers = checkNotNull(current.manyHandlers)
+                val index = when (low) {
+                    current.firstToken -> 0
+                    current.secondToken -> 1
+                    else -> return null
+                }
+                val remaining = if (index == 0) current.secondToken else current.firstToken
+                if (published.compareAndSet(current, SingleRegistration(handlers[1 - index], remaining))) return handlers[index]
+                continue
+            }
             if (current !is SingleRegistration<T>) {
                 return withEventRegistrationLock(this) {
                     val entries = checkNotNull(tokens)

@@ -36,8 +36,8 @@ actual object WinRTPlatformApi {
     private val ole32Lookup: SymbolLookup by lazy { SymbolLookup.libraryLookup("ole32", Arena.global()) }
     private val oleaut32Lookup: SymbolLookup by lazy { SymbolLookup.libraryLookup("oleaut32", Arena.global()) }
 
-    private val coInitializeExHandle: MethodHandle by lazy {
-        downcall(
+    private object CoInitializeExHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoInitializeEx",
             FunctionDescriptor.of(
@@ -48,16 +48,16 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coUninitializeHandle: MethodHandle by lazy {
-        downcall(
+    private object CoUninitializeHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoUninitialize",
             FunctionDescriptor.ofVoid(),
         )
     }
 
-    private val roInitializeHandle: MethodHandle by lazy {
-        downcall(
+    private object RoInitializeHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "RoInitialize",
             FunctionDescriptor.of(
@@ -67,16 +67,16 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val roUninitializeHandle: MethodHandle by lazy {
-        downcall(
+    private object RoUninitializeHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "RoUninitialize",
             FunctionDescriptor.ofVoid(),
         )
     }
 
-    private val roGetActivationFactoryHandle: MethodHandle by lazy {
-        downcall(
+    private object RoGetActivationFactoryHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "RoGetActivationFactory",
             FunctionDescriptor.of(
@@ -88,8 +88,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val roGetAgileReferenceHandle: MethodHandle? by lazy {
-        optionalDowncall(
+    private object RoGetAgileReferenceHandle {
+        @JvmField val value: MethodHandle? = optionalDowncall(
             combaseLookup,
             "RoGetAgileReference",
             FunctionDescriptor.of(
@@ -102,8 +102,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val windowsCreateStringHandle: MethodHandle by lazy {
-        downcall(
+    private object WindowsCreateStringHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "WindowsCreateString",
             FunctionDescriptor.of(
@@ -115,8 +115,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val windowsCreateStringReferenceHandle: MethodHandle by lazy {
-        downcall(
+    private object WindowsCreateStringReferenceHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "WindowsCreateStringReference",
             FunctionDescriptor.of(
@@ -131,16 +131,16 @@ actual object WinRTPlatformApi {
 
     // Keep the segment overload's FFM scope checks for JVM callers. A raw
     // Win64 handle already carries exactly the word expected by combase.
-    private val windowsDeleteStringWordHandle: MethodHandle by lazy {
-        downcall(
+    private object WindowsDeleteStringWordHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "WindowsDeleteString",
             FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
         )
     }
 
-    private val windowsDeleteStringHandle: MethodHandle by lazy {
-        downcall(
+    private object WindowsDeleteStringHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "WindowsDeleteString",
             FunctionDescriptor.of(
@@ -150,16 +150,16 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val windowsGetStringRawBufferWordHandle: MethodHandle by lazy {
-        downcall(
+    private object WindowsGetStringRawBufferWordHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "WindowsGetStringRawBuffer",
             FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
         )
     }
 
-    private val windowsGetStringRawBufferHandle: MethodHandle by lazy {
-        downcall(
+    private object WindowsGetStringRawBufferHandle {
+        @JvmField val value: MethodHandle = downcall(
             combaseLookup,
             "WindowsGetStringRawBuffer",
             FunctionDescriptor.of(
@@ -170,8 +170,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coCreateInstanceHandle: MethodHandle by lazy {
-        downcall(
+    private object CoCreateInstanceHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoCreateInstance",
             FunctionDescriptor.of(
@@ -185,8 +185,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coIncrementMtaUsageHandle: MethodHandle by lazy {
-        downcall(
+    private object CoIncrementMtaUsageHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoIncrementMTAUsage",
             FunctionDescriptor.of(
@@ -196,8 +196,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coDecrementMtaUsageHandle: MethodHandle by lazy {
-        downcall(
+    private object CoDecrementMtaUsageHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoDecrementMTAUsage",
             FunctionDescriptor.of(
@@ -207,8 +207,9 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coGetContextTokenHandle: MethodHandle by lazy {
-        downcall(
+    private val coGetContextTokenHandle get() = CoGetContextTokenHandle.value
+    private object CoGetContextTokenHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoGetContextToken",
             FunctionDescriptor.of(
@@ -218,8 +219,9 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coGetObjectContextHandle: MethodHandle by lazy {
-        downcall(
+    private val coGetObjectContextHandle get() = CoGetObjectContextHandle.value
+    private object CoGetObjectContextHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoGetObjectContext",
             FunctionDescriptor.of(
@@ -230,12 +232,12 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val getErrorInfoHandle by lazy {
-        downcall(oleaut32Lookup, "GetErrorInfo", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS))
+    private object GetErrorInfoHandle {
+        @JvmField val value = downcall(oleaut32Lookup, "GetErrorInfo", FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.ADDRESS))
     }
 
-    private val setErrorInfoHandle: MethodHandle by lazy {
-        downcall(
+    private object SetErrorInfoHandle {
+        @JvmField val value: MethodHandle = downcall(
             oleaut32Lookup,
             "SetErrorInfo",
             FunctionDescriptor.of(
@@ -246,8 +248,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val sysAllocStringLenHandle: MethodHandle by lazy {
-        downcall(
+    private object SysAllocStringLenHandle {
+        @JvmField val value: MethodHandle = downcall(
             oleaut32Lookup,
             "SysAllocStringLen",
             FunctionDescriptor.of(
@@ -258,8 +260,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val sysFreeStringHandle: MethodHandle by lazy {
-        downcall(
+    private object SysFreeStringHandle {
+        @JvmField val value: MethodHandle = downcall(
             oleaut32Lookup,
             "SysFreeString",
             FunctionDescriptor.ofVoid(
@@ -268,8 +270,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val sysStringLenHandle: MethodHandle by lazy {
-        downcall(
+    private object SysStringLenHandle {
+        @JvmField val value: MethodHandle = downcall(
             oleaut32Lookup,
             "SysStringLen",
             FunctionDescriptor.of(
@@ -279,8 +281,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val coCreateFreeThreadedMarshalerHandle: MethodHandle by lazy {
-        downcall(
+    private object CoCreateFreeThreadedMarshalerHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoCreateFreeThreadedMarshaler",
             FunctionDescriptor.of(
@@ -292,24 +294,24 @@ actual object WinRTPlatformApi {
     }
 
     // A process-wide IMallocSpy can receive COM callbacks during task allocation and free.
-    private val coTaskMemAllocHandle: MethodHandle by lazy {
-        downcall(
+    private object CoTaskMemAllocHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoTaskMemAlloc",
             FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
         )
     }
 
-    private val coTaskMemFreeHandle: MethodHandle by lazy {
-        downcall(
+    private object CoTaskMemFreeHandle {
+        @JvmField val value: MethodHandle = downcall(
             ole32Lookup,
             "CoTaskMemFree",
             FunctionDescriptor.ofVoid(ValueLayout.JAVA_LONG),
         )
     }
 
-    private val loadLibraryExWHandle: MethodHandle by lazy {
-        downcall(
+    private object LoadLibraryExWHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "LoadLibraryExW",
             FunctionDescriptor.of(
@@ -321,8 +323,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val getProcAddressHandle: MethodHandle by lazy {
-        downcall(
+    private object GetProcAddressHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "GetProcAddress",
             FunctionDescriptor.of(
@@ -333,8 +335,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val getModuleHandleExWHandle: MethodHandle by lazy {
-        downcall(
+    private object GetModuleHandleExWHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "GetModuleHandleExW",
             FunctionDescriptor.of(
@@ -346,8 +348,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val virtualQueryHandle: MethodHandle by lazy {
-        downcall(
+    private object VirtualQueryHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "VirtualQuery",
             FunctionDescriptor.of(
@@ -359,8 +361,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val formatMessageWHandle: MethodHandle by lazy {
-        downcall(
+    private object FormatMessageWHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "FormatMessageW",
             FunctionDescriptor.of(
@@ -376,8 +378,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val localFreeHandle: MethodHandle by lazy {
-        downcall(
+    private object LocalFreeHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "LocalFree",
             FunctionDescriptor.of(
@@ -387,8 +389,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val freeLibraryHandle: MethodHandle by lazy {
-        downcall(
+    private object FreeLibraryHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "FreeLibrary",
             FunctionDescriptor.of(
@@ -398,8 +400,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val getLastErrorHandle: MethodHandle by lazy {
-        downcall(
+    private object GetLastErrorHandle {
+        @JvmField val value: MethodHandle = downcall(
             kernel32Lookup,
             "GetLastError",
             FunctionDescriptor.of(
@@ -422,8 +424,8 @@ actual object WinRTPlatformApi {
         }
     }
 
-    private val getRestrictedErrorInfoHandle: MethodHandle? by lazy {
-        optionalDowncall(
+    private object GetRestrictedErrorInfoHandle {
+        @JvmField val value: MethodHandle? = optionalDowncall(
             moduleHandle = winRTErrorModuleHandle,
             symbolName = "GetRestrictedErrorInfo",
             descriptor = FunctionDescriptor.of(
@@ -433,8 +435,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val setRestrictedErrorInfoHandle: MethodHandle? by lazy {
-        optionalDowncall(
+    private object SetRestrictedErrorInfoHandle {
+        @JvmField val value: MethodHandle? = optionalDowncall(
             moduleHandle = winRTErrorModuleHandle,
             symbolName = "SetRestrictedErrorInfo",
             descriptor = FunctionDescriptor.of(
@@ -444,8 +446,8 @@ actual object WinRTPlatformApi {
         )
     }
 
-    private val roReportUnhandledErrorHandle: MethodHandle? by lazy {
-        optionalDowncall(
+    private object RoReportUnhandledErrorHandle {
+        @JvmField val value: MethodHandle? = optionalDowncall(
             moduleHandle = winRTErrorModuleHandle,
             symbolName = "RoReportUnhandledError",
             descriptor = FunctionDescriptor.of(
@@ -460,7 +462,7 @@ actual object WinRTPlatformApi {
         interfaceId: Guid,
     ): NativePointerResult =
         withIidResultScratch(interfaceId, { iid, out ->
-            roGetActivationFactoryHandle.invokeExact(
+            RoGetActivationFactoryHandle.value.invokeExact(
                 runtimeClassId.asMemorySegment(), iid.asMemorySegment(), out.asMemorySegment(),
             ) as Int
         }, ::NativePointerResult)
@@ -567,14 +569,14 @@ actual object WinRTPlatformApi {
         setErrorInfo(errorInfo.asMemorySegment()).value
 
     actual fun setRestrictedErrorInfoRaw(errorInfo: RawAddress): Int? =
-        setRestrictedErrorInfoHandle
+        SetRestrictedErrorInfoHandle.value
             ?.invokeWithArguments(errorInfo.asMemorySegment()) as? Int
 
     actual fun borrowRestrictedErrorInfoRaw(): RawAddress? {
         // SetErrorInfo can replace the restricted object with our classic COM host.
         // Match the restored thread error before consulting any retained fallback.
         if (JvmNativeBridge.isAvailable) acquireNativeScalarScratchFrame().use { frame ->
-            val hr = getErrorInfoHandle.invokeExact(0, frame.pointer.asMemorySegment()) as Int
+            val hr = GetErrorInfoHandle.value.invokeExact(0, frame.pointer.asMemorySegment()) as Int
             val classic = frame.readPointer()
             if (hr == 0 && !PlatformAbi.isNull(classic)) {
                 val error = try {
@@ -615,12 +617,12 @@ actual object WinRTPlatformApi {
 
     actual fun coTaskMemAllocRaw(sizeBytes: Long): RawAddress {
         ensureWindows()
-        return RawAddress(coTaskMemAllocHandle.invokeExact(sizeBytes) as Long)
+        return RawAddress(CoTaskMemAllocHandle.value.invokeExact(sizeBytes) as Long)
     }
 
     actual fun coTaskMemFreeRaw(pointer: RawAddress) {
         ensureWindows()
-        coTaskMemFreeHandle.invokeExact(pointer.value)
+        CoTaskMemFreeHandle.value.invokeExact(pointer.value)
     }
 
     actual fun windowsCreateStringRaw(
@@ -645,7 +647,7 @@ actual object WinRTPlatformApi {
 
     actual fun windowsDeleteStringRaw(handle: RawAddress) {
         ensureWindows()
-        windowsDeleteStringWordHandle.invokeExact(handle.value) as Int
+        WindowsDeleteStringWordHandle.value.invokeExact(handle.value) as Int
     }
 
     actual fun windowsGetStringRawBufferRaw(
@@ -653,7 +655,7 @@ actual object WinRTPlatformApi {
         lengthOut: RawAddress,
     ): RawAddress {
         ensureWindows()
-        return RawAddress(windowsGetStringRawBufferWordHandle.invokeExact(handle.value, lengthOut.value) as Long)
+        return RawAddress(WindowsGetStringRawBufferWordHandle.value.invokeExact(handle.value, lengthOut.value) as Long)
     }
 
     actual fun tryLoadLibraryExWRaw(absolutePath: String, flags: Int): RawAddress =
@@ -706,7 +708,7 @@ actual object WinRTPlatformApi {
             val interfaceIdMemory = arena.allocate(ValueLayout.JAVA_BYTE, 16)
             writeGuidTo(interfaceId, interfaceIdMemory)
             val instanceOut = arena.allocate(ValueLayout.ADDRESS)
-            val hr = coCreateInstanceHandle.invokeWithArguments(
+            val hr = CoCreateInstanceHandle.value.invokeWithArguments(
                 classIdMemory,
                 MemorySegment.NULL,
                 classContext,
@@ -720,37 +722,37 @@ actual object WinRTPlatformApi {
     fun coInitializeEx(apartmentType: ApartmentType): HResult {
         ensureWindows()
         val flags = apartmentType.coInitializeFlags
-        return HResult(coInitializeExHandle.invokeWithArguments(MemorySegment.NULL, flags) as Int)
+        return HResult(CoInitializeExHandle.value.invokeWithArguments(MemorySegment.NULL, flags) as Int)
     }
 
     fun coUninitialize() {
         ensureWindows()
-        coUninitializeHandle.invokeWithArguments()
+        CoUninitializeHandle.value.invokeWithArguments()
     }
 
     fun roInitialize(apartmentType: ApartmentType): HResult {
         ensureWindows()
         val initType = apartmentType.roInitializeType
-        return HResult(roInitializeHandle.invokeWithArguments(initType) as Int)
+        return HResult(RoInitializeHandle.value.invokeWithArguments(initType) as Int)
     }
 
     fun roUninitialize() {
         ensureWindows()
-        roUninitializeHandle.invokeWithArguments()
+        RoUninitializeHandle.value.invokeWithArguments()
     }
 
     internal fun coIncrementMtaUsage(): PointerResult {
         ensureWindows()
         Arena.ofConfined().use { arena ->
             val cookieOut = arena.allocate(ValueLayout.ADDRESS)
-            val hr = coIncrementMtaUsageHandle.invokeWithArguments(cookieOut) as Int
+            val hr = CoIncrementMtaUsageHandle.value.invokeWithArguments(cookieOut) as Int
             return PointerResult(HResult(hr), cookieOut.get(ValueLayout.ADDRESS, 0))
         }
     }
 
     fun coDecrementMtaUsage(cookie: MemorySegment): HResult {
         ensureWindows()
-        return HResult(coDecrementMtaUsageHandle.invokeWithArguments(cookie) as Int)
+        return HResult(CoDecrementMtaUsageHandle.value.invokeWithArguments(cookie) as Int)
     }
 
     internal fun roGetAgileReference(
@@ -758,7 +760,7 @@ actual object WinRTPlatformApi {
         interfaceId: Guid = IID.IUnknown,
     ): PointerResult {
         ensureWindows()
-        val handle = roGetAgileReferenceHandle ?: return PointerResult(KnownHResults.E_NOTIMPL, MemorySegment.NULL)
+        val handle = RoGetAgileReferenceHandle.value ?: return PointerResult(KnownHResults.E_NOTIMPL, MemorySegment.NULL)
         Arena.ofConfined().use { arena ->
             val interfaceIdMemory = arena.allocate(ValueLayout.JAVA_BYTE, 16)
             writeGuidTo(interfaceId, interfaceIdMemory)
@@ -781,12 +783,12 @@ actual object WinRTPlatformApi {
 
     fun setErrorInfo(errorInfo: MemorySegment): HResult {
         ensureWindows()
-        return HResult(setErrorInfoHandle.invokeWithArguments(0, errorInfo) as Int)
+        return HResult(SetErrorInfoHandle.value.invokeWithArguments(0, errorInfo) as Int)
     }
 
     fun borrowRestrictedErrorInfo(): MemorySegment? {
         ensureWindows()
-        val handle = getRestrictedErrorInfoHandle ?: return null
+        val handle = GetRestrictedErrorInfoHandle.value ?: return null
         Arena.ofConfined().use { arena ->
             val errorInfoOut = arena.allocate(ValueLayout.ADDRESS)
             val hr = handle.invokeWithArguments(errorInfoOut) as Int
@@ -795,32 +797,32 @@ actual object WinRTPlatformApi {
             if (errorInfo == MemorySegment.NULL) {
                 return null
             }
-            setRestrictedErrorInfoHandle?.invokeWithArguments(errorInfo)
+            SetRestrictedErrorInfoHandle.value?.invokeWithArguments(errorInfo)
             return errorInfo
         }
     }
 
     fun reportUnhandledError(errorInfo: MemorySegment): HResult? {
         ensureWindows()
-        val handle = roReportUnhandledErrorHandle ?: return null
+        val handle = RoReportUnhandledErrorHandle.value ?: return null
         return HResult(handle.invokeWithArguments(errorInfo) as Int)
     }
 
     fun sysAllocString(value: String?): MemorySegment {
         ensureWindows()
         if (value.isNullOrEmpty()) {
-            return sysAllocStringLenHandle.invokeWithArguments(MemorySegment.NULL, 0) as MemorySegment
+            return SysAllocStringLenHandle.value.invokeWithArguments(MemorySegment.NULL, 0) as MemorySegment
         }
         Arena.ofConfined().use { arena ->
             val utf16 = arena.allocateFrom("$value\u0000", StandardCharsets.UTF_16LE)
-            return sysAllocStringLenHandle.invokeWithArguments(utf16, value.length) as MemorySegment
+            return SysAllocStringLenHandle.value.invokeWithArguments(utf16, value.length) as MemorySegment
         }
     }
 
     fun sysFreeString(value: MemorySegment) {
         ensureWindows()
         if (value != MemorySegment.NULL) {
-            sysFreeStringHandle.invokeWithArguments(value)
+            SysFreeStringHandle.value.invokeWithArguments(value)
         }
     }
 
@@ -830,7 +832,7 @@ actual object WinRTPlatformApi {
             return ""
         }
         try {
-            val charCount = sysStringLenHandle.invokeWithArguments(value) as Int
+            val charCount = SysStringLenHandle.value.invokeWithArguments(value) as Int
             return readUtf16Message(value, charCount)
         } finally {
             sysFreeString(value)
@@ -840,7 +842,7 @@ actual object WinRTPlatformApi {
     internal fun coCreateFreeThreadedMarshaler(outer: MemorySegment = MemorySegment.NULL): PointerResult {
         ensureWindows()
         acquireNativeScalarScratchFrame(clear = true).use { frame ->
-            val hr = coCreateFreeThreadedMarshalerHandle.invokeExact(outer, frame.segment) as Int
+            val hr = CoCreateFreeThreadedMarshalerHandle.value.invokeExact(outer, frame.segment) as Int
             return PointerResult(HResult(hr), frame.segment.get(ValueLayout.ADDRESS, 0))
         }
     }
@@ -851,7 +853,7 @@ actual object WinRTPlatformApi {
         outHandle: MemorySegment,
     ): Int {
         ensureWindows()
-        return windowsCreateStringHandle.invokeExact(
+        return WindowsCreateStringHandle.value.invokeExact(
             utf16Chars,
             length,
             outHandle,
@@ -865,7 +867,7 @@ actual object WinRTPlatformApi {
         outHandle: MemorySegment,
     ): Int {
         ensureWindows()
-        return windowsCreateStringReferenceHandle.invokeExact(
+        return WindowsCreateStringReferenceHandle.value.invokeExact(
             utf16Chars,
             length,
             header,
@@ -875,19 +877,19 @@ actual object WinRTPlatformApi {
 
     fun windowsDeleteString(handle: MemorySegment) {
         ensureWindows()
-        windowsDeleteStringHandle.invokeExact(handle) as Int
+        WindowsDeleteStringHandle.value.invokeExact(handle) as Int
     }
 
     fun windowsGetStringRawBuffer(handle: MemorySegment, lengthOut: MemorySegment): MemorySegment {
         ensureWindows()
-        return windowsGetStringRawBufferHandle.invokeExact(handle, lengthOut) as MemorySegment
+        return WindowsGetStringRawBufferHandle.value.invokeExact(handle, lengthOut) as MemorySegment
     }
 
     fun tryLoadLibraryExW(absolutePath: String, flags: Int): MemorySegment {
         ensureWindows()
         Arena.ofConfined().use { arena ->
             val path = arena.allocateFrom("$absolutePath\u0000", StandardCharsets.UTF_16LE)
-            return loadLibraryExWHandle.invokeWithArguments(
+            return LoadLibraryExWHandle.value.invokeWithArguments(
                 path,
                 MemorySegment.NULL,
                 flags,
@@ -907,7 +909,7 @@ actual object WinRTPlatformApi {
         ensureWindows()
         Arena.ofConfined().use { arena ->
             val name = arena.allocateFrom("$procedureName\u0000", StandardCharsets.UTF_8)
-            return getProcAddressHandle.invokeWithArguments(
+            return GetProcAddressHandle.value.invokeWithArguments(
                 moduleHandle,
                 name,
             ) as MemorySegment
@@ -927,7 +929,7 @@ actual object WinRTPlatformApi {
         if (moduleHandle == MemorySegment.NULL) {
             return false
         }
-        return (freeLibraryHandle.invokeWithArguments(moduleHandle) as Int) != 0
+        return (FreeLibraryHandle.value.invokeWithArguments(moduleHandle) as Int) != 0
     }
 
     fun tryGetModuleHandleExFromAddress(address: MemorySegment): MemorySegment {
@@ -937,7 +939,7 @@ actual object WinRTPlatformApi {
         }
         Arena.ofConfined().use { arena ->
             val moduleOut = arena.allocate(ValueLayout.ADDRESS)
-            val ok = getModuleHandleExWHandle.invokeWithArguments(
+            val ok = GetModuleHandleExWHandle.value.invokeWithArguments(
                 getModuleHandleExFlagFromAddress,
                 address,
                 moduleOut,
@@ -957,7 +959,7 @@ actual object WinRTPlatformApi {
         }
         Arena.ofConfined().use { arena ->
             val info = arena.allocate(memoryBasicInformationSize)
-            val bytes = virtualQueryHandle.invokeWithArguments(
+            val bytes = VirtualQueryHandle.value.invokeWithArguments(
                 address,
                 info,
                 memoryBasicInformationSize,
@@ -980,7 +982,7 @@ actual object WinRTPlatformApi {
         ensureWindows()
         Arena.ofConfined().use { arena ->
             val messageOut = arena.allocate(ValueLayout.ADDRESS)
-            val charCount = formatMessageWHandle.invokeWithArguments(
+            val charCount = FormatMessageWHandle.value.invokeWithArguments(
                 0x13FF,
                 MemorySegment.NULL,
                 hResult.value,
@@ -999,14 +1001,14 @@ actual object WinRTPlatformApi {
             try {
                 return readUtf16Message(messagePointer, charCount)
             } finally {
-                localFreeHandle.invokeWithArguments(messagePointer)
+                LocalFreeHandle.value.invokeWithArguments(messagePointer)
             }
         }
     }
 
     fun lastErrorAsHResult(): HResult {
         ensureWindows()
-        val errorCode = getLastErrorHandle.invokeExact() as Int
+        val errorCode = GetLastErrorHandle.value.invokeExact() as Int
         return ExceptionHelpers.hResultFromWin32(errorCode)
     }
 

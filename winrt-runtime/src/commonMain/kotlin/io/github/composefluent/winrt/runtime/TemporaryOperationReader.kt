@@ -16,6 +16,8 @@ internal class TemporaryOperationReader<T : Any>(
         WinRTAsyncOperationReference.interfaceId(signature) to
             WinRTAsyncOperationReference.completedHandlerInterfaceId(signature)
 
+    val handlerIid: Guid get() = (ids ?: computeIds().also { ids = it }).second
+
     fun fromBits(bits: Long): T = scalar.fromBits(bits)
 
     fun read(raw: RawComPtr): T =

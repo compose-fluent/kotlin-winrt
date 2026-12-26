@@ -20,7 +20,7 @@ class JvmNativeBridgeTest {
         if (System.getProperty("kotlin.winrt.jvmBridge") == "off") {
             assertTrue(!PlatformValueBox.available)
         } else if (PlatformRuntime.isWindows) {
-            assertTrue(checkNotNull(JvmNativeBridge.bindings).supportsStringBoxes)
+            assertTrue(JvmNativeBridge.supportsStringBoxes)
         }
     }
 

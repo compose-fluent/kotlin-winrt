@@ -13,6 +13,21 @@ private class ErasedPropertySource(override val nativeObject: ComObjectReference
 
 class PropertyValuePicTest {
     @Test
+    fun owned_int32_buffers_preserve_null_empty_pairs_and_odd_tails() {
+        if (!PlatformRuntime.isWindows) return
+        kotlin.test.assertNull(consumeOwnedInt32Array(RawAddress.Null, 0))
+        for (values in listOf(
+            emptyList(), listOf(0), (-128..127).toList(), listOf(0, 0, 0, 0, -129),
+            listOf(Int.MIN_VALUE, 128, Int.MIN_VALUE, 128, Int.MAX_VALUE, -1, 1729),
+        )) {
+            val data = WinRTPlatformApi.coTaskMemAllocRaw(4L * values.size.coerceAtLeast(1))
+            values.forEachIndexed { i, v -> PlatformAbi.writeInt32(PlatformAbi.slice(data, 4L * i, 4L), v) }
+            val result = checkNotNull(consumeOwnedInt32Array(data, values.size))
+            assertEquals(values, result.toList())
+        }
+    }
+
+    @Test
     fun typed_getter_preserves_cast_failures_and_custom_reference_ownership() {
         val iid = Guid("376ade4d-5ed2-4bb3-87ab-e26471dab22b")
         val reference = Guid("548cefbd-bc8a-5fa0-8df2-957440fc8bf4")

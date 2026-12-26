@@ -73,7 +73,7 @@ static int64_t pack(HRESULT hr, uint32_t result) {
     return (int64_t)(((word)(uint32_t)hr << 32) | result);
 }
 
-API(uint32_t) kw_bridge_abi_version(void) { return 5u; }
+API(uint32_t) kw_bridge_abi_version(void) { return 6u; }
 /* Older ABI 5 libraries silently ignore ownership bits. */
 API(uint32_t) kw_value_box_hstring_mask(void) { return 0xFu; }
 
@@ -102,6 +102,15 @@ API(void) kw_read_matching_type_name(word obj, int32_t slot, word first, uint32_
 API(int64_t) kw_get_packed32(word obj, int32_t slot) {
     uint32_t value = 0;
     HRESULT hr = get(obj, slot, &value);
+    return pack(hr, value);
+}
+
+// Transfer ownership only on success. On failure Kotlin translates the
+// HRESULT before releasing, as on the Native owned scalar path.
+API(int64_t) kw_owned_size(word obj, int32_t slot) {
+    uint32_t value = 0;
+    HRESULT hr = get(obj, slot, &value);
+    if (SUCCEEDED(hr)) drop(obj);
     return pack(hr, value);
 }
 
@@ -711,4 +720,15 @@ API(int32_t) kw_try_completed(word obj, int32_t slot, int32_t scalar, word stora
     if (out[1] != 1) return S_FALSE;
     hr = scalar ? get(obj, slot, out) : kw_invoke_void(obj, slot);
     return FAILED(hr) ? hr : S_OK;
+}
+
+#include "../../nativeInterop/cinterop/kotlin_winrt_async_handler.h"
+API(int32_t) kw_async_call_and_try_complete(word receiver, int32_t slot, uint32_t arg,
+        int32_t has_arg, int32_t scalar, int32_t allow, word storage) {
+    kw_async_result result = kw_async_call(receiver, slot, arg, has_arg, scalar, allow);
+    *(kw_async_result *)(uintptr_t)storage = result;
+    return result.status;
+}
+API(int32_t) kw_async_put_completed(word op, word lo, word hi, int64_t id, word callback) {
+    return kw_async_register(op, lo, hi, id, callback);
 }

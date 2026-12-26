@@ -44,12 +44,25 @@ internal expect inline fun <T> readStringMapWithFlags(
 ): T?
 
 @PublishedApi
+internal expect inline fun <T> readStringMapWithHandle(
+    owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
+    keyHandle: RawAddress, flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
+): T?
+
+@PublishedApi
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun <K, V> hasNonNullTypedWinRTMapValue(
     map: Map<K, V>, key: K, values: WinRTReferenceValueAdapter<*>?, owner: ComPtr?,
+): Boolean = hasLiteralWinRTMapValue(map, key, values, owner, RawAddress.Null)
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun <K, V> hasLiteralWinRTMapValue(
+    map: Map<K, V>, key: K, values: WinRTReferenceValueAdapter<*>?, owner: ComPtr?,
+    keyHandle: RawAddress,
 ): Boolean {
     if (values == null || owner == null || key !is String) return map[key] != null
-    return readStringMapWithFlags(owner, key, values, MAP_CHECK_NON_NULL, 0L) { _, _ -> true } == true
+    return readStringMapWithHandle(owner, key, values, keyHandle, MAP_CHECK_NON_NULL, 0L) { _, _ -> true } == true
 }
 
 @PublishedApi
@@ -79,9 +92,22 @@ internal inline fun <K, V> readTypedWinRTMap(
     values: WinRTReferenceValueAdapter<*>?,
     owner: ComPtr?,
     expected: kotlin.reflect.KClass<*>?,
+): V? = readLiteralWinRTMap(map, key, values, owner, expected, RawAddress.Null)
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE")
+internal inline fun <K, V> readLiteralWinRTMap(
+    map: Map<K, V>,
+    key: K,
+    values: WinRTReferenceValueAdapter<*>?,
+    owner: ComPtr?,
+    expected: kotlin.reflect.KClass<*>?,
+    keyHandle: RawAddress,
 ): V? {
     if (values == null || owner == null || key !is String) return map[key]
-    return projectTypedStringMapResult(owner, key, values, expected)
+    return readStringMapWithHandle(owner, key, values, keyHandle, 0, 0L) { pointer, _ ->
+        values.projectStringMapValue<V>(pointer, expected)
+    }
 }
 
 @PublishedApi
@@ -155,6 +181,19 @@ internal inline fun <K, V> readSelectedMapWithPrevious(
     values: WinRTReferenceValueAdapter<*>?,
     owner: ComPtr?,
     expected: kotlin.reflect.KClass<*>?,
+): V? = readLiteralMapWithPrevious(map, key, previous, witness, values, owner, expected, RawAddress.Null)
+
+@PublishedApi
+@Suppress("NOTHING_TO_INLINE", "UNCHECKED_CAST")
+internal inline fun <K, V> readLiteralMapWithPrevious(
+    map: Map<K, V>,
+    key: K,
+    previous: V?,
+    witness: WinRTMapResultWitness,
+    values: WinRTReferenceValueAdapter<*>?,
+    owner: ComPtr?,
+    expected: kotlin.reflect.KClass<*>?,
+    keyHandle: RawAddress,
 ): V? {
     if (values == null || owner == null || expected == null || key !is String || !witness.startSelectedRead()) {
         return readWinRTMapWithPrevious(map, key, previous, witness)
@@ -164,7 +203,7 @@ internal inline fun <K, V> readSelectedMapWithPrevious(
         val prior = witness.previousKey()
         val reuse = previous is WinRTObjectBase<*> && prior != 0L &&
             witness.matchesPreviousResult(RawAddress(prior), previous) && expected.isInstance(previous)
-        return readStringMapWithFlags(owner, key, values, if (reuse) MAP_RELEASE_EXPECTED else 0, prior) { pointer, matched ->
+        return readStringMapWithHandle(owner, key, values, keyHandle, if (reuse) MAP_RELEASE_EXPECTED else 0, prior) { pointer, matched ->
             if (matched) {
                 projected = true
                 previous

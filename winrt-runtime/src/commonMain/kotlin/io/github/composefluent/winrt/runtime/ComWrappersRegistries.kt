@@ -11,6 +11,12 @@ internal class GeneratedSealedRuntimeClassFactory(
     override fun invoke(instance: IInspectableReference): Any = construct(instance, true)
 }
 
+// Erased pairs keep the inspectable itself. This marker also tells the wrapper
+// to use ordinary raw-reference publication and dispose any losing candidate.
+internal class ClosedPairFactory(val iid: Guid) : (IInspectableReference) -> Any {
+    override fun invoke(instance: IInspectableReference): Any = instance
+}
+
 internal class DynamicRcwProjectionPlan(
     val factory: ((IInspectableReference) -> Any)?,
     val valuePlan: WinRTValueBoxing.RuntimeClassProjectionPlan?,
@@ -56,7 +62,12 @@ internal object RcwProjectionFactoryRegistry {
             projectionTypeDirectory?.ensureName(runtimeClassName)
             val factory = runtimeClassFactories[runtimeClassName]
             val valuePlan = if (factory == null) WinRTValueBoxing.resolveRuntimeClassProjectionPlan(runtimeClassName) else null
-            if (factory == null && valuePlan == null) return@getOrResolve null
+            if (factory == null && valuePlan == null) {
+                // Erased pairs have no registered factory. Preserve their ordinary raw RCW
+                // projection, including loser disposal, only for an exact closed signature.
+                val iid = closedPairIid(runtimeClassName) ?: return@getOrResolve null
+                return@getOrResolve DynamicRcwProjectionPlan(ClosedPairFactory(iid), null)
+            }
             DynamicRcwProjectionPlan(
                 factory = factory,
                 valuePlan = valuePlan,
@@ -64,7 +75,27 @@ internal object RcwProjectionFactoryRegistry {
         }
     }
 
-    fun invalidateDynamicProjectionPlans() = dynamicProjectionPlans.invalidate()
+    private fun closedPairIid(name: String): Guid? {
+        val prefix = "Windows.Foundation.Collections.IKeyValuePair`2<"
+        if (!name.startsWith(prefix) || !name.endsWith('>')) return null
+        val args = name.substring(prefix.length, name.lastIndex).split(',')
+        if (args.size != 2) return null
+        fun signature(type: String): WinRTTypeSignature? {
+            if (type == "String") return WinRTTypeSignature.string()
+            if (type == "Object") return WinRTTypeSignature.ObjectType
+            projectionTypeDirectory?.ensureName(type)
+            val sealed = runtimeClassFactories[type] as? GeneratedSealedRuntimeClassFactory ?: return null
+            return WinRTTypeSignature.runtimeClass(type, WinRTTypeSignature.guid(sealed.type.interfaceId))
+        }
+        return WinRTCollectionInterfaceIds.keyValuePair(
+            signature(args[0].trim()) ?: return null, signature(args[1].trim()) ?: return null,
+        )
+    }
+
+    fun invalidateDynamicProjectionPlans() {
+        dynamicProjectionPlans.invalidate()
+        DynamicInspectablePic.clear()
+    }
 
     fun registerInterfaceProjectionFactory(
         typeHandle: WinRTTypeHandle,
