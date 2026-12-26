@@ -237,6 +237,16 @@ class KotlinProjectionGeneratorTest {
         }
         val compact = files.single { it.relativePath.endsWith("/Packed.kt") }.contents
         assertTrue(compact, compact.contains(".registerPackedStruct("))
+        assertTrue(compact, compact.contains(".or("))
+        assertTrue(compact, compact.contains("value.x.toRawBits()"))
+        assertTrue(compact, compact.contains("value.y.toRawBits()"))
+        assertTrue(compact, compact.normalizedSource().contains("shl 32"))
+        val aligned = files.single { it.relativePath.endsWith("/Scalar.kt") }.contents
+        assertTrue(aligned, aligned.contains(".registerBlittableStruct("))
+        for (name in listOf("Owned", "PaddedText", "OverlappingText")) {
+            val source = files.single { it.relativePath.endsWith("/$name.kt") }.contents
+            assertFalse(source, source.contains(".registerBlittableStruct("))
+        }
         val value = files.single { it.relativePath.endsWith("/Scalar.kt") }.contents.normalizedSource()
         for (method in listOf("read", "write", "fromAbi", "copyTo")) {
             assertTrue(value, value.contains("inline fun $method("))

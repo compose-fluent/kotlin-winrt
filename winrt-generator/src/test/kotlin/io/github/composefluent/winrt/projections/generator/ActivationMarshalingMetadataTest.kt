@@ -57,7 +57,7 @@ class ActivationMarshalingMetadataTest {
             assertTrue(source, source.contains("this(ActivationFactory.activate(), true)"))
             assertTrue(source, source.contains("Widget(castOwnedInspectableReference(reference, Metadata.DEFAULT_INTERFACE_IID), false)"))
             assertEquals(type != WinRTObjectReferenceMarshalingType.Unknown, source.contains("val MARSHALING_TYPE:"))
-            assertTrue(source, source.contains("fun wrapOwned(pointer: RawAddress)"))
+            assertTrue(source, source.contains("@InternalWinRTApi public fun wrapOwned(pointer: RawAddress)"))
             assertTrue(source, source.contains("wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, $policy, Widget::class)"))
             val unsealed = model.copy(namespaces = model.namespaces.map { namespace ->
                 namespace.copy(types = namespace.types.map { it.copy(isSealedType = false) })

@@ -1015,8 +1015,8 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
             // raw pointer; they need not carry factory temporaries in their GC frame.
             builder.addFunction(
                 FunSpec.builder("wrapOwned")
-                    .addAnnotation(PublishedApi::class)
-                    .addModifiers(KModifier.INTERNAL)
+                    .addAnnotation(ClassName("io.github.composefluent.winrt.runtime", "InternalWinRTApi"))
+                    .addModifiers(KModifier.PUBLIC)
                     .addParameter("pointer", RAW_ADDRESS_CLASS_NAME)
                     .returns(projectedClassName)
                     .apply {

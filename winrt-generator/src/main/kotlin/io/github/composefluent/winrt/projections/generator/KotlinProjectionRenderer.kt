@@ -2915,13 +2915,19 @@ class KotlinProjectionRenderer(
             .addInitializerBlock(
                 CodeBlock.builder()
                     .addStatement(
-                        "%T.%L(%T::class, %S, %S, this, emptyArray<%T>()::class)",
+                        "%T.%L(%T::class, %S, %S, this, emptyArray<%T>()::class)%L",
                         WINRT_VALUE_BOXING_REGISTRATION_CLASS_NAME,
-                        if (fieldLayout == StructFieldLayout.PackedWord) "registerPackedStruct" else "registerStruct",
+                        when {
+                            fieldLayout == StructFieldLayout.PackedWord -> "registerPackedStruct"
+                            resolved && plan.type.isBlittable && cleanup.isEmpty() && size != null && size <= 32 ->
+                                "registerBlittableStruct"
+                            else -> "registerStruct"
+                        },
                         resolveTypeName(plan.type.qualifiedName),
                         plan.type.qualifiedName,
                         nativeStructGuidSignature(plan) ?: error("Struct ${plan.type.qualifiedName} is missing a WinRT GUID signature."),
                         resolveTypeName(plan.type.qualifiedName),
+                        if (fieldLayout == StructFieldLayout.PackedWord) packedWriter(fields) else CodeBlock.of(""),
                     )
                     .build(),
             )
@@ -2981,6 +2987,26 @@ class KotlinProjectionRenderer(
             .unindent()
             .add(")\n")
             .build()
+
+    // PackedWord guarantees contiguous fundamental fields. Narrow each field before
+    // shifting so a signed low field cannot overwrite its neighbours.
+    private fun packedWriter(fields: List<WinRTFieldDefinition>): CodeBlock =
+        CodeBlock.builder().add(" { value -> ").apply {
+            fields.forEachIndexed { index, field ->
+                if (index != 0) add(".or(")
+                val value = CodeBlock.of("value.%N", field.name.replaceFirstChar(Char::lowercase))
+                val bits = when (winRTFundamentalTypeForName(field.typeName)) {
+                    WinRTFundamentalType.Float -> CodeBlock.of("%L.toRawBits().toLong()", value)
+                    WinRTFundamentalType.Double -> CodeBlock.of("%L.toRawBits()", value)
+                    else -> CodeBlock.of("%L.toLong()", value)
+                }
+                val width = requireNotNull(field.abiSize) * 8
+                val offset = requireNotNull(field.offset) * 8
+                if (fields.size == 1) add("%L", bits)
+                else add("((%L and %LL) shl %L)", bits, (1L shl width) - 1, offset)
+                if (index != 0) add(")")
+            }
+        }.add(" }").build()
 
     private fun nativeStructWriteCode(plan: KotlinTypeProjectionPlan, fields: List<WinRTFieldDefinition>, resolved: Boolean, ownsFields: Boolean): CodeBlock =
         CodeBlock.builder()
