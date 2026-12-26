@@ -15,6 +15,10 @@ static inline int32_t kotlin_winrt_activate_int32(uint64_t address, uint64_t low
     return kw_activate_read(address, low, high, create, base, slot, storage);
 }
 
+static inline void kotlin_winrt_co_task_mem_free(uint64_t address) {
+    CoTaskMemFree((void *)(uintptr_t)address);
+}
+
 static inline int32_t kotlin_winrt_property_read(uint64_t receiver, int32_t slot, int32_t kind, uint64_t storage) {
     return kw_property_read(receiver, slot, kind, storage);
 }

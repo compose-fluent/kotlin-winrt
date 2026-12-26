@@ -8,7 +8,6 @@ import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
 import kotlin.reflect.KClass
-import kotlinx.atomicfu.atomic
 
 /**
  * Runtime projection helper layer corresponding to `.cswinrt/src/WinRT.Runtime/Projections/IEnumerable*`,
@@ -173,6 +172,11 @@ object WinRTReferenceValueAdapters {
         while (mapping is NullableMapping) mapping = mapping.underlying
         return (mapping as? GeneratedRuntimeClassMapping)?.projectedType
     }
+    // Reference-valued lookups capture a ComPtr during construction. Value
+    // lookups keep the reference itself and can publish without exporting it.
+    internal fun supportsEmbeddedMap(shape: ClosedProjectionShape): Boolean =
+        shape.secondMapping is ValueMapping
+
     private data class ValueMapping(
         val projectedType: KClass<*>,
         val projectedName: String,
@@ -975,7 +979,7 @@ object WinRTReadOnlyListProjection {
             })
     }
 
-    class FromAbiHelper<T> private constructor(
+    class FromAbiHelper<T> internal constructor(
         private val vectorView: WinRTVectorViewReference,
         private val elementAdapter: WinRTReferenceValueAdapter<T>,
         override val primaryTypeHandle: WinRTTypeHandle,
@@ -994,7 +998,7 @@ object WinRTReadOnlyListProjection {
 
         override val nativeObject: ComObjectReference get() = vectorView
         override fun iterator(): Iterator<T> =
-            if (directSlots) VectorBatchIterator(vectorView.comPtr, 9, elementAdapter)
+            if (directSlots) VectorBatchIterator(vectorView, 9, elementAdapter)
             else super.iterator()
         override val size: Int get() = vectorView.listSize()
         override fun get(index: Int): T =
@@ -1088,16 +1092,18 @@ object WinRTReadOnlyListProjection {
         borrowed: Boolean = false,
         crossinline typeHandleFactory: () -> WinRTTypeHandle,
     ): FromAbiHelper<T>? {
-        return ComWrappersSupport.createRcwForInterfaceProjection(
+        return ComWrappersSupport.createCollectionProjection(
             pointer = pointer,
             borrowed = borrowed,
             shape = shape,
             typeHandleFactory = typeHandleFactory,
         ) { owner, typeHandle ->
             FromAbiHelper(
-                owner = owner,
+                vectorView = if (owner == null) WinRTVectorViewReference(pointer.asRawComPtr(), shape)
+                    else WinRTVectorViewReference(owner),
                 elementAdapter = elementAdapter,
                 primaryTypeHandle = typeHandle,
+                directSlots = true,
             )
         }
     }
@@ -1138,12 +1144,12 @@ object WinRTListProjection {
         val directStrings = preferDirectVectorSlots && directSlots && element === WinRTReferenceValueAdapters.string
     }
 
-    class FromAbiHelper<T> private constructor(
-        initial: AutoCloseable,
+    class FromAbiHelper<T> internal constructor(
+        private val vector: WinRTVectorReference,
         private val layout: Layout<T>,
     ) : AbstractMutableList<T>(), IWinRTObject, AutoCloseable {
         internal constructor(owner: ComPtr, descriptor: Descriptor<T>) :
-            this(if (descriptor.layout.directStrings) owner else WinRTVectorReference(owner), descriptor.layout)
+            this(WinRTVectorReference(owner), descriptor.layout)
 
         internal constructor(
             vector: WinRTVectorReference,
@@ -1151,40 +1157,23 @@ object WinRTListProjection {
             primaryTypeHandle: WinRTTypeHandle,
         ) : this(vector, Layout(elementAdapter, primaryTypeHandle, directSlots = false))
 
-        // A projected string vector can append, read and count using the original owner.
-        // Publish one reference on first exposure. Losing views share that owner and
-        // have no independent COM reference to close.
-        private val source = atomic(initial)
-        private val vector: WinRTVectorReference
-            get() {
-                val current = source.value
-                if (current is WinRTVectorReference) return current
-                val view = WinRTVectorReference(current as ComPtr)
-                return if (source.compareAndSet(current, view)) view else source.value as WinRTVectorReference
-            }
-        private val owner: ComPtr
-            get() {
-                val current = source.value
-                return if (current is ComPtr) current else (current as WinRTVectorReference).comPtr
-            }
-
         private val elementAdapter get() = layout.element
         private val directStrings get() = preferDirectVectorSlots && layout.directStrings
         override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
         override val nativeObject: ComObjectReference get() = vector
         override fun iterator(): MutableIterator<T> =
-            if (layout.directSlots) VectorBatchIterator(vector.comPtr, 16, elementAdapter, this)
+            if (layout.directSlots) VectorBatchIterator(vector, 16, elementAdapter, this)
             else super.iterator()
-        override val size: Int get() = if (directStrings) owner.projectedVectorSize() else vector.listSize()
+        override val size: Int get() = if (directStrings) vector.projectedVectorSize() else vector.listSize()
         @Suppress("UNCHECKED_CAST")
         override fun get(index: Int): T = when {
-            directStrings -> owner.projectedStringGet(index) as T
+            directStrings -> vector.projectedStringGet(index) as T
             layout.directSlots -> vector.projectedListGet(index, elementAdapter)
             else -> vector.listGet(index, elementAdapter)
         }
         override fun indexOf(element: T): Int =
             if (layout.directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
-                owner.projectedStringIndexOf(element, WinRTCollectionSlots.VectorIndexOf, "IVector.IndexOf")
+                vector.comPtr.projectedStringIndexOf(element, WinRTCollectionSlots.VectorIndexOf, "IVector.IndexOf")
             } else vector.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
         override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
@@ -1193,14 +1182,14 @@ object WinRTListProjection {
         @Suppress("UNCHECKED_CAST")
         internal fun appendLiteral(value: String): Boolean {
             if (!directStrings) return add(value as T)
-            owner.appendProjectedString(value, literal = true)
+            vector.appendProjectedString(value, literal = true)
             return true
         }
 
         override fun add(element: T): Boolean {
             // Caller-supplied vectors must still dispatch through their virtual append().
             if (directStrings && element is String) {
-                owner.appendProjectedString(element)
+                vector.appendProjectedString(element)
                 return true
             }
             return vector.listAdd(element, elementAdapter)
@@ -1262,12 +1251,15 @@ object WinRTListProjection {
         readAbi(pointer, descriptor, borrowed = false)
 
     private fun <T> readAbi(pointer: RawAddress, descriptor: Descriptor<T>, borrowed: Boolean): FromAbiHelper<T>? {
-        return ComWrappersSupport.createRcwForInterfaceProjection(
+        return ComWrappersSupport.createCollectionProjection(
             pointer = pointer,
             borrowed = borrowed,
             shape = descriptor.cacheShape,
             typeHandleFactory = { descriptor.typeHandle },
-            factory = { owner, _ -> FromAbiHelper(owner, descriptor) },
+            factory = { owner, _ ->
+                if (owner != null) FromAbiHelper(owner, descriptor)
+                else FromAbiHelper(WinRTVectorReference(pointer.asRawComPtr(), descriptor.cacheShape), descriptor.layout)
+            },
         )
     }
 }
@@ -1305,7 +1297,8 @@ internal class MapLayouts<K, V>(
 
 // The two dictionary interfaces share ownership and cache lookup, never an IID or a wrapper.
 private typealias MapWrapper<K, V, T> = (
-    ComPtr, WinRTTypeHandle, WinRTReferenceValueAdapter<K>, WinRTReferenceValueAdapter<V>, WinRTMapIteration<K, V>?,
+    ComPtr?, RawAddress, ClosedProjectionShape, WinRTTypeHandle,
+    WinRTReferenceValueAdapter<K>, WinRTReferenceValueAdapter<V>, WinRTMapIteration<K, V>?,
 ) -> T
 
 private inline fun <K, V, T : IWinRTObject> readMapAbi(
@@ -1324,13 +1317,14 @@ private inline fun <K, V, T : IWinRTObject> readMapAbi(
         val iid = interfaceId ?: checkNotNull(type).interfaceId
         ClosedProjectionShape(iid, keys.projectionMapping, values.projectionMapping)
     }
-    return ComWrappersSupport.createRcwForInterfaceProjection(
+    return ComWrappersSupport.createCollectionProjection(
         pointer, shape, borrowed,
+        allowEmbedded = WinRTReferenceValueAdapters.supportsEmbeddedMap(shape),
         typeHandleFactory = {
             type ?: if (mutable) mapTypeHandle(keys, values, shape.interfaceId)
             else mapViewTypeHandle(keys, values, shape.interfaceId)
         },
-    ) { owner, handle -> wrap(owner, handle, keys, values, null) }
+    ) { owner, handle -> wrap(owner, pointer, shape, handle, keys, values, null) }
 }
 
 private inline fun <K, V, T : IWinRTObject> ownedMapReader(
@@ -1342,19 +1336,25 @@ private inline fun <K, V, T : IWinRTObject> ownedMapReader(
 ): WinRTClosedCollectionReader<T> {
     val shape = ClosedProjectionShape(type.interfaceId, keys.projectionMapping, values.projectionMapping)
     return WinRTClosedCollectionReader { pointer ->
-        ComWrappersSupport.createRcwForInterfaceProjection(
+        ComWrappersSupport.createCollectionProjection(
             pointer, shape, borrowed = false, typeHandleFactory = { type },
-        ) { owner, handle -> wrap(owner, handle, keys, values, iteration) }
+            allowEmbedded = WinRTReferenceValueAdapters.supportsEmbeddedMap(shape),
+        ) { owner, handle -> wrap(owner, pointer, shape, handle, keys, values, iteration) }
     }
 }
 
 private fun <K, V> wrapMapView(
-    owner: ComPtr,
+    owner: ComPtr?,
+    pointer: RawAddress,
+    shape: ClosedProjectionShape,
     type: WinRTTypeHandle,
     keys: WinRTReferenceValueAdapter<K>,
     values: WinRTReferenceValueAdapter<V>,
     iteration: WinRTMapIteration<K, V>?,
-) = WinRTReadOnlyDictionaryProjection.FromAbiHelper(WinRTMapViewReference.Projected(owner), keys, values, type, iteration)
+) = WinRTReadOnlyDictionaryProjection.FromAbiHelper(
+    if (owner == null) WinRTMapViewReference.Projected(pointer.asRawComPtr(), shape) else WinRTMapViewReference.Projected(owner),
+    keys, values, type, iteration,
+)
 
 private inline fun <K> WinRTCollectionReferenceBase.containsProjectedKey(
     key: K, adapter: WinRTReferenceValueAdapter<K>, crossinline hasKey: (RawAddress) -> Boolean,
@@ -1378,9 +1378,10 @@ object WinRTReadOnlyDictionaryProjection {
         val shape = ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping)
         return OwnedInterfaceAdapter(name, signature, type, shape,
             { pointer ->
-                ComWrappersSupport.createRcwForInterfaceProjection(
+                ComWrappersSupport.createCollectionProjection(
                     pointer, shape, borrowed = false, typeHandleFactory = { type },
-                ) { owner, handle -> wrapMapView(owner, handle, key, value, null) } ?: emptyMap()
+                    allowEmbedded = WinRTReferenceValueAdapters.supportsEmbeddedMap(shape),
+                ) { owner, handle -> wrapMapView(owner, pointer, shape, handle, key, value, null) } ?: emptyMap()
             },
             { source ->
                 existingMapReference(source, key, value, iid, mutable = false)?.acquireOwnedPointer()?.asRawAddress()
@@ -1502,12 +1503,17 @@ object WinRTReadOnlyDictionaryProjection {
 }
 
 private fun <K, V> wrapMap(
-    owner: ComPtr,
+    owner: ComPtr?,
+    pointer: RawAddress,
+    shape: ClosedProjectionShape,
     type: WinRTTypeHandle,
     keys: WinRTReferenceValueAdapter<K>,
     values: WinRTReferenceValueAdapter<V>,
     iteration: WinRTMapIteration<K, V>?,
-) = WinRTDictionaryProjection.FromAbiHelper(WinRTMapReference.Projected(owner), keys, values, type, iteration)
+) = WinRTDictionaryProjection.FromAbiHelper(
+    if (owner == null) WinRTMapReference.Projected(pointer.asRawComPtr(), shape) else WinRTMapReference.Projected(owner),
+    keys, values, type, iteration,
+)
 
 object WinRTDictionaryProjection {
     fun <K, V> referenceAdapter(
@@ -1522,9 +1528,10 @@ object WinRTDictionaryProjection {
         val shape = ClosedProjectionShape(iid, key.projectionMapping, value.projectionMapping)
         return OwnedInterfaceAdapter(name, signature, type, shape,
             { pointer ->
-                ComWrappersSupport.createRcwForInterfaceProjection(
+                ComWrappersSupport.createCollectionProjection(
                     pointer, shape, borrowed = false, typeHandleFactory = { type },
-                ) { owner, handle -> wrapMap(owner, handle, key, value, null) } ?: linkedMapOf()
+                    allowEmbedded = WinRTReferenceValueAdapters.supportsEmbeddedMap(shape),
+                ) { owner, handle -> wrapMap(owner, pointer, shape, handle, key, value, null) } ?: linkedMapOf()
             },
             { source ->
                 existingMapReference(source, key, value, iid, mutable = true)?.acquireOwnedPointer()?.asRawAddress()

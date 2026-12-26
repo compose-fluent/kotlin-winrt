@@ -28,6 +28,44 @@ class PropertyValuePicTest {
     }
 
     @Test
+    fun learned_int32_arrays_are_independent_across_sizes() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.getActivationFactory("Windows.Foundation.PropertyValue",
+                Guid("629bdbc8-d932-4ff4-96b9-8d96c5c1e858")).getOrThrow().use { factory ->
+                acquireNativeStructScratchFrame(8 + 65 * 4L, 8).use { frame ->
+                    val data = PlatformAbi.slice(frame.pointer, 8, 65 * 4L)
+                    for (count in listOf(1, 4, 64, 65)) {
+                        val values = IntArray(count) { if (it == 2) 1729 else it - 1 }
+                        copyPackedArrayToAbi(values, data)
+                        WinRTPlatformApi.checkSucceededRaw(
+                            ComVtableInvoker.invokeArgs(factory.pointer, 29, count.toUInt(), data, frame.pointer))
+                        val box = frame.readPointerAt(0)
+                        try {
+                            learnPropertyTable(box, queryComIdentityKey(box))
+                            fun read(): Array<*> {
+                                WinRTPlatformApi.addRefRaw(box)
+                                tryConsumeSystemProperty(box) { return it as Array<*> }
+                                WinRTPlatformApi.releaseRaw(box)
+                                error("Expected a learned Int32Array")
+                            }
+                            val first = read()
+                            assertEquals(values.toList(), first.toList())
+                            @Suppress("UNCHECKED_CAST")
+                            (first as Array<Any?>)[0] = null
+                            val second = read()
+                            kotlin.test.assertNotSame(first, second)
+                            assertEquals(values.toList(), second.toList())
+                        } finally {
+                            WinRTPlatformApi.releaseRaw(box)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun typed_getter_preserves_cast_failures_and_custom_reference_ownership() {
         val iid = Guid("376ade4d-5ed2-4bb3-87ab-e26471dab22b")
         val reference = Guid("548cefbd-bc8a-5fa0-8df2-957440fc8bf4")

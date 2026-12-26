@@ -566,6 +566,9 @@ open class IUnknownReference : ComObjectReference {
         classifyProjectedOwner(pointer, iid, policy), iid, pointer,
         consumeOnFailure = true, unpublished = unpublished,
     )
+    internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) :
+        super(null, shape.interfaceId, pointer, unpublished = true)
+
     internal constructor(comPtr: ComPtr?) : super(comPtr)
     internal constructor(interfaceId: Guid, ownedAgilePointer: RawComPtr) :
         super(null, interfaceId, ownedAgilePointer, consumeOnFailure = true)

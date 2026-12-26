@@ -716,6 +716,11 @@ internal actual fun ComPtr.hasStringMapKey(key: String): Boolean =
         answer != 0
     }
 
+internal actual fun projectedStringGetAt(instance: RawComPtr, slot: Int, index: UInt): String =
+    withVtablePointerResult(instance, slot, index) { hr, handle ->
+        winRTConsumeOwnedHStringScalarResult(handle.value, hr, checkHResult = true)
+    }
+
 internal actual fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int =
     withStringEntry(slot, value) { instance, entry, chars, length ->
         val result = kotlin_winrt_hstring_vector_index_of(instance, entry, chars, length)

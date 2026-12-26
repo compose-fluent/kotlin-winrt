@@ -12,7 +12,7 @@ class WeakReference<T : Any>(
 ) {
     @kotlin.concurrent.Volatile
     private var managedTarget = ManagedWeakTarget.of(target)
-    private var nativeWeakReference = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
+    private var nativeWeakReference = target?.let { WeakReferenceInterop.tryCreateNativeWeakReference(it) }
     // Managed-only targets can expire without a COM lookup. During a mutation
     // or native resolve the published lock also serializes reentrant callbacks.
     private val targetAccess = atomic<Any?>(if (nativeWeakReference == null) ManagedOnly else null)
@@ -23,7 +23,7 @@ class WeakReference<T : Any>(
     fun setTarget(target: T?) {
         withTargetAccess {
             val managed = ManagedWeakTarget.of(target)
-            val native = target?.let(WeakReferenceInterop::tryCreateNativeWeakReference)
+            val native = target?.let { WeakReferenceInterop.tryCreateNativeWeakReference(it) }
             nativeWeakReference = native
             managedTarget = managed
         }
@@ -169,7 +169,8 @@ internal inline fun <R> PlatformLock.withLock(block: () -> R): R {
 internal object WeakReferenceInterop {
     // The projected weak interface is shared. Keeping the RCW in the owner field
     // retains it until retargeting or collection; other owners keep their own reference.
-    fun tryCreateNativeWeakReference(target: Any): IWinRTObject? {
+    @Suppress("NOTHING_TO_INLINE")
+    inline fun tryCreateNativeWeakReference(target: Any): IWinRTObject? {
         val winrtObject = target as? IWinRTObject
         if (winrtObject?.hasUnwrappableNativeObject == true) {
             return try {

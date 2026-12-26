@@ -4,10 +4,13 @@ import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.MemoryLayout
+import java.lang.foreign.MemorySegment
 import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout
 import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.invoke.MethodHandle
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -49,7 +52,7 @@ internal object JvmNativeBridge {
     }
 
     private object BridgeHandles {
-        private val symbols = SymbolLookup.libraryLookup(locate(), Arena.ofAuto())
+        @JvmField val symbols = SymbolLookup.libraryLookup(locate(), Arena.ofAuto())
         private fun bind(name: String, result: MemoryLayout?, vararg args: MemoryLayout): MethodHandle {
             val descriptor = if (result == null) FunctionDescriptor.ofVoid(*args) else FunctionDescriptor.of(result, *args)
             val symbol = symbols.find("kw_$name").orElseThrow()
@@ -66,10 +69,10 @@ internal object JvmNativeBridge {
 
         @JvmField val abiVersion = bind("bridge_abi_version", JAVA_INT).invokeExact() as Int
         init {
-            check(abiVersion == 7)
+            check(abiVersion == 8)
         }
 
-        val supportsStringBoxes = symbols.find("kw_value_box_hstring_mask").isPresent
+        @JvmField val supportsStringBoxes = symbols.find("kw_value_box_hstring_mask").isPresent
         @JvmField val boxType = bind("value_box_type_create", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
         @JvmField val boxRelease = bind("value_box_type_release", null, JAVA_LONG)
         @JvmField val boxScalar = bind("value_box_create_scalar", JAVA_LONG, JAVA_LONG, JAVA_LONG)
@@ -90,6 +93,8 @@ internal object JvmNativeBridge {
         // Optional extension to ABI 6. Older DLLs still support the ordinary getter.
         @JvmField val ownedSize = if (symbols.find("kw_owned_size").isPresent)
             bind("owned_size", JAVA_LONG, JAVA_LONG, JAVA_INT) else null
+        @JvmField val getString = bind("get_hstring_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        @JvmField val getIndexedString = bind("get_indexed_hstring_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
         @JvmField val getPacked32 = bind("get_packed32", JAVA_LONG, JAVA_LONG, JAVA_INT)
         @JvmField val invokeVoid = bind("invoke_void", JAVA_INT, JAVA_LONG, JAVA_INT)
         @JvmField val invokeI32 = bind("invoke_i32", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT)
@@ -123,7 +128,7 @@ internal object JvmNativeBridge {
         @JvmField val compactDestroy = bind("compact_destroy", null, JAVA_LONG)
         @JvmField val compactAllocate = bind("compact_allocate", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
         @JvmField val compactRecycle = bind("compact_recycle", null, JAVA_LONG, JAVA_LONG)
-        val fullEntries = listOf("query", "add_ref", "release", "delegate_value", "base_trust").map {
+        @JvmField val fullEntries = listOf("query", "add_ref", "release", "delegate_value", "base_trust").map {
             RawAddress(bind("full_ccw_${it}_entry", JAVA_LONG).invokeExact() as Long)
         }
         @JvmField val mapTryLookupUtf16 = bind("map_try_lookup_utf16", JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
@@ -182,6 +187,41 @@ internal object JvmNativeBridge {
         BridgeHandles.propertyRead.invokeExact(receiver, slot, kind, storage) as Int
 
     val ownedSize get() = BridgeHandles.ownedSize
+
+    private val char16Layout = ValueLayout.JAVA_CHAR_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN)
+
+    private class StringScratch {
+        val storage = Arena.ofAuto().allocate(Long.SIZE_BYTES + stringCapacity.toLong() * Char.SIZE_BYTES, 8)
+        val out = storage.address()
+        val buffer = out + Long.SIZE_BYTES
+        val chars = CharArray(stringCapacity)
+
+        fun decode(result: Long): String {
+            if (result == 0L) return ""
+            val status = (result shr 32).toInt()
+            if (status == 0) {
+                val length = result.toInt()
+                MemorySegment.copy(storage, char16Layout, Long.SIZE_BYTES.toLong(), chars, 0, length)
+                return String(chars, 0, length)
+            }
+            return winRTConsumeOwnedHStringScalarResult(storage.get(JAVA_LONG, 0), status, checkHResult = true)
+        }
+    }
+
+    // Reentrant getters finish before C writes the outer result. Capture the handle
+    // before translating errors, which can itself call COM.
+    private const val stringCapacity = 256
+    private val strings = ThreadLocal.withInitial { StringScratch() }
+
+    fun getString(obj: Long, slot: Int): String {
+        val scratch = strings.get()
+        return scratch.decode(BridgeHandles.getString.invokeExact(obj, slot, scratch.buffer, stringCapacity, scratch.out) as Long)
+    }
+
+    fun getIndexedString(obj: Long, slot: Int, index: Int): String {
+        val scratch = strings.get()
+        return scratch.decode(BridgeHandles.getIndexedString.invokeExact(obj, slot, index, scratch.buffer, stringCapacity, scratch.out) as Long)
+    }
 
     fun getPacked32(obj: Long, slot: Int): Long =
         BridgeHandles.getPacked32.invokeExact(obj, slot) as Long
@@ -277,6 +317,24 @@ internal object JvmNativeBridge {
     }
 }
 
+@PublishedApi
+internal fun winRTJvmGetString(instance: RawComPtr, slot: Int): String {
+    if (JvmNativeBridge.isAvailable) return JvmNativeBridge.getString(instance.asRawAddress().value, slot)
+    return withVtablePointerResult(instance, slot) { hr, handle ->
+        winRTConsumeOwnedHStringScalarResult(handle.value, hr, checkHResult = true)
+    }
+}
+
+internal actual fun projectedStringGetAt(instance: RawComPtr, slot: Int, index: UInt): String =
+    winRTJvmGetIndexedString(instance, slot, index)
+
+internal fun winRTJvmGetIndexedString(instance: RawComPtr, slot: Int, index: UInt): String {
+    if (JvmNativeBridge.isAvailable) return JvmNativeBridge.getIndexedString(instance.asRawAddress().value, slot, index.toInt())
+    return withVtablePointerResult(instance, slot, index) { hr, handle ->
+        winRTConsumeOwnedHStringScalarResult(handle.value, hr, checkHResult = true)
+    }
+}
+
 // External inline projections can call this stable runtime seam without referencing bridge internals.
 @PublishedApi
 internal fun winRTJvmPackedGetter(instance: RawComPtr, slot: Int): Long {
@@ -291,15 +349,23 @@ private fun packedGetterFfm(instance: RawComPtr, slot: Int): Long {
     }
 }
 
+// The JVM scratch decoder has already checked the HRESULT and transferred its output.
+@PublishedApi
+internal fun winRTAdoptForPublication(
+    pointer: RawComPtr, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference = winRTAdoptForPublication(pointer.value, 0, interfaceId, marshalingType)
+
 internal actual fun tryActivateDefaultInstance(
     factory: ActivationFactoryReference,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
+    unpublished: Boolean,
 ): IInspectableReference? {
     // The typed IInspectable overload promises a separate QI reference, even on equality.
     if (!JvmNativeBridge.isAvailable || interfaceId == IID.IInspectable) return null
     return acquireNativeStructScratchFrame(16, 8).use { frame ->
         val tracker = IID.IReferenceTracker
+        frame.writePointerAt(8, RawAddress.Null)
         try {
             val result = factory.readOwnedAbiResult { active ->
                 val hr = JvmNativeBridge.activateAndQiDefault(
@@ -311,7 +377,7 @@ internal actual fun tryActivateDefaultInstance(
                 WinRTPlatformApi.checkSucceededRaw(hr)
                 frame.readPointerAt(0)
             }
-            ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame)
+            ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame, unpublished)
         } finally {
             // The factory lease or owner construction can fail before tracker adoption.
             val unclaimed = frame.readPointerAt(8)

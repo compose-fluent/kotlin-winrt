@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdint.h>
+#include <string.h>
 #include <winstring.h>
 #include <roerrorapi.h>
 #include <oleauto.h>
@@ -73,7 +74,7 @@ static int64_t pack(HRESULT hr, uint32_t result) {
     return (int64_t)(((word)(uint32_t)hr << 32) | result);
 }
 
-API(uint32_t) kw_bridge_abi_version(void) { return 7u; }
+API(uint32_t) kw_bridge_abi_version(void) { return 8u; }
 /* Older ABI 5 libraries silently ignore ownership bits. */
 API(uint32_t) kw_value_box_hstring_mask(void) { return 0xFu; }
 
@@ -97,6 +98,46 @@ API(void) kw_read_matching_type_name(word obj, int32_t slot, word first, uint32_
         ? kw_match_type_name(&result.name, first, first_len, second, second_len) : 0;
     out[0] = (word)(uintptr_t)result.name;
     out[1] = (uint32_t)hr | ((word)key << 32);
+}
+
+// The high word is zero for inline results, one for overflow, or a failing HRESULT.
+// Only the latter two transfer the handle (including NULL) back to Kotlin.
+static inline int64_t get_hstring_utf16(word obj, int32_t slot, int indexed, uint32_t index,
+        uint16_t *buf, int32_t cap, word *out_handle) {
+    typedef HRESULT (__stdcall *indexed_fn)(word, uint32_t, HSTRING *);
+    HSTRING value = NULL;
+    HRESULT hr;
+    if (indexed) {
+        indexed_fn fn = (indexed_fn)entry(obj, slot);
+        hr = fn ? fn(obj, index, &value) : E_POINTER;
+    } else {
+        hr = get(obj, slot, &value);
+    }
+    if (FAILED(hr)) {
+        *out_handle = (word)(uintptr_t)value;
+        return pack(hr, 0);
+    }
+    if (!value) return 0;
+    UINT32 len = 0;
+    const WCHAR *raw = WindowsGetStringRawBuffer(value, &len);
+    if (len) {
+        if (!buf || cap < 0 || len > (UINT32)cap) {
+            *out_handle = (word)(uintptr_t)value;
+            return pack(1, len);
+        }
+        memcpy(buf, raw, (size_t)len * sizeof(WCHAR));
+    }
+    WindowsDeleteString(value);
+    return len;
+}
+
+API(int64_t) kw_get_hstring_utf16(word obj, int32_t slot, uint16_t *buf, int32_t cap, word *out_handle) {
+    return get_hstring_utf16(obj, slot, 0, 0, buf, cap, out_handle);
+}
+
+API(int64_t) kw_get_indexed_hstring_utf16(word obj, int32_t slot, uint32_t index,
+        uint16_t *buf, int32_t cap, word *out_handle) {
+    return get_hstring_utf16(obj, slot, 1, index, buf, cap, out_handle);
 }
 
 API(int64_t) kw_get_packed32(word obj, int32_t slot) {

@@ -7,6 +7,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_co_task_mem_free
 import io.github.composefluent.winrt.runtime.nativeapi.kw_async_call_and_try_complete
 import io.github.composefluent.winrt.runtime.nativeapi.kw_async_put_completed
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference
@@ -1226,15 +1227,15 @@ private external fun writeGuidWords(address: Long, low: Long, high: Long)
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComPtr.appendProjectedString(value: String, literal: Boolean) {
+internal actual fun ComObjectReference.appendProjectedString(value: String, literal: Boolean) {
     val cached = cachedInputString(value, literal)
-    if (cached.value != 0L || value.isEmpty()) return withCallPointer { active ->
+    if (cached.value != 0L || value.isEmpty()) return withLeasedPointer { active ->
         WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, WinRTCollectionSlots.VectorAppend, cached))
     }
     val length = value.length
     val pinned = winRTPinStringSpan(value, length)
     try {
-        withCallPointer { instance ->
+        withLeasedPointer { instance ->
             val hr = kotlin_winrt_append_string(
                 instance.value.toULong(), WinRTCollectionSlots.VectorAppend,
                 winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
@@ -1739,10 +1740,6 @@ actual object WinRTPlatformApi {
         GetProcAddress(ole32Module, "CoTaskMemAlloc")?.reinterpret()
     }
 
-    private val coTaskMemFreeProc: CPointer<CFunction<(COpaquePointer?) -> Unit>>? by lazy {
-        GetProcAddress(ole32Module, "CoTaskMemFree")?.reinterpret()
-    }
-
     private val getModuleHandleExWProc: CPointer<CFunction<(UInt, COpaquePointer?, COpaquePointer?) -> Int>>? by lazy {
         GetProcAddress(kernel32Module, "GetModuleHandleExW")?.reinterpret()
     }
@@ -1936,7 +1933,7 @@ actual object WinRTPlatformApi {
         coTaskMemAllocProc?.invoke(sizeBytes.toULong()).asRawAddress()
 
     actual fun coTaskMemFreeRaw(pointer: RawAddress) {
-        coTaskMemFreeProc?.invoke(pointer.toOpaquePointer())
+        kotlin_winrt_co_task_mem_free(pointer.value.toULong())
     }
 
     internal fun createOwnedString(characters: RawAddress, length: Int): RawAddress {
@@ -2223,28 +2220,6 @@ internal actual fun tryActivateDefaultInstance(
     factory: ActivationFactoryReference,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
-): IInspectableReference? = tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished = false)
-
-// Only the generated constructor consumes these results. Direct factory calls and
-// temporary getter activations can escape without an identity publication.
-@PublishedApi
-internal fun winRTActivateForPublication(
-    factory: ActivationFactoryReference, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
-): IInspectableReference =
-    tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished = useTableOwnedDelegateResults)
-        ?: factory.activateDefaultInstance(interfaceId, marshalingType)
-
-@PublishedApi
-internal fun winRTAdoptForPublication(
-    pointerBits: Long, hr: Int, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
-): IInspectableReference {
-    if (hr < 0) return winRTAdoptInspectableFactoryResult(pointerBits, hr, interfaceId, marshalingType)
-    return InspectableReference(RawAddress(pointerBits).asRawComPtr(), interfaceId, marshalingType,
-        unpublished = useTableOwnedDelegateResults)
-}
-
-private fun tryActivateDefaultInstance(
-    factory: ActivationFactoryReference, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
     unpublished: Boolean,
 ): IInspectableReference? {
     if (marshalingType === WinRTObjectReferenceMarshalingType.Unknown || interfaceId == IID.IInspectable) return null

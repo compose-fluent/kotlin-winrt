@@ -4,6 +4,7 @@ import java.lang.foreign.Arena
 import java.lang.foreign.FunctionDescriptor
 import java.lang.foreign.Linker
 import java.lang.foreign.SymbolLookup
+import java.lang.foreign.ValueLayout.JAVA_INT
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.ref.Reference
 import java.nio.file.Path
@@ -18,11 +19,96 @@ import kotlinx.coroutines.runBlocking
 
 class JvmNativeBridgeTest {
     @Test
+    fun platform_abi_handles_unaligned_words_and_exact_zero_ranges() {
+        PlatformAbi.confinedScope().use { scope ->
+            val buffer = PlatformAbi.allocateBytes(scope, 67, 8)
+            val start = PlatformAbi.slice(buffer, 1, 65)
+            for (size in listOf(0, 1, 7, 8, 15, 63, 64, 65)) {
+                copyPackedArrayToAbi(ByteArray(67) { 42 }, buffer)
+                PlatformAbi.zeroBytes(start, size.toLong())
+                kotlin.test.assertContentEquals(
+                    ByteArray(67) { if (it in 1..size) 0 else 42 }, PlatformAbi.readBytes(buffer, 67))
+            }
+            val values = intArrayOf(Int.MIN_VALUE, 42, 1729, -1)
+            copyPackedArrayToAbi(values, start)
+            assertEquals(values.toList(), readBoxedInt32Array(start, values.size).toList())
+            PlatformAbi.writePointerAt(start, 1, buffer)
+            assertEquals(buffer, PlatformAbi.readPointerAt(start, 1))
+            PlatformAbi.writeGuid(start, IID.IPropertyValue)
+            assertEquals(IID.IPropertyValue, PlatformAbi.readGuid(start))
+            assertFailsWith<IndexOutOfBoundsException> { PlatformAbi.readPointerAt(start, -1) }
+            assertFailsWith<IndexOutOfBoundsException> { PlatformAbi.writeInt32(start, -1L, 1) }
+            assertFailsWith<IndexOutOfBoundsException> { PlatformAbi.readInt32(RawAddress.Null) }
+            assertFailsWith<IllegalArgumentException> { PlatformAbi.zeroBytes(start, -1) }
+            assertFailsWith<IllegalStateException> { PlatformAbi.readBytes(RawAddress.Null, 1) }
+        }
+    }
+
+    @Test
+    fun context_token_matches_the_ole32_out_parameter() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            Arena.ofConfined().use { arena ->
+                val getToken = Linker.nativeLinker().downcallHandle(
+                    SymbolLookup.libraryLookup("ole32", arena).find("CoGetContextToken").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_INT, JAVA_LONG),
+                )
+                val out = arena.allocate(JAVA_LONG)
+                val hr = getToken.invokeExact(out.address()) as Int
+                val token = out.get(JAVA_LONG, 0)
+                assertEquals(0, hr)
+                assertTrue(token != 0L)
+                assertEquals(NativePointerResult(hr, RawAddress(token)), WinRTPlatformApi.coGetContextTokenRaw())
+            }
+        }
+    }
+
+    @Test
+    fun array_pic_preserves_null_empty_and_independent_results() {
+        val path = System.getProperty("kotlin.winrt.test.propertyPicFixture") ?: return
+        RuntimeScope.initializeMultithreaded().use {
+            Arena.ofConfined().use { arena ->
+                val make = Linker.nativeLinker().downcallHandle(
+                    SymbolLookup.libraryLookup(Path.of(path), arena).find("make_array_fixture").orElseThrow(),
+                    FunctionDescriptor.of(JAVA_LONG, JAVA_INT),
+                )
+                acquireNativeStructScratchFrame(16, 8).use { frame ->
+                    for (count in listOf(-1, 0, 1, 4, 64, 65)) {
+                        fun box() = RawAddress(make.invokeExact(count) as Long)
+                        val raw = box()
+                        try {
+                            propertyRead(raw, -6, 1028, frame.pointer)
+                        } finally {
+                            WinRTPlatformApi.releaseRaw(raw)
+                        }
+                        fun read(): Array<*>? {
+                            val value = box()
+                            tryConsumeSystemProperty(value) { return it as Array<*>? }
+                            WinRTPlatformApi.releaseRaw(value)
+                            error("Expected fixture table hit")
+                        }
+                        if (count < 0) kotlin.test.assertNull(read()) else {
+                            val first = checkNotNull(read())
+                            if (count > 0) {
+                                @Suppress("UNCHECKED_CAST")
+                                (first as Array<Any?>)[0] = null
+                            }
+                            val second = checkNotNull(read())
+                            kotlin.test.assertNotSame(first, second)
+                            assertEquals(List(count) { it + 1729 }, second.toList())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun bundled_bridge_recognizes_string_box_ownership() {
         if (System.getProperty("kotlin.winrt.jvmBridge") == "off") {
             assertTrue(!PlatformValueBox.available)
         } else if (PlatformRuntime.isWindows) {
-            assertEquals(7, JvmNativeBridge.abiVersion)
+            assertEquals(8, JvmNativeBridge.abiVersion)
             assertTrue(JvmNativeBridge.supportsStringBoxes)
         }
     }
@@ -305,6 +391,48 @@ class JvmNativeBridgeTest {
             assertEquals(3L shl 34, readIndexedScalarBits(pointer.asRawComPtr(), 9, 3u))
             assertEquals(obj, queryComIdentityKey(pointer))
             assertEquals(1, releases)
+        }
+    }
+
+    @Test
+    fun stringGettersPreserveUtf16AndTransferOverflow() {
+        if (!PlatformRuntime.isWindows) return
+        withObjectTable {
+            val texts = listOf("", "雪\u0000🚀", "a".repeat(256), "雪🚀".repeat(100), "z".repeat(65537))
+            var current = ""
+            slot(6, p) { writeOwnedHString(it[1] as RawAddress, current); 0 }
+            slot(7, ComAbiValueKind.Int32, p) {
+                writeOwnedHString(it[2] as RawAddress, texts[it[1] as Int])
+                1 // S_FALSE is success too.
+            }
+            val raw = pointer.asRawComPtr()
+            ComObjectReference(null, IID.IUnknown, raw, unpublished = true).use { owner ->
+                texts.forEachIndexed { index, text ->
+                    current = text
+                    assertEquals(text, WinRTProjectionIntrinsic.getString(owner, 6))
+                    assertEquals(text, winRTJvmGetIndexedString(raw, 7, index.toUInt()))
+                }
+            }
+            assertEquals(1, releases)
+        }
+    }
+
+    @Test
+    fun failedStringGetterTranslatesRestrictedErrorBeforeDeletingOutput() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            withObjectTable {
+                val status = HResult(0x80271202.toInt())
+                slot(6, p) {
+                    writeOwnedHString(it[1] as RawAddress, "discarded")
+                    ExceptionHelpers.setErrorInfo(WinRTRuntimeException(
+                        "string getter", status, restrictedErrorInfo = WinRTRestrictedErrorInfo("string getter", null, null, null),
+                    ))
+                    status.value
+                }
+                val failure = assertFailsWith<WinRTRuntimeException> { winRTJvmGetString(pointer.asRawComPtr(), 6) }
+                assertTrue("string getter" in failure.message.orEmpty(), failure.message)
+            }
         }
     }
 

@@ -689,7 +689,7 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
-    ): T = findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, null) { key, directKey, policy ->
+    ): T = findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, null, publishDelegate = true) { key, directKey, policy ->
         val canonical = key == directKey && useTableOwnedDelegateResults
         val candidate = if (canonical) {
             constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy = policy, factory = factory)
@@ -697,7 +697,16 @@ object ComWrappersSupport {
         withProjectionFailureCleanup(candidate) {
             if (canonical && rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
             else {
-                if (canonical) candidate.persistUnpublishedOwnership()
+                if (canonical) {
+                    if (preferOwnedDelegateInsertion) {
+                        val winner = findCachedRcw(key, staticallyDeterminedType)
+                        if (winner != null && winner !== candidate) {
+                            candidate.close()
+                            return@withProjectionFailureCleanup winner as T
+                        }
+                    }
+                    candidate.persistUnpublishedOwnership()
+                }
                 publishGeneratedDelegate(candidate, key, directKey, staticallyDeterminedType) as T
             }
         }
@@ -713,8 +722,11 @@ object ComWrappersSupport {
         return winner
     }
 
-    internal fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean) =
-        rcwCache.detachEmbeddedIdentityOwnership(key, target, persist)
+    internal fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean) {
+        val shape = (target.nativeObject as? WinRTCollectionReferenceBase)?.closedIdentityShape
+        if (shape == null) rcwCache.detachEmbeddedIdentityOwnership(key, target, persist)
+        else closedInterfaceRcwCache.detachOwned(key, shape, target, persist)
+    }
 
     internal fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
         rcwCache.detachIdentityOwnership(key, target, persist)
@@ -799,7 +811,7 @@ object ComWrappersSupport {
 
         val cached = withProjectionFailureCleanup(pointer) {
             findHotCachedRcw(PlatformAbi.pointerKey(pointer), staticallyDeterminedType).matchingRuntimeClass(projectedClass)
-        } ?: return findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, projectedClass, create)
+        } ?: return findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, projectedClass, create = create)
         WinRTPlatformApi.releaseRaw(pointer)
         return cached as T
     }
@@ -809,12 +821,20 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         projectedClass: KClass<*>?,
+        publishDelegate: Boolean = false,
         create: (Long, Long, WinRTObjectReferenceMarshalingType) -> T,
     ): T {
         val directKey = PlatformAbi.pointerKey(pointer)
         var policy = WinRTObjectReferenceMarshalingType.Unknown
         val key = withProjectionFailureCleanup(pointer) {
             probeIdentityAndAgility(pointer) { policy = it }
+        }
+        // The exclusive delegate factory can race. The owned insertion checks
+        // for a winner under the shard lock before transferring the binding.
+        if (publishDelegate && preferOwnedDelegateInsertion && key == directKey &&
+            policy === WinRTObjectReferenceMarshalingType.Agile && useTableOwnedDelegateResults
+        ) {
+            return create(key, directKey, policy)
         }
         val cached = withProjectionFailureCleanup(pointer) {
             findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType, projectedClass)
@@ -1051,6 +1071,68 @@ object ComWrappersSupport {
         crossinline typeHandleFactory: () -> WinRTTypeHandle,
         crossinline factory: (ComPtr, WinRTTypeHandle) -> T,
     ): T? {
+        return readInterfaceProjection<T>(pointer, shape, borrowed) { key, directKey, policy ->
+            // A closed interface fixes the IID, not the object's apartment. Use the
+            // same agility probe and deferred support as other projected results.
+            val owner = createProjectedResultOwner(
+                pointer.asRawComPtr(), shape.interfaceId, policy,
+            )
+            withProjectionFailureCleanup(owner) {
+                val candidate = factory(owner, typeHandleFactory())
+                val published = publishClosedInterfaceRcw(candidate, key, directKey, shape)
+                // A concurrent or reentrant projection can win during construction. Release the
+                // unpublished reference outside the publication lock because Release can reenter.
+                if (published !== candidate) owner.close()
+                @Suppress("UNCHECKED_CAST")
+                (published as T)
+            }
+        }
+    }
+
+    // Only built-in collection factories may construct an unpublished reference.
+    // The factory must not expose it or export a ComPtr before ownership is armed.
+    internal inline fun <T : IWinRTObject> createCollectionProjection(
+        pointer: RawAddress,
+        shape: ClosedProjectionShape,
+        borrowed: Boolean,
+        crossinline typeHandleFactory: () -> WinRTTypeHandle,
+        allowEmbedded: Boolean = true,
+        crossinline factory: (ComPtr?, WinRTTypeHandle) -> T,
+    ): T? = readInterfaceProjection(pointer, shape, borrowed) { key, directKey, policy ->
+        if (allowEmbedded && !borrowed && key == directKey && policy == WinRTObjectReferenceMarshalingType.Agile &&
+            useTableOwnedDelegateResults
+        ) {
+            val candidate = withProjectionFailureCleanup(pointer) { factory(null, typeHandleFactory()) }
+            val reference = candidate.nativeObject
+            withProjectionFailureCleanup(reference) {
+                if (closedInterfaceRcwCache.tryPublishOwned(key, shape, candidate)) candidate
+                else {
+                    reference.persistUnpublishedEmbeddedRegistration()
+                    publishCollection(candidate, reference, key, directKey, shape)
+                }
+            }
+        } else {
+            val owner = createProjectedResultOwner(pointer.asRawComPtr(), shape.interfaceId, policy)
+            withProjectionFailureCleanup(owner) {
+                publishCollection(factory(owner, typeHandleFactory()), owner, key, directKey, shape)
+            }
+        }
+    }
+
+    private fun <T : IWinRTObject> publishCollection(
+        candidate: T, owner: AutoCloseable, key: Long, directKey: Long, shape: ClosedProjectionShape,
+    ): T {
+        val published = publishClosedInterfaceRcw(candidate, key, directKey, shape)
+        if (published !== candidate) owner.close()
+        @Suppress("UNCHECKED_CAST")
+        return published as T
+    }
+
+    @PublishedApi
+    internal inline fun <T : IWinRTObject> readInterfaceProjection(
+        pointer: RawAddress, shape: ClosedProjectionShape, borrowed: Boolean,
+        onMiss: (Long, Long, WinRTObjectReferenceMarshalingType) -> T,
+    ): T? {
         if (PlatformAbi.isNull(pointer)) return null
 
         val directKey = PlatformAbi.pointerKey(pointer)
@@ -1074,20 +1156,7 @@ object ComWrappersSupport {
         // From here on, both paths transfer one owned reference. A failed constructor
         // or publication closes the same owner as the cleaner.
         if (borrowed) WinRTPlatformApi.addRefRaw(pointer)
-        // A closed interface fixes the IID, not the object's apartment. Use the
-        // same agility probe and deferred support as other projected results.
-        val owner = createProjectedResultOwner(
-            pointer.asRawComPtr(), shape.interfaceId, policy,
-        )
-        return withProjectionFailureCleanup(owner) {
-            val candidate = factory(owner, typeHandleFactory())
-            val published = publishClosedInterfaceRcw(candidate, key, directKey, shape)
-            // A concurrent or reentrant projection can win during construction. Release the
-            // unpublished reference outside the publication lock because Release can reenter.
-            if (published !== candidate) owner.close()
-            @Suppress("UNCHECKED_CAST")
-            (published as T)
-        }
+        return onMiss(key, directKey, policy)
     }
 
     @PublishedApi

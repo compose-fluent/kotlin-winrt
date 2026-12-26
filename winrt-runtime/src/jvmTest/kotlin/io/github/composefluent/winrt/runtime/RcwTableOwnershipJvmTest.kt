@@ -6,6 +6,8 @@ import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
@@ -55,13 +57,107 @@ class RcwTableOwnershipJvmTest {
         }
         for (delegate in listOf(false, true)) for (clear in listOf(false, true)) {
             val weak = abandon(delegate, clear)
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (count() != 0 && System.nanoTime() < deadline) {
-                WaitedFinalizerReleases.runAfter { PlatformFinalization.drain() }
-                Thread.sleep(10)
+            awaitRelease(weak, count)
+        }
+    }
+
+    private fun awaitRelease(weak: WeakReference<IWinRTObject>, count: () -> Int) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (count() != 0 && System.nanoTime() < deadline) {
+            WaitedFinalizerReleases.runAfter { PlatformFinalization.drain() }
+            Thread.sleep(10)
+        }
+        assertTrue(weak.refersTo(null))
+        assertEquals(0, count())
+    }
+
+    private class Activated(reference: IInspectableReference) : WinRTObjectBase<IInspectableReference>(reference, null) {
+        init {
+            ComWrappersSupport.registerRuntimeClassWrapper(this, reference)
+        }
+    }
+
+    private fun withFactory(instance: () -> RawAddress, block: (ActivationFactoryReference) -> Unit) {
+        val activate = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            PlatformAbi.writePointer(args.single() as RawAddress, instance())
+            KnownHResults.S_OK.value
+        }
+        WinRTInspectableComObject(listOf(
+            WinRTInspectableInterfaceDefinition(IID.IActivationFactory, listOf(activate)),
+            WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), baseKind = WinRTComInterfaceBaseKind.IUnknown),
+        ), defaultInterfaceId = IID.IActivationFactory).use { host ->
+            val raw = checkNotNull(host.tryCreateDetachedReference(IID.IActivationFactory))
+            ActivationFactoryReference(raw.asRawComPtr()).use(block)
+        }
+    }
+
+    @Test
+    fun activation_tracker_promotes_before_publication_and_rolls_back_failed_attachment() {
+        RuntimeScope.initializeMultithreaded().use {
+            ReferenceTrackerInteropTest.FakeReferenceTrackerHost.create().use { host ->
+                withFactory({ host.objectPointer }) { factory ->
+                    fun activate() = winRTActivateForPublication(factory, IID.IUnknown, WinRTObjectReferenceMarshalingType.Agile)
+                    host.failConnect = true
+                    val failure = assertFailsWith<Exception> { activate() }
+                    assertEquals(KnownHResults.E_FAIL, WinRTExceptionTranslator.hResultFromException(failure))
+                    assertEquals(2, host.objectReleaseCalls)
+                    host.failConnect = false
+                    activate().use {
+                        assertFalse(it.isUnpublishedEmbeddedAgile)
+                        assertTrue(it.comPtr.hasReferenceTracker)
+                    }
+                    host.releaseDisconnectedReferenceSources()
+                    assertEquals(4, host.objectReleaseCalls)
+                    assertEquals(1, host.trackerDisconnectCalls)
+                    assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+                }
             }
-            assertTrue(weak.refersTo(null))
+        }
+    }
+
+    @Test
+    fun activated_wrappers_transfer_only_the_winning_agile_reference() = withHost { source, count ->
+        val agile = WinRTObjectReferenceMarshalingType.Agile
+        withFactory({ source.acquireOwnedPointer().asRawAddress() }) { factory ->
+            fun construct(): Activated {
+                val reference = winRTActivateForPublication(factory, iid, agile)
+                assertTrue(reference.isUnpublishedEmbeddedAgile)
+                return Activated(reference)
+            }
+            fun adopt() = Activated(winRTAdoptForPublication(source.acquireOwnedPointer().value, 0, iid, agile))
+
+            factory.activateDefaultInstance(iid, agile).use { assertFalse(it.isUnpublishedEmbeddedAgile) }
+            winRTActivateForPublication(factory, iid, WinRTObjectReferenceMarshalingType.Standard).use {
+                assertFalse(it.isUnpublishedEmbeddedAgile)
+            }
+            assertFailsWith<WinRTRuntimeException> {
+                winRTAdoptForPublication(source.acquireOwnedPointer().value, KnownHResults.E_FAIL.value, iid, agile)
+            }
             assertEquals(0, count())
+            val winner = construct()
+            assertTrue(winner.nativeObject.ownsEmbeddedIdentity(winner))
+            val other = adopt()
+            assertFalse(other.nativeObject.isUnpublishedEmbeddedAgile)
+            assertFalse(other.nativeObject.ownsEmbeddedIdentity(other))
+            assertEquals(2, count())
+            other.nativeObject.close()
+            assertEquals(1, count())
+            assertSame(winner.nativeObject.comPtr, winner.nativeObject.comPtr)
+            winner.nativeObject.close()
+            winner.nativeObject.close()
+            assertEquals(0, count())
+
+            // The promoted wrapper can still occupy the weak slot until collection.
+            ComWrappersSupport.clearRegistriesForTests()
+            fun abandon(clear: Boolean): WeakReference<IWinRTObject> {
+                val value = if (clear) adopt() else construct()
+                assertTrue(value.nativeObject.ownsEmbeddedIdentity(value))
+                if (clear) ComWrappersSupport.clearRegistriesForTests()
+                assertEquals(1, count())
+                return WeakReference(value)
+            }
+            awaitRelease(abandon(false), count)
+            awaitRelease(abandon(true), count)
         }
     }
 

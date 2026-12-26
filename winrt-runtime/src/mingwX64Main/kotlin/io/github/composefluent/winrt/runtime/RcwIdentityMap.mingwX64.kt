@@ -63,6 +63,7 @@ private fun zeroByteBits(word: Long): Long =
     (((word and BYTE_LOW_BITS) + BYTE_LOW_BITS) or word).inv() and BYTE_LOW_BITS.inv()
 
 internal actual const val supportsConditionalRcwPublication: Boolean = true
+internal actual const val preferOwnedDelegateInsertion: Boolean = true
 
 // Startup-only scheduling for weak identities is independent of COM ownership.
 @OptIn(ExperimentalStdlibApi::class)
@@ -146,7 +147,7 @@ internal actual class RcwIdentityMap actual constructor() {
 
 // Closed collections and ordinary RCWs have independent identities. Use
 // the same Native weak-handle table and GC sweep, with a second key in the
-// collection table only. A table entry never owns the collection's COM ref.
+// collection table only.
 internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     private val lookup = ClosedInterfaceRcwLookup()
     private val storage = NativeRcwIdentityStorage(lookup)
@@ -181,6 +182,15 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     actual fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
         useStorage { it.removeClosed(pointerKey, shape, expected) }
     }
+
+    actual fun tryPublishOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject): Boolean {
+        val reference = target.nativeObject
+        if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != pointerKey) return false
+        return useStorage { it.tryPublishOwned(pointerKey, closedRcwHash(pointerKey, shape), target, reference, shape) }
+    }
+
+    actual fun detachOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject, persist: Boolean) =
+        useStorage { it.detachIdentityOwnership(pointerKey, closedRcwHash(pointerKey, shape), target, persist, shape) }
 
     actual fun clear() = useStorage { it.clearClosed() }
 
@@ -254,13 +264,14 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     }
 
     private var ownedComCount = 0
-    private var nextOwnershipCollection = OWNED_COM_COLLECTION_BUDGET_PER_SHARD
+    private val ownershipBudget = if (closedInterfaces == null) OWNED_COM_COLLECTION_BUDGET_PER_SHARD else INITIAL_CLOSED_IDENTITIES
+    private var nextOwnershipCollection = ownershipBudget
 
     // Kotlin/Native schedules collections from its own heap. The COM objects held
     // by these weak entries live outside it. After a sweep, budget new growth
     // against the survivors so a large retained cohort does not repeatedly collect.
     private fun budgetOwnershipGrowth() {
-        val growth = maxOf(ownedComCount, OWNED_COM_COLLECTION_BUDGET_PER_SHARD)
+        val growth = maxOf(ownedComCount, ownershipBudget)
         nextOwnershipCollection = minOf(Int.MAX_VALUE.toLong(), ownedComCount.toLong() + growth).toInt()
     }
 
@@ -789,12 +800,13 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             val lookup = checkNotNull(closedInterfaces)
             val hash = closedRcwHash(key, shape)
             val found = slots.locate(key, hash, inserting = true, shape = shape)
-            if (found >= 0 && !replace) {
+            if (found >= 0) {
                 val current = slots.value(found) as IWinRTObject?
-                if (current != null) {
+                if (current != null && (!replace || current === candidate)) {
                     lookup.observe(key, shape)
                     return current
                 }
+                slots.prepareReplacement(found, current)
             }
             val index = reserveInsertion(key, hash, found, shape)
             val handle = createUnretainedExternalRCRef(candidate).toLong()
@@ -817,7 +829,10 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     fun removeClosed(key: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
         withLock {
             val index = slots.locate(key, closedRcwHash(key, shape), shape = shape)
-            if (index >= 0 && slots.value(index) === expected) retireEntry(slots, index)
+            if (index >= 0 && slots.value(index) === expected) {
+                slots.prepareReplacement(index, expected)
+                retireEntry(slots, index)
+            }
         }
     }
 
@@ -826,13 +841,15 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     val closedSize: Int get() = withLock { count }
     val capacity: Int get() = lookupSlots.size
 
-    fun tryPublishOwned(key: Long, hash: Long, target: IWinRTObject, reference: ComObjectReference?): Boolean {
+    fun tryPublishOwned(
+        key: Long, hash: Long, target: IWinRTObject, reference: ComObjectReference?, shape: ClosedProjectionShape? = null,
+    ): Boolean {
         val requestCollection = withLock {
             assistGcCleanup()
-            observeActive(key, hash)
-            val found = slots.locate(key, hash, inserting = true)
+            if (shape == null) observeActive(key, hash)
+            val found = slots.locate(key, hash, inserting = true, shape = shape)
             if (found >= 0 && slots.value(found) != null) return false
-            val index = reserveInsertion(key, hash, found)
+            val index = reserveInsertion(key, hash, found, shape)
             if (!cleanupArmed) {
                 scheduleCleanup()
                 cleanupArmed = true
@@ -846,6 +863,10 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
                 return false
             }
             storeEntry(index, key, hash, handle.toLong() or Long.MIN_VALUE, replacing = found >= 0)
+            if (shape != null) {
+                slots.setShape(index, shape)
+                closedInterfaces!!.remember(key, shape)
+            }
             ownedComCount++
             if (ownedComCount < nextOwnershipCollection) return@withLock false
             budgetOwnershipGrowth()
@@ -856,8 +877,10 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         return true
     }
 
-    fun detachIdentityOwnership(key: Long, hash: Long, target: IWinRTObject, persist: Boolean) = withLock {
-        val index = slots.locate(key, hash)
+    fun detachIdentityOwnership(
+        key: Long, hash: Long, target: IWinRTObject, persist: Boolean, shape: ClosedProjectionShape? = null,
+    ) = withLock {
+        val index = slots.locate(key, hash, shape = shape)
         if (index >= 0) slots.detachTarget(index, target, persist)
     }
 
@@ -1010,7 +1033,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         lookupSlots = next
         lastReadKeys.fill(0L)
         repeatedReadSlots = 0
-        nextOwnershipCollection = OWNED_COM_COLLECTION_BUDGET_PER_SHARD
+        nextOwnershipCollection = ownershipBudget
         count = 0
         occupied = 0
         sweepGroupCursor = 0

@@ -6,9 +6,9 @@ import java.lang.ref.Reference
 import java.lang.ref.WeakReference
 import java.lang.invoke.MethodHandles
 import kotlinx.atomicfu.atomic
-import kotlin.concurrent.atomics.AtomicReference
 
 internal actual const val supportsConditionalRcwPublication: Boolean = true
+internal actual const val preferOwnedDelegateInsertion: Boolean = false
 internal actual const val useTableOwnedDelegateResults: Boolean = true
 
 internal actual class RcwIdentityMap actual constructor() {
@@ -129,7 +129,7 @@ internal actual class RcwIdentityMap actual constructor() {
 }
 
 // A finalizable subclass may resurrect after weak references have cleared.
-private val hasFinalizer = object : ClassValue<Boolean>() {
+internal val hasFinalizer = object : ClassValue<Boolean>() {
     override fun computeValue(type: Class<*>): Boolean {
         var current = type
         while (current != Any::class.java) {
@@ -138,6 +138,13 @@ private val hasFinalizer = object : ClassValue<Boolean>() {
         }
         return false
     }
+}
+
+private fun nextTableCapacity(currentCapacity: Int, survivors: Int): Int {
+    if (survivors >= currentCapacity / 2) return currentCapacity * 2
+    var target = currentCapacity
+    while (target > INITIAL_CAPACITY && survivors <= target / 8) target = target ushr 1
+    return target
 }
 
 private const val INITIAL_CAPACITY = 16
@@ -191,8 +198,12 @@ private class IdentityTable(val capacity: Int) {
         for (entry in entries) entry?.retire()
     }
 
-    fun rebuild(newCapacity: Int): IdentityTable {
-        val fresh = IdentityTable(newCapacity)
+    fun rebuild(): IdentityTable {
+        var survivors = 0
+        for (reference in entries) {
+            if (reference != null && reference.get() != null) survivors++
+        }
+        val fresh = IdentityTable(nextTableCapacity(capacity, survivors))
         for (reference in entries) {
             if (reference == null) continue
             if (reference.get() == null) reference.retire()
@@ -252,8 +263,7 @@ internal class RcwIdentityStripe {
     fun prepare(key: Long, value: Any): RcwIdentityReference {
         var current = table
         if (current.used >= current.capacity * 3 / 4) {
-            val grow = current.live >= current.capacity / 2
-            current = current.rebuild(if (grow) current.capacity * 2 else current.capacity)
+            current = current.rebuild()
             table = current
         }
         return RcwIdentityReference(key, value, owner)
@@ -289,7 +299,7 @@ internal actual class RcwIdentityReference(
     actual val key: Long,
     value: Any,
     private val owner: WeakReference<RcwIdentityStripe>,
-) : WeakReference<Any>(value, JvmReferenceReclaimer.queue), JvmReclaimableReference {
+) : WeakReference<Any>(value, JvmReferenceReclaimer.queue), JvmBatchedReclaimableReference {
     @Volatile internal var retired = false
         private set
 
@@ -320,13 +330,21 @@ internal actual class RcwIdentityReference(
 
     actual override fun get(): Any? = super.get()
 
+    override fun unlinkOwnedPointer(): Long {
+        if (!retired) {
+            owner.get()?.let { stripe ->
+                synchronized(stripe) {
+                    if (!retired) stripe.remove(key, rcwIdentityHash(key), this)
+                }
+            }
+        }
+        return ownedPointer.getAndSet(0L)
+    }
+
     // A collected wrapper can be replaced before its notification arrives.
     // Never retain the table through the queue or evict a newer owner.
     override fun reclaim() {
-        owner.get()?.let { stripe ->
-            synchronized(stripe) { stripe.remove(key, rcwIdentityHash(key), this) }
-        }
-        val pointer = ownedPointer.getAndSet(0L)
+        val pointer = unlinkOwnedPointer()
         if (pointer != 0L && !WaitedFinalizerReleases.deferForTrackingOrWait { disposeComAbi(RawAddress(pointer)) }) {
             disposeComAbi(RawAddress(pointer))
         }
@@ -336,15 +354,25 @@ internal actual class RcwIdentityReference(
 @Suppress("NOTHING_TO_INLINE")
 internal actual inline fun RcwIdentityReference.getHotValue(): Any? = if (retired) null else get()
 
+private val closedShapeHandle = MethodHandles.arrayElementVarHandle(Array<ClosedProjectionShape>::class.java)
+private val closedEntryHandle = MethodHandles.arrayElementVarHandle(Array<ClosedRcwIdentityReference>::class.java)
+
+private fun closedRcwHash(key: Long, shape: ClosedProjectionShape): Long =
+    rcwIdentityHash(key xor shape.hashCode().toUInt().toLong())
+
+// Closed collection identities follow the same 16-stripe lock-free-read table
+// as RcwIdentityMap so fresh list/map publications do not contend on a single
+// monitor with the background GC reclaimer thread.
 internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
-    private val entries = WeakValueCache<ClosedInterfaceRcwIdentityKey, IWinRTObject>()
-        .also { it.enableGcReclamation() }
-    private val hotEntry = AtomicReference<WeakValueCacheReference<ClosedInterfaceRcwIdentityKey, IWinRTObject>?>(null)
+    private val stripes = Array(16) { ClosedIdentityStripe() }
+    @Volatile private var hot: ClosedRcwIdentityReference? = null
+
+    private fun stripe(hash: Long) = stripes[(hash ushr 60).toInt()]
 
     actual fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
-        val hot = hotEntry.load()
-        return if (hot != null && hot.key.pointerKey == pointerKey && hot.key.shape == shape) {
-            hot.getHotValue()
+        val entry = hot ?: return null
+        return if (!entry.retired && entry.key == pointerKey && (entry.shape === shape || entry.shape == shape)) {
+            entry.get()
         } else {
             null
         }
@@ -353,32 +381,257 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     actual operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
         getHot(pointerKey, shape) ?: readEntry(pointerKey, shape)
 
-    actual fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? =
-        entries.readValue(ClosedInterfaceRcwIdentityKey(pointerKey, shape), hotEntry)
+    actual fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject? {
+        val hash = closedRcwHash(pointerKey, shape)
+        val entry = stripe(hash).find(pointerKey, shape, hash) ?: return null
+        val value = entry.get() ?: return null
+        hot = entry
+        return value
+    }
 
-    actual fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject? =
-        entries.publishIfAbsent(ClosedInterfaceRcwIdentityKey(pointerKey, shape), candidate, hotEntry)
+    actual fun publishIfAbsent(pointerKey: Long, shape: ClosedProjectionShape, candidate: IWinRTObject): IWinRTObject? {
+        val hash = closedRcwHash(pointerKey, shape)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            val current = stripe.find(pointerKey, shape, hash)
+            val existing = current?.get()
+            if (existing != null) {
+                hot = current
+                return existing
+            }
+            val entry = stripe.store(pointerKey, shape, hash, candidate)
+            hot = entry
+            Reference.reachabilityFence(candidate)
+            return null
+        }
+    }
 
     actual operator fun set(pointerKey: Long, shape: ClosedProjectionShape, value: IWinRTObject) {
-        val key = ClosedInterfaceRcwIdentityKey(pointerKey, shape)
-        hotEntry.store(entries.put(key, value))
+        val hash = closedRcwHash(pointerKey, shape)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            val current = stripe.find(pointerKey, shape, hash)
+            val entry = if (current != null && current.get() === value) current
+            else stripe.store(pointerKey, shape, hash, value)
+            hot = entry
+            Reference.reachabilityFence(value)
+        }
+    }
+
+    actual fun tryPublishOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject): Boolean {
+        val reference = target.nativeObject
+        if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != pointerKey ||
+            hasFinalizer.get(target.javaClass)) return false
+        val hash = closedRcwHash(pointerKey, shape)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            if (stripe.find(pointerKey, shape, hash)?.get() != null) return false
+            val entry = stripe.prepare(pointerKey, shape, target)
+            if (!reference.transferEmbeddedToIdentity(target)) return false
+            entry.arm()
+            stripe.install(hash, entry)
+            Reference.reachabilityFence(target)
+            return true
+        }
+    }
+
+    actual fun detachOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject, persist: Boolean) {
+        val hash = closedRcwHash(pointerKey, shape)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            val entry = stripe.find(pointerKey, shape, hash)
+            if (entry?.get() === target) {
+                entry.detach(target, persist)
+                if (!persist) {
+                    stripe.remove(pointerKey, shape, hash, entry)
+                    if (hot === entry) hot = null
+                }
+            }
+        }
+        Reference.reachabilityFence(target)
     }
 
     actual fun removeIfSame(pointerKey: Long, shape: ClosedProjectionShape, expected: IWinRTObject) {
-        entries.removeIfSame(ClosedInterfaceRcwIdentityKey(pointerKey, shape), expected)
-        val hot = hotEntry.load() ?: return
-        if (hot.key.pointerKey == pointerKey && hot.key.shape == shape && hot.get() === expected) {
-            hotEntry.compareAndSet(hot, null)
+        val hash = closedRcwHash(pointerKey, shape)
+        val stripe = stripe(hash)
+        synchronized(stripe) {
+            val entry = stripe.find(pointerKey, shape, hash)
+            if (entry?.get() === expected) {
+                stripe.remove(pointerKey, shape, hash, entry)
+                if (hot === entry) hot = null
+            }
         }
     }
 
     actual fun clear() {
-        hotEntry.store(null)
-        entries.clear()
+        hot = null
+        stripes.forEach { it.clear() }
     }
 }
 
-private data class ClosedInterfaceRcwIdentityKey(val pointerKey: Long, val shape: ClosedProjectionShape)
+private class ClosedTable(val capacity: Int) {
+    private val occupied = ByteArray(capacity)
+    private val keys = LongArray(capacity)
+    private val shapes = arrayOfNulls<ClosedProjectionShape>(capacity)
+    private val entries = arrayOfNulls<ClosedRcwIdentityReference>(capacity)
+    var used = 0
+    var live = 0
+
+    fun slot(key: Long, shape: ClosedProjectionShape, hash: Long, inserting: Boolean = false): Int {
+        val mask = capacity - 1
+        var index = (hash ushr 28).toInt() and mask
+        while (occupiedHandle.getAcquire(occupied, index) as Byte != 0.toByte()) {
+            if (keyHandle.getAcquire(keys, index) as Long == key) {
+                val existingShape = closedShapeHandle.getAcquire(shapes, index) as ClosedProjectionShape?
+                if (existingShape === shape || existingShape == shape) return index
+            }
+            index = (index + 1) and mask
+        }
+        return if (inserting) index else -1
+    }
+
+    fun entry(index: Int) = closedEntryHandle.getAcquire(entries, index) as ClosedRcwIdentityReference?
+
+    fun find(key: Long, shape: ClosedProjectionShape, hash: Long): ClosedRcwIdentityReference? {
+        val index = slot(key, shape, hash)
+        return if (index < 0) null else entry(index)
+    }
+
+    fun store(index: Int, reference: ClosedRcwIdentityReference) {
+        val previous = entries[index]
+        if (previous == null) live++ else previous.retire()
+        closedEntryHandle.setRelease(entries, index, reference)
+        if (occupied[index] == 0.toByte()) {
+            keyHandle.setRelease(keys, index, reference.key)
+            closedShapeHandle.setRelease(shapes, index, reference.shape)
+            occupiedHandle.setRelease(occupied, index, 1.toByte())
+            used++
+        }
+    }
+
+    fun delete(index: Int) {
+        entries[index]?.retire()
+        closedEntryHandle.setRelease(entries, index, null as ClosedRcwIdentityReference?)
+        live--
+    }
+
+    fun retireAll() {
+        for (entry in entries) entry?.retire()
+    }
+
+    fun rebuild(): ClosedTable {
+        var survivors = 0
+        for (reference in entries) {
+            if (reference != null && reference.get() != null) survivors++
+        }
+        val fresh = ClosedTable(nextTableCapacity(capacity, survivors))
+        for (reference in entries) {
+            if (reference == null) continue
+            if (reference.get() == null) reference.retire()
+            else {
+                val hash = closedRcwHash(reference.key, reference.shape)
+                fresh.store(fresh.slot(reference.key, reference.shape, hash, inserting = true), reference)
+            }
+        }
+        return fresh
+    }
+}
+
+private class ClosedIdentityStripe {
+    private val owner = WeakReference(this)
+    @Volatile private var table = ClosedTable(INITIAL_CAPACITY)
+
+    fun find(key: Long, shape: ClosedProjectionShape, hash: Long): ClosedRcwIdentityReference? =
+        table.find(key, shape, hash)
+
+    fun store(key: Long, shape: ClosedProjectionShape, hash: Long, value: IWinRTObject): ClosedRcwIdentityReference {
+        val reference = prepare(key, shape, value)
+        install(hash, reference)
+        return reference
+    }
+
+    fun prepare(key: Long, shape: ClosedProjectionShape, value: IWinRTObject): ClosedRcwIdentityReference {
+        var current = table
+        if (current.used >= current.capacity * 3 / 4) {
+            current = current.rebuild()
+            table = current
+        }
+        return ClosedRcwIdentityReference(key, shape, value, owner)
+    }
+
+    fun install(hash: Long, reference: ClosedRcwIdentityReference) {
+        table.store(table.slot(reference.key, reference.shape, hash, inserting = true), reference)
+    }
+
+    fun remove(
+        key: Long, shape: ClosedProjectionShape, hash: Long, expected: ClosedRcwIdentityReference? = null,
+    ): ClosedRcwIdentityReference? {
+        val current = table
+        val index = current.slot(key, shape, hash)
+        if (index < 0) return null
+        val reference = current.entry(index) ?: return null
+        if (expected != null && reference !== expected) return null
+        current.delete(index)
+        if (current.live == 0 && current.capacity > INITIAL_CAPACITY) table = ClosedTable(INITIAL_CAPACITY)
+        return reference
+    }
+
+    @Synchronized
+    fun clear() {
+        table.retireAll()
+        table = ClosedTable(INITIAL_CAPACITY)
+    }
+}
+
+private class ClosedRcwIdentityReference(
+    val key: Long,
+    val shape: ClosedProjectionShape,
+    target: IWinRTObject,
+    private val owner: WeakReference<ClosedIdentityStripe>,
+) : WeakReference<IWinRTObject>(target, JvmReferenceReclaimer.queue), JvmBatchedReclaimableReference {
+    @Volatile internal var retired = false
+        private set
+
+    private val ownedPointer = atomic(0L)
+
+    fun arm() { ownedPointer.value = key }
+
+    fun detach(target: IWinRTObject, persist: Boolean) {
+        if (ownedPointer.value == 0L) return
+        target.nativeObject.detachEmbeddedFromIdentity(target, persist)
+        ownedPointer.getAndSet(0L)
+        Reference.reachabilityFence(target)
+    }
+
+    fun retire() {
+        retired = true
+        val target = get()
+        if (target != null) {
+            if (ownedPointer.value != 0L) detach(target, persist = true)
+            clear()
+        } else if (ownedPointer.value != 0L) {
+            enqueue()
+        }
+    }
+
+    override fun unlinkOwnedPointer(): Long {
+        if (!retired) {
+            owner.get()?.let { stripe ->
+                synchronized(stripe) {
+                    if (!retired) stripe.remove(key, shape, closedRcwHash(key, shape), this)
+                }
+            }
+        }
+        return ownedPointer.getAndSet(0L)
+    }
+
+    override fun reclaim() {
+        val pointer = unlinkOwnedPointer()
+        if (pointer != 0L && !WaitedFinalizerReleases.deferForTrackingOrWait { disposeComAbi(RawAddress(pointer)) }) {
+            disposeComAbi(RawAddress(pointer))
+        }
+    }
+}
 
 @Suppress("NOTHING_TO_INLINE")
 internal actual inline fun RcwIdentityReference.getHotValueWithPrevious(previous: Any?): Any? =

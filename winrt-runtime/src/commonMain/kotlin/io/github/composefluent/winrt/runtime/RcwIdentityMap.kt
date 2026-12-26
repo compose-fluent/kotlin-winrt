@@ -6,6 +6,7 @@ import kotlin.concurrent.atomics.AtomicArray
 
 internal expect val supportsConditionalRcwPublication: Boolean
 internal expect val useTableOwnedDelegateResults: Boolean
+internal expect val preferOwnedDelegateInsertion: Boolean
 
 internal const val RCW_READER_INDEX_BITS = 4
 internal const val RCW_READER_SLOT_COUNT = 1 shl RCW_READER_INDEX_BITS
@@ -86,6 +87,8 @@ internal expect inline fun RcwIdentityReference.getHotValueWithPrevious(previous
 // The key is the full (COM address, closed mapping) pair. A null publish
 // result means the candidate won. Validation and COM calls stay in the caller.
 internal expect class ClosedInterfaceRcwIdentityCache() {
+    fun tryPublishOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject): Boolean
+    fun detachOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject, persist: Boolean)
     fun getHot(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
     operator fun get(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?
     fun readEntry(pointerKey: Long, shape: ClosedProjectionShape): IWinRTObject?

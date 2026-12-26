@@ -332,6 +332,10 @@ internal interface JvmReclaimableReference {
     fun reclaim()
 }
 
+internal interface JvmBatchedReclaimableReference : JvmReclaimableReference {
+    fun unlinkOwnedPointer(): Long
+}
+
 // RCW identity entries, CCW weak keys and COM pointer registrations share
 // one queue. Idle maps do not depend on a later write to retire stale entries.
 internal object JvmReferenceReclaimer {
@@ -358,18 +362,20 @@ internal object JvmReferenceReclaimer {
             }
         }
 
+        fun reclaimOwnedPointer(pointer: Long) {
+            if (pointer == 0L) return
+            if (WaitedFinalizerReleases.deferForTrackingOrWait { disposeComAbi(RawAddress(pointer)) }) {
+                flush()
+                return
+            }
+            buffer.setAtIndex(ValueLayout.JAVA_LONG, count.toLong(), pointer)
+            if (++count == 64) flush()
+        }
+
         fun reclaim(registration: JvmComPtrRegistration) {
             if (registration is JvmAgilePointerRegistration) {
-                val pointer = registration.takePointer()
-                if (pointer != 0L) {
-                    if (WaitedFinalizerReleases.deferForTrackingOrWait { disposeComAbi(RawAddress(pointer)) }) {
-                        flush()
-                        return
-                    }
-                    buffer.setAtIndex(ValueLayout.JAVA_LONG, count.toLong(), pointer)
-                    if (++count == 64) flush()
-                    return
-                }
+                reclaimOwnedPointer(registration.takePointer())
+                return
             }
             val support = registration.takeSupport() ?: return
             // Only plain owners have no custom release hooks. A tracked owner, context
@@ -411,11 +417,22 @@ internal object JvmReferenceReclaimer {
                         consecutive = 0
                         queue.remove()
                     }
-                    if (reference is JvmComPtrRegistration && JvmNativeBridge.isAvailable) {
-                        val active = batch ?: ReleaseBatch().also { batch = it }
-                        active.reclaim(reference)
+                    if (JvmNativeBridge.isAvailable) {
+                        when (reference) {
+                            is JvmComPtrRegistration -> {
+                                val active = batch ?: ReleaseBatch().also { batch = it }
+                                active.reclaim(reference)
+                            }
+                            is JvmBatchedReclaimableReference -> {
+                                val active = batch ?: ReleaseBatch().also { batch = it }
+                                active.reclaimOwnedPointer(reference.unlinkOwnedPointer())
+                            }
+                            else -> {
+                                batch?.flush()
+                                (reference as JvmReclaimableReference).reclaim()
+                            }
+                        }
                     } else {
-                        batch?.flush()
                         (reference as JvmReclaimableReference).reclaim()
                     }
                     if (++consecutive == 1024) startHelpers()
@@ -604,7 +621,10 @@ private object ProjectionCleanupQueue {
             .name("KotlinWinRT-ProjectionCleanup").start {
                 while (true) {
                     try {
-                        (queue.remove() as ManagedProjectionCcwCleanup).invoke()
+                        when (val node = queue.remove()) {
+                            is ManagedProjectionCcwCleanup -> node.invoke()
+                            else -> (node as FinalizableProjection).cleanup.invoke()
+                        }
                     } catch (_: InterruptedException) {
                         // Process-wide service, like the reference reclaimer.
                     }
@@ -614,10 +634,16 @@ private object ProjectionCleanupQueue {
 }
 
 // The intrusive registry already roots each cleanup until reset or reclamation.
-// Use that same object as the phantom node, avoiding a Cleaner node and closure.
-// Non-injected owners have their own weak-key lifetime and are never enqueued.
+// Share its weak referent with the compact slot. A resurrectable owner must
+// instead wait for phantom reachability before dropping its native baseline.
+private class FinalizableProjection(target: Any, val cleanup: ManagedProjectionCcwCleanup) :
+    PhantomReference<Any>(target, ProjectionCleanupQueue.queue)
+
 internal actual abstract class PlatformProjectionCleanup actual constructor(target: Any?) :
-    PhantomReference<Any>(target, if (target == null) null else ProjectionCleanupQueue.queue)
+    WeakReference<Any>(target, if (target == null || hasFinalizer.get(target.javaClass)) null else ProjectionCleanupQueue.queue) {
+    private val finalization = if (target != null && hasFinalizer.get(target.javaClass))
+        FinalizableProjection(target, this as ManagedProjectionCcwCleanup) else null
+}
 
 internal actual fun createManagedProjectionCcwFinalizationRegistration(
     target: Any,

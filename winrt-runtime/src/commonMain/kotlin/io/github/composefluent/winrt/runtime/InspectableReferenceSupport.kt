@@ -4,7 +4,27 @@ internal expect fun tryActivateDefaultInstance(
     factory: ActivationFactoryReference,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
+    unpublished: Boolean = false,
 ): IInspectableReference?
+
+// Only the generated constructor consumes these results. Direct factory calls and
+// temporary getter activations can escape without an identity publication.
+@PublishedApi
+internal fun winRTActivateForPublication(
+    factory: ActivationFactoryReference, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference =
+    ActivationFactoryReferenceSupport.activateInstance(
+        factory, interfaceId, marshalingType, unpublished = useTableOwnedDelegateResults,
+    )
+
+@PublishedApi
+internal fun winRTAdoptForPublication(
+    pointerBits: Long, hr: Int, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): IInspectableReference {
+    if (hr < 0) return winRTAdoptInspectableFactoryResult(pointerBits, hr, interfaceId, marshalingType)
+    return InspectableReference(RawAddress(pointerBits).asRawComPtr(), interfaceId, marshalingType,
+        unpublished = useTableOwnedDelegateResults)
+}
 
 internal object ActivationFactoryReferenceSupport {
     fun activateInstance(factory: ActivationFactoryReference): IInspectableReference =
@@ -14,8 +34,9 @@ internal object ActivationFactoryReferenceSupport {
         factory: ActivationFactoryReference,
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
+        unpublished: Boolean = false,
     ): IInspectableReference {
-        tryActivateDefaultInstance(factory, interfaceId, marshalingType)?.let { return it }
+        tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished)?.let { return it }
         val activated = activateOwnedInspectable(factory)
         try {
             return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->
@@ -25,7 +46,7 @@ internal object ActivationFactoryReferenceSupport {
                     val output = if (pointer == activated) RawAddress.Null else pointer
                     throwOwnedInterfaceResultFailure(hr, output, "IUnknown.QueryInterface")
                 }
-                wrapActivatedInstance(pointer, interfaceId, marshalingType)
+                wrapActivatedInstance(pointer, interfaceId, marshalingType, unpublished = unpublished)
             }
         } finally {
             WinRTPlatformApi.releaseRaw(activated)

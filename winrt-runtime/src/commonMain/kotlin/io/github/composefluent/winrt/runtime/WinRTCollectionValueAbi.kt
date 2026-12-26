@@ -204,19 +204,17 @@ internal fun WinRTReferenceValueAdapter<*>.failElementRead(pointer: RawAddress, 
     ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { disposeAbi(pointer) }
 }
 
-internal fun ComPtr.projectedStringGet(index: Int): String {
+internal fun ComObjectReference.projectedStringGet(index: Int): String {
     val position = index.toListIndex()
-    return withCallPointer { active ->
-        withVtablePointerResult(active, WinRTCollectionSlots.VectorGetAt, position) { hr, handle ->
-            winRTConsumeOwnedHStringScalarResult(handle.value, hr, checkHResult = true)
-        }
-    }
+    return withLeasedPointer { active -> projectedStringGetAt(active, WinRTCollectionSlots.VectorGetAt, position) }
 }
+
+internal expect fun projectedStringGetAt(instance: RawComPtr, slot: Int, index: UInt): String
 
 internal expect fun ComPtr.projectedStringIndexOf(value: String, slot: Int, operation: String): Int
 
-internal fun ComPtr.projectedVectorSize(): Int =
-    withCallPointer { readScalarGetterBits(it.asRawAddress(), WinRTCollectionSlots.VectorSize) }
+internal fun ComObjectReference.projectedVectorSize(): Int =
+    withLeasedPointer { readScalarGetterBits(it.asRawAddress(), WinRTCollectionSlots.VectorSize) }
         .toUInt().toIntChecked("IVector.Size")
 
 private fun Int.toListIndex(): UInt {

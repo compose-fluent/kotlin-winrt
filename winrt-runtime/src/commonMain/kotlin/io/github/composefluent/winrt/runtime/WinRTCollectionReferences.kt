@@ -151,6 +151,11 @@ internal expect fun invokeMapTryLookup(
 ): Long
 
 open class WinRTCollectionReferenceBase : IUnknownReference {
+    internal var closedIdentityShape: ClosedProjectionShape? = null
+        private set
+    internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape) {
+        closedIdentityShape = shape
+    }
     internal constructor(owner: ComPtr) : super(owner)
 
     constructor(
@@ -482,6 +487,7 @@ open class WinRTIteratorReference : WinRTCollectionReferenceBase {
 }
 
 open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
+    internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
     internal constructor(owner: ComPtr) : super(owner)
 
     constructor(
@@ -538,6 +544,7 @@ open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
 }
 
 open class WinRTVectorReference : WinRTCollectionReferenceBase {
+    internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
     internal constructor(owner: ComPtr) : super(owner)
 
     constructor(
@@ -664,9 +671,13 @@ private fun ComObjectReference.firstMapIterator(iterableId: Guid, iteratorId: Gu
 }
 
 open class WinRTMapViewReference : WinRTCollectionReferenceBase {
+    internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
     internal constructor(owner: ComPtr) : super(owner)
 
-    internal class Projected(owner: ComPtr) : WinRTMapViewReference(owner) {
+    internal class Projected : WinRTMapViewReference {
+        constructor(owner: ComPtr) : super(owner)
+        constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
+
         override fun firstIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference =
             firstMapIterator(iterableId, iteratorId)
     }
@@ -771,9 +782,13 @@ open class WinRTMapViewReference : WinRTCollectionReferenceBase {
 }
 
 open class WinRTMapReference : WinRTCollectionReferenceBase {
+    internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
     internal constructor(owner: ComPtr) : super(owner)
 
-    internal class Projected(owner: ComPtr) : WinRTMapReference(owner) {
+    internal class Projected : WinRTMapReference {
+        constructor(owner: ComPtr) : super(owner)
+        constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
+
         override fun firstIterator(iterableId: Guid, iteratorId: Guid): WinRTIteratorReference =
             firstMapIterator(iterableId, iteratorId)
     }

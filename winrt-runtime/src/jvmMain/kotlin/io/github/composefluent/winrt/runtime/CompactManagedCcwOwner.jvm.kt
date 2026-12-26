@@ -88,7 +88,7 @@ private class CompactManagedOwnerDescriptor(
         try {
             slot.event = event
             slot.retired = transferred
-            if (!transferred) slot.weak = WeakReference(target)
+            if (!transferred && !borrowReady) slot.weak = WeakReference(target)
             if (rooted) slot.strong = target
             slot.borrowReady = borrowReady
             val initial = if (rooted) 2L else if (borrowReady) managedComBorrowReadyBaseline else 1L
@@ -247,7 +247,7 @@ private class JvmCompactManagedOwner(
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
 
-    private val slot = compactSlot(address)
+    private val slot = compactSlot(address).also { it.weak = this }
 
     override fun isUnescapedBorrowBaseline(): Boolean = slot.count() == managedComBorrowReadyBaseline
 

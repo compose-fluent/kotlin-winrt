@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.WinRTJvmFfmDowncallHandles.ALL_MEMORY
 import java.lang.foreign.Arena
 import java.lang.foreign.MemorySegment
 import java.lang.foreign.ValueLayout
@@ -384,7 +385,7 @@ internal class JvmNativeHStringReferenceFramePool : NativeScratchFrameStack<Nati
 
     fun decode(pointer: RawAddress, length: Int, layout: ValueLayout.OfChar): String {
         ensureCharCapacity(length)
-        MemorySegment.copy(pointer.utf16Segment(length), layout, 0L, chars, 0, length)
+        MemorySegment.copy(WinRTJvmFfmDowncallHandles.ALL_MEMORY, layout, pointer.value, chars, 0, length)
         return String(chars, 0, length)
     }
 
@@ -493,8 +494,8 @@ actual class NativeCallbackHandle internal constructor(
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComPtr.appendProjectedString(value: String, literal: Boolean) {
-    fun append(input: RawAddress) = withCallPointer { instance ->
+internal actual fun ComObjectReference.appendProjectedString(value: String, literal: Boolean) {
+    fun append(input: RawAddress) = withLeasedPointer { instance ->
         val slot = WinRTCollectionSlots.VectorAppend
         val hr = if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(instance.value, slot, input.value)
         else ComVtableInvoker.invokeArgs(instance, slot, input)
@@ -542,39 +543,47 @@ internal actual inline fun readPackedInt32Array(
 ): Array<Any?> {
     val result = arrayOfNulls<Any?>(length)
     if (length == 0) return result
-    val source = data.asMemorySegment().reinterpret(length.toLong() * Int.SIZE_BYTES)
-    for (index in result.indices) result[index] = project(source.getAtIndex(ValueLayout.JAVA_INT, index.toLong()))
+    val base = data.checkedAddress()
+    for (index in result.indices) result[index] = project(ALL_MEMORY.get(ValueLayout.JAVA_INT_UNALIGNED, base + 4L * index))
     return result
 }
 
-private fun copyPackedArraySegment(source: MemorySegment, destination: RawAddress) {
-    destination.asMemorySegment().reinterpret(source.byteSize()).copyFrom(source)
+// RawAddress.Null used to yield a zero-length segment. Check relative
+// offsets before adding the base, since ALL_MEMORY cannot enforce them.
+private fun RawAddress.checkedAddress(offset: Long = 0L): Long {
+    if (value == 0L || offset < 0L) throw IndexOutOfBoundsException()
+    return value + offset
+}
+
+private fun copyPackedArray(values: Any, count: Int, layout: ValueLayout, destination: RawAddress) {
+    if (count != 0) MemorySegment.copy(values, 0, ALL_MEMORY, layout, destination.checkedAddress(), count)
 }
 
 internal actual fun copyPackedArrayToAbi(values: ByteArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_BYTE, destination)
 
 internal actual fun copyPackedArrayToAbi(values: ShortArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_SHORT_UNALIGNED, destination)
 
 internal actual fun copyPackedArrayToAbi(values: IntArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_INT_UNALIGNED, destination)
 
 internal actual fun copyPackedArrayToAbi(values: LongArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_LONG_UNALIGNED, destination)
 
 internal actual fun copyPackedArrayToAbi(values: FloatArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_FLOAT_UNALIGNED, destination)
 
 internal actual fun copyPackedArrayToAbi(values: DoubleArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_DOUBLE_UNALIGNED, destination)
 
 internal actual fun copyPackedArrayToAbi(values: CharArray, destination: RawAddress) =
-    copyPackedArraySegment(MemorySegment.ofArray(values), destination)
+    copyPackedArray(values, values.size, ValueLayout.JAVA_CHAR_UNALIGNED, destination)
 
 internal actual fun copyPackedArrayToAbi(values: BooleanArray, destination: RawAddress) {
-    val target = destination.asMemorySegment().reinterpret(values.size.toLong())
-    for (index in values.indices) target.set(ValueLayout.JAVA_BYTE, index.toLong(), if (values[index]) 1 else 0)
+    if (values.isEmpty()) return
+    val base = destination.checkedAddress()
+    for (index in values.indices) ALL_MEMORY.set(ValueLayout.JAVA_BYTE, base + index, if (values[index]) 1 else 0)
 }
 
 actual object PlatformAbi {
@@ -645,35 +654,35 @@ actual object PlatformAbi {
     actual fun readPointer(slot: RawAddress): RawAddress = RawAddress(readInt64(slot))
 
     actual fun readPointerAt(array: RawAddress, index: Int): RawAddress =
-        RawAddress(array.asMemorySegment().getAtIndex(ValueLayout.JAVA_LONG, index.toLong()))
+        RawAddress(ALL_MEMORY.get(ValueLayout.JAVA_LONG_UNALIGNED, array.checkedAddress(8L * index)))
 
     actual fun readBytes(address: RawAddress, size: Int): ByteArray {
         require(size >= 0)
         if (size == 0) return byteArrayOf()
         check(!isNull(address)) { "Cannot dereference a null native pointer." }
-        return address.asMemorySegment().reinterpret(size.toLong()).toArray(ValueLayout.JAVA_BYTE)
+        return ByteArray(size).also { MemorySegment.copy(ALL_MEMORY, ValueLayout.JAVA_BYTE, address.value, it, 0, size) }
     }
 
     actual fun readInt8(slot: RawAddress): Byte =
-        slot.asMemorySegment().get(ValueLayout.JAVA_BYTE, 0)
+        ALL_MEMORY.get(ValueLayout.JAVA_BYTE, slot.checkedAddress())
 
     actual fun readInt16(slot: RawAddress): Short =
-        slot.asMemorySegment().get(ValueLayout.JAVA_SHORT, 0)
+        ALL_MEMORY.get(ValueLayout.JAVA_SHORT_UNALIGNED, slot.checkedAddress())
 
     actual fun readInt32(slot: RawAddress): Int =
-        slot.asMemorySegment().get(ValueLayout.JAVA_INT, 0)
+        ALL_MEMORY.get(ValueLayout.JAVA_INT_UNALIGNED, slot.checkedAddress())
 
     actual fun readInt64(slot: RawAddress): Long =
-        slot.asMemorySegment().get(ValueLayout.JAVA_LONG, 0)
+        ALL_MEMORY.get(ValueLayout.JAVA_LONG_UNALIGNED, slot.checkedAddress())
 
     actual fun readDouble(slot: RawAddress): Double =
-        slot.asMemorySegment().get(ValueLayout.JAVA_DOUBLE, 0)
+        ALL_MEMORY.get(ValueLayout.JAVA_DOUBLE_UNALIGNED, slot.checkedAddress())
 
     actual fun readFloat(slot: RawAddress): Float =
-        slot.asMemorySegment().get(ValueLayout.JAVA_FLOAT, 0)
+        ALL_MEMORY.get(ValueLayout.JAVA_FLOAT_UNALIGNED, slot.checkedAddress())
 
     actual fun readChar16(slot: RawAddress): Char =
-        slot.asMemorySegment().get(char16Layout, 0)
+        ALL_MEMORY.get(char16Layout, slot.checkedAddress())
 
     actual fun readUtf16(pointer: RawAddress, length: Int): String {
         if (length == 0) {
@@ -684,7 +693,9 @@ actual object PlatformAbi {
         if (length in 1..maxScratchReadChars) {
             return nativeHStringReferenceFrames.get().decode(pointer, length, char16Layout)
         }
-        return String(pointer.utf16Segment(length).toArray(char16Layout))
+        val chars = CharArray(length)
+        MemorySegment.copy(WinRTJvmFfmDowncallHandles.ALL_MEMORY, char16Layout, pointer.value, chars, 0, length)
+        return String(chars)
     }
 
     actual fun readHString(handle: RawAddress): String = readHString(handle, null)
@@ -700,13 +711,13 @@ actual object PlatformAbi {
         if (isNull(handle)) {
             return ""
         }
-        val header = MemorySegment.ofAddress(handle.value).reinterpret(hStringHeaderSizeBytes)
-        val length = header.get(ValueLayout.JAVA_INT, hStringLengthOffsetBytes)
+        val memory = WinRTJvmFfmDowncallHandles.ALL_MEMORY
+        val length = memory.get(ValueLayout.JAVA_INT, handle.value + hStringLengthOffsetBytes)
         require(length >= 0) { "HSTRING length exceeds the supported Kotlin String size." }
         if (length == 0) {
             return ""
         }
-        val utf16 = RawAddress(header.get(ValueLayout.JAVA_LONG, hStringBufferOffsetBytes))
+        val utf16 = RawAddress(memory.get(ValueLayout.JAVA_LONG, handle.value + hStringBufferOffsetBytes))
         return if (name != null && length <= maxCachedClassNameLength) name.decode(utf16, length)
         else readUtf16(utf16, length)
     }
@@ -715,8 +726,8 @@ actual object PlatformAbi {
         readGuidWords(pointer) { low, high -> Guid.fromAbiWords(low, high) }
 
     internal inline fun <T> readGuidWords(pointer: RawAddress, consume: (Long, Long) -> T): T {
-        val source = pointer.asMemorySegment().reinterpret(Guid.BYTE_SIZE.toLong())
-        return consume(source.get(guidWordLayout, 0), source.get(guidWordLayout, Long.SIZE_BYTES.toLong()))
+        val base = pointer.checkedAddress()
+        return consume(ALL_MEMORY.get(guidWordLayout, base), ALL_MEMORY.get(guidWordLayout, base + Long.SIZE_BYTES))
     }
 
     actual fun writePointer(slot: RawAddress, value: RawAddress) {
@@ -724,59 +735,53 @@ actual object PlatformAbi {
     }
 
     actual fun writePointer(slot: RawAddress, offsetBytes: Long, value: RawAddress) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_LONG, offsetBytes, value.value)
+        ALL_MEMORY.set(ValueLayout.JAVA_LONG_UNALIGNED, slot.checkedAddress(offsetBytes), value.value)
     }
 
     actual fun writeInt8(slot: RawAddress, value: Byte) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_BYTE, 0, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_BYTE, slot.checkedAddress(), value)
     }
 
     actual fun writeInt16(slot: RawAddress, value: Short) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_SHORT, 0, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_SHORT_UNALIGNED, slot.checkedAddress(), value)
     }
 
     actual fun writeInt32(slot: RawAddress, value: Int) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_INT, 0, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_INT_UNALIGNED, slot.checkedAddress(), value)
     }
 
     actual fun writeInt32(slot: RawAddress, offsetBytes: Long, value: Int) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_INT, offsetBytes, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_INT_UNALIGNED, slot.checkedAddress(offsetBytes), value)
     }
 
     actual fun writeInt64(slot: RawAddress, value: Long) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_LONG, 0, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_LONG_UNALIGNED, slot.checkedAddress(), value)
     }
 
     actual fun writeDouble(slot: RawAddress, value: Double) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_DOUBLE, 0, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_DOUBLE_UNALIGNED, slot.checkedAddress(), value)
     }
 
     actual fun writeFloat(slot: RawAddress, value: Float) {
-        slot.asMemorySegment().set(ValueLayout.JAVA_FLOAT, 0, value)
+        ALL_MEMORY.set(ValueLayout.JAVA_FLOAT_UNALIGNED, slot.checkedAddress(), value)
     }
 
     actual fun writeChar16(slot: RawAddress, value: Char) {
-        slot.asMemorySegment().set(char16Layout, 0, value)
+        ALL_MEMORY.set(char16Layout, slot.checkedAddress(), value)
     }
 
     actual fun writeGuid(pointer: RawAddress, value: Guid) {
-        val target = pointer.asMemorySegment().reinterpret(Guid.BYTE_SIZE.toLong())
-        target.set(guidWordLayout, 0, value.abiLowBits)
-        target.set(guidWordLayout, Long.SIZE_BYTES.toLong(), value.abiHighBits)
+        val base = pointer.checkedAddress()
+        ALL_MEMORY.set(guidWordLayout, base, value.abiLowBits)
+        ALL_MEMORY.set(guidWordLayout, base + Long.SIZE_BYTES, value.abiHighBits)
     }
 
     actual fun writeGuid(pointer: RawAddress, offsetBytes: Long, value: Guid) {
-        writeGuid(
-            pointer.asMemorySegment()
-                .reinterpret(offsetBytes + Guid.BYTE_SIZE)
-                .asSlice(offsetBytes, Guid.BYTE_SIZE.toLong())
-                .asRawAddress(),
-            value,
-        )
+        writeGuid(slice(pointer, offsetBytes, Guid.BYTE_SIZE.toLong()), value)
     }
 
     actual fun writePointerAt(array: RawAddress, index: Int, value: RawAddress) {
-        array.asMemorySegment().setAtIndex(ValueLayout.JAVA_LONG, index.toLong(), value.value)
+        writePointer(array, 8L * index, value)
     }
 
     actual fun allocateBytesOwned(sizeBytes: Long, alignmentBytes: Long): OwnedNativeAllocation {
@@ -805,7 +810,19 @@ actual object PlatformAbi {
     }
 
     actual fun zeroBytes(pointer: RawAddress, sizeBytes: Long) {
-        pointer.asMemorySegment().reinterpret(sizeBytes).fill(0)
+        require(sizeBytes >= 0L)
+        if (sizeBytes == 0L) return
+        val base = pointer.checkedAddress()
+        if (sizeBytes > 64L) {
+            ALL_MEMORY.asSlice(base, sizeBytes).fill(0)
+            return
+        }
+        var offset = 0L
+        while (offset + Long.SIZE_BYTES <= sizeBytes) {
+            ALL_MEMORY.set(ValueLayout.JAVA_LONG_UNALIGNED, base + offset, 0L)
+            offset += Long.SIZE_BYTES
+        }
+        while (offset < sizeBytes) ALL_MEMORY.set(ValueLayout.JAVA_BYTE, base + offset++, 0)
     }
 }
 
@@ -831,9 +848,6 @@ internal actual fun rememberManagedComHostLayout(
 ) = Unit
 
 internal actual fun invalidateManagedComHostLayout(storage: OwnedNativeAllocation) = Unit
-
-private fun RawAddress.utf16Segment(length: Int): MemorySegment =
-    MemorySegment.ofAddress(value).reinterpret(length.toLong() * Char.SIZE_BYTES)
 
 internal fun RawAddress.asMemorySegment(): MemorySegment =
     if (value == 0L) {

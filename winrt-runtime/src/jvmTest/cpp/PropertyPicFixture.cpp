@@ -84,3 +84,29 @@ extern "C" __declspec(dllexport) int64_t dynamic_probe(int op, int64_t outer) {
     default: return live.load();
     }
 }
+
+// A primary IReferenceArray-shaped table for explicit null vs allocated-empty
+// results. The test publishes this table directly and only invokes slots 2 and 6.
+struct ArrayFixture {
+    int32_t count;
+    explicit ArrayFixture(int32_t n) : count(n) {}
+    virtual void unused0() {}
+    virtual void unused1() {}
+    virtual ULONG STDMETHODCALLTYPE Release() { delete this; return 0; }
+    virtual void unused3() {}
+    virtual void unused4() {}
+    virtual void unused5() {}
+    virtual HRESULT STDMETHODCALLTYPE Value(uint32_t* size, int32_t** data) {
+        *size = count < 0 ? 0 : count;
+        *data = nullptr;
+        if (count < 0) return S_OK;
+        *data = static_cast<int32_t*>(CoTaskMemAlloc(sizeof(int32_t) * (count ? count : 1)));
+        if (!*data) return E_OUTOFMEMORY;
+        for (int32_t i = 0; i < count; ++i) (*data)[i] = i + 1729;
+        return S_OK;
+    }
+};
+
+extern "C" __declspec(dllexport) void* make_array_fixture(int32_t count) {
+    return new ArrayFixture(count);
+}

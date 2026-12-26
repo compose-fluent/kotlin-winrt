@@ -8,6 +8,33 @@ import kotlin.test.assertTrue
 
 class ManagedProjectionCcwLifetimeTest {
     @Test
+    fun concurrent_compact_publication_and_reset_keep_one_identity() {
+        if (!useCompactManagedCcwOwner) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val value: Any = Owner()
+        val state = (value as WinRTManagedProjectionLifetimeOwner).winRTManagedProjectionState()!!
+        ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+        try {
+            repeat(3) {
+                val pointers = LongArray(4)
+                runReferenceContentionWorkers(pointers.size) { index ->
+                    ComWrappersSupport.createCCWForObjectForMarshaling(value, interfaceId, null, callScoped = true)
+                        .use { pointers[index] = it.abi.value }
+                }
+                assertTrue(pointers.all { it != 0L && it == pointers[0] })
+                assertEquals(pointers[0], state.tryBorrowAbi(interfaceId).value)
+                ManagedProjectionCcwRegistry.clear()
+                assertEquals(RawAddress.Null, state.tryBorrowAbi(interfaceId))
+                ComWrappersSupport.clearRegistriesForTests()
+                ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+            winRTKeepAlive(value)
+        }
+    }
+
+    @Test
     fun first_call_close_is_idempotent_across_adoption_and_weak_resolution() {
         if (!useCompactManagedCcwOwner) return
         ComWrappersSupport.clearRegistriesForTests()
