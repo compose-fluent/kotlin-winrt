@@ -77,13 +77,12 @@ private fun boxCleanup(address: Long) = FinalizationHook().create { PlatformValu
 internal class CompactValueBox private constructor(
     private val address: Long,
     private val adapter: WinRTValueAdapter<*>,
-    private val registered: WinRTTypeId<*>?,
+    private val descriptorGeneration: Any,
+    private val typeGeneration: Any,
     private val custom: Boolean,
 ) {
     private val cleanup = boxCleanup(address)
     private val word = adapter.argumentWordWriter
-
-    fun enabled(): Boolean = !FeatureSwitches.traceCcw && custom == customEnabled()
 
     fun create(value: Any): RawAddress {
         val raw = try {
@@ -119,9 +118,20 @@ internal class CompactValueBox private constructor(
 
         fun resolve(iid: Guid, value: Any, declared: KClass<*>? = null): CompactValueBox? {
             if (!PlatformValueBox.available || FeatureSwitches.traceCcw) return null
+            val descriptorGeneration = ValueBoxingMetadata.referenceArgumentGeneration
+            val typeGeneration = WinRTTypeRegistry.referenceArgumentGeneration
+            val cachedCodec = ValueBoxingInterop.adapterForReferenceInterface(iid)
+            // A prior invariant lookup already checked the class and IID indexes.
+            // Revalidate both registries before reusing that exact codec.
+            cachedCodec?.descriptor?.compactBox?.let {
+                if (it.adapter === cachedCodec && it.descriptorGeneration === descriptorGeneration &&
+                    it.typeGeneration === typeGeneration && it.custom == customEnabled() &&
+                    cachedCodec.projectedClass == (declared ?: value::class) && value !is Array<*>
+                ) return it
+            }
             val metadata = ValueBoxingMetadata.invariantReferenceHostMetadata(iid, value, declared)
             val adapter = if (metadata != null) {
-                val codec = ValueBoxingInterop.adapterForReferenceInterface(iid) ?: return null
+                val codec = cachedCodec ?: ValueBoxingInterop.adapterForReferenceInterface(iid) ?: return null
                 if (codec.descriptor !== metadata) return null
                 if (!metadata.isPackedStruct && !metadata.isBlittableStruct && metadata.hstringMask == 0 &&
                     !(BuiltInValueTypes.byNullableIid[iid] === metadata &&
@@ -136,11 +146,7 @@ internal class CompactValueBox private constructor(
             }
             val size = adapter.abiLayout.byteSize
             if (size !in 1L..32L || adapter.abiLayout.byteAlignment > 8) return null
-            val registered = adapter.projectedClass.registeredWinRTType()
             val custom = customEnabled()
-            adapter.descriptor.compactBox?.let {
-                if (it.registered === registered && it.custom == custom && it.adapter === adapter) return it
-            }
             val property = WinRTValueBoxing.propertyTypeForReferenceInterface(iid)
                 ?: if (WinRTValueBoxing.isPropertyValueCompatible(value)) WinRTValueBoxing.propertyTypeOf(value) else null
             val name = WinRTValueBoxing.boxedRuntimeClassNameForReferenceInterface(iid)
@@ -168,7 +174,7 @@ internal class CompactValueBox private constructor(
                     if (boxTables == null) boxTables = LongArray(6) { PlatformValueBox.table(it) }
                     readers[address] = adapter.readOwnedValue
                 }
-                CompactValueBox(address, adapter, registered, custom)
+                CompactValueBox(address, adapter, descriptorGeneration, typeGeneration, custom)
             } catch (failure: Throwable) {
                 PlatformValueBox.release(address)
                 throw failure

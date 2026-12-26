@@ -43,21 +43,22 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
         if (value == null) return WinRTReferenceProjection.StructArgument(0L)
         val descriptorGeneration = ValueBoxingMetadata.referenceArgumentGeneration
         val typeGeneration = WinRTTypeRegistry.referenceArgumentGeneration
+        val configuration = FeatureSwitches.boxConfiguration
         val cached = prepared
         if (cached != null && cached.descriptorGeneration === descriptorGeneration &&
-            cached.typeGeneration === typeGeneration
+            cached.typeGeneration === typeGeneration && cached.configuration === configuration
         ) {
             val box = cached.box
-            if (box != null && box.enabled()) return ReferenceArguments.own(box.create(value))
+            if (box != null) return ReferenceArguments.own(box.create(value))
             val entry = cached.entry
-            if (entry != null && (!PlatformValueBox.available || FeatureSwitches.traceCcw || !cached.traced)) {
+            if (entry != null) {
                 val host = createValueHost(value, entry.definition, payloadWriter = entry.payloadWriter)
                 return ReferenceArguments.own(host.initialPrimaryReference(), host)
             }
         }
         val box = if (declaredType == Any::class) null else CompactValueBox.resolve(interfaceId, value, declaredType)
         if (box != null) {
-            prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, box, null)
+            prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, box, null, configuration)
             return ReferenceArguments.own(box.create(value))
         }
         val host = createReferenceMarshalerHost(
@@ -71,7 +72,7 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
                 descriptorGeneration === ValueBoxingMetadata.referenceArgumentGeneration &&
                 typeGeneration === WinRTTypeRegistry.referenceArgumentGeneration
             ) {
-                prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, null, entry)
+                prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, null, entry, configuration)
             }
             ReferenceArguments.own(host.initialPrimaryReference(), host)
         }
@@ -83,7 +84,7 @@ private class PreparedReferenceArgument(
     val typeGeneration: Any,
     val box: CompactValueBox?,
     val entry: CachedReferenceHostDefinition?,
-    val traced: Boolean = FeatureSwitches.traceCcw,
+    val configuration: Any,
 )
 
 // The factory supplies privately owned, fixed interface lists. createValueHost can reuse

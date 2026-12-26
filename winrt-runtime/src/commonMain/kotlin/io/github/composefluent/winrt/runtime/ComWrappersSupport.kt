@@ -670,7 +670,26 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
-    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey, policy ->
+    ): T? {
+        if (pointer == RawAddress.Null) return null
+        val cached = withProjectionFailureCleanup(pointer) {
+            val value = hotRcwCandidate(pointer.value) ?: return@withProjectionFailureCleanup null
+            // The generated delegate is its own reference. Keep factory and publication
+            // roots off the hit frame, including when a different projection won.
+            if (value is WinRTGeneratedDelegateReference && !value.isDisposed) {
+                if (matchesProjection(value, value.primaryTypeHandle, staticallyDeterminedType)) value else null
+            } else validatePresentTypedRcw(pointer.value, value, staticallyDeterminedType, null)
+        } ?: return createDelegateAfterDirectMiss(pointer, staticallyDeterminedType, factory)
+        WinRTPlatformApi.releaseRaw(pointer)
+        return cached as T
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : Any> createDelegateAfterDirectMiss(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+    ): T = findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, null) { key, directKey, policy ->
         val canonical = key == directKey && useTableOwnedDelegateResults
         val candidate = if (canonical) {
             constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy = policy, factory = factory)
@@ -778,14 +797,27 @@ object ComWrappersSupport {
     ): T? {
         if (PlatformAbi.isNull(pointer)) return null
 
-        val directKey = PlatformAbi.pointerKey(pointer)
-        var key = directKey
-        var policy = WinRTObjectReferenceMarshalingType.Unknown
         val cached = withProjectionFailureCleanup(pointer) {
-            findHotCachedRcw(directKey, staticallyDeterminedType).matchingRuntimeClass(projectedClass) ?: run {
-                key = probeIdentityAndAgility(pointer) { policy = it }
-                findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType, projectedClass)
-            }
+            findHotCachedRcw(PlatformAbi.pointerKey(pointer), staticallyDeterminedType).matchingRuntimeClass(projectedClass)
+        } ?: return findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, projectedClass, create)
+        WinRTPlatformApi.releaseRaw(pointer)
+        return cached as T
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private inline fun <T : Any> findOrCreateAfterDirectMiss(
+        pointer: RawAddress,
+        staticallyDeterminedType: WinRTTypeHandle,
+        projectedClass: KClass<*>?,
+        create: (Long, Long, WinRTObjectReferenceMarshalingType) -> T,
+    ): T {
+        val directKey = PlatformAbi.pointerKey(pointer)
+        var policy = WinRTObjectReferenceMarshalingType.Unknown
+        val key = withProjectionFailureCleanup(pointer) {
+            probeIdentityAndAgility(pointer) { policy = it }
+        }
+        val cached = withProjectionFailureCleanup(pointer) {
+            findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType, projectedClass)
         }
         if (cached != null) {
             WinRTPlatformApi.releaseRaw(pointer)
@@ -803,8 +835,12 @@ object ComWrappersSupport {
             WinRTPlatformApi.releaseRaw(pointer)
             return cached
         }
-        // Aliases, other primary interfaces and competing publications need normal validation.
-        return findOrCreateOwnedReference(pointer, type) { key, directKey, policy ->
+        return projectUncachedWeakReference(pointer, type)
+    }
+
+    // Keep construction and publication roots off the Native cache-hit frame.
+    private fun projectUncachedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
+        findOrCreateOwnedReference(pointer, type) { key, directKey, policy ->
             val reference = IUnknownReference(pointer.asRawComPtr(), type.interfaceId, policy,
                 unpublished = useTableOwnedDelegateResults && key == directKey)
             withProjectionFailureCleanup(reference) {
@@ -815,7 +851,6 @@ object ComWrappersSupport {
                 winner
             }
         }
-    }
 
     // Ask only the already published weak reader on the common repeated-identity path.
     // Cache admission and canonical alias discovery stay in the generated cold call.
@@ -1416,15 +1451,11 @@ object ComWrappersSupport {
         } else {
             winRTObject.primaryTypeHandle
         }
-        if (
-            primaryTypeHandle === staticallyDeterminedType ||
-            primaryTypeHandle == staticallyDeterminedType ||
-            winRTObject.isInterfaceImplemented(staticallyDeterminedType, false)
-        ) {
-            return cached
-        }
-        return null
+        return if (matchesProjection(winRTObject, primaryTypeHandle, staticallyDeterminedType)) cached else null
     }
+
+    private inline fun matchesProjection(value: IWinRTObject, primary: WinRTTypeHandle?, type: WinRTTypeHandle): Boolean =
+        primary === type || primary == type || value.isInterfaceImplemented(type, false)
 
     internal fun registerObjectForComInterface(
         value: Any,
@@ -1782,14 +1813,20 @@ object ComWrappersSupport {
         tryMarshalExistingIdentity(value, requestedId)?.let { return fromMarshaler(it) }
         val effectiveElementType = declaredReferenceArrayElementType.takeIf { value is Array<*> }
         val metadataKey = ccwMetadataKey(effectiveElementType)
-        cachedCcwHostsOrNull(value)?.let { cache ->
+        val state = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState()
+        cachedCcwHostsOrNull(value, state)?.let { cache ->
             if (cache.contains(metadataKey)) return fromCache(cache, metadataKey)
         }
         val interfaceId = requestedId()
         ensureInspectableProjectionInteropRegistered()
         val projected = tryCreateComposableCCWForObject(value, interfaceId)
         if (projected != null) return fromMarshaler(WinRTProjectionMarshaler.owned(projected))
-        return fromCache(cachedCcwHosts(value, metadataKey, allowCompact, interfaceId), metadataKey)
+        // We already probed this owner's binding. Recheck the canonical identity
+        // under its lock in case registration or a concurrent caller published it.
+        val hosts = if (state != null && value is WinRTManagedProjectionLifetimeOwner) {
+            getOrCreateOwnedHosts(value, state, metadataKey, allowCompact, interfaceId)
+        } else cachedCcwHosts(value, metadataKey, allowCompact, interfaceId)
+        return fromCache(hosts, metadataKey)
     }
 
     private inline fun tryMarshalExistingIdentity(value: Any, requestedId: () -> Guid): WinRTProjectionMarshaler? {
@@ -1877,6 +1914,17 @@ object ComWrappersSupport {
         state.binding.load()?.let { current ->
             if (current.generation == generation) return current.cache as CachedCcwHosts
         }
+        return getOrCreateOwnedHosts(value, state, initialMetadataKey, allowCompact, firstInterfaceId)
+    }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private fun getOrCreateOwnedHosts(
+        value: WinRTManagedProjectionLifetimeOwner,
+        state: WinRTManagedProjectionState,
+        initialMetadataKey: CcwMetadataKey,
+        allowCompact: Boolean,
+        firstInterfaceId: Guid?,
+    ): CachedCcwHosts {
         return withObjectReferenceLock(value) {
             val currentGeneration = ccwHostCacheGeneration.load()
             state.ownedBinding?.let { current ->
@@ -1932,8 +1980,10 @@ object ComWrappersSupport {
     }
 
     @OptIn(ExperimentalAtomicApi::class)
-    private fun cachedCcwHostsOrNull(value: Any): CachedCcwHosts? {
-        val state = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState()
+    private fun cachedCcwHostsOrNull(
+        value: Any,
+        state: WinRTManagedProjectionState? = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState(),
+    ): CachedCcwHosts? {
         if (state != null) {
             // This is an optional fast lookup. An unpublished binding may miss even if another
             // caller has already created the host; cachedCcwHosts still resolves that miss through

@@ -73,7 +73,7 @@ static int64_t pack(HRESULT hr, uint32_t result) {
     return (int64_t)(((word)(uint32_t)hr << 32) | result);
 }
 
-API(uint32_t) kw_bridge_abi_version(void) { return 6u; }
+API(uint32_t) kw_bridge_abi_version(void) { return 7u; }
 /* Older ABI 5 libraries silently ignore ownership bits. */
 API(uint32_t) kw_value_box_hstring_mask(void) { return 0xFu; }
 
@@ -729,6 +729,6 @@ API(int32_t) kw_async_call_and_try_complete(word receiver, int32_t slot, uint32_
     *(kw_async_result *)(uintptr_t)storage = result;
     return result.status;
 }
-API(int32_t) kw_async_put_completed(word op, word lo, word hi, int64_t id, word callback) {
-    return kw_async_register(op, lo, hi, id, callback);
+API(int32_t) kw_async_put_completed(word op, word lo, word hi, int64_t id, word callback, int32_t mode) {
+    return kw_async_register(op, lo, hi, id, callback, mode);
 }

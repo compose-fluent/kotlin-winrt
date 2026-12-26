@@ -3,6 +3,9 @@ package io.github.composefluent.winrt.runtime
 /** Opaque ownership token passed only between the RCW runtime and generated projection factories. */
 sealed interface WinRTObjectReferenceOwner
 
+// Acquire one owned count and determine its apartment policy before attaching it.
+internal expect fun retainBorrowedDelegate(pointer: RawComPtr): WinRTObjectReferenceMarshalingType
+
 /**
  * A generated callback adapter retains the non-null delegate pointer supplied by the caller.
  * Its callable Kotlin object owns the reference, including any apartment-specific state.
@@ -10,7 +13,7 @@ sealed interface WinRTObjectReferenceOwner
 abstract class WinRTBorrowedDelegateReference protected constructor(pointer: RawAddress, interfaceId: Guid) :
     // The callback itself is the reference. An agile handler needs only its
     // embedded count and finalizer, while apartment-bound handlers keep a ComPtr.
-    IUnknownReference(retainBorrowedComPointer(pointer.asRawComPtr()), interfaceId, unpublished = false),
+    IUnknownReference(pointer.asRawComPtr(), interfaceId, retainBorrowedDelegate(pointer.asRawComPtr()), unpublished = false),
     IWinRTObject {
     final override val nativeObject: IUnknownReference get() = this
 }

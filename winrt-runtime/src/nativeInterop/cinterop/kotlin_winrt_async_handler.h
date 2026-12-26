@@ -55,7 +55,7 @@ static inline kw_async_result kw_async_call(uint64_t receiver, int32_t slot, uin
     return (kw_async_result){ bits, 0, -3 };
 }
 
-typedef void (STDMETHODCALLTYPE *kw_async_callback)(int64_t, int32_t);
+typedef void (STDMETHODCALLTYPE *kw_async_callback)(int64_t, int32_t, int32_t, uint64_t, int32_t);
 typedef struct kw_handler kw_handler;
 typedef struct {
     HRESULT (STDMETHODCALLTYPE *query)(kw_handler *, const GUID *, void **);
@@ -71,7 +71,9 @@ struct kw_handler {
     volatile LONG64 id;
     /* Different JVM class loaders can share this DLL. */
     kw_async_callback callback;
+    int32_t mode; /* 0 action, 1 scalar, 2 Kotlin reader */
 };
+static kw_handler *volatile kw_fast_idle = NULL;
 static SRWLOCK kw_idle_gate = SRWLOCK_INIT;
 static kw_handler *kw_idle[32];
 static unsigned kw_idle_count;
@@ -94,7 +96,8 @@ static ULONG STDMETHODCALLTYPE kw_handler_drop(kw_handler *h) {
     LONG64 count = InterlockedDecrement64(&h->refs);
     if (!count) {
         LONG64 id = InterlockedExchange64(&h->id, 0);
-        if (id) h->callback(id, -1);
+        if (id) h->callback(id, -1, 0, 0, 0);
+        if (!InterlockedCompareExchangePointer((PVOID volatile *)&kw_fast_idle, h, NULL)) return 0;
         AcquireSRWLockExclusive(&kw_idle_gate);
         if (kw_idle_count < 32) {
             kw_idle[kw_idle_count++] = h;
@@ -106,18 +109,28 @@ static ULONG STDMETHODCALLTYPE kw_handler_drop(kw_handler *h) {
     return (ULONG)count;
 }
 static HRESULT STDMETHODCALLTYPE kw_handler_invoke(kw_handler *h, void *sender, int32_t status) {
-    (void)sender;
     if (status) {
         LONG64 id = InterlockedExchange64(&h->id, 0);
-        if (id) h->callback(id, status);
+        if (id && status == 1 && sender && h->mode <= 1) {
+            void *method = (*(void ***)sender)[8];
+            uint64_t bits = 0;
+            HRESULT hr = h->mode ? ((kw_async_get)method)(sender, &bits) : ((kw_async_void)method)(sender);
+            /* The callback consumes restricted error info on this thread. */
+            h->callback(id, status, hr, bits, 1);
+        } else if (id) {
+            h->callback(id, status, 0, 0, 0);
+        }
     }
     return S_OK;
 }
-static inline int32_t kw_async_register(uint64_t address, uint64_t lo, uint64_t hi, int64_t id, uint64_t callback) {
+static inline int32_t kw_async_register(uint64_t address, uint64_t lo, uint64_t hi, int64_t id, uint64_t callback, int32_t mode) {
     static const kw_handler_table table = { kw_handler_query, kw_handler_add, kw_handler_drop, kw_handler_invoke };
-    AcquireSRWLockExclusive(&kw_idle_gate);
-    kw_handler *h = kw_idle_count ? kw_idle[--kw_idle_count] : NULL;
-    ReleaseSRWLockExclusive(&kw_idle_gate);
+    kw_handler *h = (kw_handler *)InterlockedExchangePointer((PVOID volatile *)&kw_fast_idle, NULL);
+    if (!h) {
+        AcquireSRWLockExclusive(&kw_idle_gate);
+        if (kw_idle_count) h = kw_idle[--kw_idle_count];
+        ReleaseSRWLockExclusive(&kw_idle_gate);
+    }
     if (!h) h = (kw_handler *)HeapAlloc(GetProcessHeap(), 0, sizeof(*h));
     if (!h) return E_OUTOFMEMORY;
     h->table = &table;
@@ -125,6 +138,7 @@ static inline int32_t kw_async_register(uint64_t address, uint64_t lo, uint64_t 
     h->iid[0] = lo;
     h->iid[1] = hi;
     h->id = id;
+    h->mode = mode;
     h->callback = (kw_async_callback)(uintptr_t)callback;
     void *op = (void *)(uintptr_t)address;
     HRESULT hr = ((kw_async_get)(*(void ***)op)[6])(op, h);

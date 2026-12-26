@@ -268,7 +268,8 @@ internal actual fun enqueueCollectedTrackerOwners(
 // still need the full projected-input path.
 @PublishedApi
 internal fun tryBeginEmbeddedDelegateCall(value: WinRTProjectedDelegate?): WinRTGeneratedDelegateReference? {
-    if (value !is WinRTGeneratedDelegateReference || value.directOwner != null) return null
+    // Generated delegates have no embedded interface ID. Promotion is handled by beginDelegateCall.
+    if (value !is WinRTGeneratedDelegateReference || value.callOwner != null) return null
     value.beginDelegateCall()
     return value
 }

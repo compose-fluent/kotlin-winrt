@@ -31,6 +31,40 @@ import kotlin.test.assertTrue
 // validate that GC contract or the unchanged identity after host adoption.
 class CompactManagedCcwOwnerNativeTest {
     @Test
+    fun concurrent_borrowed_handlers_release_only_their_own_counts() {
+        val id = Guid("E902362B-904E-46DA-BFB1-080579F66594")
+        val descriptor = WinRTDelegateDescriptor(id, emptyList())
+        ComAbiInteropBridge.createRawWordComMethodCallback(descriptor.functionSignature) { _, _, _, _, _, _, _ ->
+            KnownHResults.S_OK.value
+        }.use { entry ->
+            val factory = WinRTDelegateBridge.prepareDelegateStatic(descriptor, entry.pointer)
+            val owner = factory.createTransferredReference(Any())
+            val pointer = owner.pointer.asRawAddress()
+            val workers = List(3) { Worker.start() }
+            try {
+                val jobs = workers.map { worker ->
+                    worker.execute(TransferMode.SAFE, { pointer to id }) { (raw, iid) ->
+                        repeat(64) {
+                            val handler = object : WinRTBorrowedDelegateReference(raw, iid) {}
+                            handler.use {
+                                assertTrue(it.hasEmbeddedOwner)
+                                assertEquals(raw, it.pointer.asRawAddress())
+                            }
+                            handler.close()
+                        }
+                    }
+                }
+                jobs.forEach { it.result }
+                assertEquals(2u, WinRTPlatformApi.addRefRaw(pointer))
+            } finally {
+                workers.forEach { it.requestTermination().result }
+                owner.close()
+            }
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        }
+    }
+
+    @Test
     fun scoped_query_and_strong_acquisition_share_the_unadopted_counter() {
         registerCompactOwner()
         val target = CompactOwnerTarget(73)

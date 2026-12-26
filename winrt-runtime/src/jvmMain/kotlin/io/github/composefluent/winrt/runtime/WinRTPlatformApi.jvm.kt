@@ -1105,6 +1105,11 @@ internal actual inline fun <T> withResolvedInterfaceResult(
 
 private val inProcFreeThreadedMarshaler = guidOf("0000033A-0000-0000-C000-000000000046")
 
+internal actual fun retainBorrowedDelegate(pointer: RawComPtr): WinRTObjectReferenceMarshalingType {
+    retainBorrowedComPointer(pointer)
+    return WinRTObjectReferenceMarshalingType.Unknown
+}
+
 internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
     if (!hasQueryInterface(pointer)) {
         return true

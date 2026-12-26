@@ -6,7 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-internal expect fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long)
+internal expect fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long, mode: Int)
 
 private inline fun <T> RawComPtr.withInfo(block: (RawAddress) -> T): T =
     withQueryInterfaceResult(asRawAddress(), WinRTAsyncInterfaceIds.IAsyncInfo) { hr, info ->
@@ -73,46 +73,42 @@ internal suspend fun <T : Any> awaitOwnedAgile(
     }
 }
 
-// The generation prevents a late Invoke or final Release from consuming a
-// replacement waiter. No COM calls or coroutine dispatch under this lock.
+// Each waiter is published once. Check its ticket and CAS the same instance
+// so a stale callback cannot clear a replacement, even across slot reuse.
 internal object AsyncHandlerSlots {
-    private class Slot {
-        var generation = 0L
-        var next = -1
-        var target: DirectAgileAsyncAwaitState<*>? = null
-    }
+    private const val SIZE = 64
+    private class Slot { val target = atomic<DirectAgileAsyncAwaitState<*>?>(null) }
+    private val slots = Array(SIZE) { Slot() }
+    private val sequence = atomic(0L)
     private val lock = PlatformLock()
-    private val slots = ArrayList<Slot>()
-    private var free = -1
-    private var count = 0
-    val live get() = lock.withLock { count }
+    private val overflow = mutableMapOf<Long, DirectAgileAsyncAwaitState<*>>()
+    val live get() = slots.count { it.target.value != null } + lock.withLock { overflow.size }
 
-    fun add(target: DirectAgileAsyncAwaitState<*>): Long = lock.withLock {
-        val index = if (free < 0) slots.size.also { slots.add(Slot()) } else free.also { free = slots[it].next }
-        val slot = slots[index]
-        slot.target = target
-        slot.generation += 1L shl 32
-        count++
-        slot.generation or index.toLong()
+    fun add(target: DirectAgileAsyncAwaitState<*>) {
+        val ticket = sequence.incrementAndGet()
+        repeat(SIZE) { offset ->
+            val index = (ticket.toInt() + offset) and (SIZE - 1)
+            target.id = (ticket shl 6) or index.toLong()
+            if (slots[index].target.compareAndSet(null, target)) return
+        }
+        lock.withLock {
+            target.id = ticket or Long.MIN_VALUE
+            overflow[target.id] = target
+        }
     }
 
-    fun take(id: Long): DirectAgileAsyncAwaitState<*>? = lock.withLock {
-        val index = id.toInt()
-        val slot = slots[index]
-        if (slot.generation != (id and -0x100000000L)) return@withLock null
-        val target = slot.target ?: return@withLock null
-        slot.target = null
-        slot.next = free
-        free = index
-        count--
-        target
+    fun take(id: Long): DirectAgileAsyncAwaitState<*>? {
+        if (id < 0) return lock.withLock { overflow.remove(id) }
+        val slot = slots[id.toInt() and (SIZE - 1)]
+        val target = slot.target.value ?: return null
+        return if (target.id == id && slot.target.compareAndSet(target, null)) target else null
     }
 }
 
-internal fun dispatchAsyncHandler(id: Long, status: Int) {
+internal fun dispatchAsyncHandler(id: Long, status: Int, hr: Int = 0, bits: Long = 0L, resultsRead: Int = 0) {
     if (status == 0) return
     try {
-        AsyncHandlerSlots.take(id)?.complete(status)
+        AsyncHandlerSlots.take(id)?.complete(status, hr, bits, resultsRead)
     } catch (failure: Throwable) {
         winRTProjectionInboundFailure(failure)
     }
@@ -124,7 +120,7 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
     private val continuation: CancellableContinuation<T>,
 ) : (Throwable?) -> Unit {
     private val rawRefs = atomic(1)
-    private var id = 0L
+    var id = 0L
 
     private fun drop() {
         if (rawRefs.decrementAndGet() == 0) raw.releaseAsync()
@@ -134,10 +130,11 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
         // Registration can reenter both Invoke and cancellation before returning.
         rawRefs.incrementAndGet()
         try {
-            id = AsyncHandlerSlots.add(this)
+            AsyncHandlerSlots.add(this)
             continuation.invokeOnCancellation(this)
             if (!continuation.isCancelled) {
-                putDirectHandler(raw, reader?.handlerIid ?: WinRTAsyncInterfaceIds.AsyncActionCompletedHandler, id)
+                val iid = reader?.handlerIid ?: WinRTAsyncInterfaceIds.AsyncActionCompletedHandler
+                putDirectHandler(raw, iid, id, if (reader == null) 0 else 1)
             }
         } catch (failure: Throwable) {
             if (id == 0L || AsyncHandlerSlots.take(id) != null) {
@@ -170,10 +167,14 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
         }
     }
 
-    fun complete(status: Int) {
+    @Suppress("UNCHECKED_CAST")
+    fun complete(status: Int, hr: Int = 0, bits: Long = 0L, resultsRead: Int = 0) {
         val result = runCatching {
             check(status != -1) { "Completed handler was released without invocation" }
-            raw.terminal(WinRTAsyncStatus.fromAbi(status), reader)
+            if (resultsRead != 0) {
+                if (hr < 0) throw ExceptionHelpers.exceptionFor(HResult(hr))
+                reader?.fromBits(bits) ?: (Unit as T)
+            } else raw.terminal(WinRTAsyncStatus.fromAbi(status), reader)
         }
         drop()
         continuation.resumeWith(result)

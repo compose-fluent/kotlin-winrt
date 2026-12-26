@@ -1962,6 +1962,29 @@ class ValueBoxingTest {
     }
 
     @Test
+    fun retained_arguments_survive_overlapping_checkouts_and_overflow() {
+        if (!PlatformValueBox.available || FeatureSwitches.traceCcw) return
+        val factory = WinRTReferenceProjection.prepareStructArgument<Int>(IID.NullableInt)
+        val retained = mutableListOf<RawAddress>()
+        try {
+            repeat(3) { value ->
+                factory.create(value).use {
+                    WinRTPlatformApi.addRefRaw(it.abi)
+                    retained.add(it.abi)
+                }
+            }
+            repeat(8) { factory.create(42).close() }
+            retained.forEachIndexed { value, pointer ->
+                assertEquals(1u, probeValueBox(pointer))
+                assertEquals(value, WinRTReferenceProjection.fromAbi(pointer, IID.NullableInt))
+            }
+        } finally {
+            retained.forEach { WinRTPlatformApi.releaseRaw(it) }
+        }
+        retained.forEach { assertNull(probeValueBox(it)) }
+    }
+
+    @Test
     fun expired_weak_and_copied_argument_cannot_reach_a_reused_box() {
         if (!PlatformValueBox.available || FeatureSwitches.traceCcw) return
         val factory = WinRTReferenceProjection.prepareStructArgument<Int>(IID.NullableInt)

@@ -94,20 +94,13 @@ internal expect inline fun callTemporaryAsync(
 ): RawAddress
 
 private suspend fun awaitDirectAction(receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean) =
-    awaitDirect<Unit>(receiver, slot, arg, hasArg, null) {
-        adoptAction(it, WinRTObjectReferenceMarshalingType.Standard).await()
-    }
+    awaitDirectOperation<Unit>(receiver, slot, arg, hasArg, null)
 
-private suspend fun <T : Any> awaitDirectOperation(
-    receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, reader: TemporaryOperationReader<T>,
-): T = awaitDirect(receiver, slot, arg, hasArg, reader) {
-    reader.adopt(it, WinRTObjectReferenceMarshalingType.Standard).await()
-}
-
+// Keep both shapes in a generic tail call. Specializing the suspend body
+// for Unit makes the JVM backend spill a continuation across the await.
 @Suppress("UNCHECKED_CAST")
-private suspend inline fun <T : Any> awaitDirect(
+private suspend fun <T : Any> awaitDirectOperation(
     receiver: IWinRTObject, slot: Int, arg: UInt, hasArg: Boolean, reader: TemporaryOperationReader<T>?,
-    standard: (RawComPtr) -> T,
 ): T {
     val job = currentCoroutineContext()[Job]
     val active = job?.isActive ?: true
@@ -137,9 +130,17 @@ private suspend inline fun <T : Any> awaitDirect(
     }
     require(!PlatformAbi.isNull(pointer)) { "Required value was null." }
     val raw = pointer.asRawComPtr()
-    if (status == ASYNC_STANDARD) return standard(raw)
+    if (status == ASYNC_STANDARD) {
+        val mode = WinRTObjectReferenceMarshalingType.Standard
+        if (reader != null) return reader.adopt(raw, mode).await()
+        return awaitStandardAction<T>(raw)
+    }
     return awaitOwnedAgile(raw, reader, job, active, status)
 }
+
+@Suppress("UNCHECKED_CAST")
+private suspend fun <T : Any> awaitStandardAction(raw: RawComPtr): T =
+    adoptAction(raw, WinRTObjectReferenceMarshalingType.Standard).await() as T
 
 private fun failAsyncRead(payload: Long, hr: Int, tag: Int, job: Job?): Nothing {
     try {

@@ -123,13 +123,10 @@ open class WinRTEvent<T : Any> private constructor(
 
     private fun recordRegistration(handler: T, token: EventRegistrationToken): EventRegistrationToken {
         // Subscribe can reenter add/remove, so read the current state afterwards.
-        if (this !is SourceEvent && handler !is Registrations<*> && registrations.value == null &&
-            initialClaim.compareAndSet(null, if (this is TableEvent) Unit else token)
-        ) {
-            // The handler CAS publishes the plain Long. A competing writer can
-            // publish a SmallRegistrations instead, but never another bare handler.
-            if (this is TableEvent) initialTokenValue = token.value
-            if (registrations.compareAndSet(null, handler)) return token
+        if (this !is SourceEvent && handler !is Registrations<*> && registrations.value == null) {
+            val claimed = if (this is TableEvent) claimInitialToken(token.value)
+                else initialClaim.compareAndSet(null, token)
+            if (claimed && registrations.compareAndSet(null, handler)) return token
         }
         if (registrations.value == null && registrations.compareAndSet(null, SmallRegistrations(handler, token))) {
             return token
@@ -551,7 +548,12 @@ open class WinRTEvent<T : Any> private constructor(
         table: EventRegistrationTokenTable<T>,
         receiver: Any?,
     ) : WinRTEvent<T>(table, null, null, receiver) {
-        var initialTokenValue = 0L
+        // The table always issues a nonzero type hash. Reserve the bits once,
+        // even if promotion wins, so a stale reader cannot observe another
+        // token paired with the same bare handler.
+        private val initialToken = atomic(0L)
+        val initialTokenValue get() = initialToken.value
+        fun claimInitialToken(value: Long): Boolean = initialToken.compareAndSet(0L, value)
 
         @Suppress("UNCHECKED_CAST")
         private val table get() = backend as EventRegistrationTokenTable<T>

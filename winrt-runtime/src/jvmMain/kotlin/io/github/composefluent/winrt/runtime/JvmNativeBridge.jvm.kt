@@ -64,8 +64,9 @@ internal object JvmNativeBridge {
             }
         }
 
+        @JvmField val abiVersion = bind("bridge_abi_version", JAVA_INT).invokeExact() as Int
         init {
-            check(bind("bridge_abi_version", JAVA_INT).invokeExact() as Int == 6)
+            check(abiVersion == 7)
         }
 
         val supportsStringBoxes = symbols.find("kw_value_box_hstring_mask").isPresent
@@ -82,7 +83,7 @@ internal object JvmNativeBridge {
         @JvmField val asyncCall = bind("async_call_and_try_complete", JAVA_INT,
             JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
         @JvmField val asyncPut = bind("async_put_completed", JAVA_INT,
-            JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG)
+            JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT)
         @JvmField val tryCompleted = bind("try_completed", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
         @JvmField val activateInt32 = bind("activate_int32", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
         @JvmField val propertyRead = bind("read_property", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
@@ -166,8 +167,10 @@ internal object JvmNativeBridge {
     fun asyncCall(receiver: Long, slot: Int, arg: Int, hasArg: Int, scalar: Int, allow: Int, storage: Long): Int =
         BridgeHandles.asyncCall.invokeExact(receiver, slot, arg, hasArg, scalar, allow, storage) as Int
 
-    fun asyncPut(op: Long, iid: Guid, id: Long, callback: Long): Int =
-        BridgeHandles.asyncPut.invokeExact(op, iid.abiLowBits, iid.abiHighBits, id, callback) as Int
+    val abiVersion get() = BridgeHandles.abiVersion
+
+    fun asyncPut(op: Long, iid: Guid, id: Long, callback: Long, mode: Int): Int =
+        BridgeHandles.asyncPut.invokeExact(op, iid.abiLowBits, iid.abiHighBits, id, callback, mode) as Int
 
     fun tryCompleted(address: Long, slot: Int, scalar: Int, storage: Long): Int =
         BridgeHandles.tryCompleted.invokeExact(address, slot, scalar, storage) as Int

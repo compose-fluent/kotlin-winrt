@@ -13,6 +13,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_ref
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_and_qi_default
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_retain_delegate
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_supports_interface
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_try_query_interface
 import kotlinx.cinterop.addressOf
@@ -131,6 +132,19 @@ internal actual inline fun <T> withResolvedInterfaceResult(
         interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
     )
     return consume(result.getIntAt(2), RawAddress(result.getLongAt(0)))
+}
+
+internal actual fun retainBorrowedDelegate(pointer: RawComPtr): WinRTObjectReferenceMarshalingType {
+    val result = kotlin_winrt_retain_delegate(pointer.value.toULong())
+    val code = result.getIntAt(2)
+    if (code < 0) {
+        val marshal = RawAddress(result.getLongAt(0))
+        if (marshal == RawAddress.Null) throwNullNativePointer() // No AddRef was possible.
+        ComWrappersSupport.withProjectionFailureCleanup(pointer.asRawAddress()) {
+            throwOwnedInterfaceResultFailure(code, marshal, "IMarshal.GetUnmarshalClass")
+        }
+    }
+    return if (code != 0) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Standard
 }
 
 internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
@@ -430,9 +444,9 @@ internal actual inline fun callTemporaryAsync(
     return consume(result.getLongAt(0), result.getIntAt(2), result.getIntAt(3))
 }
 
-internal actual fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long) {
+internal actual fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long, mode: Int) {
     WinRTPlatformApi.checkSucceededRaw(kw_async_put_completed(raw.value.toULong(), iid.abiLowBits.toULong(),
-        iid.abiHighBits.toULong(), id, staticCFunction(::dispatchAsyncHandler).rawValue.toLong().toULong()))
+        iid.abiHighBits.toULong(), id, staticCFunction(::dispatchAsyncHandler).rawValue.toLong().toULong(), mode))
 }
 
 // Only GetResults (including its decoding) is subject to the second cancellation
@@ -2256,6 +2270,12 @@ private fun tryActivateDefaultInstance(
     }
 }
 
+@GCUnsafeCall("kotlin_winrt_try_box_scalar")
+private external fun tryBoxScalar(type: Long, bits: Long): Long
+
+@GCUnsafeCall("kotlin_winrt_try_box_bytes")
+private external fun tryBoxBytes(type: Long, payload: Long): Long
+
 internal actual object PlatformValueBox {
     actual val available get() = true
 
@@ -2263,16 +2283,28 @@ internal actual object PlatformValueBox {
         kw_value_box_type_create(ids, name, size, property, slot, flags, staticCFunction(::dispatchValueBox).rawValue.toLong())
 
     actual fun release(type: Long) = kw_value_box_type_release(type)
-    actual fun scalar(type: Long, bits: Long) = kw_value_box_create_scalar(type, bits)
-    actual fun bytes(type: Long, payload: Long) = kw_value_box_create_bytes(type, payload)
+    actual fun scalar(type: Long, bits: Long) = tryBoxScalar(type, bits).let {
+        if (it != 0L) it else kw_value_box_create_scalar(type, bits)
+    }
+    actual fun bytes(type: Long, payload: Long) = tryBoxBytes(type, payload).let {
+        if (it != 0L) it else kw_value_box_create_bytes(type, payload)
+    }
     actual fun table(index: Int) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_table(index)
     actual fun payload(candidate: Long, type: Long) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_payload(candidate, type)
     actual fun probe(type: Long, candidate: Long) = kw_value_box_probe(type, candidate)
 }
 
 internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
-    if (!hasEmbeddedOwner && !comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
-    return readOwnedAbiResult { active ->
+    // An embedded receiver already has an agile pointer. Reserve that lease
+    // directly and retain the normal cleanup for a reentrant close.
+    val state = if (hasEmbeddedOwner) {
+        beginEmbeddedCall()
+        null
+    } else {
+        if (!comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
+        beginCallWithState()
+    }
+    return readReservedOwnedAbiResult(state) { active ->
         val result = kotlin_winrt_get_weak_reference(active.asRawAddress().value.toULong())
         val hr = result.getIntAt(2)
         val pointer = RawAddress(result.getLongAt(0))

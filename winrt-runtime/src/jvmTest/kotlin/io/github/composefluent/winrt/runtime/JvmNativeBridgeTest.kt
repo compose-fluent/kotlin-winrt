@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
+import kotlinx.coroutines.runBlocking
 
 class JvmNativeBridgeTest {
     @Test
@@ -20,7 +22,21 @@ class JvmNativeBridgeTest {
         if (System.getProperty("kotlin.winrt.jvmBridge") == "off") {
             assertTrue(!PlatformValueBox.available)
         } else if (PlatformRuntime.isWindows) {
+            assertEquals(7, JvmNativeBridge.abiVersion)
             assertTrue(JvmNativeBridge.supportsStringBoxes)
+        }
+    }
+
+    @Test
+    fun unretained_native_handler_reports_final_release_without_invocation() = runBlocking {
+        if (!JvmNativeBridge.isAvailable) return@runBlocking
+        val f = DirectAgileAsyncAwaitTest.Fixture()
+        f.run { receiver ->
+            f.register = { 0 }
+            val failure = assertFailsWith<IllegalStateException> {
+                awaitTemporaryAsyncOperation(receiver, 6, f.reader)
+            }
+            assertEquals("Completed handler was released without invocation", failure.message)
         }
     }
 

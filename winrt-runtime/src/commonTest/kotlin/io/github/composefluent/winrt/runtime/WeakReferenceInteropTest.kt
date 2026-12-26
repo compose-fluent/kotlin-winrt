@@ -245,6 +245,26 @@ class WeakReferenceInteropTest {
     }
 
     @Test
+    fun repeated_constructors_share_the_weak_rcw_but_retarget_independently() {
+        FakeWeakReferenceHost.create().use { host ->
+            val target = host.createProjectedTarget()
+            try {
+                val first = WeakReference(target)
+                val second = WeakReference(target)
+                first.setTarget(null)
+                assertNull(first.tryGetTarget())
+                assertSame(target, second.tryGetTarget())
+                assertTrue(second.matchesTarget(target))
+                assertEquals(1, host.weakReferenceOwnedBalance)
+                assertEquals(1, host.weakReferenceQueryInterfaceCalls)
+                second.setTarget(null)
+            } finally {
+                target.nativeObject.close()
+            }
+        }
+    }
+
+    @Test
     fun set_target_preserves_shared_native_weak_reference_ownership() {
         // CsWinRT WeakReference.SetTarget replaces its shared IWeakReference RCW field.
         // It must not dispose the RCW while another managed owner still holds it.

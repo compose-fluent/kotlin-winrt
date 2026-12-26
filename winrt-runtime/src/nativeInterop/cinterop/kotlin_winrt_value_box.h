@@ -56,18 +56,36 @@ static int vb_equal(const GUID *a, const GUID *b) {
     return memcmp(a, b, sizeof(GUID)) == 0;
 }
 
+/* The two low bits pin independent inline boxes. A setter can retain its
+   previous value until it has taken the next one. The descriptor owner and
+   the overflow list each hold VB_TYPE_PIN. */
+enum { VB_TYPE_PIN = 4 };
+static void *const *vb_table(int index);
+static void vb_init_box(kw_value_box *b, kw_value_box_type *t) {
+    b->type = t;
+    b->ref_vtable = vb_table(0);
+    b->prop_vtable = vb_table(1);
+    b->source = vb_table(2);
+    b->stringable = vb_table(3);
+    b->custom = vb_table(4);
+    b->tracker = vb_table(5);
+}
+
 KW_BOX_API int64_t kw_value_box_type_create(int64_t ids, int64_t name, int32_t size,
         int32_t property, int32_t slot, int32_t flags, int64_t callback) {
     if (!ids || !callback || size < 1 || size > 32) return 0;
     uint32_t mask = ((uint32_t)flags >> 3) & 0xFu;
     if (mask >> (size / 8)) return 0;
-    kw_value_box_type *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t));
+    kw_value_box_type *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t) + 2 * sizeof(kw_value_box));
     if (!t) return 0;
     if (name && FAILED(WindowsDuplicateString((HSTRING)name, &t->runtime_class_name))) {
         HeapFree(GetProcessHeap(), 0, t);
         return 0;
     }
-    t->references = 1;
+    t->references = VB_TYPE_PIN;
+    kw_value_box *slots = (kw_value_box *)(t + 1);
+    vb_init_box(slots, t);
+    vb_init_box(slots + 1, t);
     memcpy(t->ids, (void *)ids, sizeof(t->ids));
     t->payload_size = (uint32_t)size;
     t->hstring_mask = mask;
@@ -80,18 +98,26 @@ KW_BOX_API int64_t kw_value_box_type_create(int64_t ids, int64_t name, int32_t s
     return (int64_t)t;
 }
 
-KW_BOX_API void kw_value_box_type_release(int64_t address) {
-    kw_value_box_type *t = (kw_value_box_type *)address;
-    if (InterlockedDecrement64(&t->references)) return;
-    t->cold(address, 0, -1, 0, 0, 0);
+static void vb_unpin(kw_value_box_type *t, LONG64 pin) {
+    if (InterlockedExchangeAdd64(&t->references, -pin) != pin) return;
+    t->cold((int64_t)t, 0, -1, 0, 0, 0);
     while (t->idle_count) HeapFree(GetProcessHeap(), 0, t->idle[--t->idle_count]);
     WindowsDeleteString(t->runtime_class_name);
     HeapFree(GetProcessHeap(), 0, t);
 }
 
+KW_BOX_API void kw_value_box_type_release(int64_t address) {
+    vb_unpin((kw_value_box_type *)address, VB_TYPE_PIN);
+}
+
 /* Diagnostic probes may receive already released addresses. Never dereference the candidate. */
 KW_BOX_API int32_t kw_value_box_probe(int64_t address, int64_t candidate) {
     kw_value_box_type *t = (kw_value_box_type *)address;
+    kw_value_box *slots = (kw_value_box *)(t + 1);
+    for (int i = 0; i < 2; ++i) {
+        if ((int64_t)&slots[i] == candidate || (int64_t)&slots[i].prop_vtable == candidate)
+            return (int32_t)slots[i].ref_count;
+    }
     int32_t result = 0;
     AcquireSRWLockShared(&t->lock);
     for (kw_value_box *b = t->live; b; b = b->next) {
@@ -140,6 +166,13 @@ static ULONG vb_drop(kw_value_box *b) {
         b->ftm = NULL;
     }
     if (t->hstring_mask) vb_clear_strings(b->payload, t->hstring_mask);
+    /* Publish the slot only after weak detachment and payload cleanup.
+       The last unpin can free both b and t. */
+    kw_value_box *slots = (kw_value_box *)(t + 1);
+    if (b == slots || b == slots + 1) {
+        vb_unpin(t, b == slots ? 1 : 2);
+        return 0;
+    }
     AcquireSRWLockExclusive(&t->lock);
     *b->link = b->next;
     if (b->next) b->next->link = b->link;
@@ -386,7 +419,21 @@ KW_BOX_API int64_t kw_value_box_payload(int64_t candidate, int64_t type) {
     return (int64_t)b->type == type ? (int64_t)b->payload : 0;
 }
 
+/* Bounded, nonblocking leaf. A lost race goes to the regular pool. */
+static inline kw_value_box *vb_try_inline(kw_value_box_type *t) {
+    LONG64 pins = t->references;
+    if ((pins & 3) == 3) return NULL;
+    int index = (int)(pins & 1);
+    LONG64 updated = pins | (1LL << index);
+    if (InterlockedCompareExchange64(&t->references, updated, pins) != pins) return NULL;
+    kw_value_box *b = (kw_value_box *)(t + 1) + index;
+    b->ref_count = 1;
+    return b;
+}
+
 static kw_value_box *vb_checkout(kw_value_box_type *t) {
+    kw_value_box *slot = vb_try_inline(t);
+    if (slot) return slot;
     AcquireSRWLockExclusive(&t->lock);
     kw_value_box *b;
     if (t->idle_count) b = t->idle[--t->idle_count];
@@ -396,17 +443,11 @@ static kw_value_box *vb_checkout(kw_value_box_type *t) {
             ReleaseSRWLockExclusive(&t->lock);
             return NULL;
         }
-        b->type = t;
-        b->ref_vtable = vb_table(0);
-        b->prop_vtable = vb_table(1);
-        b->source = vb_table(2);
-        b->stringable = vb_table(3);
-        b->custom = vb_table(4);
-        b->tracker = vb_table(5);
+        vb_init_box(b, t);
     }
     /* The nonempty live list owns one type reference. Both transitions
        happen under the pool lock, independent of the descriptor owner. */
-    if (!t->live) InterlockedIncrement64(&t->references);
+    if (!t->live) InterlockedExchangeAdd64(&t->references, VB_TYPE_PIN);
     b->ref_count = 1;
     b->link = &t->live;
     b->next = t->live;

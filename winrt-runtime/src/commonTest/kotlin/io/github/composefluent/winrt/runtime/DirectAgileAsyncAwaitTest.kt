@@ -1,6 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -13,12 +14,13 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 
 class DirectAgileAsyncAwaitTest {
-    private class Fixture {
+    internal class Fixture(private val action: Boolean = false) {
         val reader = TemporaryOperationReaders.int32
-        val iid = WinRTAsyncOperationReference.interfaceId(reader.signature)
+        val iid = if (action) WinRTAsyncInterfaceIds.IAsyncAction else WinRTAsyncOperationReference.interfaceId(reader.signature)
         var status = WinRTAsyncStatus.Started
         var reads = 0
-        var results = 0
+        private val resultCount = atomic(0)
+        val results get() = resultCount.value
         var failResults = false
         var register: (RawAddress) -> Int = { error("Unexpected registration") }
         val cancels = atomic(0)
@@ -46,8 +48,11 @@ class DirectAgileAsyncAwaitTest {
         private val put = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) {
             register(it.single() as RawAddress)
         }
-        private val getResults = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) {
-            results++
+        private val getResults = if (action) WinRTInspectableMethodDefinition(ComMethodSignatures.HResult) {
+            resultCount.incrementAndGet()
+            if (failResults) installFailure() else 0
+        } else WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) {
+            resultCount.incrementAndGet()
             PlatformAbi.writeInt32(it.single() as RawAddress, 42)
             if (failResults) installFailure() else 0
         }
@@ -57,9 +62,9 @@ class DirectAgileAsyncAwaitTest {
             WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
         ), defaultInterfaceId = iid)
 
-        fun complete(handler: RawAddress) {
+        fun complete(handler: RawAddress, sender: RawAddress = RawAddress.Null, terminal: WinRTAsyncStatus = WinRTAsyncStatus.Completed) {
             WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(handler.asRawComPtr(), 3,
-                RawAddress.Null, WinRTAsyncStatus.Completed.abiValue))
+                sender, terminal.abiValue))
         }
 
         suspend fun run(block: suspend (IWinRTObject) -> Unit) {
@@ -79,6 +84,78 @@ class DirectAgileAsyncAwaitTest {
                 }
             }
             assertEquals(0, host.currentReferenceCount())
+        }
+    }
+
+    @Test
+    fun completed_sender_reads_once_and_preserves_get_results_failure() = runBlocking {
+        val previous = WinRTPlatformApi.borrowRestrictedErrorInfoRaw()
+        try {
+            for (action in listOf(false, true)) {
+                val f = Fixture(action)
+                f.run { receiver ->
+                    var terminal = WinRTAsyncStatus.Completed
+                    f.register = { handler ->
+                        val sender = checkNotNull(f.host.tryCreateDetachedReference(f.iid))
+                        try {
+                            f.complete(handler, sender, terminal)
+                        } finally {
+                            WinRTPlatformApi.releaseRaw(sender)
+                        }
+                        0
+                    }
+                    suspend fun awaitResult() {
+                        if (action) awaitTemporaryAsyncAction(receiver, 6)
+                        else assertEquals(42, awaitTemporaryAsyncOperation(receiver, 6, f.reader))
+                    }
+                    awaitResult()
+                    assertEquals(1, f.results)
+                    f.failResults = true
+                    for (status in listOf(WinRTAsyncStatus.Completed, WinRTAsyncStatus.Error)) {
+                        terminal = status
+                        val failure = assertFailsWith<WinRTRuntimeException> { awaitResult() }
+                        assertEquals(KnownHResults.E_ACCESSDENIED, failure.hResult)
+                        assertEquals("async failure", failure.restrictedErrorInfo?.description)
+                    }
+                    terminal = WinRTAsyncStatus.Canceled
+                    assertFailsWith<CancellationException> { awaitResult() }
+                    assertEquals(2, f.results)
+                }
+            }
+        } finally {
+            WinRTPlatformApi.setRestrictedErrorInfoRaw(previous ?: RawAddress.Null)
+            if (previous != null) WinRTPlatformApi.releaseRaw(previous)
+        }
+    }
+
+    @Test
+    fun concurrent_completion_drains_fast_slots_and_overflow() = runBlocking {
+        withTimeout(60_000) {
+            val f = Fixture()
+            f.run { receiver ->
+                val handlers = mutableListOf<RawAddress>()
+                f.register = {
+                    WinRTPlatformApi.addRefRaw(it)
+                    handlers.add(it)
+                    0
+                }
+                val waiters = List(96) {
+                    launch(start = CoroutineStart.UNDISPATCHED) {
+                        assertEquals(42, awaitTemporaryAsyncOperation(receiver, 6, f.reader))
+                    }
+                }
+                assertEquals(96, AsyncHandlerSlots.live)
+                handlers.map { handler ->
+                    launch(Dispatchers.Default) {
+                        try {
+                            f.complete(handler)
+                        } finally {
+                            WinRTPlatformApi.releaseRaw(handler)
+                        }
+                    }
+                }.forEach { it.join() }
+                waiters.forEach { it.join() }
+            }
         }
     }
 

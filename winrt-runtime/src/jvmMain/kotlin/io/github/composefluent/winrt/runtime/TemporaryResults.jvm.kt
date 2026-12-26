@@ -33,16 +33,17 @@ internal fun checkedAsyncPointer(hr: Int, pointer: RawAddress): RawAddress {
 }
 
 private object AsyncUpcall {
-    @JvmStatic private fun invoke(id: Long, status: Int) = dispatchAsyncHandler(id, status)
-    private val descriptor = FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_INT)
+    @JvmStatic private fun invoke(id: Long, status: Int, hr: Int, bits: Long, resultsRead: Int) =
+        dispatchAsyncHandler(id, status, hr, bits, resultsRead)
+    private val descriptor = FunctionDescriptor.ofVoid(JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_INT)
     val address = Linker.nativeLinker().upcallStub(
         MethodHandles.lookup().findStatic(javaClass, "invoke", descriptor.toMethodType()), descriptor, Arena.global(),
     ).address()
 }
 
-internal actual fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long) {
+internal actual fun putDirectHandler(raw: RawComPtr, iid: Guid, id: Long, mode: Int) {
     if (JvmNativeBridge.isAvailable) {
-        WinRTPlatformApi.checkSucceededRaw(JvmNativeBridge.asyncPut(raw.value, iid, id, AsyncUpcall.address))
+        WinRTPlatformApi.checkSucceededRaw(JvmNativeBridge.asyncPut(raw.value, iid, id, AsyncUpcall.address, mode))
     } else putManagedAsyncHandler(raw, iid, id)
 }
 

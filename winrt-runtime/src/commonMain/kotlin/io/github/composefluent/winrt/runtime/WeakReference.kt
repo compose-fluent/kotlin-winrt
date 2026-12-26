@@ -179,6 +179,10 @@ internal object WeakReferenceInterop {
             }
         }
 
+        return tryCreateUnwrappedWeakReference(target)
+    }
+
+    private fun tryCreateUnwrappedWeakReference(target: Any): IWinRTObject? {
         val unwrapped = ComWrappersSupport.tryUnwrapObject(target) ?: return null
         return unwrapped.use { reference ->
             reference.tryGetProjectedWeakReference()

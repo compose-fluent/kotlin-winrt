@@ -591,8 +591,20 @@ static inline kotlin_winrt_query_result kw_async_call_and_try_complete(uint64_t 
     kw_async_result result = kw_async_call(receiver, slot, arg, has_arg, scalar, allow);
     return (kotlin_winrt_query_result){ result.payload, (uint32_t)result.hr | ((uint64_t)result.status << 32) };
 }
-static inline int32_t kw_async_put_completed(uint64_t op, uint64_t lo, uint64_t hi, int64_t id, uint64_t callback) {
-    return kw_async_register(op, lo, hi, id, callback);
+static inline int32_t kw_async_put_completed(uint64_t op, uint64_t lo, uint64_t hi, int64_t id, uint64_t callback, int32_t mode) {
+    return kw_async_register(op, lo, hi, id, callback, mode);
+}
+
+/* AddRef and the agility probe can both reenter Kotlin. Keep one ordinary
+ * cinterop transition and preserve the marshal error until Kotlin captures it. */
+static inline kotlin_winrt_query_result kotlin_winrt_retain_delegate(uint64_t address) {
+    IUnknown *object = (IUnknown *)(uintptr_t)address;
+    if (!object || !object->lpVtbl || !object->lpVtbl->AddRef)
+        return (kotlin_winrt_query_result){ 0, (uint32_t)E_POINTER };
+    object->lpVtbl->AddRef(object);
+    uint64_t failed = 0;
+    int32_t code = kw_probe_agility(address, &failed);
+    return (kotlin_winrt_query_result){ failed, (uint32_t)code };
 }
 
 static inline kotlin_winrt_query_result kotlin_winrt_classify_agility(uint64_t address) {

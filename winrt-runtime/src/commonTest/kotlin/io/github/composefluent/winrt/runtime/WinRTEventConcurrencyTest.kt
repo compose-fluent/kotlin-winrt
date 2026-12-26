@@ -17,6 +17,27 @@ import windows.foundation.EventRegistrationToken
 @OptIn(ExperimentalAtomicApi::class)
 class WinRTEventConcurrencyTest {
     @Test
+    fun competing_table_adds_keep_the_first_token_paired_with_its_handler() {
+        repeat(32) {
+            val table = EventRegistrationTokenTable.create<Int>()
+            val event = winRTAuthoredTableEvent(table, null)
+            val tokens = LongArray(2)
+            runReferenceContentionWorkers(2) { index ->
+                tokens[index] = event.add(index).value
+            }
+            assertTrue(event.remove(0))
+            assertEquals(1, table.handlerSnapshot?.singleHandler)
+            event.remove(EventRegistrationToken(tokens[1]))
+            assertEquals(null, table.handlerSnapshot)
+            val next = event.add(0)
+            event.remove(EventRegistrationToken(tokens[0]))
+            assertEquals(0, table.handlerSnapshot?.singleHandler)
+            event.remove(next)
+            assertEquals(null, table.handlerSnapshot)
+        }
+    }
+
+    @Test
     fun competing_first_handlers_always_publish_their_own_token() {
         val tokens = longArrayOf(0L, Long.MIN_VALUE, -1L, Long.MAX_VALUE)
         repeat(64) {
