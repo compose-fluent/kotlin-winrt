@@ -1,7 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
-import kotlin.random.Random
 import kotlin.reflect.KClass
 import windows.foundation.EventRegistrationToken
 
@@ -35,10 +34,6 @@ class EventRegistrationTokenTable<T : Any> private constructor(
     private val published = atomic<EventRegistrationTokenTableSnapshot<T>?>(null)
     private val lock = atomic<EventRegistrationLock?>(null)
     private var tokens: MutableMap<Int, T>? = null
-    // Zero is an unused cursor. Its first published value carries a high bit
-    // outside the token's 32-bit range, including when the next low word is zero.
-    private val tokenCursor = atomic(0L)
-
     @PublishedApi
     internal fun snapshotForInvocation(): EventRegistrationTokenTableSnapshot<T>? = published.value
 
@@ -73,14 +68,9 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         }
     }
 
-    private fun reserveToken(): Int {
-        if (tokenCursor.value == 0L) {
-            val first = Random.nextInt()
-            val next = (1L shl 32) or (first + 1).toUInt().toLong()
-            if (tokenCursor.compareAndSet(0L, next)) return first
-        }
-        return tokenCursor.getAndIncrement().toInt()
-    }
+    // One sequence across tables. The locked collision checks below also
+    // protect long-lived entries when the low word wraps.
+    private fun reserveToken(): Int = sequence.incrementAndGet()
 
     // Like C++/WinRT event, raises keep the immutable handler snapshot they
     // observed. Only two simultaneously live registrations require a dictionary
@@ -89,7 +79,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         var token = reservedToken
         val entries = tokens
         if (entries != null) {
-            while (entries.containsKey(token)) token = tokenCursor.getAndIncrement().toInt()
+            while (entries.containsKey(token)) token = reserveToken()
             entries[token] = handler
             published.value = composeHandlerSnapshot(entries)
             return@withEventRegistrationLock composeTokenValue(delegateTypeHash, token)
@@ -97,7 +87,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
 
         val single = published.value as? SingleRegistration<T> ?: return@withEventRegistrationLock 0L
         val previous = checkNotNull(single.singleHandler)
-        while (token == single.token) token = tokenCursor.getAndIncrement().toInt()
+        while (token == single.token) token = reserveToken()
         val dictionary = linkedMapOf<Int, T>()
         dictionary[single.token] = previous
         dictionary[token] = handler
@@ -156,6 +146,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
     }
 
     companion object {
+        private val sequence = atomic(0)
         private val emptyDictionarySnapshot = EventRegistrationTokenTableSnapshot<Nothing>()
         private const val zeroHashReplacement = 0x5FC74196
 

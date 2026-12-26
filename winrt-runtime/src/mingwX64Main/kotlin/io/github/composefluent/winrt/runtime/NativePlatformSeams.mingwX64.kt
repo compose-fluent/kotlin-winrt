@@ -7,6 +7,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_and_qi_default
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_supports_interface
@@ -16,7 +17,7 @@ import kotlinx.cinterop.usePinned
 import platform.posix.memcpy
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_current_context_token
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_current_object_context
-import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_put_type_name
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_put_type_name_abi
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_query_interface_result
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_interface_result_at_slot
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_read_queried_reference_scalar
@@ -66,6 +67,11 @@ import kotlinx.cinterop.reinterpret
 import kotlinx.cinterop.set
 import kotlinx.cinterop.sizeOf
 import kotlinx.cinterop.staticCFunction
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_type_create
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_type_release
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_create_scalar
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_create_bytes
+import io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_probe
 import kotlinx.cinterop.toCPointer
 import kotlinx.cinterop.toKString
 import kotlinx.cinterop.value
@@ -134,15 +140,24 @@ internal actual fun classifyComAgility(pointer: RawComPtr): Boolean {
     return code != 0
 }
 
+internal actual fun createTypeNameInput(name: String, kind: Int): TypeNameInput {
+    val block = PlatformAbi.allocateBytesOwned(typeNameCharsOffset + (name.length + 1L) * 2, 8)
+    try {
+        block.writeTerminatedUtf16(typeNameCharsOffset, name)
+        initializeTypeNameInput(block.pointer, name.length, kind)
+    } catch (failure: Throwable) {
+        block.close()
+        throw failure
+    }
+    return TypeNameInput(block.pointer, createCleaner(block) { it.close() })
+}
+
 internal actual fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?) {
     val name = TypeProjection.resolveManagedTypeName(value)
     val hr = try {
-        kotlin_winrt_put_type_name(
-            instance.value.toULong(), slot, winRTStringAddress(name.pinnedName, name.length).value.toULong(),
-            name.length.toUInt(), name.kind.ordinal,
-        )
+        kotlin_winrt_put_type_name_abi(instance.value.toULong(), slot, name.input.abi.value.toULong())
     } finally {
-        winRTKeepAlive(name.pinnedName)
+        winRTKeepAlive(name)
     }
     WinRTPlatformApi.checkSucceededRaw(hr)
 }
@@ -2174,4 +2189,40 @@ internal actual fun tryActivateDefaultInstance(
     factory: ActivationFactoryReference,
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
-): IInspectableReference? = null
+): IInspectableReference? {
+    if (marshalingType !== WinRTObjectReferenceMarshalingType.Agile || interfaceId == IID.IInspectable) return null
+    return acquireNativeStructScratchFrame(16, 8).use { frame ->
+        val tracker = IID.IReferenceTracker
+        frame.writePointerAt(8, RawAddress.Null)
+        try {
+            val result = factory.readOwnedAbiResult { active ->
+                val hr = kotlin_winrt_activate_and_qi_default(
+                    active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
+                    tracker.abiLowBits.toULong(), tracker.abiHighBits.toULong(), frame.pointer.value.toULong(),
+                )
+                val output = frame.readPointerAt(0)
+                if (hr < 0) throwOwnedInterfaceResultFailure(hr, output,
+                    if (frame.readPointerAt(8).value == 0L) "IActivationFactory.ActivateInstance" else "IUnknown.QueryInterface")
+                output
+            }
+            ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame)
+        } finally {
+            val unclaimed = frame.readPointerAt(8)
+            if (unclaimed.value != 0L) WinRTPlatformApi.releaseRaw(unclaimed)
+        }
+    }
+}
+
+internal actual object PlatformValueBox {
+    actual val available get() = true
+
+    actual fun prepare(ids: Long, name: Long, size: Int, property: Int, slot: Int, flags: Int): Long =
+        kw_value_box_type_create(ids, name, size, property, slot, flags, staticCFunction(::dispatchValueBox).rawValue.toLong())
+
+    actual fun release(type: Long) = kw_value_box_type_release(type)
+    actual fun scalar(type: Long, bits: Long) = kw_value_box_create_scalar(type, bits)
+    actual fun bytes(type: Long, payload: Long) = kw_value_box_create_bytes(type, payload)
+    actual fun table(index: Int) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_table(index)
+    actual fun payload(candidate: Long, type: Long) = io.github.composefluent.winrt.runtime.nativeapi.kw_value_box_payload(candidate, type)
+    actual fun probe(type: Long, candidate: Long) = kw_value_box_probe(type, candidate)
+}

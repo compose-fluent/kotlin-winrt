@@ -32,6 +32,10 @@ open class WinRTEvent<T : Any> private constructor(
     // indexes for lookup by token and removal of the last matching handler.
     private val lockSlot = atomic<EventFacadeLock?>(null)
     private val registrations = atomic<Any?>(null)
+    // A one-shot token reservation lets the handler itself be the first
+    // published entry. Never overwrite the token while a reader can still
+    // observe that handler. Later entries use normal locked bookkeeping.
+    private val initialToken = atomic<EventRegistrationToken?>(null)
 
     // A regular source may claim its first occurrence without allocating a
     // registration list or a lock. Promotion must win the same CAS, even when
@@ -41,7 +45,8 @@ open class WinRTEvent<T : Any> private constructor(
         while (true) {
             val current = registrations.value ?: return null
             if (current is Registrations<*>) return current as Registrations<T>
-            val single = SmallRegistrations(current as T, firstSourceToken)
+            val token = if (this is SourceEvent) firstSourceToken else checkNotNull(initialToken.value)
+            val single = SmallRegistrations(current as T, token)
             if (registrations.compareAndSet(current, single)) return single
         }
     }
@@ -49,7 +54,7 @@ open class WinRTEvent<T : Any> private constructor(
     @Suppress("UNCHECKED_CAST")
     private fun claimFirstSourceHandler(expected: T? = null): T? {
         val first = registrations.value ?: return null
-        if (first is Registrations<*> || this is XamlSourceEvent) return null
+        if (first is Registrations<*> || this !is SourceEvent || this is XamlSourceEvent) return null
         // Only a source facade stores the handler directly. Custom equality and
         // XAML lifetime tracking must still run through the locked bookkeeping.
         if (expected != null && (expected !== first || !hasIdentityEventHandlerEquality(first))) return null
@@ -95,6 +100,9 @@ open class WinRTEvent<T : Any> private constructor(
 
     private fun recordRegistration(handler: T, token: EventRegistrationToken): EventRegistrationToken {
         // Subscribe can reenter add/remove, so read the current state afterwards.
+        if (this !is SourceEvent && handler !is Registrations<*> && registrations.value == null &&
+            initialToken.compareAndSet(null, token) && registrations.compareAndSet(null, handler)
+        ) return token
         if (registrations.value == null && registrations.compareAndSet(null, SmallRegistrations(handler, token))) {
             return token
         }
@@ -139,6 +147,15 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(token: EventRegistrationToken) {
         if (token.value == 0L) return
+        // A direct table issues unique tokens and has no custom unsubscribe
+        // callback. A racing promotion and removal compete for the same slot.
+        if (this is TableEvent && token == initialToken.value) {
+            val first = registrations.value
+            if (first != null && first !is Registrations<*> && registrations.compareAndSet(first, null)) {
+                unsubscribeRegistration(token, null)
+                return
+            }
+        }
         val first = if (token == firstSourceToken) claimFirstSourceHandler() else null
         if (first != null) unsubscribeRegistration(token, first)
         else removeRegistered(token, null)
@@ -500,6 +517,20 @@ open class WinRTEvent<T : Any> private constructor(
 
     // CsWinRT EventSourceState<T> owns the target delegate and token directly.
     // Each facade has its own token sequence. The shared native callback can serve several facades.
+    // The compiler has proved both callbacks forward to this same table.
+    // Keep the original captured receiver alive as long as the facade escapes.
+    internal class TableEvent<T : Any>(
+        private val table: EventRegistrationTokenTable<T>,
+        @Suppress("unused") private val receiver: Any?,
+    ) : WinRTEvent<T>(null) {
+        override fun subscribeHandler(handler: T): EventRegistrationToken =
+            publish(handler, table.addEventHandler(handler))
+
+        override fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
+            table.removeEventHandler(token)
+        }
+    }
+
     private open class SourceEvent<T : Any>(private val source: EventSource<T>) :
         WinRTEvent<T>(null), EventSourceTokenIssuer {
         override var sequence: EventSourceTokenSequence? = null
@@ -681,3 +712,7 @@ private const val INITIAL_REGISTRATION_SLOTS = 8
 // Each token returned by add() still has its own identity.
 private val initialSourceTokens = Array(INITIAL_REGISTRATION_SLOTS / 2) { EventRegistrationToken(Long.MIN_VALUE + it) }
 private val firstSourceToken get() = initialSourceTokens[0]
+
+@PublishedApi
+internal fun <T : Any> winRTAuthoredTableEvent(table: EventRegistrationTokenTable<T>, receiver: Any?): WinRTEvent<T> =
+    WinRTEvent.TableEvent(table, receiver)

@@ -870,6 +870,22 @@ class ReferenceTrackerInteropTest {
     }
 
     @Test
+    fun embedded_query_inherits_a_tracker_attached_by_the_query_callback() {
+        FakeReferenceTrackerHost.create().use { host ->
+            val parent = IUnknownReference(IID.IUnknown, host.objectPointer.asRawComPtr())
+            parent.use {
+                host.onInspectableQuery = { assertTrue(parent.tryInitializeReferenceTracker()) }
+                val child = acquireInterfaceReference(parent, IID.IInspectable)
+                assertTrue(parent.hasReferenceTracker)
+                assertTrue(child.hasReferenceTracker)
+            }
+            host.releaseDisconnectedReferenceSources()
+            assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+            assertEquals(2, host.objectReleaseCalls)
+        }
+    }
+
+    @Test
     fun com_object_reference_initializes_and_releases_reference_tracker() {
         FakeReferenceTrackerHost.create().use { host ->
             val reference = IInspectableReference(host.objectPointer.asRawComPtr(), IID.IInspectable)
@@ -1848,6 +1864,7 @@ class ReferenceTrackerInteropTest {
         var failConnect: Boolean = false
         var failSetHost: Boolean = false
         var failManagerQueryWithPointer: Boolean = false
+        var onInspectableQuery: (() -> Unit)? = null
         var onConnect: (() -> Unit)? = null
         var failDisconnect: Boolean = false
         var foundTarget: RawAddress? = null
@@ -1903,7 +1920,7 @@ class ReferenceTrackerInteropTest {
                     else -> objectPointer
                 }
 
-                IID.IInspectable -> objectPointer
+                IID.IInspectable -> objectPointer.also { onInspectableQuery?.invoke() }
 
                 IID.IReferenceTracker -> trackerPointer.also { trackerQueries++ }
                 IID.IReferenceTrackerManager -> managerPointer

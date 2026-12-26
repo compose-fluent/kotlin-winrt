@@ -63,9 +63,7 @@ private fun zeroByteBits(word: Long): Long =
 
 internal actual const val supportsConditionalRcwPublication: Boolean = true
 
-// The initial K/N target precedes the first measurement of the live heap.
-// Allow a fresh process to share its weak entry with the COM owner. After a
-// collection, use the tuned heap target to protect applications with large live sets.
+// Startup-only scheduling for weak identities is independent of delegate ownership.
 @OptIn(ExperimentalStdlibApi::class)
 private object IdentityHeap {
     @Volatile var awaitingFirstCollection = GC.lastGCInfo == null
@@ -82,7 +80,7 @@ private object IdentityHeap {
 }
 
 internal actual val useTableOwnedDelegateResults: Boolean
-    get() = GC.autotune && (IdentityHeap.awaitingFirstCollection || GC.targetHeapBytes <= GC.minHeapBytes)
+    get() = GC.autotune // Per-shard growth budgets follow the surviving owner count.
 
 internal actual class RcwIdentityMap actual constructor() {
     private val shards = Array(RCW_SHARD_COUNT) { NativeRcwIdentityStorage() }
@@ -99,7 +97,7 @@ internal actual class RcwIdentityMap actual constructor() {
 
     actual fun reference(key: Long): RcwIdentityReference? = withShard(key) { store, hash -> store.reference(key, hash) }
     actual fun lookupValue(key: Long, publication: RcwIdentityReaders): Any? =
-        withShard(key) { store, hash -> store.lookupValue(key, hash, publication) }
+        publication.get(key)?.getHotValue() ?: readValue(key, publication)
     actual fun readValue(key: Long, publication: RcwIdentityReaders): Any? =
         withShard(key) { store, hash -> store.readValue(key, hash, publication) }
     actual fun put(key: Long, value: Any): RcwIdentityReference = withShard(key) { store, hash -> store.put(key, hash, value) }
@@ -667,11 +665,6 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
     fun reference(key: Long, hash: Long): RcwIdentityReference? =
         if (needsLookup(key, hash)) withLiveEntry(key, hash) { index, value -> slots.reader(index, value) } else null
-
-    fun lookupValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? {
-        if (!needsLookup(key, hash)) return null
-        return publication.get(key)?.getHotValue() ?: readPresentValue(key, hash, publication)
-    }
 
     // Fold the negative probe into the map's GC frame before Native lowering.
     inline fun readValue(key: Long, hash: Long, publication: RcwIdentityReaders): Any? =

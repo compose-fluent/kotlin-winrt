@@ -6,6 +6,34 @@ interface WinRTProjectedDelegate {
     fun createWinRTDelegateHandle(): WinRTDelegateHandle
 }
 
+// Keep the exact leased reference across reentrant close, owner promotion or wrapper mutation.
+// Only generated native inputs promise an inspectable ABI and a stable native identity.
+@PublishedApi
+internal fun tryBeginInspectableInput(value: Any?): ComObjectReference? {
+    if (value !is WinRTNativeProjectionInput || value !is WinRTObjectBase<*> ||
+        value is WinRTManagedProjectionStateOwner || value is WinRTComposableObject ||
+        value is WinRTProjectedDelegate || !value.hasUnwrappableNativeObject
+    ) return null
+    val reference = value.nativeObject as? InspectableReference ?: return null
+    if (!reference.hasEmbeddedOwner) return null
+    reference.beginEmbeddedCall()
+    return reference
+}
+
+@PublishedApi
+internal fun inspectableInputPointer(reference: ComObjectReference?): RawAddress =
+    reference?.embeddedCallPointer?.asRawAddress() ?: RawAddress.Null
+
+@PublishedApi
+internal fun endInspectableInput(reference: ComObjectReference?) {
+    if (reference == null) return
+    try {
+        reference.endEmbeddedCall()
+    } finally {
+        winRTKeepAlive(reference)
+    }
+}
+
 /** The generated synchronous System.Object call owns this QI reference until its finally block. */
 fun tryAcquireWinRTNativeInspectableInput(value: Any?): RawAddress {
     if (value !is WinRTNativeProjectionInput || value is WinRTManagedProjectionStateOwner ||
@@ -50,13 +78,23 @@ object WinRTObjectMarshaller {
      * Use [createMarshaler] when the result can outlive the call or be abandoned.
      */
     fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
-        createMarshaler(value, declaredReferenceArrayElementType = null, scopedCall = true)
+        tryBorrowInput(value) ?: createMarshaler(value, declaredReferenceArrayElementType = null, scopedCall = true)
+
+    private fun tryBorrowInput(value: Any?): WinRTObjectMarshaler? {
+        val reference = tryBeginInspectableInput(value) ?: return null
+        return try {
+            WinRTObjectMarshaler(inspectableInputPointer(reference)) { endInspectableInput(reference) }
+        } catch (failure: Throwable) {
+            endInspectableInput(reference)
+            throw failure
+        }
+    }
 
     // Arrange cleanup of the owner before using the address. A cache hit is already a lease.
     internal inline fun <R> handOffCallInput(value: Any, accept: (RawAddress, AutoCloseable) -> R): R {
         val cached = tryAcquireManagedInspectableLease(value)
         if (cached != null) return accept(cached.abi, cached)
-        val input = createUncachedMarshaler(value, null, scopedCall = false)
+        val input = tryBorrowInput(value) ?: createUncachedMarshaler(value, null, scopedCall = false)
         return accept(input.abi, input)
     }
 

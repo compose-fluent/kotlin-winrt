@@ -24,6 +24,7 @@ internal data class WinRTValueTypeMetadata(
     val projectedTypeName: String? = null,
     // A generated immutable struct with no padding or owned fields can snapshot its ABI value.
     val isPackedStruct: Boolean = false,
+    val isBlittableStruct: Boolean = false,
 ) {
     // Populated only for built-ins, once a caller needs the type's ABI codec.
     @kotlin.concurrent.Volatile
@@ -41,6 +42,9 @@ internal data class WinRTValueTypeMetadata(
     // can only populate their own generation, never a replacement's cache.
     @kotlin.concurrent.Volatile
     internal var referenceHost: CachedReferenceHostDefinition? = null
+
+    @kotlin.concurrent.Volatile
+    internal var compactBox: CompactValueBox? = null
 
     @kotlin.concurrent.Volatile
     internal var referenceMarshalerHost: CachedReferenceHostDefinition? = null

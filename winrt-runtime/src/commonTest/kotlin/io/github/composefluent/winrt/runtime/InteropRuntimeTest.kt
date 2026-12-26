@@ -10,6 +10,26 @@ import kotlin.test.assertTrue
 
 class InteropRuntimeTest {
     @Test
+    fun sta_dispatch_to_mta_preserves_context_and_callback_failure() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            val expected = Context.getContextToken()
+            assertNotNull(Context.getContextCallback()).use { callback ->
+                runReferenceContentionWorkers(1) {
+                    RuntimeScope.initializeSingleThreaded().use {
+                        assertTrue(expected != Context.getContextToken())
+                        var observed = RawAddress.Null
+                        assertTrue(dispatchForeignContextCallback(callback) { observed = Context.getContextToken() })
+                        assertEquals(expected, observed)
+                        assertTrue(dispatchForeignContextCallbackResult(callback) { error("failure") } < 0)
+                        assertTrue(dispatchForeignContextCallback(callback) {})
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun concurrent_handoff_preparations_preserve_the_owner_and_respect_close() {
         if (!PlatformRuntime.isWindows) return
         // An explicit C++/WinRT make_agile handoff registers on the producer.

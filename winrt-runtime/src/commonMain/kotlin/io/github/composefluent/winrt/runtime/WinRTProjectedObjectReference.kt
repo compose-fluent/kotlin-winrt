@@ -56,10 +56,17 @@ expect abstract class WinRTGeneratedDelegateReference(owner: WinRTObjectReferenc
 // delegate fallback primitive so an inlined class cache hit needs no extra GC root.
 @PublishedApi internal expect fun generatedDelegateIsDisposed(reference: ComObjectReference): Boolean
 
+internal fun constructGeneratedDelegate(
+    pointer: RawComPtr, interfaceId: Guid,
+    factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+): WinRTGeneratedDelegateReference =
+    constructGeneratedDelegate(pointer, interfaceId, WinRTObjectReferenceMarshalingType.Unknown, factory)
+
 /** The owned RCW lookup has already handled ABI null and existing projected identities. */
 internal expect fun constructGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 
@@ -70,6 +77,7 @@ internal expect fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
     invocation: WinRTTemporaryDelegateInvocation? = null,
+    policy: WinRTObjectReferenceMarshalingType = WinRTObjectReferenceMarshalingType.Unknown,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference
 internal expect fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership()

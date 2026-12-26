@@ -58,7 +58,18 @@ class NativeComRefCountTest {
         }
     }
 
-    private fun withBaseCall(block: (BaseCall) -> Unit) = memScoped<Unit> {
+    @Test
+    fun embedded_base_retains_the_source_across_reentrant_close() = withBaseCall(embedded = true) { state ->
+        state.owner.getDefaultInterfaceObjectReference(7).use { base ->
+            assertEquals(true, state.owner.hasEmbeddedOwner)
+            assertEquals(true, base.hasEmbeddedOwner)
+            assertEquals(state.base.rawValue.toLong(), base.pointer.asRawAddress().value)
+            assertEquals(listOf("enter", "closed", "add source", "release source"), state.events)
+        }
+        assertEquals(0, state.count)
+    }
+
+    private fun withBaseCall(embedded: Boolean = false, block: (BaseCall) -> Unit) = memScoped<Unit> {
         val table = allocArray<COpaquePointerVar>(9)
         table[0] = staticCFunction(::baseIdentity)
         table[1] = staticCFunction(::baseAddRef)
@@ -70,7 +81,8 @@ class NativeComRefCountTest {
         val base = allocArray<COpaquePointerVar>(2)
         source[0] = table
         base[0] = table
-        val owner = IUnknownReference(
+        val owner = if (embedded) IUnknownReference(IID.IUnknown, RawAddress(source.rawValue.toLong()).asRawComPtr())
+        else IUnknownReference(
             ComPtr.create(
                 RawAddress(source.rawValue.toLong()).asRawComPtr(),
                 IID.IUnknown,

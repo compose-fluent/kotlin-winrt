@@ -1265,7 +1265,9 @@ internal class WinRTInspectableComObject private constructor(
         }
 
         internal fun findManagedValue(pointer: RawAddress): Any? =
-            platformReadRegisteredManagedValue(pointer.value) { findRegisteredExternalAliasBinding(pointer)?.get() }
+            platformReadRegisteredManagedValue(pointer.value) {
+                readValueBox(pointer) ?: findRegisteredExternalAliasBinding(pointer)?.get()
+            }
 
         internal fun findInspectableInfo(pointer: RawAddress): WinRTInspectableInfoSnapshot? =
             findRegisteredInboundBinding(pointer)?.host?.let { host ->
@@ -1276,7 +1278,7 @@ internal class WinRTInspectableComObject private constructor(
             }
 
         internal fun tryProbeReferenceCount(pointer: RawAddress): UInt? =
-            findRegisteredInboundBinding(pointer)?.host?.tryProbeReferenceCount()
+            findRegisteredInboundBinding(pointer)?.host?.tryProbeReferenceCount() ?: probeValueBox(pointer)
 
         internal fun inspectableBox(
             value: Any?,

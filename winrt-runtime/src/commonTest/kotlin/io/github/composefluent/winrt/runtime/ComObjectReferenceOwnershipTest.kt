@@ -34,7 +34,10 @@ class ComObjectReferenceOwnershipTest {
     fun parent_close_releases_lazy_interfaces_and_tolerates_already_closed_children() {
         var cleanupCount = 0
         val parent = reference { cleanupCount++ }
+        assertTrue(parent.hasEmbeddedOwner)
         val first = acquireInterfaceReference(parent, IID.IInspectable)
+        assertTrue(first.hasEmbeddedOwner)
+        assertTrue(parent.hasEmbeddedOwner)
         val second = acquireInterfaceReference(parent, IID.IInspectable)
         first.close()
         assertEquals(0, cleanupCount)
@@ -78,6 +81,9 @@ class ComObjectReferenceOwnershipTest {
         var cleanupCount = 0
         val parent = reference { cleanupCount++ }
         val independent = parent.queryInterface(IID.IInspectable).getOrThrow()
+        assertTrue(independent is IInspectableReference && independent.hasEmbeddedOwner)
+        parent.tryQueryInterface(IID.IUnknown)!!.use { assertTrue(it.hasEmbeddedOwner) }
+        assertTrue(parent.hasEmbeddedOwner)
 
         parent.close()
         assertEquals(0, cleanupCount)
@@ -137,7 +143,7 @@ class ComObjectReferenceOwnershipTest {
 
     private fun reference(cleanup: () -> Unit): IInspectableReference {
         val host = WinRTInspectableComObject(
-            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())),
+            interfaceDefinitions = listOf(IID.IInspectable, IID.IAgileObject).map { WinRTInspectableInterfaceDefinition(it, emptyList()) },
             defaultInterfaceId = IID.IInspectable,
             runtimeClassName = "test.InterfaceOwnership",
             cleanupAction = { cleanup() },

@@ -1,11 +1,11 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
 import java.lang.foreign.Arena
 import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.lang.ref.Cleaner
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
-import kotlinx.atomicfu.atomic
 
 internal actual val useCompactManagedCcwOwner: Boolean get() = JvmNativeBridge.isAvailable
 
@@ -37,7 +37,7 @@ internal actual fun createCompactManagedCcwOwner(
     val shape = template.descriptor.shape
     val firstIndex = if (firstInterfaceId == null || firstInterfaceId == shape.primaryInterfaceId) shape.primaryInterfaceIndex
         else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
-    val address = template.allocate(value, firstNativeOwner = false)
+    val address = template.descriptor.allocate(value, rooted = false, transferred = false, event = false, borrowReady = true)
     return try {
         JvmCompactManagedOwner(address, template.descriptor, firstIndex)
     } catch (failure: Throwable) {
@@ -83,14 +83,16 @@ private class CompactManagedOwnerDescriptor(
         override fun run() = JvmNativeBridge.compactDestroy(type)
     }
 
-    fun allocate(target: Any, rooted: Boolean, transferred: Boolean, event: Boolean): Long {
+    fun allocate(target: Any, rooted: Boolean, transferred: Boolean, event: Boolean, borrowReady: Boolean = false): Long {
         val slot = CompactHandles.take()
         try {
             slot.event = event
             slot.retired = transferred
             if (!transferred) slot.weak = WeakReference(target)
             if (rooted) slot.strong = target
-            val base = JvmNativeBridge.compactAllocate(type, -slot.id.toLong(), if (rooted) 2L else 1L)
+            slot.borrowReady = borrowReady
+            val initial = if (rooted) 2L else if (borrowReady) managedComBorrowReadyBaseline else 1L
+            val base = JvmNativeBridge.compactAllocate(type, -slot.id.toLong(), initial)
             if (base == 0L) throw OutOfMemoryError("Cannot allocate compact CCW")
             slot.base = base
             slot.descriptor = this // Publish the initialized slot before lending its address.
@@ -238,30 +240,38 @@ private class JvmCompactManagedOwner(
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
     private val firstIndex: Int,
-) : WinRTProjectionMarshaler.PlatformOwned(
+) : CompactCallOwner(
     RawAddress(primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes),
-), CompactManagedCcwOwner {
+) {
     // Every prepared interface record points to the same native count and allocation.
     // The selected interface and its first owned call share this Kotlin object.
     private val address: Long get() = abi.value
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
 
-    private val firstLease = atomic(0)
-    private var baselineAlive = true // descriptor lock
+    private val slot = compactSlot(address)
 
-    // The registry owns this baseline until unlink, including after adoption.
-    override fun targetWasCollected(): Boolean =
-        compactSlot(address).value() == null
+    override fun isUnescapedBorrowBaseline(): Boolean = slot.count() == managedComBorrowReadyBaseline
 
-    // The immutable interface records already belong to the baseline. A retained
-    // state may outlive its target, so verify that lifetime before lending one.
-    override fun tryBorrowAbi(interfaceId: Guid): RawAddress {
-        val index = descriptor.shape.interfaceIndex(interfaceId)
-        if (index < 0) return RawAddress.Null
-        return descriptor.lock.withLock {
-            if (baselineAlive && !targetWasCollected()) interfacePointer(index) else RawAddress.Null
+    override fun finishEscapedOrAdoptedCall(target: Any?) {
+        val host = slot.host ?: descriptor.lock.withLock {
+            slot.changingRoot {
+                slot.host ?: run {
+                    slot.pinEscapedReferences(target)
+                    return
+                }
+            }
         }
+        host.endProjectedCallLease(target)
+    }
+
+    override fun targetWasCollected(): Boolean = slot.value() == null
+
+    override fun pointerFor(interfaceId: Guid): RawAddress {
+        val shape = descriptor.shape
+        if (shape.recordDefinitions[firstIndex].interfaceId == interfaceId) return abi
+        val index = shape.interfaceIndex(interfaceId)
+        return if (index < 0) RawAddress.Null else interfacePointer(index)
     }
 
     override fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress =
@@ -298,33 +308,12 @@ private class JvmCompactManagedOwner(
         }
     }
 
-    override fun tryCreateFirstMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? =
-        descriptor.lock.withLock {
-            if (!baselineAlive || firstLease.value != 0) return@withLock null
-            val shape = descriptor.shape
-            val index = if (shape.recordDefinitions[firstIndex].interfaceId == interfaceId) firstIndex
-                else shape.interfaceIndex(interfaceId)
-            if (index < 0) return@withLock null
-            // A concurrent caller can request another IID first. Prepare its adapter
-            // before acquiring native ownership, so allocation failure needs no rollback.
-            val lease = if (index == firstIndex) this else WinRTProjectionMarshaler.owned(interfacePointer(index), this)
-            retainCompactReference(address, knownManagedValue)
-            firstLease.value = 1
-            lease
-        }
-
-    override fun close() {
-        if (firstLease.compareAndSet(1, 2)) disposeComAbi(RawAddress(address))
-    }
-
     override fun hostOrNull(): WinRTInspectableComObject? = descriptor.lock.withLock {
         if (!baselineAlive) return@withLock null
         compactHostOrNull(address, null)
     }
 
-    override fun releaseBaseline() = descriptor.lock.withLock {
-        if (!baselineAlive) return@withLock
-        baselineAlive = false
+    override fun dropBaseline() = descriptor.lock.withLock {
         releaseCompactBaseline(address)
     }
 }
@@ -364,6 +353,7 @@ private object CompactHandles {
 
     @Synchronized fun put(slot: CompactSlot) {
         slot.strong = null
+        slot.borrowReady = false
         slot.weak = null
         slot.host = null
         slot.descriptor = null
@@ -377,9 +367,21 @@ private object CompactHandles {
 internal val liveJvmCompactOwners: Int get() = synchronized(CompactHandles) { CompactHandles.live }
 
 private class CompactSlot(val id: Int) {
+    private val transition = atomic(false)
+
+    inline fun <T> changingRoot(block: () -> T): T {
+        while (!transition.compareAndSet(false, true)) Thread.onSpinWait()
+        try {
+            return block()
+        } finally {
+            transition.value = false
+        }
+    }
+
     var next = 0
     var base = 0L
     @Volatile var descriptor: CompactManagedOwnerDescriptor? = null
+    var borrowReady = false
     var retired = false
     var event = false
     @Volatile var host: WinRTInspectableComObject? = null
@@ -421,15 +423,31 @@ internal fun forgetAdoptedCompactOwner(word: Long) {
 private fun retainCompactReference(address: Long, target: Any) {
     val slot = compactSlot(address)
     slot.host?.let { return it.retainReferenceForKnownManagedValue(target) }
-    check(slot.retain(target) != 0)
+    slot.changingRoot { check(slot.retain(target) != 0) }
+}
+
+// The descriptor lock excludes adoption and other root changes. Bridge CAS
+// operations can still change the borrowed count, including back to baseline.
+private fun CompactSlot.pinEscapedReferences(target: Any?) {
+    while (true) {
+        val current = count()
+        val count = current and managedComReferenceCountMask
+        if (current and managedComBorrowReadyReferenceFlag == 0L || count <= 1L) return
+        strong = target ?: value() ?: error("Escaped compact reference lost its target")
+        if (change(current, count)) return
+        strong = null
+    }
 }
 
 private fun CompactSlot.retain(target: Any): Int {
     while (true) {
-        val count = count()
+        val current = count()
+        val count = current and managedComReferenceCountMask
         if (count !in 1L until Int.MAX_VALUE.toLong()) return 0
-        if (count == 1L) strong = target
-        if (change(count, count + 1)) return count.toInt()
+        val pin = count == 1L || current and managedComBorrowReadyReferenceFlag != 0L
+        if (pin) strong = target
+        if (change(current, count + 1)) return count.toInt()
+        if (pin) strong = null
     }
 }
 
@@ -443,7 +461,13 @@ private fun releaseCompactBaseline(address: Long, handle: WinRTDelegateHandle? =
             host.releaseInitialReference()
         } else {
             slot.retired = true
-            if (slot.change(1, 0)) slot.recycle()
+            if (slot.change(1, 0) || (slot.borrowReady && slot.change(managedComBorrowReadyBaseline, 0))) {
+                slot.recycle()
+            } else if (slot.borrowReady) {
+                // A raw borrower may have taken a copy outside a scoped call.
+                slot.changingRoot { slot.pinEscapedReferences(null) }
+                if (slot.change(managedComBorrowReadyBaseline, 0)) slot.recycle()
+            }
         }
     }
 }
@@ -456,7 +480,7 @@ internal fun addJvmCompact(address: Long): Int {
     return owner.lock.withLock {
         slot.host?.let { return@withLock it.addBorrowedReference() }
         val target = slot.value() ?: return@withLock 0
-        slot.retain(target)
+        slot.changingRoot { slot.retain(target) }
     }
 }
 
@@ -467,14 +491,22 @@ internal fun releaseJvmCompact(address: Long): Int {
     val owner = slot.descriptor!!
     val host = owner.lock.withLock {
         slot.host?.let { return@withLock it }
-        while (true) {
-            val count = slot.count()
-            check(count > 0)
-            val last = count == 1L || (count == 2L && slot.retired)
-            if (!slot.change(count, if (last) 0 else count - 1)) continue
-            if (last) break
-            if (count == 2L) slot.strong = null
-            return count.toInt() - 2
+        slot.changingRoot {
+            while (true) {
+                val current = slot.count()
+                val count = current and managedComReferenceCountMask
+                check(count > 0)
+                val last = count == 1L || (count == 2L && slot.retired)
+                val next = when {
+                    last -> 0L
+                    count == 2L && slot.borrowReady -> managedComBorrowReadyBaseline
+                    else -> current - 1
+                }
+                if (!slot.change(current, next)) continue
+                if (last) break
+                if (count == 2L) slot.strong = null
+                return count.toInt() - 2
+            }
         }
         null
     }
@@ -500,13 +532,23 @@ internal fun compactHostOrNull(address: Long, knownTarget: Any?): WinRTInspectab
             owner.shape, owner.runtimeClassName, target, PlatformManagedComInboundWeakReference(target),
             slot.retired, storage,
         )
-        if (slot.count() == 1L) adopted.setRecycledDelegateTarget(null)
         if (slot.event) {
             event = eventState(target)
             adopted.addCleanupAction(event!!.getWeakReferenceForCache())
         }
-        slot.host = adopted
-        slot.strong = null
+        slot.changingRoot {
+            while (true) {
+                val current = slot.count()
+                val count = current and managedComReferenceCountMask
+                if (count == 1L) {
+                    adopted.setRecycledDelegateTarget(null)
+                    break
+                }
+                if (current and managedComBorrowReadyReferenceFlag == 0L || slot.change(current, count)) break
+            }
+            slot.host = adopted
+            slot.strong = null
+        }
         adopted
     }
     event?.adoptEventHost(host)
@@ -515,5 +557,5 @@ internal fun compactHostOrNull(address: Long, knownTarget: Any?): WinRTInspectab
 
 internal actual fun compactEventHasOtherReferences(pointer: RawAddress): Boolean {
     val slot = compactSlot(pointer.value)
-    return slot.host?.hasEventReferences(ownsRegistrationReference = true) ?: (slot.count() > 2L)
+    return slot.host?.hasEventReferences(ownsRegistrationReference = true) ?: ((slot.count() and managedComReferenceCountMask) > 2L)
 }

@@ -8,7 +8,6 @@
 package io.github.composefluent.winrt.runtime
 
 import io.github.composefluent.winrt.runtime.nativeapi.*
-import kotlinx.atomicfu.atomic
 import kotlinx.cinterop.COpaque
 import kotlinx.cinterop.COpaquePointer
 import kotlinx.cinterop.StableRef
@@ -35,7 +34,7 @@ internal actual fun createCompactManagedCcwOwner(
     val shape = template.descriptor.shape
     val firstIndex = if (firstInterfaceId == null || firstInterfaceId == shape.primaryInterfaceId) shape.primaryInterfaceIndex
         else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
-    val address = template.allocate(value, firstNativeOwner = false)
+    val address = template.allocate(value, firstNativeOwner = false, borrowReady = true)
     // This default owner belongs to the managed target's registration. An
     // unwrap-capable object can select a different native identity at Resolve.
     if (value !is IWinRTObject && value !is ComObjectReference) enableRegisteredWeakSource(address)
@@ -125,9 +124,10 @@ private class CompactManagedOwnerTemplate(val address: Long, val descriptor: Com
     private fun relativeInterfaceOffset(index: Int): Long =
         (index - descriptor.shape.primaryInterfaceIndex).toLong() * managedComInterfaceObjectSizeBytes
 
-    fun allocate(value: Any, firstNativeOwner: Boolean): Long {
+    fun allocate(value: Any, firstNativeOwner: Boolean, borrowReady: Boolean = false): Long {
         val target = if (firstNativeOwner) createRetainedExternalRCRef(value) else createUnretainedExternalRCRef(value)
-        val primary = allocateManagedOwner(address, target.toLong(), if (firstNativeOwner) 2L else 1L)
+        val initial = if (firstNativeOwner) 2L else if (borrowReady) managedComBorrowReadyBaseline else 1L
+        val primary = allocateManagedOwner(address, target.toLong(), initial)
         return finishAllocation(primary, target, firstNativeOwner)
     }
 
@@ -295,35 +295,44 @@ private fun prepareCompactManagedOwner(definition: WinRTCcwDefinition): CompactM
         }
     }
 
+@GCUnsafeCall("kotlin_winrt_managed_owner_read_acquire")
+private external fun readAcquireWord(counter: Long): Long
+
+@GCUnsafeCall("kotlin_winrt_managed_owner_end_borrowed_call")
+private external fun endCompactBorrowedCall(address: Long): Int
+
 private class NativeCompactManagedOwner(
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
     private val firstIndex: Int,
-) : WinRTProjectionMarshaler.PlatformOwned(
+) : CompactCallOwner(
     RawAddress(primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes),
-), CompactManagedCcwOwner {
+) {
     // Every prepared interface record points to the same native count and allocation.
     // The selected interface and its first owned call share this Kotlin object.
     private val address: Long get() = abi.value
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
 
-    private val firstLease = atomic(0)
-    private var baselineAlive = true // descriptor lock
+    private val counterAddress = readNativeWord(address + managedComReferenceCounterSlot * Long.SIZE_BYTES)
 
-    // Registration owns this baseline until unlink. The native allocation and
-    // its cached weak reference keep the handle valid across host adoption.
+    override fun isUnescapedBorrowBaseline(): Boolean =
+        readAcquireWord(counterAddress) == managedComBorrowReadyBaseline
+
+    override fun finishEscapedOrAdoptedCall(target: Any?) {
+        if (endCompactBorrowedCall(address) != 0) {
+            existingCompactManagedOwnerBinding(address)?.host?.endProjectedCallLease(target)
+        }
+    }
+
     override fun targetWasCollected(): Boolean =
         dereferenceExternalRCRefOrNull(nativeAddressBits(compactTargetHandle(address))) == null
 
-    // The immutable interface records already belong to the baseline. A retained
-    // state may outlive its target, so verify that lifetime before lending one.
-    override fun tryBorrowAbi(interfaceId: Guid): RawAddress {
-        val index = descriptor.shape.interfaceIndex(interfaceId)
-        if (index < 0) return RawAddress.Null
-        return descriptor.lock.withLock {
-            if (baselineAlive && !targetWasCollected()) interfacePointer(index) else RawAddress.Null
-        }
+    override fun pointerFor(interfaceId: Guid): RawAddress {
+        val shape = descriptor.shape
+        if (shape.recordDefinitions[firstIndex].interfaceId == interfaceId) return abi
+        val index = shape.interfaceIndex(interfaceId)
+        return if (index < 0) RawAddress.Null else interfacePointer(index)
     }
 
     override fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress =
@@ -360,33 +369,12 @@ private class NativeCompactManagedOwner(
         }
     }
 
-    override fun tryCreateFirstMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? =
-        descriptor.lock.withLock {
-            if (!baselineAlive || firstLease.value != 0) return@withLock null
-            val shape = descriptor.shape
-            val index = if (shape.recordDefinitions[firstIndex].interfaceId == interfaceId) firstIndex
-                else shape.interfaceIndex(interfaceId)
-            if (index < 0) return@withLock null
-            // A concurrent caller can request another IID first. Prepare its adapter
-            // before acquiring native ownership, so allocation failure needs no rollback.
-            val lease = if (index == firstIndex) this else WinRTProjectionMarshaler.owned(interfacePointer(index), this)
-            retainCompactReference(address, knownManagedValue)
-            firstLease.value = 1
-            lease
-        }
-
-    override fun close() {
-        if (firstLease.compareAndSet(1, 2)) kotlin_winrt_managed_owner_release(address)
-    }
-
     override fun hostOrNull(): WinRTInspectableComObject? = descriptor.lock.withLock {
         if (!baselineAlive) return@withLock null
         compactHostOrNull(address, null)
     }
 
-    override fun releaseBaseline() = descriptor.lock.withLock {
-        if (!baselineAlive) return@withLock
-        baselineAlive = false
+    override fun dropBaseline() = descriptor.lock.withLock {
         releaseCompactBaseline(address)
     }
 }

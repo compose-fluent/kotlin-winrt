@@ -338,9 +338,11 @@ private inline fun <T> prepareNonNullProjectedResult(
 internal actual fun constructGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference =
-    prepareNonNullProjectedResult(pointer, knownAgile = false, { cleaner ->
+    if (policy === WinRTObjectReferenceMarshalingType.Standard) constructStandardDelegate(pointer, interfaceId, factory)
+    else prepareNonNullProjectedResult(pointer, knownAgile = policy === WinRTObjectReferenceMarshalingType.Agile, { cleaner ->
         factory(null).also { it.attachRegistration(cleaner, pointer) }
     }, { constructStandardDelegate(pointer, interfaceId, factory) })
 
@@ -395,10 +397,13 @@ private object TemporaryDelegateShell {
 internal actual fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr, interfaceId: Guid,
     invocation: WinRTTemporaryDelegateInvocation?,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference {
     val raw = pointer.asRawAddress()
-    val agile = ComWrappersSupport.withProjectionFailureCleanup(raw) { ComThreadingSupport.isFreeThreaded(pointer) }
+    val agile = policy === WinRTObjectReferenceMarshalingType.Agile ||
+        policy === WinRTObjectReferenceMarshalingType.Unknown &&
+        ComWrappersSupport.withProjectionFailureCleanup(raw) { ComThreadingSupport.isFreeThreaded(pointer) }
     if (!agile) return constructStandardDelegate(pointer, interfaceId, factory)
     return ComWrappersSupport.withProjectionFailureCleanup(raw) {
         val previous = if (invocation != null && invocation.reusesUnobservedShells) TemporaryDelegateShell.take(invocation) else null
@@ -554,20 +559,17 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     @PublishedApi
     internal actual fun beginDelegateCall() {
-        val active = leases.value
-        if (active in 0 until RawComObjectReferenceSupport.CALL_COUNT_MASK && leases.compareAndSet(active, active + 1)) return
+        if (leases.compareAndSet(0, 1)) return
         beginSharedCall()
     }
 
     @PublishedApi
     internal actual fun endDelegateCall() {
-        val active = leases.value
-        if (active in 1..RawComObjectReferenceSupport.CALL_COUNT_MASK && leases.compareAndSet(active, active - 1)) return
+        if (leases.compareAndSet(1, 0)) return
         endSharedCall()
     }
 
-    // Nested calls can update a live count directly. A concurrent state change,
-    // close, overflow or promotion uses the full lease transition.
+    // Nested calls, concurrent close and promotion use the full lease transition.
     @kotlin.native.NoInline
     private fun beginSharedCall() =
         beginAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().beginCompactCall() })

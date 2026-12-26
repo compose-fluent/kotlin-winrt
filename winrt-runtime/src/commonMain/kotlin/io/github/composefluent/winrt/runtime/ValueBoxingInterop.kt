@@ -246,7 +246,7 @@ internal class WinRTValueAdapter<T : Any>(
     val abiKind: ComAbiValueKind = ComAbiValueKind.Struct(abiLayout),
     private val writeExact: WinRTValueWriter<Any>,
     private val writeCoerced: WinRTValueWriter<Any>,
-    private val readOwnedValue: WinRTValueReader<T>,
+    internal val readOwnedValue: WinRTValueReader<T>,
     private val disposeTransferredValue: WinRTValueDisposer? = null,
     val packedArrayWriter: WinRTPackedArrayWriter? = null,
     val argumentWordWriter: WinRTArgumentWordWriter<Any>? = null,

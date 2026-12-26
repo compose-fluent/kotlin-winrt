@@ -7,6 +7,171 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class ManagedProjectionCcwLifetimeTest {
+    @Test
+    fun compact_calls_keep_the_baseline_until_the_last_overlapping_call_exits() {
+        if (!useCompactManagedCcwOwner) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val target: Any = Owner()
+        ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+        val state = (target as WinRTManagedProjectionLifetimeOwner).winRTManagedProjectionState()!!
+        try {
+            fun scoped() = ComWrappersSupport.createCCWForObjectForMarshaling(
+                target, interfaceId, declaredReferenceArrayElementType = null, callScoped = true,
+            )
+            val pointer = scoped().use { it.abi }
+            repeat(4) {
+                scoped().use { assertEquals(pointer, it.abi) }
+                assertNotNull(ComWrappersSupport.tryAcquireCachedCCWCallLease(target, interfaceId)).use {
+                    assertTrue(it is CompactCallLease)
+                    assertEquals(pointer, it.abi)
+                }
+                assertEquals(pointer, state.tryBorrowAbi(interfaceId))
+            }
+            val first = assertNotNull(state.tryAcquireCallLease(target, interfaceId))
+            assertTrue(first is CompactCallLease)
+            first.use {
+                val nested = assertNotNull(state.tryAcquireCallLease(target, interfaceId))
+                nested.use {
+                    assertTrue(first === nested)
+                    runReferenceContentionWorkers(3) { worker ->
+                        if (worker == 0) ManagedProjectionCcwRegistry.clear()
+                        else repeat(128) {
+                            state.tryAcquireCallLease(target, interfaceId)?.use { assertEquals(pointer, it.abi) }
+                            state.tryBorrowAbi(IID.IInspectable)
+                        }
+                    }
+                    assertNull(state.tryAcquireCallLease(target, interfaceId))
+                    assertEquals(RawAddress.Null, state.tryBorrowAbi(interfaceId))
+                    assertTrue(!first.acquire())
+                }
+                WinRTPlatformApi.addRefRaw(pointer)
+            }
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
+    fun compact_query_returns_to_borrow_ready_after_each_escape() {
+        if (!useCompactManagedCcwOwner) return
+        val target = Owner()
+        val owner = compactOwner(target)
+        try {
+            val pointer = owner.tryBorrowAbi(interfaceId)
+            val counter = PlatformAbi.readPointerAt(pointer, managedComReferenceCounterSlot)
+            for (escape in listOf(false, true, false)) {
+                val lease = assertNotNull(owner.tryAcquireCallLease(interfaceId, target))
+                assertTrue(lease is CompactCallLease)
+                lease.use {
+                    assertEquals(managedComBorrowReadyBaseline, PlatformAbi.readInt64(counter))
+                    assertEquals(pointer, tryQueryComInterface(it.abi, interfaceId))
+                    assertEquals(managedComBorrowReadyBaseline + 1, PlatformAbi.readInt64(counter))
+                    if (!escape) assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+                }
+                if (escape) {
+                    assertEquals(2L, PlatformAbi.readInt64(counter))
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+                }
+                assertEquals(managedComBorrowReadyBaseline, PlatformAbi.readInt64(counter))
+            }
+        } finally {
+            owner.releaseBaseline()
+            ComWrappersSupport.clearRegistriesForTests()
+            winRTKeepAlive(target)
+        }
+    }
+
+    @Test
+    fun compact_adoption_during_a_call_preserves_borrowed_and_escaped_counts() {
+        if (!useCompactManagedCcwOwner) return
+        for (escape in listOf(false, true)) {
+            val target = Owner()
+            val owner = compactOwner(target)
+            val pointer = owner.tryBorrowAbi(interfaceId)
+            val counter = PlatformAbi.readPointerAt(pointer, managedComReferenceCounterSlot)
+            var cleanups = 0
+            try {
+                assertNotNull(owner.tryAcquireCallLease(interfaceId, target)).use {
+                    if (escape) assertEquals(1u, WinRTPlatformApi.addRefRaw(pointer))
+                    assertEquals(managedComBorrowReadyBaseline + (if (escape) 1 else 0), PlatformAbi.readInt64(counter))
+                    val host = assertNotNull(owner.hostOrNull())
+                    host.addCleanupAction { cleanups++ }
+                    assertTrue(target === host.get())
+                    assertEquals(pointer, tryQueryComInterface(it.abi, interfaceId))
+                    assertEquals(if (escape) 1u else 0u, WinRTPlatformApi.releaseRaw(pointer))
+                }
+                if (escape) {
+                    assertEquals(2L, PlatformAbi.readInt64(counter))
+                    WinRTPlatformApi.releaseRaw(pointer)
+                }
+                assertEquals(managedComBorrowReadyBaseline, PlatformAbi.readInt64(counter))
+                assertEquals(0, cleanups)
+            } finally {
+                owner.releaseBaseline()
+                ComWrappersSupport.clearRegistriesForTests()
+                winRTKeepAlive(target)
+            }
+            assertEquals(1, cleanups)
+        }
+    }
+
+    @Test
+    fun compact_call_escape_pins_only_until_final_release_even_during_reset() {
+        if (!useCompactManagedCcwOwner) return
+        try {
+            for (reset in listOf(false, true)) {
+                val (snapshot, pointer) = compactSnapshot(escape = true, reset)
+                try {
+                    repeat(3) { PlatformFinalization.drain() }
+                    assertAlive(snapshot)
+                } finally {
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+                }
+                drainUntilRetired(snapshot)
+            }
+            drainUntilRetired(compactSnapshot(escape = false, reset = true).first)
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    private fun assertAlive(snapshot: Snapshot) {
+        assertNotNull(snapshot.owner.get())
+    }
+
+    private fun compactOwner(target: Owner): CompactManagedCcwOwner {
+        ComWrappersSupport.clearRegistriesForTests()
+        ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+        val layout = checkNotNull(CcwFactoryRegistry.findRegistration(target).augmentedStaticDefinition)
+        return checkNotNull(createCompactManagedCcwOwner(target, layout, interfaceId))
+    }
+
+    private fun compactDefinition() = WinRTCcwDefinition(
+        interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(interfaceId, emptyList())),
+        defaultInterfaceId = interfaceId,
+    )
+
+    private fun compactSnapshot(escape: Boolean, reset: Boolean): Pair<Snapshot, RawAddress> {
+        ComWrappersSupport.clearRegistriesForTests()
+        ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+        val target: Any = Owner()
+        val state = (target as WinRTManagedProjectionLifetimeOwner).winRTManagedProjectionState()!!
+        val pointer = ComWrappersSupport.createCCWForObjectForMarshaling(
+            target, interfaceId, declaredReferenceArrayElementType = null, callScoped = true,
+        ).use { it.abi }
+        assertNotNull(state.tryAcquireCallLease(target, interfaceId)).use {
+            assertTrue(it is CompactCallLease)
+            assertEquals(pointer, tryQueryComInterface(it.abi, interfaceId))
+            if (!escape) assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+            if (reset) runReferenceContentionWorkers(2) { worker ->
+                if (worker == 0) ManagedProjectionCcwRegistry.clear()
+                else state.tryAcquireCallLease(target, interfaceId)?.close()
+            }
+        }
+        return Snapshot(state, PlatformManagedWeakReference(target), null) to pointer
+    }
+
     // CsWinRT 3 WindowsRuntimeComWrappers associates CCW identity with the
     // managed instance. A separately retained projection-state view is not that
     // instance and must not keep its cache root alive.

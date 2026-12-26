@@ -8,6 +8,7 @@
 #include <string.h>
 #include <winstring.h>
 #include "property_value_pic.h"
+#include "kotlin_winrt_value_box.h"
 
 static inline int32_t kotlin_winrt_activate_int32(uint64_t address, uint64_t low, uint64_t high,
         int32_t create, int32_t base, int32_t slot, uint64_t storage) {
@@ -409,6 +410,31 @@ static inline kotlin_winrt_query_result kotlin_winrt_query_interface_result(
     return kotlin_winrt_interface_result_at_slot(address, 0, iid_low, iid_high);
 }
 
+/* For agile activation the second output is the tracker on success, or the
+ * activation reference on failed QI. Kotlin captures the error before releasing
+ * either output. A failed QI can echo its input without transferring ownership. */
+static inline int32_t kotlin_winrt_activate_and_qi_default(
+    uint64_t factory, uint64_t low, uint64_t high, uint64_t tracker_low, uint64_t tracker_high, uint64_t storage) {
+    uint64_t *out = (uint64_t *)(uintptr_t)storage;
+    kotlin_winrt_query_result instance = kotlin_winrt_pointer_result(factory, 6);
+    out[0] = instance[0];
+    out[1] = 0;
+    if (FAILED((HRESULT)instance[1])) return (int32_t)instance[1];
+    if (!instance[0]) return E_POINTER;
+    kotlin_winrt_query_result result = kotlin_winrt_query_interface_result(instance[0], low, high);
+    if (FAILED((HRESULT)result[1]) || !result[0]) {
+        out[0] = result[0] == instance[0] ? 0 : result[0];
+        out[1] = instance[0];
+        return FAILED((HRESULT)result[1]) ? (int32_t)result[1] : E_POINTER;
+    }
+    kotlin_winrt_query_result tracker = kotlin_winrt_query_interface_result(result[0], tracker_low, tracker_high);
+    IUnknown *activated = (IUnknown *)(uintptr_t)instance[0];
+    activated->lpVtbl->Release(activated);
+    out[0] = result[0];
+    if (SUCCEEDED((HRESULT)tracker[1])) out[1] = tracker[0];
+    return S_OK;
+}
+
 /* NativeReferenceEquals in CsWinRT queries IUnknown for canonical identity.
  * The caller keeps its input object alive: the temporary QI reference can be
  * released before returning the identity word. Failed QI transfers no reference.
@@ -488,15 +514,9 @@ typedef struct { HSTRING name; int32_t kind; } kotlin_winrt_type_name;
 
 /* The generated WinRT ABI takes TypeName by value. Its HSTRING borrows the
  * caller's NUL-terminated UTF-16 storage for this synchronous invocation. */
-static inline int32_t kotlin_winrt_put_type_name(
-    uint64_t address, int32_t slot, uint64_t characters, uint32_t length, int32_t kind) {
+static inline int32_t kotlin_winrt_put_type_name_abi(uint64_t address, int32_t slot, uint64_t type_name_ptr) {
     typedef int32_t (__stdcall *put_type_fn)(void*, kotlin_winrt_type_name);
-    kotlin_winrt_type_name value = { NULL, kind };
-    HSTRING_HEADER header;
-    if (length) {
-        HRESULT hr = WindowsCreateStringReference((const WCHAR*)(uintptr_t)characters, length, &header, &value.name);
-        if (hr < 0) return hr;
-    }
+    kotlin_winrt_type_name value = *(const kotlin_winrt_type_name *)(uintptr_t)type_name_ptr;
     void* object = (void*)(uintptr_t)address;
     return ((put_type_fn)(*(void***)object)[slot])(object, value);
 }
@@ -512,21 +532,10 @@ static inline kotlin_winrt_query_result kotlin_winrt_type_name_result(uint64_t a
     return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)result.name, status_and_kind };
 }
 
-/* Four independent lanes compute the same UTF-16 polynomial as String.hashCode(). */
-static inline uint32_t kotlin_winrt_type_name_hash(const WCHAR* text, uint32_t length) {
-    uint32_t a = 0, b = 0, c = 0, d = 0;
-    while (length >= 4) {
-        const uint32_t stride = 31u * 31u * 31u * 31u;
-        a = a * stride + text[0];
-        b = b * stride + text[1];
-        c = c * stride + text[2];
-        d = d * stride + text[3];
-        text += 4;
-        length -= 4;
-    }
-    uint32_t hash = ((a * 31u + b) * 31u + c) * 31u + d;
-    while (length--) hash = hash * 31u + *text++;
-    return hash;
+#include "type_name_match.h"
+
+static inline uint32_t kotlin_winrt_type_name_hash(const WCHAR *text, uint32_t length) {
+    return kw_type_name_hash(text, length);
 }
 
 /* On a match, consume the HSTRING and return the hint index. Otherwise return
@@ -536,21 +545,9 @@ static inline kotlin_winrt_query_result kotlin_winrt_matching_type_name_result(
     kotlin_winrt_query_result result = kotlin_winrt_type_name_result(address, slot);
     uint32_t status = (uint32_t)result[1];
     HSTRING name = (HSTRING)(uintptr_t)result[0];
-    if ((int32_t)status >= 0 && name) {
-        uint32_t length;
-        const WCHAR* characters = WindowsGetStringRawBuffer(name, &length);
-        size_t bytes = (size_t)length * sizeof(WCHAR);
-        uint64_t match = 0;
-        if (first && length == first_length && !memcmp(characters, (const void*)(uintptr_t)first, bytes)) match = 1;
-        else if (second && length == second_length && !memcmp(characters, (const void*)(uintptr_t)second, bytes)) match = 2;
-        if (match) {
-            WindowsDeleteString(name);
-            return (kotlin_winrt_query_result){ 0, status | (match << 32) };
-        }
-        uint32_t hash = kotlin_winrt_type_name_hash(characters, length);
-        return (kotlin_winrt_query_result){ result[0], status | ((uint64_t)hash << 32) };
-    }
-    return (kotlin_winrt_query_result){ result[0], status };
+    uint32_t key = (int32_t)status >= 0 && name
+        ? kw_match_type_name(&name, first, first_length, second, second_length) : 0;
+    return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)name, status | ((uint64_t)key << 32) };
 }
 
 /* CsWinRT 3 ComObjectHelpers.IsFreeThreadedUnsafe releases the queried interface.
@@ -563,30 +560,24 @@ static inline int32_t kotlin_winrt_supports_interface(uint64_t address, uint64_t
     return 1;
 }
 
-/* The WinRT owner needs a single agility decision. All three COM methods
- * may reenter Kotlin, so keep them in an ordinary cinterop call. A failing
- * GetUnmarshalClass returns its owned IMarshal for the caller's error boundary. */
+#include "com_agility.h"
+
 static inline kotlin_winrt_query_result kotlin_winrt_classify_agility(uint64_t address) {
-    static const GUID agile = { 0x94ea2b94, 0xe9cc, 0x49e0, { 0xc0, 0xff, 0xee, 0x64, 0xca, 0x8f, 0x5b, 0x90 } };
-    static const GUID marshal_iid = { 3, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
-    static const GUID unknown_iid = { 0, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
-    static const GUID ftm = { 0x33a, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
-    IUnknown *object = (IUnknown *)(uintptr_t)address;
-    if (!object->lpVtbl || !object->lpVtbl->QueryInterface) return (kotlin_winrt_query_result){ 0, 1 };
-    IUnknown *found = NULL;
-    if (SUCCEEDED(object->lpVtbl->QueryInterface(object, &agile, (void **)&found)) && found) {
-        found->lpVtbl->Release(found);
-        return (kotlin_winrt_query_result){ 0, 1 };
-    }
-    IMarshal *marshal = NULL;
-    if (FAILED(object->lpVtbl->QueryInterface(object, &marshal_iid, (void **)&marshal)) || !marshal) {
-        return (kotlin_winrt_query_result){ 0, 0 };
-    }
-    CLSID clsid = { 0 };
-    HRESULT hr = marshal->lpVtbl->GetUnmarshalClass(marshal, &unknown_iid, NULL, MSHCTX_INPROC, NULL, MSHLFLAGS_NORMAL, &clsid);
-    if (FAILED(hr)) return (kotlin_winrt_query_result){ (uintptr_t)marshal, (uint32_t)hr };
-    marshal->lpVtbl->Release(marshal);
-    return (kotlin_winrt_query_result){ 0, memcmp(&clsid, &ftm, sizeof(clsid)) == 0 };
+    uint64_t failed = 0;
+    int32_t code = kw_probe_agility(address, &failed);
+    return (kotlin_winrt_query_result){ failed, (uint32_t)code };
+}
+
+/* Success carries the borrowed identity key and 0/1 agility. On marshal failure
+ * keep the interface alive for Kotlin to capture error info before Release. */
+static inline kotlin_winrt_query_result kotlin_winrt_probe_identity_and_agility(uint64_t address) {
+    kotlin_winrt_query_result identity = kotlin_winrt_query_iunknown_identity(address);
+    int32_t hr = (int32_t)identity[1];
+    if (hr == E_NOINTERFACE || !identity[0]) identity[0] = address;
+    else if (FAILED(hr)) return (kotlin_winrt_query_result){ 0, (uint32_t)hr };
+    uint64_t failed = 0;
+    int32_t code = kw_probe_agility(address, &failed);
+    return (kotlin_winrt_query_result){ code < 0 ? failed : identity[0], (uint32_t)code };
 }
 
 /* CsWinRT WindowsRuntimeValueTypeMarshaller.UnboxToManaged queries, reads, and

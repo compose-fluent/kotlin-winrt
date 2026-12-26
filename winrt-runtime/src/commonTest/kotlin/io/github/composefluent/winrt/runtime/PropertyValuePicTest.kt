@@ -28,6 +28,14 @@ class PropertyValuePicTest {
             runtimeClassName = "Windows.Foundation.IReference`1<Int32>",
         ).use { custom ->
             val initial = custom.currentReferenceCount()
+            custom.createReference(reference).use { spoof ->
+                val pointer = spoof.pointer.asRawAddress()
+                acquireNativeStructScratchFrame(16, 8).use { frame ->
+                    learnPropertyTable(pointer, queryComIdentityKey(pointer))
+                    propertyRead(pointer, -4, 4, frame.pointer)
+                    assertEquals(0, propertyRead(pointer, -5, 4, frame.pointer))
+                }
+            }
             val method = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
                 calls++
                 PlatformAbi.writePointer(args.single() as RawAddress,
@@ -49,7 +57,66 @@ class PropertyValuePicTest {
     }
 
     @Test
-    fun only_canonical_system_tables_are_learned() {
+    fun reference_iids_match_all_standard_property_signatures() {
+        val array = Guid("61c17707-2d65-11e0-9ae8-d48564015472")
+        listOf(UByte::class, Short::class, UShort::class, Int::class, UInt::class, Long::class,
+            ULong::class, Float::class, Double::class, Char::class, Boolean::class, String::class
+        ).forEachIndexed { index, type ->
+            assertEquals(GuidGenerator.createIID(IID.IReference, type), propertyReferenceIid(index + 1))
+            assertEquals(GuidGenerator.createIID(array, type), propertyReferenceIid(index + 1025))
+        }
+    }
+
+    @Test
+    fun secondary_system_references_hit_without_identity_query() {
+        if (!PlatformRuntime.isWindows) return
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTRuntime.getActivationFactory("Windows.Foundation.PropertyValue",
+                Guid("629bdbc8-d932-4ff4-96b9-8d96c5c1e858")).getOrThrow().use { factory ->
+                acquireNativeStructScratchFrame(16, 8).use { frame ->
+                    for (code in listOf(4, 1028)) {
+                        val data = PlatformAbi.slice(frame.pointer, 8, 8)
+                        PlatformAbi.writeInt32(data, 12345)
+                        WinRTPlatformApi.checkSucceededRaw(if (code == 4)
+                            ComVtableInvoker.invokeArgs(factory.pointer, 10, 12345, frame.pointer)
+                        else ComVtableInvoker.invokeArgs(factory.pointer, 29, 1u, data, frame.pointer))
+                        val box = frame.readPointerAt(0)
+                        try {
+                            val identity = queryComIdentityKey(box)
+                            learnPropertyTable(RawAddress(identity), identity)
+                            checkNotNull(WinRTValueBoxing.withQueriedInterface(box, checkNotNull(propertyReferenceIid(code))) { ref ->
+                                assertNotEquals(identity, ref.value)
+                                WinRTPlatformApi.addRefRaw(ref)
+                                val projected = ComWrappersSupport.projectOwnedInspectable(ref, true, true)
+                                if (code == 4) assertEquals(12345, projected)
+                                else assertEquals(listOf(12345), (projected as Array<*>).toList())
+                                // -5 uses the normal direct path but cannot fall back to QI.
+                                WinRTPlatformApi.addRefRaw(ref)
+                                val hit = propertyRead(ref, -5, code, frame.pointer)
+                                if (hit <= 0) WinRTPlatformApi.releaseRaw(ref)
+                                assertEquals(code, hit)
+                                if (code == 4) assertEquals(12345, frame.readInt32Carrier())
+                                else {
+                                    val values = frame.readPointerAt(0)
+                                    try {
+                                        assertEquals(1L, frame.readPointerAt(8).value)
+                                        assertEquals(12345, PlatformAbi.readInt32(values))
+                                    } finally {
+                                        WinRTPlatformApi.coTaskMemFreeRaw(values)
+                                    }
+                                }
+                            })
+                        } finally {
+                            WinRTPlatformApi.releaseRaw(box)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun only_system_tables_are_learned() {
         RuntimeScope.initializeMultithreaded().use {
             WinRTRuntime.getActivationFactory("Windows.Foundation.PropertyValue",
                 Guid("629bdbc8-d932-4ff4-96b9-8d96c5c1e858")).getOrThrow().use { factory ->

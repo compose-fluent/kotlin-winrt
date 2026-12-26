@@ -40,31 +40,30 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
     private var prepared: PreparedReferenceArgument? = null
 
     fun create(value: T?): WinRTReferenceProjection.StructArgument {
-        if (value == null) return WinRTReferenceProjection.StructArgument(null)
+        if (value == null) return WinRTReferenceProjection.StructArgument(0L)
         val descriptorGeneration = ValueBoxingMetadata.referenceArgumentGeneration
         val typeGeneration = WinRTTypeRegistry.referenceArgumentGeneration
         val cached = prepared
-        val host = if (cached != null && cached.descriptorGeneration === descriptorGeneration &&
+        if (cached != null && cached.descriptorGeneration === descriptorGeneration &&
             cached.typeGeneration === typeGeneration
         ) {
-            createValueHost(value, cached.entry.definition, payloadWriter = cached.entry.payloadWriter)
-        } else {
-            createAndPrepare(value, descriptorGeneration, typeGeneration)
+            val box = cached.box
+            if (box != null && box.enabled()) return ReferenceArguments.own(box.create(value))
+            val entry = cached.entry
+            if (entry != null && (!PlatformValueBox.available || FeatureSwitches.traceCcw || !cached.traced)) {
+                val host = createValueHost(value, entry.definition, payloadWriter = entry.payloadWriter)
+                return ReferenceArguments.own(host.initialPrimaryReference(), host)
+            }
         }
-        return WinRTReferenceProjection.StructArgument(host)
-    }
-
-    private fun createAndPrepare(
-        value: T,
-        descriptorGeneration: Any,
-        typeGeneration: Any,
-    ): WinRTInspectableComObject {
+        val box = if (declaredType == Any::class) null else CompactValueBox.resolve(interfaceId, value, declaredType)
+        if (box != null) {
+            prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, box, null)
+            return ReferenceArguments.own(box.create(value))
+        }
         val host = createReferenceMarshalerHost(
             interfaceId, value, includePropertyValueInterface = true, declaredType = declaredType,
         )
         return ComWrappersSupport.withProjectionFailureCleanup(host) {
-            // Any is value-dependent (including arrays), rather than a closed value carrier.
-            // The existing classifier remains the authority for all other descriptors.
             val metadata = ValueBoxingMetadata.invariantReferenceHostMetadata(interfaceId, value, declaredType)
             val entry = metadata?.referenceHost
             if (declaredType != Any::class && entry != null &&
@@ -72,9 +71,9 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
                 descriptorGeneration === ValueBoxingMetadata.referenceArgumentGeneration &&
                 typeGeneration === WinRTTypeRegistry.referenceArgumentGeneration
             ) {
-                prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, entry)
+                prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, null, entry)
             }
-            host
+            ReferenceArguments.own(host.initialPrimaryReference(), host)
         }
     }
 }
@@ -82,7 +81,9 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
 private class PreparedReferenceArgument(
     val descriptorGeneration: Any,
     val typeGeneration: Any,
-    val entry: CachedReferenceHostDefinition,
+    val box: CompactValueBox?,
+    val entry: CachedReferenceHostDefinition?,
+    val traced: Boolean = FeatureSwitches.traceCcw,
 )
 
 // The factory supplies privately owned, fixed interface lists. createValueHost can reuse

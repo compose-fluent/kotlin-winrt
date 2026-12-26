@@ -12,10 +12,26 @@ internal enum class WinRTTypeKind {
 }
 
 internal class ManagedTypeName(val type: KClass<*>?, val name: String, val kind: WinRTTypeKind) {
-    val length = winRTStringLength(name)
-    // CsWinRT TypeNameCache retains a string that is already UTF-16 and NUL-terminated.
-    // Prepare Kotlin/Native's equivalent once per cache entry, not on every input call.
-    val pinnedName = winRTPinString(name, length)
+    val input by lazy { createTypeNameInput(name, kind.ordinal) }
+}
+
+// A borrow ends at close. The immutable block is reclaimed only after the last
+// borrower and the cache generation have both dropped their references.
+internal class TypeNameInput(abi: RawAddress, private val owner: Any) :
+    WinRTProjectionMarshaler.PlatformOwned(abi) {
+    override fun close() = winRTKeepAlive(owner)
+}
+
+internal const val typeNameCharsOffset = 16L + hStringHeaderSizeBytes
+
+internal fun initializeTypeNameInput(abi: RawAddress, length: Int, kind: Int) {
+    PlatformAbi.writeInt64(abi, 0L)
+    PlatformAbi.writeInt64(RawAddress(abi.value + 8), kind.toLong())
+    if (length != 0) {
+        WinRTPlatformApi.checkSucceededRaw(WinRTPlatformApi.windowsCreateStringReferenceRaw(
+            RawAddress(abi.value + typeNameCharsOffset), length, RawAddress(abi.value + 16), abi,
+        ))
+    }
 }
 
 private val emptyManagedTypeName = ManagedTypeName(null, "", WinRTTypeKind.Primitive)
@@ -70,10 +86,11 @@ internal object TypeProjection {
             return emptyManagedTypeName
         }
         // CsWinRT 3 ABI.System.TypeMarshaller caches ManagedTypeReference (name/kind).
-        // Native scratch frames and the strong string root remain scoped to each ABI call.
         val cache = ManagedTypeNameCache.current()
         val recent = cache?.recent
-        val reference = if (recent != null && recent.type === value) recent else lookupManagedTypeName(cache, value)
+        // JVM class literals can produce distinct wrappers for the same class.
+        // Use the same KClass equality as the generation's map.
+        val reference = if (recent != null && recent.type == value) recent else lookupManagedTypeName(cache, value)
         if (FeatureSwitches.traceCcw) traceManagedTypeName(value, reference)
         return reference
     }
@@ -109,54 +126,7 @@ internal object TypeProjection {
 
     /** CsWinRT Type.Pinnable/GetAbi(ref) borrow the name only for the synchronous input call. */
     fun createInputMarshaler(value: KClass<*>?): WinRTProjectionMarshaler =
-        resolveManagedTypeName(value).let { reference ->
-            val length = reference.length
-            val pinnedName = reference.pinnedName
-            val kind = reference.kind
-            val nameFrame = acquireScopedNativeHStringReferenceFrame(pinnedName, length)
-            try {
-                // CsWinRT TypeReference keeps the value and HSTRING reference in one scope.
-                // Reuse this scope's ABI storage instead of borrowing a second scratch frame.
-                val pointer = scopedNativeHStringReferenceScratch(nameFrame)
-                PlatformAbi.writePointer(
-                    pointer,
-                    nameOffsetBytes,
-                    scopedNativeHStringReferenceHandle(nameFrame, length),
-                )
-                // The Win64 TypeName has an Int32 kind followed by four padding bytes.
-                PlatformAbi.writeInt64(
-                    PlatformAbi.slice(pointer, kindOffsetBytes, Long.SIZE_BYTES.toLong()),
-                    kind.ordinal.toLong(),
-                )
-                WinRTProjectionMarshaler.owned(pointer, TypeNameInputScope(nameFrame, pinnedName))
-            } catch (error: Throwable) {
-                try {
-                    releaseInputFrame(nameFrame, pinnedName)
-                } catch (cleanupError: Throwable) {
-                    if (cleanupError !== error) error.addSuppressed(cleanupError)
-                }
-                throw error
-            }
-        }
-
-    private class TypeNameInputScope(
-        private val nameFrame: RawAddress,
-        private var pinnedName: String?,
-    ) : AutoCloseable {
-        override fun close() {
-            val name = pinnedName ?: return
-            pinnedName = null
-            releaseInputFrame(nameFrame, name)
-        }
-    }
-
-    private fun releaseInputFrame(nameFrame: RawAddress, pinnedName: String) {
-        try {
-            winRTKeepAlive(pinnedName)
-        } finally {
-            releaseScopedNativeHStringReferenceFrame(nameFrame)
-        }
-    }
+        resolveManagedTypeName(value).input
 
     fun copyTo(value: KClass<*>?, destination: RawAddress) {
         checkDestination(destination)

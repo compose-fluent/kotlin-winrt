@@ -82,6 +82,11 @@ sealed class WinRTProjectionMarshaler private constructor(val abi: RawAddress) :
 
     @PublishedApi
     internal inline fun releaseManagedCall(knownManagedValue: Any?) {
+        if (this is CompactCallLease) {
+            release(knownManagedValue)
+            winRTKeepAlive(knownManagedValue)
+            return
+        }
         val host = managedCallHost
             ?: error("WinRT projection marshaler is not a managed call lease.")
         host.endProjectedCallLease(knownManagedValue)
@@ -203,7 +208,10 @@ public inline fun releaseWinRTProjectionCallMarshaler(
     value: Any?,
 ) {
     val host = marshaler.managedCallHost
-    if (host != null) host.endProjectedCallLease(value) else marshaler.close()
+    if (host != null) host.endProjectedCallLease(value) else {
+        marshaler.close()
+        winRTKeepAlive(value)
+    }
 }
 
 fun acquireBorrowedInterfaceReference(

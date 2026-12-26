@@ -33,7 +33,7 @@ internal expect class NativeScalarScratchFrame : AutoCloseable {
 internal expect fun acquireNativeScalarScratchFrame(clear: Boolean = true): NativeScalarScratchFrame
 
 /**
- * Native-only probe for an ABI-owned plain runtime-class result. A null result leaves ownership
+ * Hot cache probe for an ABI-owned plain runtime-class result. A null result leaves ownership
  * with the caller so it can run the ordinary inspectable-wrapper path.
  */
 @PublishedApi
@@ -398,6 +398,8 @@ internal fun ComPtr.readOptionalQueriedInt32WithLease(active: RawComPtr, interfa
 /** Queries a live COM pointer and releases the returned interface before returning. */
 internal expect fun supportsComInterface(unknown: RawAddress, interfaceId: Guid): Boolean
 
+internal expect fun createTypeNameInput(name: String, kind: Int): TypeNameInput
+
 internal expect fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?)
 
 /** The caller holds the receiver's call lease. The getter transfers any written HSTRING. */
@@ -460,6 +462,21 @@ internal fun ComObjectReference.resolveReservedOwnedInterface(
  * Preserve the RCW cache's missing-interface/null-output fallback to the input identity.
  */
 internal expect fun queryComIdentityKey(pointer: RawAddress): Long
+
+@PublishedApi
+internal expect inline fun probeIdentityAndAgility(pointer: RawAddress, classify: (WinRTObjectReferenceMarshalingType) -> Unit): Long
+
+@PublishedApi
+internal inline fun decodeIdentityAndAgility(
+    key: Long, code: Int, classify: (WinRTObjectReferenceMarshalingType) -> Unit,
+): Long {
+    if (code < 0) {
+        if (key != 0L) throwOwnedInterfaceResultFailure(code, RawAddress(key), "IMarshal.GetUnmarshalClass")
+        HResult(code).requireSuccess()
+    }
+    classify(if (code == 1) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Standard)
+    return key
+}
 
 /**
  * CsWinRT CreateObject reads a stack HSTRING and falls back when the method fails.

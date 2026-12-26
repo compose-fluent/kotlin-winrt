@@ -133,15 +133,17 @@ internal actual fun marshalBorrowedProjectionReference(reference: ComObjectRefer
 internal actual fun constructGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
 ): WinRTGeneratedDelegateReference =
-    constructDelegateWithOwner(createProjectedResultOwner(pointer, interfaceId, WinRTObjectReferenceMarshalingType.Unknown), factory)
+    constructDelegateWithOwner(createProjectedResultOwner(pointer, interfaceId, policy), factory)
 
 internal actual fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr, interfaceId: Guid,
     invocation: WinRTTemporaryDelegateInvocation?,
+    policy: WinRTObjectReferenceMarshalingType,
     factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
-): WinRTGeneratedDelegateReference = constructGeneratedDelegate(pointer, interfaceId, factory)
+): WinRTGeneratedDelegateReference = constructGeneratedDelegate(pointer, interfaceId, policy, factory)
 
 // JVM RCWs already hold a persistent ComPtr backed by the Java Cleaner.
 internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership() = Unit

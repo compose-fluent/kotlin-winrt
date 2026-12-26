@@ -55,6 +55,76 @@ private fun consumeScopedAndTrackedInput(
 ): Unit = TODO("lower scoped and custom inspectable inputs")
 
 class InspectableInputConvergenceTest {
+    private class NativeInput(reference: ComObjectReference) :
+        WinRTObjectBase<ComObjectReference>(reference, null), WinRTNativeProjectionInput
+
+    @Test
+    fun embedded_inspectable_is_borrowed_and_close_waits_for_the_exact_lease() {
+        val iid = Guid("97b2a001-750d-4d16-b62c-1a007eb8f84a")
+        WinRTInspectableComObject(listOf(
+            WinRTInspectableInterfaceDefinition(iid, emptyList()),
+            WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown),
+        ), defaultInterfaceId = iid).use { host ->
+            fun owned() = checkNotNull(host.tryCreateDetachedReference(iid)).asRawComPtr()
+            val raw = owned()
+            val ref = InspectableReference(raw, iid, WinRTObjectReferenceMarshalingType.Agile)
+            val value = NativeInput(ref)
+            val sink = WinRTInspectableMethodDefinition(ComMethodSignature.of(
+                ComAbiValueKind.Pointer, ComAbiValueKind.Pointer,
+            )) { args ->
+                assertEquals(raw.asRawAddress(), args.first())
+                assertEquals(2, host.currentReferenceCount())
+                KnownHResults.S_OK.value
+            }
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, listOf(sink)))).use { receiver ->
+                receiver.createPrimaryReference().use { consumeScopedAndTrackedInput(it, 6, value, null) }
+            }
+            assertTrue(ref.hasEmbeddedOwner)
+            WinRTObjectMarshaller.createInputMarshaler(value).use {
+                assertEquals(raw.asRawAddress(), it.abi)
+                assertEquals(2, host.currentReferenceCount())
+                ref.close()
+                assertEquals(2, host.currentReferenceCount())
+            }
+            assertEquals(1, host.currentReferenceCount())
+            assertFailsWith<WinRTObjectDisposedException> { WinRTObjectMarshaller.createInputMarshaler(value) }
+            IUnknownReference(owned(), iid).use { assertEquals(null, tryBeginInspectableInput(NativeInput(it))) }
+            InspectableReference(owned(), iid, WinRTObjectReferenceMarshalingType.Standard).use {
+                assertEquals(null, tryBeginInspectableInput(NativeInput(it)))
+            }
+            InspectableReference(owned(), iid, isAggregated = true).use {
+                assertEquals(null, tryBeginInspectableInput(NativeInput(it)))
+            }
+        }
+    }
+
+    @Test
+    fun alternating_owned_reads_validate_disposal_and_replacement() {
+        fun host() = WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList())))
+        fun wrap(host: WinRTInspectableComObject): NativeInput {
+            val reference = InspectableReference(checkNotNull(host.tryCreateDetachedReference(IID.IInspectable)).asRawComPtr())
+            return NativeInput(reference).also { ComWrappersSupport.registerRuntimeClassWrapper(it, reference) }
+        }
+        fun read(host: WinRTInspectableComObject) =
+            WinRTObjectMarshaller.fromOwnedAbi(checkNotNull(host.tryCreateDetachedReference(IID.IInspectable)))
+        host().use { a ->
+            host().use { b ->
+                val first = wrap(a)
+                val second = wrap(b)
+                repeat(16) {
+                    assertTrue(read(a) === first)
+                    assertTrue(read(b) === second)
+                }
+                first.nativeObject.close()
+                val replacement = wrap(a)
+                assertTrue(read(a) === replacement)
+                assertTrue(read(b) === second)
+                replacement.nativeObject.close()
+                second.nativeObject.close()
+            }
+        }
+    }
+
     @Test
     fun scoped_inspectable_outlives_reentrant_close_and_unwinds_on_later_preparation_failure() {
         checkScopedInput(explicit = false)

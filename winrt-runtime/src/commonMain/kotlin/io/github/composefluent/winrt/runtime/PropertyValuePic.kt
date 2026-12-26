@@ -3,7 +3,8 @@ package io.github.composefluent.winrt.runtime
 // Getter slots read an owned result. -1 consumes an existing owned result.
 // For these reads a positive code consumes ownership, zero returns it, and
 // failure leaves the raw pointer in word zero for cleanup after translation.
-// -2 publishes a verified kind, -3 checks module ownership. Both borrow.
+// -2/-4 publish canonical/reference tables, -3 checks module ownership (borrowed).
+// -5 consumes like -1 but stops before the IUnknown fallback.
 internal expect fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, storage: RawAddress): Int
 
 // Inspect the OS module before invoking any additional COM methods. In
@@ -12,13 +13,24 @@ internal fun learnPropertyTable(pointer: RawAddress, identity: Long) {
     acquireNativeStructScratchFrame(16, 8).use { frame ->
         if (propertyRead(pointer, -3, 0, frame.pointer) != 1) return
         WinRTValueBoxing.withQueriedInterface(pointer, IID.IPropertyValue) { property ->
-            // The only learned pointer is the canonical IPropertyValue itself.
             if (property.value != identity || queryComIdentityKey(property) != property.value) return@withQueriedInterface
             if (ComVtableInvoker.invokeArgs(property.asRawComPtr(), 6, frame.pointer) < 0) return@withQueriedInterface
             val code = frame.readInt32Carrier()
-            if (code in 1..12 || code in 1025..1036) propertyRead(property, -2, code, frame.pointer)
+            if (code !in 1..12 && code !in 1025..1036) return@withQueriedInterface
+            propertyRead(property, -2, code, frame.pointer)
+            if (pointer == property) return@withQueriedInterface
+            val iid = propertyReferenceIid(code) ?: return@withQueriedInterface
+            WinRTValueBoxing.withQueriedInterface(pointer, iid) { reference ->
+                if (reference == pointer) propertyRead(pointer, -4, code, frame.pointer)
+            }
         }
     }
+}
+
+internal fun propertyReferenceIid(code: Int): Guid? {
+    val type = PropertyType.fromCode(code)
+    return if (code > 1024) BuiltInValueTypes.arrayProperty(type)?.referenceArrayInterfaceId
+    else BuiltInValueTypes.scalarProperty(type)?.nullableInterfaceId
 }
 
 private fun NativeStructScratchFrame.decodeProperty(code: Int): Any? {

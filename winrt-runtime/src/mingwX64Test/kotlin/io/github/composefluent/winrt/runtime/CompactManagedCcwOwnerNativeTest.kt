@@ -31,6 +31,33 @@ import kotlin.test.assertTrue
 // validate that GC contract or the unchanged identity after host adoption.
 class CompactManagedCcwOwnerNativeTest {
     @Test
+    fun scoped_query_and_strong_acquisition_share_the_unadopted_counter() {
+        registerCompactOwner()
+        val target = CompactOwnerTarget(73)
+        try {
+            val pointer = scopedCompactOwner(target).use { it.abi }
+            val counter = PlatformAbi.readPointerAt(pointer, managedComReferenceCounterSlot)
+            repeat(2) {
+                val lease = checkNotNull(ComWrappersSupport.tryAcquireCachedCCWCallLease(target, compactOwnerIid))
+                lease.use {
+                    assertTrue(it is CompactCallLease)
+                    assertEquals(pointer, tryQueryComInterface(it.abi, compactOwnerIid))
+                    assertEquals(managedComBorrowReadyBaseline + 1, PlatformAbi.readInt64(counter))
+                    ComWrappersSupport.createCCWForObject(target, compactOwnerIid).use {
+                        assertEquals(3L, PlatformAbi.readInt64(counter))
+                    }
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(pointer))
+                }
+                assertEquals(managedComBorrowReadyBaseline, PlatformAbi.readInt64(counter))
+                assertEquals(0L, kotlin_winrt_capture_binding(pointer.value))
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+            winRTKeepAlive(target)
+        }
+    }
+
+    @Test
     fun transferred_managed_delegate_has_one_native_owner_before_and_after_host_adoption() {
         // C++/WinRT implements_delegate publishes one initial ABI owner. A
         // native witness must still call the original capture after typed close.
@@ -589,6 +616,20 @@ class CompactManagedCcwOwnerNativeTest {
             val second = scopedCompactOwner(target)
             try {
                 assertEquals(pointer, second.abi)
+                val state = checkNotNull(target.winRTManagedProjectionState())
+                repeat(8) {
+                    scopedCompactOwner(target).use { assertEquals(pointer, it.abi) }
+                    checkNotNull(state.tryAcquireCallLease(target, compactOwnerIid)).use {
+                        assertEquals(pointer, it.abi)
+                        assertEquals(pointer, state.tryBorrowAbi(compactOwnerIid))
+                    }
+                }
+                assertEquals(0L, kotlin_winrt_capture_binding(pointer.value))
+                borrowedCompactOwner(pointer).use { reference ->
+                    reference.queryInterface(IID.IReferenceTrackerTarget).getOrThrow().use { tracker ->
+                        checkNotNull(platformTryWinRTProjectionInboundBinding(tracker.pointer.value))
+                    }
+                }
                 assertNotEquals(0L, kotlin_winrt_capture_binding(pointer.value))
                 assertEquals(2, nativeOwnerKind(pointer.value)) // adoption preserves the vtable identity
                 assertSame(target, WinRTInspectableComObject.findManagedValue(pointer))
@@ -708,6 +749,8 @@ class CompactManagedCcwOwnerNativeTest {
                 assertEquals(0L, kotlin_winrt_capture_binding(address.value))
                 scopedCompactOwner(target).close()
                 scopedCompactOwner(target).close()
+                assertEquals(0L, kotlin_winrt_capture_binding(address.value))
+                checkNotNull(platformTryWinRTProjectionInboundBinding(address.value))
                 assertNotEquals(0L, kotlin_winrt_capture_binding(address.value))
                 val jobs = workers.map { worker ->
                     worker.execute(TransferMode.SAFE, { address.value }) { word ->

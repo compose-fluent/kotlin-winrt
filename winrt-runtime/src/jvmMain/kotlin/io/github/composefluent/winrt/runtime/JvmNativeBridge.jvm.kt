@@ -48,16 +48,26 @@ internal object JvmNativeBridge {
         return target
     }
 
-    private class Bindings(private val symbols: SymbolLookup) {
+    internal class Bindings(private val symbols: SymbolLookup) {
         private fun bind(name: String, result: MemoryLayout?, vararg args: MemoryLayout): MethodHandle {
             val descriptor = if (result == null) FunctionDescriptor.ofVoid(*args) else FunctionDescriptor.of(result, *args)
             return Linker.nativeLinker().downcallHandle(symbols.find("kw_$name").orElseThrow(), descriptor)
         }
 
         init {
-            check(bind("bridge_abi_version", JAVA_INT).invokeExact() as Int == 1)
+            check(bind("bridge_abi_version", JAVA_INT).invokeExact() as Int == 4)
         }
 
+        val boxType = bind("value_box_type_create", JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
+        val boxRelease = bind("value_box_type_release", null, JAVA_LONG)
+        val boxScalar = bind("value_box_create_scalar", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        val boxBytes = bind("value_box_create_bytes", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        val boxTable = bind("value_box_table", JAVA_LONG, JAVA_INT)
+        val boxPayload = bind("value_box_payload", JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        val boxProbe = bind("value_box_probe", JAVA_INT, JAVA_LONG, JAVA_LONG)
+        val putTypeName = bind("put_type_name", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        val readMatchingTypeName = bind("read_matching_type_name", null,
+            JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
         val tryCompleted = bind("try_completed", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
         val activateInt32 = bind("activate_int32", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_LONG)
         val propertyRead = bind("read_property", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_INT, JAVA_LONG)
@@ -74,6 +84,7 @@ internal object JvmNativeBridge {
         val tryQiGetWord64 = bind("try_qi_get_word64", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
         val tryQiGetArray = bind("try_qi_get_array", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
         val getArrayResult = bind("get_array_result", JAVA_INT, JAVA_LONG, JAVA_INT, JAVA_LONG)
+        val queryIdentityAndAgility = bind("query_identity_and_agility", JAVA_INT, JAVA_LONG, JAVA_LONG)
         val queryIdentity = bind("query_identity", JAVA_INT, JAVA_LONG, JAVA_LONG)
         val queryIdentityAndClassName = bind("query_identity_and_class_name", JAVA_INT, JAVA_LONG, JAVA_LONG)
         val activateAndQiDefault = bind("activate_and_qi_default", JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG)
@@ -94,7 +105,7 @@ internal object JvmNativeBridge {
         val releaseBatch = bind("release_batch", null, JAVA_LONG, JAVA_INT)
     }
 
-    private val bindings = runCatching {
+    internal val bindings = runCatching {
         if (System.getProperty("kotlin.winrt.jvmBridge")?.lowercase() in setOf("off", "false") ||
             !System.getProperty("os.name").startsWith("Windows") ||
             System.getProperty("os.arch").lowercase() !in setOf("amd64", "x86_64")
@@ -102,6 +113,14 @@ internal object JvmNativeBridge {
     }.getOrNull()
 
     val isAvailable = bindings != null
+
+    fun putTypeName(obj: Long, slot: Int, abi: Long): Int =
+        bindings!!.putTypeName.invokeExact(obj, slot, abi) as Int
+
+    fun readMatchingTypeName(obj: Long, slot: Int, first: Long, firstLength: Int,
+                             second: Long, secondLength: Int, out: Long) {
+        bindings!!.readMatchingTypeName.invokeExact(obj, slot, first, firstLength, second, secondLength, out)
+    }
 
     fun tryCompleted(address: Long, slot: Int, scalar: Int, storage: Long): Int =
         bindings!!.tryCompleted.invokeExact(address, slot, scalar, storage) as Int
@@ -150,6 +169,9 @@ internal object JvmNativeBridge {
 
     fun getArrayResult(obj: Long, slot: Int, out: Long): Int =
         bindings!!.getArrayResult.invokeExact(obj, slot, out) as Int
+
+    fun queryIdentityAndAgility(obj: Long, out: Long): Int =
+        bindings!!.queryIdentityAndAgility.invokeExact(obj, out) as Int
 
     fun queryIdentity(obj: Long, out: Long): Int =
         bindings!!.queryIdentity.invokeExact(obj, out) as Int
@@ -205,6 +227,10 @@ internal object JvmNativeBridge {
 @PublishedApi
 internal fun winRTJvmPackedGetter(instance: RawComPtr, slot: Int): Long {
     if (JvmNativeBridge.isAvailable) return JvmNativeBridge.getPacked32(instance.asRawAddress().value, slot)
+    return packedGetterFfm(instance, slot)
+}
+
+private fun packedGetterFfm(instance: RawComPtr, slot: Int): Long {
     return acquireNativeScalarScratchFrame().use { frame ->
         val hr = ComVtableInvoker.invokeArgs(instance, slot, frame.pointer)
         (hr.toLong() shl 32) or (frame.readInt64() and 0xffffffffL)
@@ -249,4 +275,36 @@ internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
             RawAddress(frame.readInt64())
         }
     }
+}
+
+internal actual object PlatformValueBox {
+    actual val available get() = JvmNativeBridge.isAvailable
+    private val bridge get() = checkNotNull(JvmNativeBridge.bindings)
+
+    // A descriptor may outlive its metadata owner. The stub is shared by every
+    // descriptor loaded by this runtime and never captures a value or factory.
+    private val callback by lazy {
+        val signature = FunctionDescriptor.of(JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_INT, JAVA_LONG, JAVA_LONG, JAVA_LONG)
+        val target = java.lang.invoke.MethodHandles.lookup().findStatic(
+            PlatformValueBox::class.java, "dispatch", signature.toMethodType(),
+        )
+        Linker.nativeLinker().upcallStub(target, signature, Arena.ofAuto())
+    }
+
+    @JvmStatic
+    private fun dispatch(type: Long, payload: Long, slot: Int, a: Long, b: Long, c: Long): Int =
+        dispatchValueBox(type, payload, slot, a, b, c)
+
+    actual fun prepare(ids: Long, name: Long, size: Int, property: Int, slot: Int, flags: Int): Long =
+        bridge.boxType.invokeExact(ids, name, size, property, slot, flags, callback.address()) as Long
+
+    actual fun release(type: Long) {
+        bridge.boxRelease.invokeExact(type)
+    }
+
+    actual fun scalar(type: Long, bits: Long): Long = bridge.boxScalar.invokeExact(type, bits) as Long
+    actual fun bytes(type: Long, payload: Long): Long = bridge.boxBytes.invokeExact(type, payload) as Long
+    actual fun table(index: Int): Long = bridge.boxTable.invokeExact(index) as Long
+    actual fun payload(candidate: Long, type: Long): Long = bridge.boxPayload.invokeExact(candidate, type) as Long
+    actual fun probe(type: Long, candidate: Long): Int = bridge.boxProbe.invokeExact(type, candidate) as Int
 }

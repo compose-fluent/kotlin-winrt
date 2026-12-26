@@ -55,35 +55,6 @@ internal actual class EventPublisherTable actual constructor() {
     }
 }
 
-@OptIn(ExperimentalAtomicApi::class)
-internal actual class TypeNameLookupCache actual constructor(private val resolve: (String) -> KClass<*>?) {
-    private class Generation {
-        val types = ConcurrentHashMap<String, KClass<*>>()
-        @Volatile var lastMiss: String? = null
-    }
-    private val generation = AtomicReference<Generation?>(null)
-
-    actual fun get(name: String): KClass<*>? {
-        while (true) {
-            val current = generation.load() ?: Generation().let { generation.compareAndExchange(null, it) ?: it }
-            current.types[name]?.let { return it }
-            if (current.lastMiss == name) return null
-            // Resolution can initialize another projection. Write only to this generation,
-            // including its one negative hint, and retry if registration retired it.
-            val type = resolve(name)
-            if (type == null) current.lastMiss = name else current.types.putIfAbsent(name, type)
-            if (generation.load() === current) return type
-        }
-    }
-
-    actual fun getAbiName(handle: RawAddress): KClass<*>? {
-        val name = NativeStringMarshaller.fromAbi(handle)
-        return if (name.isBlank()) null else get(name)
-    }
-
-    actual fun clear() = generation.store(null)
-}
-
 actual class ConcurrentCacheMap<K, V> {
     private val delegate: ConcurrentHashMap<K, V>
 

@@ -1253,7 +1253,7 @@ private fun createCustomPropertyDefinition(): WinRTCcwDefinition =
         defaultInterfaceId = IID.ICustomProperty,
     )
 
-private fun createCustomPropertyProviderDefinition(): WinRTCcwDefinition =
+internal fun createCustomPropertyProviderDefinition(): WinRTCcwDefinition =
     CustomPropertyProviderDefinitionHolder.definition
 
 private object CustomPropertyProviderDefinitionHolder {

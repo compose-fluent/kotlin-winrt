@@ -14,10 +14,10 @@ import kotlin.reflect.KClass
 object WinRTReferenceProjection {
     /** BoxToUnmanaged<T> for a generated closed value (the CsWinRT struct constraint includes primitives). */
     @JvmInline
-    value class StructArgument internal constructor(private val host: WinRTInspectableComObject?) : AutoCloseable {
-        val abi: RawAddress get() = if (host == null) PlatformAbi.nullPointer else host.initialPrimaryReference()
+    value class StructArgument internal constructor(private val token: Long) : AutoCloseable {
+        val abi: RawAddress get() = ReferenceArguments.pointer(token)
         override fun close() {
-            host?.close()
+            ReferenceArguments.close(token)
         }
     }
 
@@ -30,9 +30,14 @@ object WinRTReferenceProjection {
 
     @PublishedApi
     internal fun <T : Any> createKnownStructArgument(value: T?, interfaceId: Guid, declaredType: KClass<T>): StructArgument =
-        StructArgument(value?.let {
-            createReferenceMarshalerHost(interfaceId, it, includePropertyValueInterface = true, declaredType = declaredType)
-        })
+        if (value == null) StructArgument(0L) else {
+            val box = CompactValueBox.resolve(interfaceId, value, declaredType)
+            if (box != null) ReferenceArguments.own(box.create(value))
+            else {
+                val host = createReferenceMarshalerHost(interfaceId, value, includePropertyValueInterface = true, declaredType = declaredType)
+                ReferenceArguments.own(host.initialPrimaryReference(), host)
+            }
+        }
 
     /**
      * CsWinRT's UnboxToManaged<T>(value, iid) releases the queried IReference before
@@ -69,6 +74,15 @@ object WinRTReferenceProjection {
             val typeHandle = ValueBoxingInterop.referenceTypeHandle(value, interfaceId)
             borrowedProjectionMarshaler(value, typeHandle)?.let { return it }
         }
+        CompactValueBox.resolve(interfaceId, value)?.let { box ->
+            val argument = ReferenceArguments.own(box.create(value))
+            return try {
+                WinRTProjectionMarshaler.owned(argument.abi, argument)
+            } catch (failure: Throwable) {
+                argument.close()
+                throw failure
+            }
+        }
         // BoxToUnmanaged<T> exposes the closed IReference and its IPropertyValue sibling.
         // The input scope owns the host's baseline. A callee AddRef pins the value beyond close.
         val host = createReferenceMarshalerHost(interfaceId, value, includePropertyValueInterface = true)
@@ -87,10 +101,10 @@ object WinRTReferenceProjection {
         if (value == null) {
             PlatformAbi.nullPointer
         } else if (WinRTValueBoxing.isDirectReferenceValue(value, interfaceId)) {
-            createReferenceHost(interfaceId, value).detachReference(interfaceId)
+            CompactValueBox.resolve(interfaceId, value)?.create(value) ?: createReferenceHost(interfaceId, value).detachReference(interfaceId)
         } else {
             acquireProjectedAbiOr(value, interfaceId, { ValueBoxingInterop.referenceTypeHandle(value, interfaceId) }) {
-                createReferenceHost(interfaceId, value).detachReference(interfaceId)
+                CompactValueBox.resolve(interfaceId, value)?.create(value) ?: createReferenceHost(interfaceId, value).detachReference(interfaceId)
             }
         }
 

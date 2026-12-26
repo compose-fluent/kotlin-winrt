@@ -286,7 +286,7 @@ object ComWrappersSupport {
         findObjectAt(directPointerKey, pointer, expectedType)?.let { return it }
         val identityKey = rcwCacheKey(pointer)
         if (identityKey != directPointerKey) {
-            findObjectAt(identityKey, RawAddress(identityKey), expectedType)?.let { return it }
+            findObjectAt(identityKey, RawAddress(identityKey), expectedType, directPointerKey)?.let { return it }
         }
         return onMiss(identityKey, directPointerKey)
     }
@@ -296,9 +296,12 @@ object ComWrappersSupport {
         pointerKey: Long,
         pointer: RawAddress,
         expectedType: KClass<T>,
+        alias: Long = pointerKey,
     ): T? {
         findCachedRcw(pointerKey)?.let { cached ->
             if (expectedType.isInstance(cached)) {
+                // Only live RCWs participate in alias publication, never CCW managed values.
+                if (alias != pointerKey) rcwCache[alias] = cached
                 return cached as T
             }
         }
@@ -575,8 +578,8 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
-    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey ->
-        val candidate = constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, factory)
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey, policy ->
+        val candidate = constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy, factory)
         withProjectionFailureCleanup(candidate) {
             publishCacheableRcw(candidate, key, directKey, staticallyDeterminedType) as T
         }
@@ -593,11 +596,11 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
-    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey ->
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType) { key, directKey, policy ->
         val canonical = key == directKey && useTableOwnedDelegateResults
         val candidate = if (canonical) {
-            constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, factory = factory)
-        } else constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, factory)
+            constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy = policy, factory = factory)
+        } else constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy, factory)
         withProjectionFailureCleanup(candidate) {
             if (canonical && rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
             else {
@@ -626,11 +629,11 @@ object ComWrappersSupport {
         staticallyDeterminedType: WinRTTypeHandle,
         projectedClass: KClass<*>? = null,
         factory: (ComPtr) -> T,
-    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType, projectedClass) { key, directKey ->
+    ): T? = findOrCreateOwnedReference(pointer, staticallyDeterminedType, projectedClass) { key, directKey, policy ->
         // Attach consumes the incoming reference even on failure. The factory and publication
         // now share the owner's dispose-once guard; neither path may release the raw input.
         val owner = createProjectedResultOwner(
-            pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, WinRTObjectReferenceMarshalingType.Unknown,
+            pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy,
         )
         withProjectionFailureCleanup(owner) {
             val candidate = factory(owner)
@@ -642,7 +645,7 @@ object ComWrappersSupport {
     internal fun constructTemporaryDelegate(
         pointer: RawAddress, key: Long, invocation: WinRTTemporaryDelegateInvocation,
     ): WinRTGeneratedDelegateReference = if (supportsConditionalRcwPublication && key == pointer.value) {
-        constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation, invocation.factory)
+        constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation, factory = invocation.factory)
     } else {
         constructGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation.factory)
     }
@@ -694,15 +697,16 @@ object ComWrappersSupport {
         pointer: RawAddress,
         staticallyDeterminedType: WinRTTypeHandle,
         projectedClass: KClass<*>? = null,
-        create: (Long, Long) -> T,
+        create: (Long, Long, WinRTObjectReferenceMarshalingType) -> T,
     ): T? {
         if (PlatformAbi.isNull(pointer)) return null
 
         val directKey = PlatformAbi.pointerKey(pointer)
         var key = directKey
+        var policy = WinRTObjectReferenceMarshalingType.Unknown
         val cached = withProjectionFailureCleanup(pointer) {
             findHotCachedRcw(directKey, staticallyDeterminedType).matchingRuntimeClass(projectedClass) ?: run {
-                key = rcwCacheKey(pointer)
+                key = probeIdentityAndAgility(pointer) { policy = it }
                 findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType, projectedClass)
             }
         }
@@ -710,7 +714,7 @@ object ComWrappersSupport {
             WinRTPlatformApi.releaseRaw(pointer)
             return cached as T
         }
-        return create(key, directKey)
+        return create(key, directKey, policy)
     }
 
     // Ask only the already published weak reader on the common repeated-identity path.
@@ -916,8 +920,12 @@ object ComWrappersSupport {
 
         val directKey = PlatformAbi.pointerKey(pointer)
         var key = directKey
+        var policy = WinRTObjectReferenceMarshalingType.Unknown
         val cached = try {
-            lookupClosedInterfaceRcw(pointer, directKey, shape) { key = it }
+            findHotClosedInterfaceRcw(directKey, shape) ?: run {
+                key = probeIdentityAndAgility(pointer) { policy = it }
+                findClosedInterfaceAfterDirectMiss(key, directKey, shape)
+            }
         } catch (failure: Throwable) {
             if (!borrowed) failOwnedProjection(pointer, failure)
             throw failure
@@ -934,7 +942,7 @@ object ComWrappersSupport {
         // A closed interface fixes the IID, not the object's apartment. Use the
         // same agility probe and deferred support as other projected results.
         val owner = createProjectedResultOwner(
-            pointer.asRawComPtr(), shape.interfaceId, WinRTObjectReferenceMarshalingType.Unknown,
+            pointer.asRawComPtr(), shape.interfaceId, policy,
         )
         return withProjectionFailureCleanup(owner) {
             val candidate = factory(owner, typeHandleFactory())
@@ -1715,20 +1723,13 @@ object ComWrappersSupport {
         value: Any,
         interfaceId: Guid,
     ): WinRTProjectionMarshaler? =
-        cachedCcwHostOrNull(value, declaredReferenceArrayElementType = null)
-            ?.tryAcquireCachedCallLease(interfaceId, value)
+        cachedCcwHostsOrNull(value)?.tryAcquireCallLease(value, interfaceId)
 
     private fun WinRTInspectableComObject.acquireCachedAbi(interfaceId: Guid, value: Any): RawAddress {
         val owned = acquireReference(interfaceId, value)
         if (!state.borrowReady) withProjectionFailureCleanup(owned) { releaseInitialReference() }
         return owned
     }
-
-    private fun cachedCcwHostOrNull(
-        value: Any,
-        declaredReferenceArrayElementType: KClass<*>?,
-    ): WinRTInspectableComObject? =
-        cachedCcwHostsOrNull(value)?.get(ccwMetadataKey(declaredReferenceArrayElementType))
 
     @OptIn(ExperimentalAtomicApi::class)
     private fun cachedCcwHosts(
@@ -2434,7 +2435,10 @@ object ComWrappersSupport {
             callScoped: Boolean,
         ): WinRTProjectionMarshaler {
             if (callScoped && metadataKey.isDefault) {
-                compactOwner?.tryCreateFirstMarshaler(interfaceId, value)?.let { return it }
+                compactOwner?.let { owner ->
+                    owner.tryCreateFirstMarshaler(interfaceId, value)?.let { return it }
+                    owner.tryAcquireCallLease(interfaceId, value)?.let { return it }
+                }
             }
             return getOrCreate(metadataKey, value).createCachedMarshaler(interfaceId, value, callScoped)
         }
@@ -2549,7 +2553,8 @@ object ComWrappersSupport {
             knownManagedValue: Any,
             interfaceId: Guid,
         ): WinRTProjectionMarshaler? =
-            defaultHostOrNull()?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
+            if (compactOwner != null) compactOwner.tryAcquireCallLease(interfaceId, knownManagedValue)
+            else defaultHost.value?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
 
         override fun eventTables(create: Boolean): CcwEventTables? =
             if (create) slowStateOrCreate() else slowState

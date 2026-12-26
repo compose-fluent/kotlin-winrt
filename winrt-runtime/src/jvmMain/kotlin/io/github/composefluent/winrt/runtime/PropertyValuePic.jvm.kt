@@ -16,6 +16,7 @@ private object PropertyTables {
         FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_LONG, JAVA_LONG))
     private val name = Arena.ofAuto().allocateFrom("WinTypes.dll", Charsets.UTF_16LE)
     private val tables = AtomicLongArray(24)
+    private val references = AtomicLongArray(24)
 
     @Volatile private var system = 0L
 
@@ -27,12 +28,19 @@ private object PropertyTables {
         }
     }
 
-    fun learn(table: Long, kind: Int) {
-        if (isSystem(table)) tables.compareAndSet(if (kind > 1024) kind - 1013 else kind - 1, 0L, table)
+    fun learn(table: Long, kind: Int, reference: Boolean) {
+        if (kind !in 1..12 && kind !in 1025..1036) return
+        val target = if (reference) references else tables
+        if (isSystem(table)) target.compareAndSet(if (kind > 1024) kind - 1013 else kind - 1, 0L, table)
     }
 
-    fun lookup(table: Long): Int {
-        for (i in 0 until 24) if (tables.get(i) == table) return if (i < 12) i + 1 else i + 1013
+    // Negative codes select slot 6 of a verified reference.
+    fun lookup(table: Long, canonical: Boolean = false): Int {
+        for (i in 0 until 24) {
+            val code = if (i < 12) i + 1 else i + 1013
+            if (tables.get(i) == table) return if (canonical && references.get(i) == 0L) 0 else code
+            if (!canonical && references.get(i) == table) return -code
+        }
         return 0
     }
 }
@@ -48,14 +56,14 @@ internal actual fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, sto
     if (pointer.value == 0L) return 0
     val table = PlatformAbi.readInt64(pointer)
     if (slot == -3) return if (PropertyTables.isSystem(table)) 1 else 0
-    if (slot == -2) {
-        PropertyTables.learn(table, kind)
+    if (slot == -2 || slot == -4) {
+        PropertyTables.learn(table, kind, slot == -4)
         return 0
     }
     val found = PropertyTables.lookup(table)
-    if (found == 0 && PropertyTables.isSystem(table)) {
+    if (slot != -5 && found == 0 && PropertyTables.isSystem(table)) {
         return WinRTValueBoxing.withQueriedInterface(pointer, IID.IUnknown) { canonical ->
-            val canonicalKind = PropertyTables.lookup(PlatformAbi.readInt64(canonical))
+            val canonicalKind = PropertyTables.lookup(PlatformAbi.readInt64(canonical), canonical = true)
             readVerifiedProperty(pointer, canonical, kind, canonicalKind, storage)
         } ?: 0
     }
@@ -63,10 +71,11 @@ internal actual fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, sto
 }
 
 private fun readVerifiedProperty(
-    pointer: RawAddress, reader: RawAddress, kind: Int, found: Int, storage: RawAddress,
+    pointer: RawAddress, reader: RawAddress, kind: Int, match: Int, storage: RawAddress,
 ): Int {
+    val found = kotlin.math.abs(match)
     if (found == 0 || (kind != 0 && found != kind)) return 0
-    val getter = PropertyType.fromCode(found).getterSlot
+    val getter = if (match < 0) 6 else PropertyType.fromCode(found).getterSlot
     PlatformAbi.writeInt64(storage, 0)
     val hr = if (found > 1024) {
         ComVtableInvoker.invokeArgs(reader.asRawComPtr(), getter, PlatformAbi.slice(storage, 8, 8), storage)

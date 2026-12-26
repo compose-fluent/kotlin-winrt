@@ -906,7 +906,11 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(method.contains("ComObjectReference.endCall"), method)
         val leases = javap("io.github.composefluent.winrt.runtime.ComCallLifetime_jvmKt")
         assertTrue(leases.methodBytecode("beginComCallJvm").contains("RawComObjectReferenceSupport.compareAndSetLifetime"), leases)
-        val release = leases.methodBytecode("endComCallJvm")
+        // javap includes static top-level methods and their call sites. Count
+        // the receiver fences independently of the projected argument helper.
+        val release = leases.methodBytecode("endComCallJvm(").substringBefore("  public static final ")
+        val projected = leases.methodBytecode("endProjectedInterfaceCallJvm(").substringBefore("  public static final ")
+        assertEquals(2, projected.countOccurrences("reachabilityFence"), projected)
         assertTrue(release.contains("RawComObjectReferenceSupport.decrementLifetime"), release)
         // The packed CsWinRT-style lease state is now an atomic field, not a
         // separately allocated AtomicInteger. Verify the helpers retain atomics.

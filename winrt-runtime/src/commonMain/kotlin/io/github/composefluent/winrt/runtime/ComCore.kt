@@ -365,7 +365,7 @@ internal sealed class ComPtr private constructor(
     // QI and fast ABI transfer the same obligation. Install the cleanup owner before
     // reporting either reference to XAML. A failed reconnect can then close the owner
     // once, even when the platform already registered a cleaner for the new wrapper.
-    private fun consumeDerivedInterface(
+    internal fun consumeDerivedInterface(
         pointer: RawComPtr,
         interfaceId: Guid,
         tracker: RawComPtr,

@@ -12,6 +12,60 @@ import kotlin.test.assertFailsWith
 
 class TypeProjectionCacheTest {
     @Test
+    fun repeated_borrows_share_the_immutable_abi_block() {
+        if (!PlatformRuntime.isWindows) return
+        for (type in listOf(null, Int::class, String::class)) {
+            TypeProjection.createInputMarshaler(type).use { first ->
+                TypeProjection.createInputMarshaler(type).use { second ->
+                    assertEquals(first.abi, second.abi)
+                }
+                assertEquals(type == null, PlatformAbi.isNull(PlatformAbi.readPointer(first.abi)))
+            }
+        }
+    }
+
+    @Test
+    fun owned_getter_matches_both_hints_and_rechecks_reentrant_registration() {
+        if (!PlatformRuntime.isWindows) return
+        val iid = Guid("0979e7c2-bc81-48c2-bdd5-e9077a891687")
+        val first = "Test.甲\u0000Aa"
+        val second = "Test.甲\u0000BB"
+        var text = first
+        var replace = false
+        val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
+            if (replace) {
+                replace = false
+                TypeNameSupport.registerProjectionType(Long::class, first)
+            }
+            TypeProjection.copyMetadataNameTo(text, args.single() as RawAddress)
+            0
+        }
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            TypeNameSupport.registerProjectionType(Int::class, first)
+            TypeNameSupport.registerProjectionType(String::class, second)
+            WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(getter)))).use { host ->
+                host.createReference(iid).use { reference ->
+                    fun read() = reference.comPtr.withCallPointer { readOwnedTypeNameForActiveCall(it, 6) }
+                    repeat(3) {
+                        text = first
+                        assertEquals(Int::class, read())
+                        text = second
+                        assertEquals(String::class, read())
+                    }
+                    text = first
+                    replace = true
+                    assertEquals(Long::class, read())
+                    text = "  "
+                    assertEquals(null, read())
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun type_name_outputs_reject_a_null_base_before_writing_fields() {
         assertFailsWith<IllegalStateException> {
             WinRTSystemProjectionMarshalers.copyTypeNameTo(null, RawAddress.Null)

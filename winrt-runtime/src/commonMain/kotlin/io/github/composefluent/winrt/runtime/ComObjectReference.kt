@@ -326,21 +326,80 @@ open class ComObjectReference internal constructor(
     fun getRefPointer(): RawComPtr = acquireOwnedPointer()
 
     open fun tryQueryInterface(requestedInterfaceId: Guid): ComObjectReference? =
-        comPtr.tryQueryInterface(requestedInterfaceId)?.let(::wrapQueriedReference)
+        if (hasEmbeddedOwner) queryEmbedded(requestedInterfaceId, required = false)
+        else comPtr.tryQueryInterface(requestedInterfaceId)?.let(::wrapQueriedReference)
+
+    private inline fun readEmbeddedInterface(
+        iid: Guid,
+        kind: ComReferenceWrapperKind,
+        crossinline read: (RawComPtr) -> RawAddress,
+    ): ComObjectReference? {
+        var derived: ComPtr? = null
+        val raw = try {
+            readOwnedAbiResult { active ->
+                val result = read(active)
+                // QI and FastAbi can reenter and attach a tracker. In that case
+                // inherit the promoted owner's state before ending the source lease.
+                if (PlatformAbi.isNull(result) || hasEmbeddedOwner) result else {
+                    val owner = promoted!!
+                    derived = owner.consumeDerivedInterface(result.asRawComPtr(), iid, owner.referenceTrackerHandle, false)
+                    RawAddress.Null
+                }
+            }
+        } catch (failure: Throwable) {
+            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { derived?.close() }
+        }
+        derived?.let { return ComReferenceWrapperSupport.wrap(kind, it) }
+        if (PlatformAbi.isNull(raw)) return null
+        val pointer = raw.asRawComPtr()
+        return when (kind) {
+            ComReferenceWrapperKind.Unknown -> IUnknownReference(iid, pointer)
+            ComReferenceWrapperKind.Inspectable -> InspectableReference(pointer, iid, WinRTObjectReferenceMarshalingType.Agile)
+            ComReferenceWrapperKind.ActivationFactory -> ActivationFactoryReference(iid, pointer)
+        }
+    }
+
+    private fun queryEmbedded(
+        iid: Guid,
+        required: Boolean,
+        kind: ComReferenceWrapperKind = ComReferenceWrapperSupport.kindForInterfaceId(iid),
+    ): ComObjectReference? = readEmbeddedInterface(iid, kind) { active ->
+        if (required) queryOwnedInterface(active.asRawAddress(), iid)
+        else tryQueryOwnedInterface(active.asRawAddress(), iid)
+    }
+
+    internal fun querySecondary(iid: Guid, required: Boolean): IUnknownReference? = when {
+        hasEmbeddedOwner -> queryEmbedded(iid, required, ComReferenceWrapperKind.Unknown) as IUnknownReference?
+        required -> comPtr.queryInterfaceReference(iid)
+        else -> comPtr.tryQueryInterface(iid)?.let(::IUnknownReference)
+    }
 
     fun tryInitializeReferenceTracker(addRefFromTrackerSource: Boolean = true): Boolean =
         comPtr.tryInitializeReferenceTracker(addRefFromTrackerSource)
 
     fun queryInterface(requestedInterfaceId: Guid): Result<ComObjectReference> =
-        comPtr.queryInterface(requestedInterfaceId).map(::wrapQueriedReference)
+        if (hasEmbeddedOwner) runCatching { checkNotNull(queryEmbedded(requestedInterfaceId, required = true)) }
+        else comPtr.queryInterface(requestedInterfaceId).map(::wrapQueriedReference)
 
-    fun getDefaultInterfaceObjectReference(vtableSlot: Int): IUnknownReference = comPtr.withCallPointer { activePointer ->
-        val pointer = borrowedFastAbiBase(activePointer, vtableSlot)
-        IUnknownReference(comPtr.attachKnownPointerForActiveCall(pointer.asRawComPtr(), activePointer))
+    fun getDefaultInterfaceObjectReference(vtableSlot: Int): IUnknownReference {
+        if (hasEmbeddedOwner) {
+            // The base borrows the derived lifetime. Retain the source before ending
+            // its lease, even when the base getter reentrantly closes this reference.
+            return readEmbeddedInterface(IID.IUnknown, ComReferenceWrapperKind.Unknown) { active ->
+                val pointer = borrowedFastAbiBase(active, vtableSlot)
+                WinRTPlatformApi.addRefRaw(active.asRawAddress())
+                pointer
+            } as IUnknownReference
+        }
+        return comPtr.withCallPointer { active ->
+            val pointer = borrowedFastAbiBase(active, vtableSlot)
+            IUnknownReference(comPtr.attachKnownPointerForActiveCall(pointer.asRawComPtr(), active))
+        }
     }
 
     fun tryAsInspectable(): IInspectableReference? =
-        comPtr.tryQueryInterface(IID.IInspectable)?.let(::InspectableReference)
+        if (hasEmbeddedOwner) queryEmbedded(IID.IInspectable, required = false) as IInspectableReference?
+        else comPtr.tryQueryInterface(IID.IInspectable)?.let(::InspectableReference)
 
     fun asInspectable(): IInspectableReference =
         tryAsInspectable() ?: throwNoInterface(IID.IInspectable)
@@ -441,7 +500,7 @@ open class ComObjectReference internal constructor(
     }
 
     protected fun throwIfDisposed() {
-        comPtr.throwIfDisposed()
+        if (isDisposed) throwDisposedObjectReference()
     }
 
     internal open fun wrapQueriedReference(queriedComPtr: ComPtr): ComObjectReference =
@@ -465,7 +524,7 @@ open class IUnknownReference : ComObjectReference {
 }
 
 fun acquireInterfaceReference(instance: ComObjectReference, iid: Guid): IUnknownReference =
-    instance.ownInterfaceReference(instance.comPtr.queryInterfaceReference(iid))
+    instance.ownInterfaceReference(checkNotNull(instance.querySecondary(iid, required = true)))
 
 /**
  * Transfers a wrapper constructor's owned reference to its declared WinRT interface.
@@ -505,9 +564,10 @@ internal fun ComObjectReference.joinXamlTracker() {
     }
 }
 
-class ActivationFactoryReference internal constructor(
-    comPtr: ComPtr,
-) : IUnknownReference(comPtr) {
+class ActivationFactoryReference : IUnknownReference {
+    internal constructor(comPtr: ComPtr) : super(comPtr)
+    internal constructor(iid: Guid, ownedAgilePointer: RawComPtr) : super(iid, ownedAgilePointer)
+
     constructor(
         pointer: RawComPtr,
         interfaceId: Guid = IID.IActivationFactory,

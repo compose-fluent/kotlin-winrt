@@ -31,6 +31,21 @@ object WinRTValueBoxingRegistration {
         arrayType: KClass<*>,
     ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = true)
 
+    fun interface PackedWriter<T> {
+        fun encode(value: T): Long
+    }
+
+    fun <T : Any> registerPackedStruct(
+        type: KClass<T>, projectedTypeName: String, signature: String,
+        adapter: NativeStructAdapter<T>, arrayType: KClass<*>, word: PackedWriter<T>,
+    ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = true, word = word)
+
+    /** Generated only for fixed layouts with no transferred fields. */
+    fun <T : Any> registerBlittableStruct(
+        type: KClass<T>, projectedTypeName: String, signature: String,
+        adapter: NativeStructAdapter<T>, arrayType: KClass<*>,
+    ) = registerStruct(type, projectedTypeName, signature, adapter, arrayType, packed = false, blittable = true)
+
     private fun <T : Any> registerStruct(
         type: KClass<T>,
         projectedTypeName: String,
@@ -38,6 +53,8 @@ object WinRTValueBoxingRegistration {
         adapter: NativeStructAdapter<T>,
         arrayType: KClass<*>?,
         packed: Boolean,
+        blittable: Boolean = false,
+        word: PackedWriter<T>? = null,
     ) {
         if (packed) {
             val width = adapter.layout.sizeBytes
@@ -60,6 +77,7 @@ object WinRTValueBoxingRegistration {
             propertyTypeArray = known?.propertyTypeArray,
             projectedTypeName = projectedTypeName,
             isPackedStruct = packed,
+            isBlittableStruct = blittable,
         )
         val valueAdapter = directValueAdapter(
             descriptor = metadata,
@@ -75,6 +93,7 @@ object WinRTValueBoxingRegistration {
                 value as T
             },
             readOwnedValue = adapter::read,
+            argumentWordWriter = word?.let { WinRTArgumentWordWriter(it::encode) },
             writeTransferredValue = adapter::write,
             disposeTransferredValue = adapter::disposeAbi,
         )

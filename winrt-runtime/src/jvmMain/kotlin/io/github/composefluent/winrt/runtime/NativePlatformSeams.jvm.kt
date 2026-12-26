@@ -13,10 +13,11 @@ import kotlin.reflect.KClass
 internal actual inline fun tryConsumeOwnedRuntimeClassRcw(
     pointer: RawAddress,
     expectedType: KClass<*>,
-): Any? = null
+): Any? = ComWrappersSupport.tryConsumeCachedRcwForOwnedRuntimeClass(pointer, expectedType)
 
 @PublishedApi
-internal actual inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any? = null
+internal actual inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddress): Any? =
+    ComWrappersSupport.findRcwCandidateForOwnedRuntimeClass(pointer)
 
 internal actual fun writeOwnedHString(slot: RawAddress, value: String) {
     check(!PlatformAbi.isNull(slot)) { "Cannot write an HSTRING to a null pointer." }

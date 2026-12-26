@@ -516,7 +516,10 @@ int64_t kotlin_winrt_managed_owner_type_create(int64_t descriptor, int32_t count
 #define MANAGED_OWNER_RETIRED UINT64_C(1)
 #define MANAGED_OWNER_REGISTERED UINT64_C(2)
 #define MANAGED_OWNER_EVENT UINT64_C(4)
-#define MANAGED_OWNER_FLAGS (MANAGED_OWNER_RETIRED | MANAGED_OWNER_REGISTERED | MANAGED_OWNER_EVENT)
+#define MANAGED_OWNER_BORROW_READY (UINT64_C(1) << 62)
+#define MANAGED_OWNER_COUNT_MASK UINT64_C(0x7fffffff)
+#define MANAGED_OWNER_BORROW_CAPABLE UINT64_C(8)
+#define MANAGED_OWNER_FLAGS (MANAGED_OWNER_BORROW_CAPABLE | MANAGED_OWNER_RETIRED | MANAGED_OWNER_REGISTERED | MANAGED_OWNER_EVENT)
 
 typedef struct {
     kotlin_winrt_weak_object weak;
@@ -532,7 +535,7 @@ static uint64_t *managed_owner_state(uintptr_t *self) {
 
 /* Called once before publishing a compiler-owned default CCW. */
 __attribute__((used)) void kotlin_winrt_managed_owner_enable_registered_weak(int64_t address) {
-    *managed_owner_state((uintptr_t *)(uintptr_t)address) = MANAGED_OWNER_REGISTERED;
+    *managed_owner_state((uintptr_t *)(uintptr_t)address) |= MANAGED_OWNER_REGISTERED;
 }
 
 /* All readers leave the gate before calling COM or Kotlin. Disconnect while
@@ -548,6 +551,7 @@ static void disconnect_compact_weak_source(uint64_t state) {
 __attribute__((used))
 int64_t kotlin_winrt_allocate_managed_owner(int64_t type_address, int64_t target_handle, uint64_t count) {
     kotlin_winrt_capture_type *type = (kotlin_winrt_capture_type *)(uintptr_t)type_address;
+    uint64_t state = (count & MANAGED_OWNER_BORROW_READY) ? MANAGED_OWNER_BORROW_CAPABLE : 0;
     kotlin_winrt_capture_instance **slots = managed_idle_slots(type);
     for (size_t i = 0; i < type->idle_capacity; ++i) {
         if (!__atomic_load_n(&slots[i], __ATOMIC_RELAXED)) continue;
@@ -557,11 +561,12 @@ int64_t kotlin_winrt_allocate_managed_owner(int64_t type_address, int64_t target
         uintptr_t *counter = idle->records + (size_t)type->interface_count * 4;
         counter[0] = count;
         counter[1] = (uintptr_t)target_handle;
+        counter[6] = state;
         return (int64_t)(uintptr_t)idle->records + type->primary_offset;
     }
     int64_t address = capture_create_instance(type_address, target_handle,
         malloc(capture_instance_bytes(type->interface_count) + sizeof(uint64_t)), count);
-    if (address) *managed_owner_state((uintptr_t *)(uintptr_t)address) = 0;
+    if (address) *managed_owner_state((uintptr_t *)(uintptr_t)address) = state;
     return address; /* Consumes the target handle only on success. */
 }
 
@@ -633,7 +638,8 @@ static int32_t __stdcall managed_owner_get_weak(uintptr_t *self, kotlin_winrt_we
                     : (uintptr_t)self | 1;
             }
             uint64_t published = (uint64_t)(uintptr_t)first | state;
-            if (__atomic_compare_exchange_n(slot, &state, published, false,
+            if (((uintptr_t)first & MANAGED_OWNER_FLAGS) == 0 &&
+                __atomic_compare_exchange_n(slot, &state, published, false,
                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
                 *out = first;
                 return 0;
@@ -696,62 +702,97 @@ static inline bool managed_owner_increment_native_root(uint64_t *counter, uint64
 /* ExternalRCRefImpl::retainRef allows zero-to-one while the Kotlin object is
  * separately rooted. The caller holds that root until publication. Serialize
  * the update with native Release and leave a newly adopted host in charge. */
-static inline bool managed_owner_pin_baseline(kotlin_winrt_capture_instance *instance, uint64_t *counter) {
-    uint64_t baseline = 1;
-    if (!__atomic_compare_exchange_n(counter, &baseline, UINT64_MAX, false,
+static inline bool managed_owner_pin_baseline(kotlin_winrt_capture_instance *instance,
+        uint64_t *counter, uint64_t current, uint64_t increment) {
+    if (!__atomic_compare_exchange_n(counter, &current, UINT64_MAX, false,
             __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return false;
     if (__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE)) {
-        __atomic_store_n(counter, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(counter, current, __ATOMIC_RELEASE);
         return false;
     }
     Kotlin_native_internal_ref_retainExternalRCRef((void *)counter[1]);
-    __atomic_store_n(counter, 2, __ATOMIC_RELEASE);
+    __atomic_store_n(counter, (current & MANAGED_OWNER_COUNT_MASK) + increment, __ATOMIC_RELEASE);
     return true;
 }
 
-/* The descriptor lock keeps the baseline live. Attempt its acquisition once.
- * Adopted hosts and contended transitions use the ordinary interop path. */
+static inline bool managed_owner_can_increment(uint64_t current) {
+    return (int32_t)current >= 1 && (int64_t)current >= 2 && (int32_t)current < INT32_MAX;
+}
+
+static inline bool managed_owner_try_strong(kotlin_winrt_capture_instance *instance,
+        uint64_t *counter, uint64_t current) {
+    if (managed_owner_has_native_root(current)) return managed_owner_increment_native_root(counter, current);
+    if (current != 1 && !managed_owner_can_increment(current)) return false;
+    return managed_owner_pin_baseline(instance, counter, current, 1);
+}
+
+/* The descriptor lock keeps the baseline live. Attempt its acquisition once. */
 __attribute__((used)) int32_t kotlin_winrt_try_retain_managed_owner(int64_t address) {
     uintptr_t *self = (uintptr_t *)(uintptr_t)address;
     kotlin_winrt_capture_instance *instance = capture_instance(self);
     if (__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE)) return 0;
     uint64_t *counter = (uint64_t *)self[2];
-    uint64_t count = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
-    if (managed_owner_has_native_root(count)) return managed_owner_increment_native_root(counter, count);
-    return count == 1 && managed_owner_pin_baseline(instance, counter);
+    return managed_owner_try_strong(instance, counter, __atomic_load_n(counter, __ATOMIC_ACQUIRE));
+}
+
+static uint32_t managed_owner_acquire_strong(uintptr_t *self) {
+    uint64_t *counter = (uint64_t *)self[2];
+    kotlin_winrt_capture_instance *instance = capture_instance(self);
+    for (;;) {
+        uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+        if (__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE))
+            return ((uint32_t (*)(uintptr_t *))instance->type->add_fallback)(self);
+        if (current == UINT64_MAX) continue;
+        if (current != 1 && !managed_owner_can_increment(current)) return 0;
+        if (managed_owner_try_strong(instance, counter, current))
+            return (uint32_t)(current & MANAGED_OWNER_COUNT_MASK);
+    }
+}
+
+static inline bool managed_owner_try_add(uint64_t *counter, uint64_t current) {
+    return managed_owner_can_increment(current) && managed_owner_increment_native_root(counter, current);
 }
 
 static uint32_t managed_owner_add_ref(uintptr_t *self) {
     uint64_t *counter = (uint64_t *)self[2];
-    kotlin_winrt_capture_instance *instance = capture_instance(self);
-    for (;;) {
-        uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
-        if (managed_owner_has_native_root(current)) {
-            if (managed_owner_increment_native_root(counter, current)) return (uint32_t)current;
-            continue;
-        }
-        if (__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE))
-            return ((uint32_t (*)(uintptr_t *))instance->type->add_fallback)(self);
-        if (current == UINT64_MAX) continue; /* Same short native transition as the host. */
-        if (current != 1) return 0;
-        if (managed_owner_pin_baseline(instance, counter)) return 1;
-    }
+    uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+    if (managed_owner_try_add(counter, current)) return (uint32_t)(current & MANAGED_OWNER_COUNT_MASK);
+    return managed_owner_acquire_strong(self);
 }
 
 int32_t kotlin_winrt_managed_owner_acquire(int64_t address) {
-    return (int32_t)managed_owner_add_ref((uintptr_t *)(uintptr_t)address);
+    return (int32_t)managed_owner_acquire_strong((uintptr_t *)(uintptr_t)address);
 }
 
-static uint32_t managed_owner_release(uintptr_t *self) {
+__attribute__((used)) int64_t kotlin_winrt_managed_owner_read_acquire(int64_t counter) {
+    return __atomic_load_n((uint64_t *)(uintptr_t)counter, __ATOMIC_ACQUIRE);
+}
+
+/* A reader still owns the baseline and the caller still roots the argument.
+ * An adopted host handles its own transitions, including tracker control. */
+__attribute__((used)) int32_t kotlin_winrt_managed_owner_end_borrowed_call(int64_t address) {
+    uintptr_t *self = (uintptr_t *)(uintptr_t)address;
     uint64_t *counter = (uint64_t *)self[2];
     kotlin_winrt_capture_instance *instance = capture_instance(self);
     for (;;) {
         uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
-        if (current >= 3 && current <= INT32_MAX) {
+        if (__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE)) return 1;
+        if (current == UINT64_MAX) continue;
+        if (!(current & MANAGED_OWNER_BORROW_READY) || (current & MANAGED_OWNER_COUNT_MASK) <= 1) return 0;
+        if (managed_owner_pin_baseline(instance, counter, current, 0)) return 0;
+    }
+}
+
+static uint32_t managed_owner_release(uintptr_t *self) {
+    uint64_t *counter = (uint64_t *)self[2];
+    for (;;) {
+        uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+        if ((int32_t)current >= 2 && (int64_t)current >= 3) {
             if (__atomic_compare_exchange_n(counter, &current, current - 1, 0,
-                    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return (uint32_t)(current - 2);
+                    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) return (uint32_t)((current & MANAGED_OWNER_COUNT_MASK) - 2);
             continue;
         }
+        kotlin_winrt_capture_instance *instance = capture_instance(self);
         if (__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE))
             return ((uint32_t (*)(uintptr_t *))instance->type->release_fallback)(self);
         if (current == UINT64_MAX) continue;
@@ -778,7 +819,8 @@ static uint32_t managed_owner_release(uintptr_t *self) {
         if (state & MANAGED_OWNER_RETIRED) {
             managed_owner_destroy(self);
         } else {
-            __atomic_store_n(counter, 1, __ATOMIC_RELEASE);
+            uint64_t baseline = (state & MANAGED_OWNER_BORROW_CAPABLE) ? (MANAGED_OWNER_BORROW_READY | 1) : 1;
+            __atomic_store_n(counter, baseline, __ATOMIC_RELEASE);
         }
         return 0;
     }
@@ -796,7 +838,7 @@ __attribute__((used)) int32_t kotlin_winrt_try_retire_rooted_managed_owner(int64
     uintptr_t *self = (uintptr_t *)(uintptr_t)address;
     uint64_t *slot = managed_owner_state(self);
     uint64_t state = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    if (state & ~MANAGED_OWNER_REGISTERED) return 0;
+    if (state & ~(MANAGED_OWNER_REGISTERED | MANAGED_OWNER_BORROW_CAPABLE)) return 0;
     uint64_t *counter = (uint64_t *)self[2];
     uint64_t count = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
     if (!managed_owner_has_native_root(count) || !__atomic_compare_exchange_n(counter, &count, UINT64_MAX,
@@ -817,8 +859,14 @@ void kotlin_winrt_managed_owner_release_baseline(int64_t address) {
         if (current == UINT64_MAX) continue;
         if (!__atomic_compare_exchange_n(counter, &current, UINT64_MAX, 0,
                 __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
-        if (current == 1) managed_owner_destroy(self);
+        if ((current & ~MANAGED_OWNER_BORROW_READY) == 1) managed_owner_destroy(self);
         else {
+            /* Scoped readers have already pinned escapes. Cover an outstanding
+             * raw borrow whose caller still owns the target during retirement. */
+            if (current & MANAGED_OWNER_BORROW_READY) {
+                Kotlin_native_internal_ref_retainExternalRCRef((void *)counter[1]);
+                current &= MANAGED_OWNER_COUNT_MASK;
+            }
             uint64_t state = __atomic_fetch_or(managed_owner_state(self), MANAGED_OWNER_RETIRED, __ATOMIC_ACQ_REL);
             disconnect_compact_weak_source(state);
             __atomic_store_n(counter, current, __ATOMIC_RELEASE);
@@ -853,7 +901,7 @@ int32_t kotlin_winrt_managed_owner_promote(int64_t address) {
     uintptr_t *self = (uintptr_t *)(uintptr_t)address;
     /* Also needed for borrowed managed calls: constructing a host must not race
      * the 2 -> 1 root transition. The caller proves a live target at entry. */
-    if (!managed_owner_add_ref(self)) return (int32_t)UINT32_C(0x80004003);
+    if (!managed_owner_acquire_strong(self)) return (int32_t)UINT32_C(0x80004003);
     kotlin_winrt_capture_type *type = capture_instance(self)->type;
     int32_t result = type->promote(address);
     managed_owner_release(self);
@@ -919,7 +967,9 @@ static int32_t managed_owner_query_interface(uintptr_t *self, const uint64_t *ii
     int64_t offset = managed_owner_interface_offset(type, words);
     if (offset >= 0) {
         uintptr_t *target = (uintptr_t *)((uintptr_t)instance->records + offset);
-        if (!managed_owner_add_ref(target)) return (int32_t)UINT32_C(0x80004003);
+        uint64_t *counter = (uint64_t *)target[2];
+        if (!managed_owner_try_add(counter, __atomic_load_n(counter, __ATOMIC_ACQUIRE)) &&
+                !managed_owner_add_ref(target)) return (int32_t)UINT32_C(0x80004003);
         *out = target;
         return 0;
     }

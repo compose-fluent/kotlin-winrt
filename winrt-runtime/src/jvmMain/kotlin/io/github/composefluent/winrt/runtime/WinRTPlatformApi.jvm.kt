@@ -167,6 +167,15 @@ actual object WinRTPlatformApi {
         )
     }
 
+    private val windowsGetStringRawBufferWordHandle: MethodHandle by lazy {
+        downcall(
+            combaseLookup,
+            "WindowsGetStringRawBuffer",
+            FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
+            Linker.Option.critical(false),
+        )
+    }
+
     private val windowsGetStringRawBufferHandle: MethodHandle by lazy {
         downcall(
             combaseLookup,
@@ -663,8 +672,10 @@ actual object WinRTPlatformApi {
     actual fun windowsGetStringRawBufferRaw(
         handle: RawAddress,
         lengthOut: RawAddress,
-    ): RawAddress =
-        windowsGetStringRawBuffer(handle.asMemorySegment(), lengthOut.asMemorySegment()).asRawAddress()
+    ): RawAddress {
+        ensureWindows()
+        return RawAddress(windowsGetStringRawBufferWordHandle.invokeExact(handle.value, lengthOut.value) as Long)
+    }
 
     actual fun tryLoadLibraryExWRaw(absolutePath: String, flags: Int): RawAddress =
         tryLoadLibraryExW(absolutePath, flags).asRawAddress()
@@ -1156,10 +1167,24 @@ private fun matchesInProcMarshaler(marshal: RawAddress, expected: Guid): Boolean
         PlatformAbi.readGuid(result) == expected
     }
 
+internal actual fun createTypeNameInput(name: String, kind: Int): TypeNameInput {
+    check(PlatformRuntime.isWindows)
+    val block = Arena.ofAuto().allocate(typeNameCharsOffset + (name.length + 1L) * 2, 8)
+    for (i in name.indices) block.set(ValueLayout.JAVA_CHAR, typeNameCharsOffset + i * 2L, name[i])
+    initializeTypeNameInput(block.asRawAddress(), name.length, kind)
+    return TypeNameInput(block.asRawAddress(), block)
+}
+
 internal actual fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?) {
-    TypeProjection.createInputMarshaler(value).use { input ->
-        WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, input.abi))
+    val name = TypeProjection.resolveManagedTypeName(value)
+    val abi = name.input.abi
+    val hr = try {
+        if (JvmNativeBridge.isAvailable) JvmNativeBridge.putTypeName(instance.asRawAddress().value, slot, abi.value)
+        else ComVtableInvoker.invokeArgs(instance, slot, abi)
+    } finally {
+        winRTKeepAlive(name)
     }
+    WinRTPlatformApi.checkSucceededRaw(hr)
 }
 
 internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int): Int? =
@@ -1179,14 +1204,26 @@ internal actual fun ComPtr.readOptionalQueriedInt32(interfaceId: Guid, slot: Int
     }
 
 internal actual fun readOwnedTypeNameForActiveCall(instance: RawComPtr, slot: Int): kotlin.reflect.KClass<*>? =
-    withWinRTStructStorage(TypeProjection.LAYOUT.sizeBytes, TypeProjection.LAYOUT.alignmentBytes) { result ->
-        try {
-            WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(instance, slot, result))
-            TypeProjection.fromAbi(result)
-        } finally {
-            TypeProjection.disposeAbi(result)
-        }
+    TypeNameSupport.typeNameCache.readOwnedTypeName(instance, slot)
+
+@PublishedApi
+internal actual inline fun probeIdentityAndAgility(
+    pointer: RawAddress, classify: (WinRTObjectReferenceMarshalingType) -> Unit,
+): Long {
+    return acquireNativeScalarScratchFrame().use { frame ->
+        val code = queryIdentityAndAgility(pointer, frame)
+        decodeIdentityAndAgility(frame.readInt64(), code, classify)
     }
+}
+
+@PublishedApi
+internal fun queryIdentityAndAgility(pointer: RawAddress, frame: NativeScalarScratchFrame): Int {
+    if (JvmNativeBridge.isAvailable) return JvmNativeBridge.queryIdentityAndAgility(pointer.value, frame.pointer.value)
+    val key = queryComIdentityKey(pointer)
+    val agile = ComThreadingSupport.isFreeThreaded(pointer.asRawComPtr())
+    PlatformAbi.writePointer(frame.pointer, RawAddress(key))
+    return if (agile) 1 else 0
+}
 
 internal actual fun queryComIdentityKey(pointer: RawAddress): Long =
     if (JvmNativeBridge.isAvailable) acquireNativeScalarScratchFrame().use { frame ->

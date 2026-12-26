@@ -455,6 +455,33 @@ class ComWrappersSupportTest {
     }
 
     @Test
+    fun canonical_lookup_backfills_the_hot_secondary_pointer_and_rejects_closed_wrappers() {
+        val alias = Guid("a94afb42-9871-42f3-b1c5-69c71c0f737c")
+        WinRTInspectableComObject(
+            interfaceDefinitions = listOf(IID.IInspectable, alias).map { WinRTInspectableInterfaceDefinition(it, emptyList()) },
+            runtimeClassName = "test.Alias",
+        ).use { host ->
+            host.createReference(alias).use { source ->
+                val pointer = source.pointer.asRawAddress()
+                val wrapper = ComWrappersSupport.wrapOwnedSealedRuntimeClass(
+                    host.ownedInspectablePointer(), WinRTTypeHandle("test.Alias", IID.IInspectable),
+                    WinRTObjectReferenceMarshalingType.Unknown, TestRuntimeClassWrapper::class,
+                ) { TestRuntimeClassWrapper(it) }
+                wrapper.nativeObject.use {
+                    assertNotEquals(pointer, it.pointer.asRawAddress())
+                    assertNull(tryFindOwnedRuntimeClassRcwCandidate(pointer))
+                    assertSame(wrapper, ComWrappersSupport.findObject(pointer, TestRuntimeClassWrapper::class))
+                    assertSame(wrapper, tryFindOwnedRuntimeClassRcwCandidate(pointer))
+                    val count = host.state.currentReferenceCount()
+                    assertSame(wrapper, tryConsumeOwnedRuntimeClassRcw(source.acquireOwnedPointer().asRawAddress(), TestRuntimeClassWrapper::class))
+                    assertEquals(count, host.state.currentReferenceCount())
+                }
+                assertNull(tryConsumeOwnedRuntimeClassRcw(pointer, TestRuntimeClassWrapper::class))
+            }
+        }
+    }
+
+    @Test
     fun generated_dynamic_factory_owns_the_default_tear_off_and_publishes_all_input_aliases() {
         // C++/WinRT consumes a typed interface. Runtime2 CreateObject publishes a
         // generated sealed wrapper, while non-cached creation still returns a fresh one.

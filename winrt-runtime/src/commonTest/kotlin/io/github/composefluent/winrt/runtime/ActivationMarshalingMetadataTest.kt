@@ -6,6 +6,30 @@ import kotlin.test.assertFailsWith
 
 class ActivationMarshalingMetadataTest {
     @Test
+    fun fused_probe_preserves_canonical_identity_for_agile_and_standard_tear_offs() {
+        val alias = Guid("873a0936-3205-4072-8958-368e6fa4e05e")
+        for (agile in listOf(true, false)) {
+            val interfaces = buildList {
+                add(WinRTInspectableInterfaceDefinition(IID.IInspectable, emptyList()))
+                add(WinRTInspectableInterfaceDefinition(alias, emptyList()))
+                if (agile) add(WinRTInspectableInterfaceDefinition(IID.IAgileObject, emptyList(), WinRTComInterfaceBaseKind.IUnknown))
+            }
+            WinRTInspectableComObject(interfaces, defaultInterfaceId = IID.IInspectable).use { host ->
+                host.createReference(alias).use { source ->
+                    val raw = source.pointer.asRawAddress()
+                    val count = host.state.currentReferenceCount()
+                    val key = probeIdentityAndAgility(raw) {
+                        assertEquals(agile, it === WinRTObjectReferenceMarshalingType.Agile)
+                    }
+                    assertEquals(queryComIdentityKey(raw), key)
+                    kotlin.test.assertNotEquals(raw.value, key)
+                    assertEquals(count, host.state.currentReferenceCount())
+                }
+            }
+        }
+    }
+
+    @Test
     fun unknown_classification_checks_the_entire_in_process_unmarshal_clsid() {
         if (!PlatformRuntime.isWindows) return
         val ftm = guidOf("0000033a-0000-0000-c000-000000000046")
@@ -24,7 +48,7 @@ class ActivationMarshalingMetadataTest {
             assertEquals(WinRTMarshalingFlags.Normal, args[4])
             classId.writeTo(args[5] as RawAddress)
             calls++
-            KnownHResults.S_OK.value
+            if (calls > 6) KnownHResults.E_FAIL.value else KnownHResults.S_OK.value
         }
         WinRTInspectableComObject(
             interfaceDefinitions = listOf(
@@ -37,8 +61,15 @@ class ActivationMarshalingMetadataTest {
                 for (id in listOf(ftm, guidOf("0000033b-0000-0000-c000-000000000046"), guidOf("0000033a-0000-0000-c000-000000000047"))) {
                     classId = id
                     assertEquals(id == ftm, ComThreadingSupport.isFreeThreaded(pointer.asRawComPtr()))
+                    val key = probeIdentityAndAgility(pointer) {
+                        assertEquals(id == ftm, it == WinRTObjectReferenceMarshalingType.Agile)
+                    }
+                    assertEquals(queryComIdentityKey(pointer), key)
                 }
-                assertEquals(3, calls)
+                assertEquals(6, calls)
+                val failure = assertFailsWith<WinRTRuntimeException> { probeIdentityAndAgility(pointer) {} }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertEquals(7, calls)
             } finally {
                 WinRTPlatformApi.releaseRaw(pointer)
             }

@@ -9,6 +9,64 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class JvmNativeBridgeTest {
+    @WinRTProjectedInterface
+    private interface CompactProjection
+    private class CompactTarget : CompactProjection
+
+    @Test
+    fun compactCallsRaceWithNativeCopiesAndAdoption() {
+        if (!JvmNativeBridge.isAvailable) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val iid = Guid("E36BFFB5-B501-46B1-B95C-3486D119D706")
+        val target: Any = CompactTarget()
+        val initial = liveJvmCompactOwners
+        ComWrappersSupport.registerStaticCcwDefinition(CompactTarget::class, WinRTCcwDefinition(
+            interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())),
+            defaultInterfaceId = iid,
+        ))
+        try {
+            val pointer = ComWrappersSupport.createCCWForObjectForMarshaling(
+                target, iid, declaredReferenceArrayElementType = null, callScoped = true,
+            ).use { it.abi }
+            val state = checkNotNull((target as WinRTManagedProjectionStateOwner).winRTManagedProjectionState())
+            fun copy() = checkNotNull(state.tryAcquireCallLease(target, iid)).use { lease ->
+                assertTrue(lease is CompactCallLease)
+                assertEquals(pointer, lease.abi)
+                tryQueryComInterface(pointer, iid).also { assertEquals(pointer, it) }
+            }
+            val counter = PlatformAbi.readPointerAt(pointer, managedComReferenceCounterSlot)
+            repeat(32) {
+                checkNotNull(state.tryAcquireCallLease(target, iid)).use {
+                    assertEquals(1u, WinRTPlatformApi.addRefRaw(it.abi))
+                    assertEquals(managedComBorrowReadyBaseline + 1, PlatformAbi.readInt64(counter))
+                    assertEquals(0u, WinRTPlatformApi.releaseRaw(it.abi))
+                }
+                val escaped = copy()
+                assertEquals(2L, PlatformAbi.readInt64(counter))
+                disposeComAbi(escaped)
+                assertEquals(managedComBorrowReadyBaseline, PlatformAbi.readInt64(counter))
+            }
+            runReferenceContentionWorkers(4) { worker ->
+                repeat(200) { iteration ->
+                    val owned = copy()
+                    try {
+                        if (worker == 0 && iteration == 100) checkNotNull(compactHostOrNull(owned.value, target))
+                        assertTrue(WinRTInspectableComObject.findManagedValue(owned) === target)
+                    } finally {
+                        disposeComAbi(owned)
+                    }
+                }
+            }
+            val last = copy()
+            ComWrappersSupport.clearRegistriesForTests()
+            assertEquals(0u, WinRTPlatformApi.releaseRaw(last))
+            assertTrue(liveJvmCompactOwners <= initial)
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+            Reference.reachabilityFence(target)
+        }
+    }
+
     @Test
     fun configuredMode() {
         val expected = PlatformRuntime.isWindows && System.getProperty("os.arch").lowercase() in setOf("amd64", "x86_64") &&

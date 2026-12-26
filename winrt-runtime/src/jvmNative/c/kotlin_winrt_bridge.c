@@ -7,6 +7,8 @@
 
 #define API(type) __declspec(dllexport) type __stdcall
 typedef uint64_t word;
+#define KW_BOX_API __declspec(dllexport)
+#include "../../nativeInterop/cinterop/kotlin_winrt_value_box.h"
 #include "../../nativeInterop/cinterop/property_value_pic.h"
 
 API(int32_t) kw_activate_int32(uint64_t address, uint64_t low, uint64_t high,
@@ -71,7 +73,29 @@ static int64_t pack(HRESULT hr, uint32_t result) {
     return (int64_t)(((word)(uint32_t)hr << 32) | result);
 }
 
-API(uint32_t) kw_bridge_abi_version(void) { return 1u; }
+API(uint32_t) kw_bridge_abi_version(void) { return 4u; }
+
+#include "../../nativeInterop/cinterop/type_name_match.h"
+typedef struct { HSTRING name; int32_t kind; } kw_type_name;
+_Static_assert(sizeof(kw_type_name) == 16, "Win64 TypeName ABI");
+
+API(int32_t) kw_put_type_name(word obj, int32_t slot, word type_name_ptr) {
+    typedef HRESULT (__stdcall *put_type_fn)(word, kw_type_name);
+    put_type_fn fn = (put_type_fn)entry(obj, slot);
+    if (!fn || !type_name_ptr) return E_POINTER;
+    kw_type_name value = *(const kw_type_name *)(uintptr_t)type_name_ptr;
+    return fn(obj, value);
+}
+
+API(void) kw_read_matching_type_name(word obj, int32_t slot, word first, uint32_t first_len,
+        word second, uint32_t second_len, word *out) {
+    kw_type_name result = { NULL, 0 };
+    HRESULT hr = get(obj, slot, &result);
+    uint32_t key = SUCCEEDED(hr) && result.name
+        ? kw_match_type_name(&result.name, first, first_len, second, second_len) : 0;
+    out[0] = (word)(uintptr_t)result.name;
+    out[1] = (uint32_t)hr | ((word)key << 32);
+}
 
 API(int64_t) kw_get_packed32(word obj, int32_t slot) {
     uint32_t value = 0;
@@ -186,6 +210,17 @@ API(int32_t) kw_query_identity(word obj, int64_t *out) {
     *out = (int64_t)identity;
     drop(identity);
     return S_OK;
+}
+
+#include "../../nativeInterop/cinterop/com_agility.h"
+
+API(int32_t) kw_query_identity_and_agility(word obj, int64_t *out) {
+    HRESULT hr = kw_query_identity(obj, out);
+    if (FAILED(hr)) { if (out) *out = 0; return hr; }
+    word failed = 0;
+    int32_t code = kw_probe_agility(obj, &failed);
+    if (code < 0) *out = (int64_t)failed;
+    return code;
 }
 
 API(int32_t) kw_query_identity_and_class_name(word obj, int64_t *out) {

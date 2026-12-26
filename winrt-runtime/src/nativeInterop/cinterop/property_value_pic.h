@@ -7,7 +7,7 @@
 #include <psapi.h>
 
 // Index implies both the property type and its IPropertyValue getter. Publish
-// only a canonical, same-address IPropertyValue verified by the slow reader.
+// canonical IPropertyValue and exact secondary reference tables separately.
 // Win64 x86 loads are acquire ordered. Use compiler acquire semantics as well.
 #if defined(__clang__) || defined(__GNUC__)
 #define KW_LOAD(p) __atomic_load_n(&(p), __ATOMIC_ACQUIRE)
@@ -16,6 +16,7 @@
 #endif
 static inline int32_t kw_property_read(uint64_t receiver, int32_t slot, int32_t expected, uint64_t storage) {
     static void *volatile tables[24];
+    static void *volatile ref_tables[24];
     static void *volatile module;
     static void *volatile image_end;
     uint64_t *out = (uint64_t *)(uintptr_t)storage;
@@ -30,7 +31,7 @@ static inline int32_t kw_property_read(uint64_t receiver, int32_t slot, int32_t 
         object = (void *)(uintptr_t)out[0];
     }
     void **table = *(void ***)object;
-    if (slot == -2 || slot == -3) {
+    if (slot == -2 || slot == -3 || slot == -4) {
         HMODULE host = NULL;
         HMODULE system = (HMODULE)KW_LOAD(module);
         if (!system) {
@@ -46,26 +47,36 @@ static inline int32_t kw_property_read(uint64_t receiver, int32_t slot, int32_t 
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
                 GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCWSTR)table, &host) || host != system) return 0;
         if (slot == -3) return 1;
+        if (!((expected >= 1 && expected <= 12) || (expected >= 1025 && expected <= 1036))) return 0;
         int index = expected > 1024 ? expected - 1013 : expected - 1;
-        if ((unsigned)index >= 24) return 0;
-        InterlockedCompareExchangePointer(&tables[index], table, NULL);
+        if (slot == -4) InterlockedCompareExchangePointer(&ref_tables[index], table, NULL);
+        else InterlockedCompareExchangePointer(&tables[index], table, NULL);
         return 0;
     }
-    // A WinTypes IReference may be a separate interface. Never cache its
-    // table or infer the location of the containing object from an offset.
-    // Query IUnknown each time and accept only a previously verified canonical
-    // table. The module range is a negative filter, never proof of a type.
+    // Only the original pointer can match a secondary interface.
     void *canonical = NULL;
+    uint32_t cold = 0;
     int first = expected == 0 ? 0 : expected > 1024 ? expected - 1013 : expected - 1;
     int limit = expected == 0 ? 24 : first + 1;
     if ((unsigned)first >= 24 || !table) return 0;
     for (;;) {
         for (int i = first; i < limit; ++i) {
-            if (KW_LOAD(tables[i]) != table) continue;
+            int reference = KW_LOAD(tables[i]) != table;
+            if (reference) {
+                if (canonical) continue;
+                void *ref = KW_LOAD(ref_tables[i]);
+                if (ref != table) {
+                    if (!ref) cold |= 1u << i;
+                    continue;
+                }
+            }
+            // Let the slow reader learn a cold secondary even if the canonical
+            // table was warmed first. Never probe reference tables after QI.
+            if (canonical && (cold & (1u << i))) break;
             void *reader = canonical ? canonical : object;
             uint64_t value = 0;
-            HRESULT hr = i < 12 ? ((read_fn)table[8 + i])(reader, &value)
-                : ((array_fn)table[14 + i])(reader, (uint32_t *)(out + 1), (void **)&value);
+            HRESULT hr = i < 12 ? ((read_fn)table[reference ? 6 : 8 + i])(reader, &value)
+                : ((array_fn)table[reference ? 6 : 14 + i])(reader, (uint32_t *)(out + 1), (void **)&value);
             if (canonical) ((release_fn)table[2])(canonical);
             if (FAILED(hr)) { out[0] = (uintptr_t)object; return hr; }
             ((release_fn)(*(void ***)object)[2])(object);
@@ -76,6 +87,7 @@ static inline int32_t kw_property_read(uint64_t receiver, int32_t slot, int32_t 
             ((release_fn)table[2])(canonical);
             return 0;
         }
+        if (slot == -5) return 0; // Direct-only probe.
         if ((uintptr_t)table >= (uintptr_t)KW_LOAD(image_end) ||
             (uintptr_t)table < (uintptr_t)KW_LOAD(module)) return 0;
         typedef HRESULT (__stdcall *query_fn)(void *, const void *, void **);

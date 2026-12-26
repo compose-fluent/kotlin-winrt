@@ -18,7 +18,13 @@ val bridgeDirectory = layout.buildDirectory.dir("generated/jvmNativeBridge")
 val buildJvmNativeBridgeWinX64 by tasks.registering(Exec::class) {
     enabled = buildBridge
     val script = layout.projectDirectory.file("scripts/Build-JvmNativeBridge.ps1")
-    inputs.files(layout.projectDirectory.file("src/nativeInterop/cinterop/property_value_pic.h"), script, layout.projectDirectory.file("src/jvmNative/c/kotlin_winrt_bridge.c"))
+    inputs.files(
+        "src/nativeInterop/cinterop/com_agility.h",
+        "src/nativeInterop/cinterop/property_value_pic.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_value_box.h",
+        "src/nativeInterop/cinterop/type_name_match.h",
+        script, "src/jvmNative/c/kotlin_winrt_bridge.c",
+    )
         .withPathSensitivity(PathSensitivity.RELATIVE)
     outputs.dir(bridgeDirectory)
     outputs.cacheIf { true }
@@ -233,7 +239,10 @@ kotlin {
 tasks.named("cinteropWinrtComMingwX64") {
     inputs.files(
         "src/nativeInterop/cinterop/kotlin_winrt_com.h",
+        "src/nativeInterop/cinterop/type_name_match.h",
+        "src/nativeInterop/cinterop/com_agility.h",
         "src/nativeInterop/cinterop/property_value_pic.h",
+        "src/nativeInterop/cinterop/kotlin_winrt_value_box.h",
         "src/nativeInterop/cinterop/kotlin_winrt_full_ccw.h",
         "src/nativeInterop/cinterop/kotlin_winrt_pointer_cleaner.h",
         "src/nativeInterop/cinterop/kotlin_winrt_recipes.h",

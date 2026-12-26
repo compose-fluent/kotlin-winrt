@@ -65,7 +65,10 @@ class WinRTManagedProjectionState {
             snapshot.borrowedInterfaceIdLowBits == interfaceId.abiLowBits &&
             snapshot.borrowedInterfaceIdHighBits == interfaceId.abiHighBits
         ) {
-            snapshot.borrowedCallLease?.let { return it }
+            snapshot.borrowedCallLease?.let {
+                if (it is CompactCallLease && !it.acquire()) return null
+                return it
+            }
         }
 
         val lease = snapshot.cache.tryAcquireCallLease(knownManagedValue, interfaceId) ?: return null

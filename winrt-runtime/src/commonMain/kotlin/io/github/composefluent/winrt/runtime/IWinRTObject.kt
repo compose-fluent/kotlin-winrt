@@ -101,7 +101,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
 
     @PublishedApi
     internal fun tryAcquireInterfaceForMarshaling(iid: Guid): IUnknownReference? =
-        nativeObject.comPtr.tryQueryInterface(iid)?.let { nativeObject.ownInterfaceReference(IUnknownReference(it)) }
+        nativeObject.querySecondary(iid, required = false)?.let { nativeObject.ownInterfaceReference(it) }
 
     /** Uses the same secondary-interface field as the generated member accessors. */
     protected inline fun borrowGeneratedInterface(
@@ -109,10 +109,10 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         crossinline read: () -> IUnknownReference?,
         crossinline publish: (IUnknownReference) -> Unit,
     ): ComObjectReference? {
-        nativeObject.comPtr.throwIfDisposed()
+        if (nativeObject.isDisposed) throwDisposedObjectReference()
         val cached = cachedInterfaceForMarshaling(type) ?: read()
         if (cached != null) {
-            cached.comPtr.throwIfDisposed()
+            if (cached.isDisposed) throwDisposedObjectReference()
             return cached
         }
         val candidate = tryAcquireInterfaceForMarshaling(type.interfaceId) ?: return null
@@ -144,7 +144,7 @@ private val winRTObjectSupport =
         queryInterfaceCacheFor = IWinRTObject::queryInterfaceCache,
         additionalTypeDataFor = IWinRTObject::additionalTypeData,
         closeReference = ComObjectReference::close,
-        validateReference = { it.comPtr.throwIfDisposed() },
+        validateReference = { if (it.isDisposed) throwDisposedObjectReference() },
         ownReference = { owner, reference -> owner.ownInterfaceReference(reference) },
     )
 
