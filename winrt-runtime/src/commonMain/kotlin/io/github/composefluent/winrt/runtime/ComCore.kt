@@ -184,7 +184,7 @@ internal sealed class ComPtr private constructor(
             return state.canFinalizeOwnedPointer
         }
 
-    private val callsAreFreeThreaded: Boolean
+    internal val callsAreFreeThreaded: Boolean
         get() {
             val state = installedSupport ?: return true
             return state.callsAreFreeThreaded

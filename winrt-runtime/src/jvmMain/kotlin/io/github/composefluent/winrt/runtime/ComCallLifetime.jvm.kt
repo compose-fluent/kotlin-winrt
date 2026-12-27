@@ -65,12 +65,12 @@ internal fun endObjectCallJvm(target: WinRTObjectBase<*>) {
 @JvmSynthetic
 internal fun endProjectedInterfaceCallJvm(
     value: Any?,
-    lease: WinRTProjectionMarshaler?,
+    lease: ManagedProjectionCall?,
     owned: WinRTProjectionMarshaler?,
     borrowed: ComObjectReference?,
 ) {
     when {
-        lease != null -> releaseWinRTManagedProjectionCallLease(lease, value as Any)
+        lease != null -> endManagedProjectionCall(lease, value as Any)
         owned != null -> releaseWinRTProjectionCallMarshaler(owned, value)
         borrowed != null -> borrowed.endCall()
     }

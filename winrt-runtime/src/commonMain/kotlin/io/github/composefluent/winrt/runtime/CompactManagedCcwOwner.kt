@@ -5,12 +5,12 @@ import kotlinx.atomicfu.atomic
 // C++/WinRT root_implements keeps ordinary ABI ownership independent of its
 // optional weak/control state. Native and the JVM bridge defer the managed CCW host
 // until an operation needs its weak, tracker or metadata state.
-internal interface CompactManagedCcwOwner : AutoCloseable {
+internal interface CompactManagedCcwOwner {
     fun tryBorrowAbi(interfaceId: Guid): RawAddress
     fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress
     fun tryAcquireOwnedAbi(interfaceId: Guid?, knownManagedValue: Any): RawAddress
     fun tryCreateOwnedReference(interfaceId: Guid?, knownManagedValue: Any): ComObjectReference?
-    fun tryCreateFirstMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler?
+    fun createScopedMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler?
     fun tryAcquireCallLease(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler?
     fun hostOrNull(): WinRTInspectableComObject?
     // Only the registry calls this while it still owns the native baseline.
@@ -21,13 +21,15 @@ internal interface CompactManagedCcwOwner : AutoCloseable {
 // The sign bit closes admission. The last reader releases a retired baseline.
 // Keep this a primitive counter: writing managed references on every cached
 // call would invoke the Native GC barrier twice per call.
-internal abstract class CompactCallOwner(value: Any) :
-    ComWrappersSupport.CachedCcwHosts(value), CompactManagedCcwOwner {
+@PublishedApi
+internal abstract class CompactCallOwner(value: Any, final override val abi: RawAddress) :
+    ComWrappersSupport.CachedCcwHosts(value), CompactManagedCcwOwner, ManagedProjectionCall {
     final override val compactLifetime: CompactManagedCcwOwner get() = this
 
     private val readers = atomic(0)
-    private object Closed
-    private val firstLease = atomic<Any?>(null)
+    // Immutable for the lifetime of this cache, including overlapping and
+    // reentrant calls. A different IID never changes the primary address.
+    @PublishedApi internal abstract fun matchesFirstIid(iid: Guid): Boolean
 
     protected abstract fun pointerFor(interfaceId: Guid): RawAddress
     protected abstract fun dropBaseline()
@@ -60,7 +62,7 @@ internal abstract class CompactCallOwner(value: Any) :
     protected abstract fun isUnescapedBorrowBaseline(): Boolean
     protected abstract fun finishEscapedOrAdoptedCall(target: Any?)
 
-    internal fun acquire(): Boolean = enter()
+    @PublishedApi internal fun acquire(): Boolean = enter()
 
     internal fun releaseCall(target: Any?) {
         if (isUnescapedBorrowBaseline()) {
@@ -88,38 +90,37 @@ internal abstract class CompactCallOwner(value: Any) :
         }
     }
 
-    // Construct before registering the cache. An unsupported IID must not
-    // poison the borrowed-interface fast path with a null address.
-    fun initialBinding(generation: Int, iid: Guid): WinRTManagedProjectionStateBinding {
-        val pointer = pointerFor(iid)
-        if (pointer == RawAddress.Null) return WinRTManagedProjectionStateBinding(generation, this)
-        return WinRTManagedProjectionStateBinding(generation, this, iid.abiLowBits, iid.abiHighBits, pointer)
-            .also { firstLease.value = it }
+    final override fun endCall(target: Any) {
+        releaseCall(target)
+        winRTKeepAlive(target)
     }
 
-    // Preserve the first marshaler's idempotent close, including after reuse.
-    override fun tryCreateFirstMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? {
-        val pending = firstLease.value
-        if (pending != null && pending !is WinRTManagedProjectionStateBinding) return null
+    // The generated call keeps the target alive through the ABI invocation.
+    // The descriptor's interface layout is immutable even after host adoption.
+    protected abstract val inspectableAbi: RawAddress
+
+    final override fun borrowInspectable(): RawAddress =
+        if (registered) inspectableAbi else RawAddress.Null
+
+    @PublishedApi
+    internal inline fun beginCall(iid: Guid): ManagedProjectionCall? {
+        if (!matchesFirstIid(iid)) return acquireView(iid)
+        return if (acquire()) this else null
+    }
+
+    // Explicit marshalers may outlive the argument. Only the caller's handle
+    // owns the strong reference. It is never reachable from the registry.
+    override fun createScopedMarshaler(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? {
         val pointer = pointerFor(interfaceId)
         if (pointer == RawAddress.Null) return null
-        // The cache may already have been created for another tear-off.
-        val first = if (pending is WinRTManagedProjectionStateBinding && pending.abi == pointer) pending
-            else WinRTProjectionMarshaler.owned(pointer, this)
-        if (!enter()) return null
-        if (!firstLease.compareAndSet(pending, knownManagedValue)) {
-            leave()
-            return null
-        }
-        return first
+        val result = ScopedMarshaler(pointer, this, knownManagedValue)
+        return if (enter()) result else null
     }
 
-    override fun close() {
-        val target = firstLease.getAndSet(Closed)
-        if (target != null && target !== Closed && target !is WinRTManagedProjectionStateBinding) {
-            releaseCall(target)
-            winRTKeepAlive(target)
-        }
+    private class ScopedMarshaler(abi: RawAddress, val owner: CompactCallOwner, target: Any) :
+        WinRTProjectionMarshaler.PlatformOwned(abi) {
+        private val retained = atomic<Any?>(target)
+        override fun close() { retained.getAndSet(null)?.let { owner.endCall(it) } }
     }
 
     @kotlin.concurrent.Volatile
@@ -128,7 +129,11 @@ internal abstract class CompactCallOwner(value: Any) :
     final override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? =
         tryAcquireCallLease(interfaceId, knownManagedValue)
 
-    override fun tryAcquireCallLease(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? {
+    override fun tryAcquireCallLease(interfaceId: Guid, knownManagedValue: Any): WinRTProjectionMarshaler? =
+        acquireView(interfaceId)
+
+    @PublishedApi
+    internal fun acquireView(interfaceId: Guid): CompactCallLease? {
         val pointer = pointerFor(interfaceId)
         if (pointer == RawAddress.Null) return null
         val lease = last?.takeIf { it.abi == pointer } ?: CompactCallLease(pointer, this).also { last = it }

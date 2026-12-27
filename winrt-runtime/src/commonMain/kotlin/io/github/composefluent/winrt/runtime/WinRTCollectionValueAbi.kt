@@ -482,3 +482,55 @@ internal fun <T> valueElementMarshaler(adapter: WinRTReferenceValueAdapter<T>): 
         override fun disposeAbiArray(length: Int, data: RawAddress) = abi.disposeOwnedArray(length, data)
     })
 }
+
+internal fun FusedClosedCollectionOwner.vectorSize(): Int =
+    withVectorPointer { readScalarGetterBits(it.asRawAddress(), WinRTCollectionSlots.VectorSize) }
+        .toUInt().toIntChecked("IVector.Size")
+
+@Suppress("UNCHECKED_CAST")
+internal fun <T> FusedClosedCollectionOwner.vectorGet(index: Int, adapter: WinRTReferenceValueAdapter<T>): T {
+    val position = index.toListIndex()
+    val slot = WinRTCollectionSlots.VectorGetAt
+    if (preferDirectVectorSlots && adapter === WinRTReferenceValueAdapters.string) {
+        return withVectorPointer { projectedStringGetAt(it, slot, position) } as T
+    }
+    if (adapter.valueAbi != null) return adapter.readValueResult({
+        withVectorPointer { readIndexedScalarBits(it, slot, position) }
+    }) { result ->
+        withVectorPointer { winRTDirectInvokeHResultUInt32Address(it, slot, position, result) }
+    }
+    var result = RawAddress.Null
+    try {
+        withVectorPointer { active ->
+            withVtablePointerResult(active, slot, position) { hr, pointer ->
+                result = pointer
+                WinRTPlatformApi.checkSucceededRaw(hr)
+            }
+        }
+    } catch (failure: Throwable) {
+        adapter.failElementRead(result, failure)
+    }
+    return adapter.projectOwnedAbi(result)
+}
+
+internal fun <T> FusedClosedCollectionOwner.vectorIndexOf(
+    value: T, adapter: WinRTReferenceValueAdapter<T>, slot: Int,
+): Int = adapter.withElementWord(value) { word ->
+    RawObjectAbiSupport.indexOfResult({ indexOut, foundOut ->
+        withVectorPointer { active ->
+            adapter.argumentCalls.indexOf.invoke(active, slot, longArrayOf(word, indexOut.value, foundOut.value))
+        }
+    }) { found, index -> if (found) index.toIntChecked("IndexOf") else -1 }
+}
+
+internal fun <T> FusedClosedCollectionOwner.vectorWrite(
+    slot: Int, value: T, adapter: WinRTReferenceValueAdapter<T>, index: UInt = 0u,
+) {
+    adapter.withElementWord(value) { word ->
+        val hr = withVectorPointer { active ->
+            if (slot == WinRTCollectionSlots.VectorAppend) adapter.argumentCalls.unary.invoke(active, slot, longArrayOf(word))
+            else adapter.argumentCalls.indexed.invoke(active, slot, longArrayOf(index.toLong(), word))
+        }
+        WinRTPlatformApi.checkSucceededRaw(hr)
+    }
+}

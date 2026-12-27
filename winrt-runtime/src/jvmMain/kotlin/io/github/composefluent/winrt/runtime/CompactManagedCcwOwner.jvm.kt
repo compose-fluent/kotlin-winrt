@@ -39,7 +39,7 @@ internal actual fun createCompactManagedCcwOwner(
         else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
     val address = template.descriptor.allocate(value, rooted = false, transferred = false, event = false, borrowReady = true)
     return try {
-        JvmCompactManagedOwner(value, address, template.descriptor, firstIndex)
+        JvmCompactManagedOwner(value, address, template.descriptor, template.descriptor.interfaces[firstIndex])
     } catch (failure: Throwable) {
         releaseCompactBaseline(address)
         throw failure
@@ -56,12 +56,20 @@ private fun compactOwnerTemplate(definition: WinRTCcwDefinition): CompactManaged
 
 private val cleaner = Cleaner.create()
 
+// Shared by every instance of the same prepared COM layout.
+private class CompactInterfaceLayout(val index: Int, shape: WinRTInspectableComObject.ManagedCcwShape) {
+    val iid = shape.recordDefinitions[index].interfaceId
+    val offset = (index - shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes
+    val inspectableOffset = (shape.inspectableInterfaceIndex - index) * managedComInterfaceObjectSizeBytes
+}
+
 private class CompactManagedOwnerDescriptor(
     val shape: WinRTInspectableComObject.ManagedCcwShape,
     val runtimeClassName: String?,
 ) {
     val lock = PlatformLock()
     val marshalingType = if (shape.referencesAreAgile) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Unknown
+    val interfaces = Array(shape.interfaceCount) { CompactInterfaceLayout(it, shape) }
     val primaryOffset = shape.primaryInterfaceIndex * managedComInterfaceObjectSizeBytes
     val type = Arena.ofConfined().use { arena ->
         val query = shape.queryInterfaceTableShape
@@ -240,12 +248,14 @@ private class JvmCompactManagedOwner(
     value: Any,
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
-    private val firstIndex: Int,
-) : CompactCallOwner(value) {
-    private val address = primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes
-    private val abi get() = RawAddress(address)
+    private val first: CompactInterfaceLayout,
+) : CompactCallOwner(value, RawAddress(primary + first.offset)) {
+    private val address get() = abi.value
+    override fun matchesFirstIid(iid: Guid) = first.iid == iid
+    override val inspectableAbi get() =
+        if (descriptor.shape.inspectableInterfaceIndex < 0) RawAddress.Null else RawAddress(address + first.inspectableOffset)
 
-    private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
+    private fun interfacePointer(index: Int) = RawAddress(address + (index - first.index) * managedComInterfaceObjectSizeBytes)
 
     private val slot = compactSlot(address).also { it.weak = this }
 
@@ -267,13 +277,17 @@ private class JvmCompactManagedOwner(
 
     override fun pointerFor(interfaceId: Guid): RawAddress {
         val shape = descriptor.shape
-        if (shape.recordDefinitions[firstIndex].interfaceId == interfaceId) return abi
+        if (matchesFirstIid(interfaceId)) return abi
         val index = shape.interfaceIndex(interfaceId)
         return if (index < 0) RawAddress.Null else interfacePointer(index)
     }
 
     override fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress =
-        acquireOwnedInterface(descriptor.shape.interfaceIndexByAbiWords(iidLow, iidHigh), knownManagedValue)
+        acquireOwnedInterface(
+            if (iidLow == first.iid.abiLowBits && iidHigh == first.iid.abiHighBits) first.index
+            else descriptor.shape.interfaceIndexByAbiWords(iidLow, iidHigh),
+            knownManagedValue,
+        )
 
     private fun acquireOwnedInterface(index: Int, knownManagedValue: Any): RawAddress {
         if (index < 0) return RawAddress.Null

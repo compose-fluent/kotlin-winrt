@@ -1228,15 +1228,32 @@ private external fun writeGuidWords(address: Long, low: Long, high: Long)
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComObjectReference.appendProjectedString(value: String, literal: Boolean) {
+internal actual fun WinRTListProjection.FromAbiHelper<*>.appendProjectedString(value: String, literal: Boolean) {
     val cached = cachedInputString(value, literal)
-    if (cached.value != 0L || value.isEmpty()) return withLeasedPointer { active ->
+    val bits = embeddedPointerBits
+    if (bits != 0L && (cached.value != 0L || value.isEmpty())) {
+        if (!changeLeases(0, 1)) beginNestedVectorCall()
+        try {
+            WinRTPlatformApi.checkSucceededRaw(
+                winRTDirectInvokeHResultAddress(RawComPtr(bits), WinRTCollectionSlots.VectorAppend, cached),
+            )
+        } finally {
+            if (!changeLeases(1, 0)) endNestedVectorCall()
+            winRTKeepAlive(this)
+        }
+        return
+    }
+    appendProjectedStringSlow(value, cached)
+}
+
+private fun WinRTListProjection.FromAbiHelper<*>.appendProjectedStringSlow(value: String, cached: RawAddress) {
+    if (cached.value != 0L || value.isEmpty()) return withVectorPointer { active ->
         WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, WinRTCollectionSlots.VectorAppend, cached))
     }
     val length = value.length
     val pinned = winRTPinStringSpan(value, length)
     try {
-        withLeasedPointer { instance ->
+        withVectorPointer { instance ->
             val hr = kotlin_winrt_append_string(
                 instance.value.toULong(), WinRTCollectionSlots.VectorAppend,
                 winRTStringAddress(pinned, length).value.toULong(), length.toUInt(),
@@ -2318,11 +2335,13 @@ internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
         if (!comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
         beginCallWithState()
     }
-    return readReservedOwnedAbiResult(state) { active ->
-        val result = kotlin_winrt_get_weak_reference(active.asRawAddress().value.toULong())
-        val hr = result.getIntAt(2)
-        val pointer = RawAddress(result.getLongAt(0))
-        if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "IWeakReferenceSource.GetWeakReference")
-        pointer
-    }
+    return readReservedOwnedAbiResult(state, ::readAgileEventWeakReference)
+}
+
+internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress {
+    val result = kotlin_winrt_get_weak_reference(pointer.value.toULong())
+    val hr = result.getIntAt(2)
+    val weak = RawAddress(result.getLongAt(0))
+    if (hr < 0) throwOwnedInterfaceResultFailure(hr, weak, "IWeakReferenceSource.GetWeakReference")
+    return weak
 }

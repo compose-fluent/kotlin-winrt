@@ -42,6 +42,28 @@ class CompactProjectionCleanupJvmTest {
     }
 
     @Test
+    @OptIn(InternalWinRTApi::class)
+    fun directBindingDoesNotRootTheTarget() {
+        if (!useCompactManagedCcwOwner) return
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ComWrappersSupport.registerStaticCcwDefinition(Owner::class, WinRTCcwDefinition(
+                listOf(WinRTInspectableInterfaceDefinition(iid, emptyList())), iid,
+            ))
+            fun publishDirect(target: Any): CompactCallOwner {
+                val call = checkNotNull(beginManagedProjectionCall(target, WinRTTypeHandle("test.Owner", iid)))
+                endManagedProjectionCall(call, target)
+                assertTrue(call === (target as WinRTManagedProjectionLifetimeOwner).winRTReadManagedProjectionBinding())
+                return call as CompactCallOwner
+            }
+            val resource = publishDirect(Owner())
+            await { !resource.registered && resource.borrowInspectable() == RawAddress.Null && liveJvmCompactOwners == 0 }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun compactCleanupWaitsForResurrectedSubclass() {
         if (!useCompactManagedCcwOwner) return
         ComWrappersSupport.clearRegistriesForTests()

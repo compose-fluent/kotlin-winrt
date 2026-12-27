@@ -432,16 +432,16 @@ abstract class EventSourceState<T : Any> private constructor(
         private val objectPointerKey: Long,
         val index: Int,
         state: EventSourceState<*>,
-    ) : EventSourceShutdownRegistry.Registration(ACTIVE), () -> Unit, (Any?) -> Unit {
+    ) : EventSourceShutdownRegistry.Registration(state, ACTIVE), () -> Unit, (Any?) -> Unit {
         override val cacheRecord: CacheReference get() = this
         internal var removeHandlerSlot = 0
 
-        override fun remove(objectReference: ComObjectReference, resolvedState: EventSourceState<*>) {
+        override fun remove(objectReference: Any, resolvedState: EventSourceState<*>) {
             if (removeHandlerSlot != 0) {
                 StandardDelegates.removeEventHandlerAbi(objectReference, removeHandlerSlot, resolvedState.abiToken)
             } else {
                 val managed = resolvedState.invocation ?: return
-                managed.revoke.get()?.invoke(objectReference, managed.token)
+                managed.revoke.get()?.invoke(objectReference as ComObjectReference, managed.token)
             }
         }
 
@@ -450,19 +450,15 @@ abstract class EventSourceState<T : Any> private constructor(
             private set
 
         fun bindPublisher(existing: Any?): Any {
-            // A state has one cache record. Its weak handle can identify the
+            // A state has one cache record. The weak record can identify the
             // first publisher without keeping either object alive. Never use it
             // twice if a detached record is admitted at a reused address.
-            val marker = existing ?: if (publisherIdentity == null) checkNotNull(target.handle) else Any()
+            val marker = existing ?: if (publisherIdentity == null) this else Any()
             publisherIdentity = marker
             return marker
         }
 
         val disposed: Boolean get() = phase == CLOSED
-
-        private val target = ManagedWeakTarget.of(state)
-
-        fun get(): EventSourceState<*>? = target.get()
 
         fun removeFromCache() {
             // Finalization can also evict a reference after the state itself is gone.

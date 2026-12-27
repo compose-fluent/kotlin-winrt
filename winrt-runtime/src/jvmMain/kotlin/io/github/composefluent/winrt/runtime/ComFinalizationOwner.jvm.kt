@@ -36,7 +36,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     protected actual fun changeCompactLeases(expected: Int, updated: Int): Boolean =
         leases.compareAndSet(expected, updated)
 
-    protected var registration: Any = if (support == null) {
+    protected var registration: Any = if (registration === OwnedByEventCache) OwnedByEventCache else if (support == null) {
         registerEmbeddedPointer(this, RawAddress(registration as Long))
     } else createComPtrFinalizationRegistration(this, support)
 
@@ -70,7 +70,8 @@ internal actual fun createProjectedResultOwner(
     } ?: ComPtr.createForOwnedAbi(raw, interfaceId, WinRTObjectReferenceMarshalingType.Standard)
 }
 
-private class JvmAgileOwner(id: Guid, raw: RawComPtr) : ComPtr.AgilePointerOwner(id, raw, raw.value) {
+private class JvmAgileOwner(id: Guid, raw: RawComPtr, registration: Any = raw.value) :
+    ComPtr.AgilePointerOwner(id, raw, registration) {
     fun inheritUnpublishedLeases(count: Int) = seedLeases(count)
 
     override fun beginPointerCall() =
@@ -93,9 +94,11 @@ private class JvmAgileOwner(id: Guid, raw: RawComPtr) : ComPtr.AgilePointerOwner
                 state.close()
                 return state
             }
-            val full = createComPtrFinalizationRegistration(this, state)
-            disarmEmbeddedPointer(registration)
-            registration = full
+            if (registration !== OwnedByEventCache) {
+                val full = createComPtrFinalizationRegistration(this, state)
+                disarmEmbeddedPointer(registration)
+                registration = full
+            }
             published = state
             while (true) {
                 val count = leaseCount()
@@ -112,18 +115,26 @@ private class JvmAgileOwner(id: Guid, raw: RawComPtr) : ComPtr.AgilePointerOwner
         synchronized(this) {
             closeAgileLease({ leaseCount() }, ::changeCompactLeases, { promoted = true }, { immediate = true })
         }
-        if (promoted) closeRegistration(published!!)
+        if (promoted) {
+            if (registration === OwnedByEventCache) published!!.close() else closeRegistration(published!!)
+        }
         if (immediate) release()
     }
 
     private fun release() {
-        disarmEmbeddedPointer(registration)
+        if (registration !== OwnedByEventCache) disarmEmbeddedPointer(registration)
         releaseAfterTracking { disposeComAbi(ownedPointer.asRawAddress()) }
     }
 }
 
+// The cache closes both rejected candidates and evicted entries. Keep call leases for concurrent Resolve.
+private object OwnedByEventCache
+
 internal actual fun createEventPublisherOwner(weak: RawComPtr): ComPtr =
-    createProjectedResultOwner(weak, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Unknown)
+    ComWrappersSupport.withProjectionFailureCleanup(weak.asRawAddress()) {
+        if (ComThreadingSupport.isFreeThreaded(weak)) JvmAgileOwner(IID.IWeakReference, weak, OwnedByEventCache)
+        else null
+    } ?: ComPtr.createForOwnedAbi(weak, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Standard)
 
 internal actual fun marshalBorrowedProjectionReference(reference: ComObjectReference): WinRTProjectionMarshaler =
     WinRTProjectionMarshaler.borrowed(reference)

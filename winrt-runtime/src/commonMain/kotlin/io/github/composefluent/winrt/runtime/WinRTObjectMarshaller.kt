@@ -2,6 +2,24 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
 
+@PublishedApi
+@OptIn(InternalWinRTApi::class)
+internal inline fun borrowOwnedInspectable(value: WinRTManagedProjectionLifetimeOwner): RawAddress {
+    val slot = value.winRTReadManagedProjectionBinding()
+    if (slot is CompactCallOwner) return slot.borrowInspectable()
+    return borrowOtherInspectable(value, slot)
+}
+
+@PublishedApi
+internal fun borrowOtherInspectable(value: WinRTManagedProjectionLifetimeOwner, slot: Any?): RawAddress {
+    if (value is IWinRTObject || value is WinRTComposableObject || value is WinRTProjectedDelegate) return RawAddress.Null
+    return when (slot) {
+        is ComWrappersSupport.CachedCcwHosts -> slot.borrowInspectable()
+        is WinRTManagedProjectionState -> slot.tryBorrowInspectableAbi()
+        else -> RawAddress.Null
+    }
+}
+
 interface WinRTProjectedDelegate {
     fun createWinRTDelegateHandle(): WinRTDelegateHandle
 }
@@ -45,7 +63,7 @@ internal fun borrowDefaultPointerForMarshaling(value: Any?, type: WinRTTypeHandl
 // Only generated native inputs promise an inspectable ABI and a stable native identity.
 @PublishedApi
 internal fun tryBeginInspectableInput(value: Any?): Any? {
-    if (value !is WinRTNativeProjectionInput || value !is WinRTObjectBase<*> ||
+    if (value !is WinRTObjectBase<*> || value !is WinRTNativeProjectionInput ||
         value is WinRTManagedProjectionStateOwner || value is WinRTComposableObject ||
         value is WinRTProjectedDelegate || !value.hasUnwrappableNativeObject
     ) return null

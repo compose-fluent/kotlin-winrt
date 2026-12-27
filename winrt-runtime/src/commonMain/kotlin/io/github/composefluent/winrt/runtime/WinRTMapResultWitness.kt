@@ -5,6 +5,25 @@ package io.github.composefluent.winrt.runtime
 internal class WinRTMapResultWitness @PublishedApi internal constructor() {
     internal var entry: RcwIdentityReference? = null
     internal var inUse: Boolean = false
+    internal var leased: Boolean = false
+}
+
+internal expect fun isBuiltInKClass(type: kotlin.reflect.KClass<*>): Boolean
+internal expect fun threadMapResultWitness(): WinRTMapResultWitness
+
+@PublishedApi
+internal fun acquireWinRTMapResultWitness(): WinRTMapResultWitness {
+    val slot = threadMapResultWitness()
+    if (slot.leased) return WinRTMapResultWitness()
+    slot.leased = true
+    return slot
+}
+
+@PublishedApi
+internal fun releaseWinRTMapResultWitness(witness: WinRTMapResultWitness) {
+    witness.entry = null
+    witness.inUse = false
+    witness.leased = false
 }
 
 /** The compiler supplies the previous result only while the original caller independently holds it. */
@@ -139,7 +158,7 @@ internal fun projectMapCacheMiss(values: WinRTReferenceValueAdapter<*>, pointer:
 @PublishedApi
 internal fun selectPreviousMapType(values: WinRTReferenceValueAdapter<*>?): kotlin.reflect.KClass<*>? {
     val type = values?.let(WinRTReferenceValueAdapters::generatedMapValueType) ?: return null
-    return if (type::class == (Any::class)::class) type else null
+    return if (isBuiltInKClass(type)) type else null
 }
 
 @PublishedApi

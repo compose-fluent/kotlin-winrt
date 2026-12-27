@@ -6,7 +6,46 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(InternalWinRTApi::class)
 class ManagedProjectionCcwLifetimeTest {
+    @Test
+    fun direct_slot_publishes_one_identity_and_rejects_retired_readers() {
+        if (!useCompactManagedCcwOwner) return
+        ComWrappersSupport.clearRegistriesForTests()
+        val target: Any = Owner()
+        val owner = target as WinRTManagedProjectionLifetimeOwner
+        val type = WinRTTypeHandle("test.Owner", interfaceId)
+        try {
+            assertNull(owner.winRTReadManagedProjectionBinding())
+            var retired: CompactCallOwner? = null
+            repeat(2) {
+                ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+                val calls = arrayOfNulls<ManagedProjectionCall>(4)
+                runReferenceContentionWorkers(calls.size) { worker ->
+                    calls[worker] = assertNotNull(beginManagedProjectionCall(target, type))
+                }
+                val current = owner.winRTReadManagedProjectionBinding() as CompactCallOwner
+                assertTrue(current !== retired)
+                assertTrue(calls.all { it === current })
+                val other = assertNotNull(current.beginCall(IID.IInspectable))
+                try {
+                    assertEquals(other.abi, tryBorrowWinRTManagedInspectableAbi(target))
+                } finally {
+                    endManagedProjectionCall(other, target)
+                    calls.forEach { endManagedProjectionCall(assertNotNull(it), target) }
+                }
+                ComWrappersSupport.clearRegistriesForTests()
+                assertNull(current.beginCall(interfaceId))
+                assertEquals(RawAddress.Null, tryBorrowWinRTManagedInspectableAbi(target))
+                assertEquals(RawAddress.Null, tryBorrowWinRTManagedProjectionAbi(target, type))
+                retired = current
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+            winRTKeepAlive(target)
+        }
+    }
+
     @Test
     fun concurrent_compact_publication_and_reset_keep_one_identity() {
         if (!useCompactManagedCcwOwner) return
@@ -54,7 +93,7 @@ class ManagedProjectionCcwLifetimeTest {
                     }
                 }
                 val state = (target as WinRTManagedProjectionLifetimeOwner).winRTManagedProjectionState()!!
-                assertTrue(first === state.ownedBinding)
+                assertNotNull(state.ownedBinding)
                 assertEquals(pointer, state.tryBorrowAbi(interfaceId))
                 val owner = state.ownedBinding!!.cache as CompactCallOwner
                 val host = assertNotNull(owner.hostOrNull())

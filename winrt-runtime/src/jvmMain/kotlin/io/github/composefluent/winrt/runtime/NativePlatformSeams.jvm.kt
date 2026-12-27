@@ -494,14 +494,31 @@ actual class NativeCallbackHandle internal constructor(
 
 internal actual inline val preferDirectVectorSlots: Boolean get() = true
 
-internal actual fun ComObjectReference.appendProjectedString(value: String, literal: Boolean) {
-    fun append(input: RawAddress) = withLeasedPointer { instance ->
+internal actual fun WinRTListProjection.FromAbiHelper<*>.appendProjectedString(value: String, literal: Boolean) {
+    val cached = cachedInputString(value, literal)
+    val bits = embeddedPointerBits
+    if (bits != 0L && (cached.value != 0L || value.isEmpty())) {
+        if (!changeLeases(0, 1)) beginNestedVectorCall()
+        try {
+            val hr = if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(bits, WinRTCollectionSlots.VectorAppend, cached.value)
+            else ComVtableInvoker.invokeArgs(RawComPtr(bits), WinRTCollectionSlots.VectorAppend, cached)
+            WinRTPlatformApi.checkSucceededRaw(hr)
+        } finally {
+            if (!changeLeases(1, 0)) endNestedVectorCall()
+            winRTKeepAlive(this)
+        }
+        return
+    }
+    appendProjectedStringSlow(value, cached)
+}
+
+private fun WinRTListProjection.FromAbiHelper<*>.appendProjectedStringSlow(value: String, cached: RawAddress) {
+    fun append(input: RawAddress) = withVectorPointer { instance ->
         val slot = WinRTCollectionSlots.VectorAppend
         val hr = if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(instance.value, slot, input.value)
         else ComVtableInvoker.invokeArgs(instance, slot, input)
         WinRTPlatformApi.checkSucceededRaw(hr)
     }
-    val cached = cachedInputString(value, literal)
     if (cached.value != 0L || value.isEmpty()) append(cached)
     else withWinRTHStringReference(value) { append(it) }
 }

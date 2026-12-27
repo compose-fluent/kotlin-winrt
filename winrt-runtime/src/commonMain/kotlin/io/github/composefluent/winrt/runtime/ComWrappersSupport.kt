@@ -759,7 +759,8 @@ object ComWrappersSupport {
     }
 
     internal fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean) {
-        val shape = if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) null
+        val shape = if (target is FusedClosedCollectionOwner && target.pointerBits != 0L) target.identityShape
+            else if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) null
             else (target.nativeObject as? WinRTCollectionReferenceBase)?.closedIdentityShape
         if (shape == null) rcwCache.detachEmbeddedIdentityOwnership(key, target, persist)
         else closedInterfaceRcwCache.detachOwned(key, shape, target, persist)
@@ -1140,18 +1141,34 @@ object ComWrappersSupport {
             useTableOwnedDelegateResults
         ) {
             val candidate = withProjectionFailureCleanup(pointer) { factory(null, typeHandleFactory()) }
-            val reference = candidate.nativeObject
-            withProjectionFailureCleanup(reference) {
-                if (closedInterfaceRcwCache.tryPublishOwned(key, shape, candidate)) candidate
-                else {
-                    reference.persistUnpublishedEmbeddedRegistration()
-                    publishCollection(candidate, reference, key, directKey, shape)
-                }
-            }
+            publishEmbeddedCollection(candidate, key, directKey, shape)
         } else {
             val owner = createProjectedResultOwner(pointer.asRawComPtr(), shape.interfaceId, policy)
             withProjectionFailureCleanup(owner) {
                 publishCollection(factory(owner, typeHandleFactory()), owner, key, directKey, shape)
+            }
+        }
+    }
+
+    @PublishedApi
+    internal fun <T : IWinRTObject> publishEmbeddedCollection(
+        candidate: T, key: Long, directKey: Long, shape: ClosedProjectionShape,
+    ): T {
+        if (candidate is FusedClosedCollectionOwner && candidate.pointerBits != 0L) {
+            return withProjectionFailureCleanup(candidate) {
+                if (closedInterfaceRcwCache.tryPublishOwned(key, shape, candidate)) candidate
+                else {
+                    candidate.persistFusedIfUnpublished()
+                    publishCollection(candidate, candidate, key, directKey, shape)
+                }
+            }
+        }
+        val reference = candidate.nativeObject
+        return withProjectionFailureCleanup(reference) {
+            if (closedInterfaceRcwCache.tryPublishOwned(key, shape, candidate)) candidate
+            else {
+                reference.persistUnpublishedEmbeddedRegistration()
+                publishCollection(candidate, reference, key, directKey, shape)
             }
         }
     }
@@ -1465,7 +1482,7 @@ object ComWrappersSupport {
     ): IWinRTObject? {
         cached ?: return null
         if (
-            cached.nativeObject.isDisposed ||
+            (if (cached is FusedClosedCollectionOwner) cached.isFusedDisposed else cached.nativeObject.isDisposed) ||
             cached.primaryTypeHandle?.interfaceId != shape.interfaceId
         ) {
             closedInterfaceRcwCache.removeIfSame(pointerKey, shape, cached)
@@ -1915,7 +1932,19 @@ object ComWrappersSupport {
 
     // ManagedWeakReference.Resolve returns one independently owned reference. A local CCW
     // can establish that ownership directly, without an intermediate guarded call lease.
-    internal fun acquireOwnedCcwForMarshaling(value: Any, iidLow: Long, iidHigh: Long): RawAddress =
+    internal fun acquireOwnedCcwForMarshaling(value: Any, iidLow: Long, iidHigh: Long): RawAddress {
+        // Resolve already holds the live target. Only ordinary managed identities
+        // publish compact owners. The platform lock checks retirement again
+        // before retaining the requested tear-off.
+        val slot = (value as? WinRTManagedProjectionLifetimeOwner)?.winRTReadManagedProjectionBinding()
+        if (slot is CompactCallOwner && slot.registered) {
+            val pointer = slot.tryAcquireOwnedAbi(iidLow, iidHigh, value)
+            if (pointer != RawAddress.Null) return pointer
+        }
+        return acquireOtherOwnedCcw(value, iidLow, iidHigh)
+    }
+
+    private fun acquireOtherOwnedCcw(value: Any, iidLow: Long, iidHigh: Long): RawAddress =
         withMarshalingTarget(value, { Guid.fromAbiWords(iidLow, iidHigh) }, declaredReferenceArrayElementType = null,
             fromMarshaler = { it.acquireOwnedAbiAndClose() },
             fromCache = { cache, key ->
@@ -1960,8 +1989,7 @@ object ComWrappersSupport {
         tryMarshalExistingIdentity(value, requestedId)?.let { return fromMarshaler(it) }
         val effectiveElementType = declaredReferenceArrayElementType.takeIf { value is Array<*> }
         val metadataKey = ccwMetadataKey(effectiveElementType)
-        val state = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState()
-        cachedCcwHostsOrNull(value, state)?.let { cache ->
+        cachedCcwHostsOrNull(value)?.let { cache ->
             if (cache.contains(metadataKey)) return fromCache(cache, metadataKey)
         }
         val interfaceId = requestedId()
@@ -1970,8 +1998,8 @@ object ComWrappersSupport {
         if (projected != null) return fromMarshaler(WinRTProjectionMarshaler.owned(projected))
         // We already probed this owner's binding. Recheck the canonical identity
         // under its lock in case registration or a concurrent caller published it.
-        val hosts = if (state != null && value is WinRTManagedProjectionLifetimeOwner) {
-            getOrCreateOwnedHosts(value, state, metadataKey, allowCompact, interfaceId)
+        val hosts = if (value is WinRTManagedProjectionLifetimeOwner) {
+            getOrCreateOwnedHosts(value, metadataKey, allowCompact, interfaceId)
         } else cachedCcwHosts(value, metadataKey, allowCompact, interfaceId)
         return fromCache(hosts, metadataKey)
     }
@@ -2052,47 +2080,67 @@ object ComWrappersSupport {
         allowCompact: Boolean = false,
         firstInterfaceId: Guid? = null,
     ): CachedCcwHosts {
-        val state = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState()
+        if (value is WinRTManagedProjectionLifetimeOwner) {
+            return cachedCcwHostsOrNull(value)
+                ?: getOrCreateOwnedHosts(value, initialMetadataKey, allowCompact, firstInterfaceId)
+        }
+        val state = (value as? WinRTManagedProjectionStateAccess)?.winRTManagedProjectionState()
             ?: return ccwHostCache.getOrPut(value) { newCachedCcwHosts(initialMetadataKey, value) }
-        if (value !is WinRTManagedProjectionLifetimeOwner) {
-            return cachedCcwHostsWithWeakIdentity(value, state, initialMetadataKey)
+        return cachedCcwHostsWithWeakIdentity(value, state, initialMetadataKey)
+    }
+
+    // Native references and composed wrappers must go through their normal
+    // identity selection before a managed cache can be created.
+    @OptIn(ExperimentalAtomicApi::class)
+    internal fun beginOwnedCall(value: WinRTManagedProjectionLifetimeOwner, slot: Any?, iid: Guid): ManagedProjectionCall? {
+        if (slot is CachedCcwHosts && slot.isLive(ccwHostCacheGeneration.load())) {
+            return if (slot is CompactCallOwner) slot.beginCall(iid) else slot.tryAcquireCallLease(value, iid)
         }
-        val generation = ccwHostCacheGeneration.load()
-        state.binding.load()?.let { current ->
-            if (current.generation == generation) return current.cache as CachedCcwHosts
+        if (slot is WinRTManagedProjectionState) {
+            slot.tryAcquireCallLease(value, iid)?.let { return it }
+            if (slot.snapshot() != null) return null
         }
-        return getOrCreateOwnedHosts(value, state, initialMetadataKey, allowCompact, firstInterfaceId)
+        if (!useCompactManagedCcwOwner) return null
+        ensureInspectableProjectionInteropRegistered()
+        val cache = getOrCreateOwnedHosts(value, defaultCcwMetadataKey, true, iid)
+        return if (cache is CompactCallOwner) cache.beginCall(iid) else cache.tryAcquireCallLease(value, iid)
     }
 
     @OptIn(ExperimentalAtomicApi::class)
     private fun getOrCreateOwnedHosts(
         value: WinRTManagedProjectionLifetimeOwner,
-        state: WinRTManagedProjectionState,
         initialMetadataKey: CcwMetadataKey,
         allowCompact: Boolean,
         firstInterfaceId: Guid?,
     ): CachedCcwHosts {
         return withObjectReferenceLock(value) {
             val currentGeneration = ccwHostCacheGeneration.load()
-            state.ownedBinding?.let { current ->
-                if (current.generation == currentGeneration) {
-                    state.binding.store(current)
-                    return@withObjectReferenceLock current.cache as CachedCcwHosts
+            val slot = value.winRTReadManagedProjectionBinding()
+            if (slot is CachedCcwHosts && slot.isLive(currentGeneration)) return@withObjectReferenceLock slot
+            val state = slot as? WinRTManagedProjectionState
+            state?.ownedBinding?.let { current ->
+                if ((current.cache as CachedCcwHosts).isLive(currentGeneration)) {
+                    state.publish(current)
+                    return@withObjectReferenceLock current.cache
                 }
             }
             val cachedHosts = newCachedCcwHosts(initialMetadataKey, value, allowCompact, firstInterfaceId)
             var registered = false
             try {
-                cachedHosts.attachProjectionState(state)
-                val binding = if (cachedHosts is CompactCallOwner && firstInterfaceId != null) {
-                    cachedHosts.initialBinding(currentGeneration, firstInterfaceId)
-                } else WinRTManagedProjectionStateBinding(currentGeneration, cachedHosts)
+                cachedHosts.generation = currentGeneration
+                val binding = state?.let {
+                    cachedHosts.attachProjectionState(it)
+                    WinRTManagedProjectionStateBinding(currentGeneration, cachedHosts)
+                }
                 val registration = createManagedProjectionCcwFinalizationRegistration(value, cachedHosts)
                 ManagedProjectionCcwRegistry.register(cachedHosts, registration)
                 registered = true
                 value.winRTAttachManagedProjectionFinalization(registration)
-                state.ownedBinding = binding
-                state.binding.store(binding)
+                if (state != null) {
+                    state.ownedBinding = binding
+                    state.publish(binding)
+                    if (!cachedHosts.registered) state.detachBinding(cachedHosts)
+                } else value.winRTWriteManagedProjectionBinding(cachedHosts)
                 cachedHosts
             } catch (failure: Throwable) {
                 if (registered) ManagedProjectionCcwRegistry.release(cachedHosts)
@@ -2110,7 +2158,7 @@ object ComWrappersSupport {
     ): CachedCcwHosts {
         while (true) {
             val generation = ccwHostCacheGeneration.load()
-            val current = state.binding.load()
+            val current = state.snapshot()
             if (current != null && current.generation == generation) {
                 return current.cache as CachedCcwHosts
             }
@@ -2119,7 +2167,7 @@ object ComWrappersSupport {
             }
             val cachedHosts = ccwHostCache.getOrPut(value) { newCachedCcwHosts(initialMetadataKey, value) }
             val newBinding = WinRTManagedProjectionStateBinding(generation, cachedHosts)
-            if (state.binding.compareAndSet(current, newBinding)) {
+            if (state.publishIfCurrent(current, newBinding)) {
                 cachedHosts.attachProjectionState(state)
                 return cachedHosts
             }
@@ -2127,17 +2175,21 @@ object ComWrappersSupport {
     }
 
     @OptIn(ExperimentalAtomicApi::class)
-    private fun cachedCcwHostsOrNull(
-        value: Any,
-        state: WinRTManagedProjectionState? = (value as? WinRTManagedProjectionStateOwner)?.winRTManagedProjectionState(),
-    ): CachedCcwHosts? {
+    private fun cachedCcwHostsOrNull(value: Any): CachedCcwHosts? {
+        val state = if (value is WinRTManagedProjectionLifetimeOwner) {
+            when (val slot = value.winRTReadManagedProjectionBinding()) {
+                is CachedCcwHosts -> return slot.takeIf { it.isLive(ccwHostCacheGeneration.load()) }
+                is WinRTManagedProjectionState -> slot
+                else -> return null
+            }
+        } else (value as? WinRTManagedProjectionStateAccess)?.winRTManagedProjectionState()
         if (state != null) {
             // This is an optional fast lookup. An unpublished binding may miss even if another
             // caller has already created the host; cachedCcwHosts still resolves that miss through
             // its canonical identity storage, matching CsWinRT ComWrapperCache.GetValue.
             // A new managed object needs no weak lookup before authoritative creation.
             val generation = ccwHostCacheGeneration.load()
-            return state.binding.load()
+            return state.snapshot()
                 ?.takeIf { binding -> binding.generation == generation }
                 ?.let { binding -> binding.cache as CachedCcwHosts }
         }
@@ -2731,7 +2783,8 @@ object ComWrappersSupport {
         val registration = CcwFactoryRegistry.findRegistration(value)
         val definition = if (useCompactManagedCcwOwner && allowCompact && registration.retainIdleHost &&
             initialMetadataKey.isDefault && value is WinRTManagedProjectionLifetimeOwner &&
-            value !is WinRTComposableObject
+            value !is WinRTComposableObject && value !is IWinRTObject && value !is ComObjectReference &&
+            value !is WinRTProjectedDelegate
         ) createCcwDefinition(value, registration = registration) else null
         if (definition != null) {
             createCompactManagedCcwOwner(value, definition, firstInterfaceId)?.let { return it }
@@ -2752,6 +2805,22 @@ object ComWrappersSupport {
             if (key.isDefault) defaultHost.value = host
             else slowState = CachedCcwSlowState(specializedHosts = mutableMapOf(key to host))
         }
+
+        // Written before volatile publication. Registry unlink invalidates even
+        // an owner slot retained across a direct registry reset or resurrection.
+        var generation: Int = 0
+        fun isLive(epoch: Int) = generation == epoch && registered
+
+        fun attachStateView(state: WinRTManagedProjectionState) {
+            attachProjectionState(state)
+            val binding = WinRTManagedProjectionStateBinding(generation, this)
+            state.ownedBinding = binding
+            state.publish(binding)
+            if (!registered) state.detachBinding(this)
+        }
+
+        open fun borrowInspectable(): RawAddress =
+            if (registered) tryBorrowAbi(IID.IInspectable) else RawAddress.Null
 
         fun attachProjectionState(state: WinRTManagedProjectionState) {
             projectionState = state
@@ -2792,8 +2861,7 @@ object ComWrappersSupport {
         ): WinRTProjectionMarshaler {
             if (callScoped && metadataKey.isDefault) {
                 compactLifetime?.let { owner ->
-                    owner.tryCreateFirstMarshaler(interfaceId, value)?.let { return it }
-                    owner.tryAcquireCallLease(interfaceId, value)?.let { return it }
+                    owner.createScopedMarshaler(interfaceId, value)?.let { return it }
                 }
             }
             return getOrCreate(metadataKey, value).createCachedMarshaler(interfaceId, value, callScoped)
@@ -2896,7 +2964,7 @@ object ComWrappersSupport {
             return state.lock.withLock {
                 // Reset detaches the owner before taking this lock. A caller with
                 // an old cache snapshot must never install a slot after retirement.
-                if (projectionState == null) return@withLock RawAddress.Null
+                if (!registered) return@withLock RawAddress.Null
                 val slot = state.weakReferenceSlot ?: createSlot(target).also { state.weakReferenceSlot = it }
                 slot.tryAcquire()
             }

@@ -408,6 +408,8 @@ internal class CcwRegistrationResolution internal constructor(
 private val defaultInspectableInterfaces =
     listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, methods = emptyList()))
 
+internal expect fun ccwImplementationType(value: Any): KClass<*>
+
 internal object CcwFactoryRegistry {
     private val ccwRegistrations = ConcurrentCacheMap<KClass<*>, CcwRegistrationSource>()
     private val resolvedRegistrations = MetadataResolutionCache<KClass<*>, CcwRegistrationResolution>()
@@ -440,13 +442,7 @@ internal object CcwFactoryRegistry {
     }
 
     fun findRegistration(value: Any): CcwRegistrationResolution {
-        // CsWinRT ComputeVtables accepts known marshalling metadata before GetType.
-        // Native's dynamic value::class allocates a KClass wrapper; a compiler-owned
-        // final implementation can supply its class literal instead. Open/legacy
-        // owners keep the dynamic path, and registration generations still apply.
-        val implementationType =
-            (value as? WinRTManagedProjectionTypeOwner)?.winRTManagedProjectionImplementationType()
-                ?: value::class
+        val implementationType = ccwImplementationType(value)
         // A late registration can change the implemented interface set. Retry an
         // in-flight miss that crossed that boundary; a hit already has its layout.
         return resolvedRegistrations.getOrResolveCurrent(implementationType) {

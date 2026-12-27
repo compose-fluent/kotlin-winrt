@@ -26,13 +26,13 @@ internal object StandardDelegates {
         EventRegistrationToken.fromAbiValue(addEventHandlerAbi(objectReference, addHandlerSlot, handler))
 
     fun addEventHandlerAbi(
-        objectReference: ComObjectReference,
+        objectReference: Any,
         addHandlerSlot: Int,
         handler: RawAddress,
     ): Long = try {
         acquireNativeScalarScratchFrame().use { tokenOut ->
             // A reentrant close may publish its own error info on the final Release.
-            objectReference.withLeasedPointer { leasedPointer ->
+            EventPublisher(objectReference).withPointer { leasedPointer ->
                 HResult(
                     ComVtableInvoker.invokeArgs(
                         instance = leasedPointer,
@@ -55,11 +55,11 @@ internal object StandardDelegates {
     ) = removeEventHandlerAbi(objectReference, removeHandlerSlot, token.value)
 
     fun removeEventHandlerAbi(
-        objectReference: ComObjectReference,
+        objectReference: Any,
         removeHandlerSlot: Int,
         token: Long,
     ) {
-        objectReference.withLeasedPointer { pointer ->
+        EventPublisher(objectReference).withPointer { pointer ->
             removeEventHandlerAbi(pointer, removeHandlerSlot, token)
         }
     }

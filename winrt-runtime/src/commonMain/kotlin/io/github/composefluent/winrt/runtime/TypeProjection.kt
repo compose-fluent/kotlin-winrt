@@ -1,8 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
-import kotlin.concurrent.atomics.AtomicReference
-import kotlin.concurrent.atomics.ExperimentalAtomicApi
+import kotlinx.atomicfu.atomic
 import windows.foundation.FoundationBuiltInProjectionMappings
 
 internal enum class WinRTTypeKind {
@@ -12,7 +11,13 @@ internal enum class WinRTTypeKind {
 }
 
 internal class ManagedTypeName(val type: KClass<*>?, val name: String, val kind: WinRTTypeKind) {
-    val input by lazy { createTypeNameInput(name, kind.ordinal) }
+    @kotlin.concurrent.Volatile
+    private var cachedInput: TypeNameInput? = null
+    val input: TypeNameInput get() = cachedInput ?: initializeInput()
+
+    private fun initializeInput(): TypeNameInput = withObjectReferenceLock(this) {
+        cachedInput ?: createTypeNameInput(name, kind.ordinal).also { cachedInput = it }
+    }
 }
 
 // A borrow ends at close. The immutable block is reclaimed only after the last
@@ -34,11 +39,12 @@ internal fun initializeTypeNameInput(abi: RawAddress, length: Int, kind: Int) {
     }
 }
 
-private val emptyManagedTypeName = ManagedTypeName(null, "", WinRTTypeKind.Primitive)
+internal val emptyManagedTypeName = ManagedTypeName(null, "", WinRTTypeKind.Primitive)
 
-@OptIn(ExperimentalAtomicApi::class)
-private object ManagedTypeNameCache {
-    class Generation {
+internal expect open class PlatformTypeNames()
+
+internal object ManagedTypeNameCache {
+    class Generation : PlatformTypeNames() {
         val names = ConcurrentCacheMap<KClass<*>, ManagedTypeName>()
 
         // Publish the immutable key and classification together. A lookup racing
@@ -48,21 +54,24 @@ private object ManagedTypeNameCache {
     }
 
     // Do not initialize TypeProjection's ABI layout or an OS-backed map on registration.
-    private val entries = AtomicReference<Generation?>(null)
+    private val entries = atomic<Generation?>(null)
 
-    fun current(): Generation? = entries.load()
+    fun current(): Generation? = entries.value
 
     fun install(): Generation {
         // Publish only an empty generation. A racing registration can detach
         // either winner before classification, just as it can after current().
         val candidate = Generation()
-        return entries.compareAndExchange(null, candidate) ?: candidate
+        while (!entries.compareAndSet(null, candidate)) {
+            entries.value?.let { return it }
+        }
+        return candidate
     }
 
     fun invalidate() {
         // Replace, rather than clear: a classification already in progress must not
         // repopulate the new generation with metadata from before registration.
-        entries.store(null)
+        entries.value = null
     }
 }
 
@@ -90,19 +99,19 @@ internal object TypeProjection {
         val recent = cache?.recent
         // JVM class literals can produce distinct wrappers for the same class.
         // Use the same KClass equality as the generation's map.
-        val reference = if (recent != null && recent.type == value) recent else lookupManagedTypeName(cache, value)
+        val reference = if (recent != null && (recent.type === value || recent.type == value)) recent else lookupManagedTypeName(cache, value)
         if (FeatureSwitches.traceCcw) traceManagedTypeName(value, reference)
         return reference
     }
 
-    private fun lookupManagedTypeName(generation: ManagedTypeNameCache.Generation?, value: KClass<*>): ManagedTypeName {
+    internal fun lookupManagedTypeName(generation: ManagedTypeNameCache.Generation?, value: KClass<*>): ManagedTypeName {
         val cache = generation ?: ManagedTypeNameCache.install()
         val found = cache.names[value] ?: cache.names.computeIfAbsent(value, ::computeManagedTypeName)
         cache.recent = found
         return found
     }
 
-    private fun traceManagedTypeName(value: KClass<*>, reference: ManagedTypeName) {
+    internal fun traceManagedTypeName(value: KClass<*>, reference: ManagedTypeName) {
         println("winrt-typename: $value -> ${reference.name} (${reference.kind})")
     }
 

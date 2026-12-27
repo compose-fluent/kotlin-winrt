@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.runtime
 
 import windows.foundation.EventRegistrationToken
@@ -13,10 +15,7 @@ typealias EventHandlerCallback<TArgs> = (Any?, TArgs) -> Unit
  * and event-source ownership model for generated projections.
  */
 class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
-    private val argsKind: WinRTDelegateValueKind
-    private val abiEntryPoint: RawAddress
-    private val hasStaticEntryPoint: Boolean
-    private val delegateDescriptor: WinRTDelegateDescriptor
+    private val binding: WinRTEventHandlerBinding<TArgs>
 
     constructor(
         objectReference: ComObjectReference,
@@ -26,10 +25,7 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         abiEntryPoint: RawAddress? = null,
         delegateDescriptor: WinRTDelegateDescriptor? = null,
     ) : super(objectReference, vtableIndexForAddHandler) {
-        this.argsKind = argsKind
-        this.abiEntryPoint = abiEntryPoint ?: RawAddress.Null
-        this.hasStaticEntryPoint = abiEntryPoint != null
-        this.delegateDescriptor = delegateDescriptor ?: closedDelegateDescriptor(interfaceId, argsKind)
+        binding = WinRTEventHandlerBinding(argsKind, delegateDescriptor ?: closedDelegateDescriptor(interfaceId, argsKind), abiEntryPoint)
     }
 
     constructor(
@@ -41,10 +37,7 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         index: Int = 0,
         abiEntryPoint: RawAddress? = null,
     ) : super(objectReference, addHandler, removeHandler, index) {
-        this.argsKind = argsKind
-        this.abiEntryPoint = abiEntryPoint ?: RawAddress.Null
-        this.hasStaticEntryPoint = abiEntryPoint != null
-        this.delegateDescriptor = closedDelegateDescriptor(interfaceId, argsKind)
+        binding = WinRTEventHandlerBinding(argsKind, closedDelegateDescriptor(interfaceId, argsKind), abiEntryPoint)
     }
 
     /** Closed generated metadata keeps the non-null entry point unboxed. */
@@ -55,46 +48,14 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         delegateDescriptor: WinRTDelegateDescriptor,
         abiEntryPoint: RawAddress,
     ) : super(objectReference, vtableIndexForAddHandler) {
-        this.argsKind = argsKind
-        this.abiEntryPoint = abiEntryPoint
-        this.hasStaticEntryPoint = true
-        this.delegateDescriptor = delegateDescriptor
+        binding = WinRTEventHandlerBinding(argsKind, delegateDescriptor, abiEntryPoint)
     }
 
-    internal override fun createCompactRegistration(handler: EventHandler<TArgs>): RawAddress {
-        val entry = if (hasStaticEntryPoint) abiEntryPoint else {
-            if (FeatureSwitches.traceCcw || delegateDescriptor.returnKind != WinRTDelegateValueKind.UNIT) return RawAddress.Null
-            platformRawEventEntryPoint(delegateDescriptor.functionSignature)
-        }
-        if (entry == RawAddress.Null) return RawAddress.Null
-        val layout = preparedCompactDelegateLayout(WinRTDelegateCcwTemplates.static(delegateDescriptor, entry))
-            ?: return RawAddress.Null
-        return layout.createEventReference(if (hasStaticEntryPoint) handler else RawEventCallback(handler, argsKind))
-    }
+    internal override fun createCompactRegistration(handler: EventHandler<TArgs>) = binding.createCompactRegistration(handler)
 
-    internal override fun createRegistrationHost(handler: EventHandler<TArgs>): WinRTInspectableComObject {
-        // The raw template exposes the same boxed callable as createMarshaler.
-        // The vtable path owns the host directly through token publication.
-        if (!hasStaticEntryPoint) return createPreparedDelegateCcwHost(
-            delegateDescriptor, RawEventCallback(handler, argsKind), WinRTDelegateCcwTemplates.rawWords(delegateDescriptor),
-            initialNativeReference = true,
-        )
-        return createPreparedDelegateCcwHost(
-            delegateDescriptor, handler, WinRTDelegateCcwTemplates.static(delegateDescriptor, abiEntryPoint),
-            initialNativeReference = true,
-        )
-    }
+    internal override fun createRegistrationHost(handler: EventHandler<TArgs>) = binding.createRegistrationHost(handler)
 
-    override fun createMarshaler(handler: EventHandler<TArgs>): WinRTDelegateHandle {
-        if (hasStaticEntryPoint) {
-            return WinRTDelegateBridge.createEventSourceDelegate(
-                descriptor = delegateDescriptor,
-                managedTarget = handler,
-                abiEntryPoint = abiEntryPoint,
-            )
-        }
-        return WinRTDelegateBridge.createUnitDelegateRaw(delegateDescriptor, RawEventCallback(handler, argsKind))
-    }
+    override fun createMarshaler(handler: EventHandler<TArgs>) = binding.createMarshaler(handler)
 
     // The raw and boxed entries share the same handler and argument shape. The
     // native host can retain this capture independently of the source wrapper.
@@ -118,15 +79,8 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
         }
     }
 
-    override fun createEventSourceState(): EventSourceState<EventHandler<TArgs>> =
-        object : EventSourceState.Callback<EventHandler<TArgs>>(nativeObjectReference.pointer.asRawAddress(), eventIndex),
-            EventHandler<TArgs> {
-            override fun createEventInvoke(): EventHandler<TArgs> = this
-
-            override fun invoke(sender: Any?, args: TArgs) {
-                forEachHandler { handler -> handler(sender, args) }
-            }
-        }
+    override fun createEventSourceState() =
+        binding.createEventSourceState(nativeObjectReference.pointer.asRawAddress(), eventIndex)
 
     private fun closedDelegateDescriptor(
         interfaceId: Guid,
@@ -137,4 +91,80 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
             parameterKinds = listOf(WinRTDelegateValueKind.OBJECT, argsKind),
             returnKind = WinRTDelegateValueKind.UNIT,
         )
+}
+
+internal expect class EventEntryLifetime(address: RawAddress) {
+    fun checkOpen()
+}
+
+/** Immutable ABI recipe, shared by every instance of a generated event. */
+@InternalWinRTApi
+abstract class WinRTEventBinding<T : Any>(entry: RawAddress? = null) {
+    private val lifetime = entry?.let(::EventEntryLifetime)
+    protected val abiEntryPoint = entry ?: RawAddress.Null
+
+    fun createEvent(owner: Any, index: Int, xamlLifetime: Boolean): WinRTEvent<T> {
+        lifetime?.checkOpen()
+        return WinRTEvent.Projected(eventPublisher(owner), index, this, xamlLifetime)
+    }
+
+    internal fun checkOpen() = lifetime?.checkOpen()
+    abstract fun createEventSourceState(pointer: RawAddress, eventIndex: Int): EventSourceState<T>
+    abstract fun createMarshaler(handler: T): WinRTDelegateHandle
+    internal open fun createCompactRegistration(handler: T): RawAddress = RawAddress.Null
+    internal open fun createRegistrationHost(handler: T): WinRTInspectableComObject? = null
+}
+
+@InternalWinRTApi
+class WinRTEventHandlerBinding<TArgs>(
+    private val argsKind: WinRTDelegateValueKind,
+    private val delegateDescriptor: WinRTDelegateDescriptor,
+    abiEntryPoint: RawAddress? = null,
+) : WinRTEventBinding<EventHandler<TArgs>>(abiEntryPoint) {
+    private val hasStaticEntryPoint = abiEntryPoint != null
+
+    override fun createCompactRegistration(handler: EventHandler<TArgs>): RawAddress {
+        val entry = if (hasStaticEntryPoint) abiEntryPoint else {
+            if (FeatureSwitches.traceCcw || delegateDescriptor.returnKind != WinRTDelegateValueKind.UNIT) return RawAddress.Null
+            platformRawEventEntryPoint(delegateDescriptor.functionSignature)
+        }
+        if (entry == RawAddress.Null) return RawAddress.Null
+        val layout = preparedCompactDelegateLayout(WinRTDelegateCcwTemplates.static(delegateDescriptor, entry))
+            ?: return RawAddress.Null
+        return layout.createEventReference(if (hasStaticEntryPoint) handler else EventHandlerEventSource.RawEventCallback(handler, argsKind))
+    }
+
+    override fun createRegistrationHost(handler: EventHandler<TArgs>): WinRTInspectableComObject {
+        // The raw template exposes the same boxed callable as createMarshaler.
+        // The vtable path owns the host directly through token publication.
+        if (!hasStaticEntryPoint) return createPreparedDelegateCcwHost(
+            delegateDescriptor, EventHandlerEventSource.RawEventCallback(handler, argsKind), WinRTDelegateCcwTemplates.rawWords(delegateDescriptor),
+            initialNativeReference = true,
+        )
+        return createPreparedDelegateCcwHost(
+            delegateDescriptor, handler, WinRTDelegateCcwTemplates.static(delegateDescriptor, abiEntryPoint),
+            initialNativeReference = true,
+        )
+    }
+
+    override fun createMarshaler(handler: EventHandler<TArgs>): WinRTDelegateHandle {
+        if (hasStaticEntryPoint) {
+            return WinRTDelegateBridge.createEventSourceDelegate(
+                descriptor = delegateDescriptor,
+                managedTarget = handler,
+                abiEntryPoint = abiEntryPoint,
+            )
+        }
+        return WinRTDelegateBridge.createUnitDelegateRaw(delegateDescriptor, EventHandlerEventSource.RawEventCallback(handler, argsKind))
+    }
+
+    override fun createEventSourceState(pointer: RawAddress, eventIndex: Int): EventSourceState<EventHandler<TArgs>> =
+        object : EventSourceState.Callback<EventHandler<TArgs>>(pointer, eventIndex),
+            EventHandler<TArgs> {
+            override fun createEventInvoke(): EventHandler<TArgs> = this
+
+            override fun invoke(sender: Any?, args: TArgs) {
+                forEachHandler { handler -> handler(sender, args) }
+            }
+        }
 }

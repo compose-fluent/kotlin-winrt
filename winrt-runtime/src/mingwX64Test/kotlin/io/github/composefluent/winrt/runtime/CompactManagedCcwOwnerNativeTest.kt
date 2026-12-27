@@ -447,7 +447,7 @@ class CompactManagedCcwOwnerNativeTest {
                 assertEquals(index, readCompactOwner(lease.abi))
                 assertEquals(lease.abi, state.tryBorrowAbi(compactOwnerIid))
             }
-            return checkNotNull(state.binding.load()).cache as ManagedProjectionCcwCleanup
+            return checkNotNull(state.snapshot()).cache as ManagedProjectionCcwCleanup
         }
         try {
             ordinary(0)
@@ -471,6 +471,36 @@ class CompactManagedCcwOwnerNativeTest {
         }
     }
 
+
+    @Test
+    fun direct_compact_binding_retires_after_target_collection() {
+        registerCompactOwner()
+        try {
+            val worker = Worker.start()
+            val abandoned = try {
+                worker.execute(TransferMode.SAFE, { Unit }) {
+                    val target: Any = CompactOwnerTarget(41)
+                    val type = WinRTTypeHandle("test.Owner", compactOwnerIid)
+                    val call = checkNotNull(beginManagedProjectionCall(target, type))
+                    try {
+                        assertEquals(41, readCompactOwner(call.abi))
+                    } finally {
+                        endManagedProjectionCall(call, target)
+                    }
+                    (call as CompactCallOwner) to WeakReference(target)
+                }.result
+            } finally {
+                worker.requestTermination().result
+                waitWorkerTermination(worker)
+            }
+            repeat(12) { PlatformFinalization.drain() }
+            assertNull(abandoned.second.get())
+            assertTrue(!abandoned.first.registered)
+            assertNull(abandoned.first.beginCall(compactOwnerIid))
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
 
     // C++/WinRT weak control outlives a dead target, including after QI.
     // A retained Kotlin state view can likewise outlive the source object's
@@ -505,7 +535,7 @@ class CompactManagedCcwOwnerNativeTest {
             repeat(12) { PlatformFinalization.drain() }
             for ((state, weak) in abandoned) {
                 assertNull(weak.get())
-                assertNull(state.binding.load())
+                assertNull(state.snapshot())
                 assertEquals(RawAddress.Null, state.tryBorrowAbi(compactOwnerIid))
             }
             assertEquals(479, readCompactOwner(retained.pointer))

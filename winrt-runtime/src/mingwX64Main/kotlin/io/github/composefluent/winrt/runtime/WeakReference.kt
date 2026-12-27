@@ -101,3 +101,42 @@ private external fun markRecursiveLockOwner(address: Long)
 
 @GCUnsafeCall("kotlin_winrt_leave_recursive_lock")
 private external fun leaveRecursiveLock(address: Long)
+
+internal actual abstract class EventStateReference actual constructor(state: EventSourceState<*>) {
+    private val target = ManagedWeakTarget.of(state)
+    actual fun get(): EventSourceState<*>? = target.get()
+}
+
+internal actual class EventEntryLifetime actual constructor(address: RawAddress) {
+    actual fun checkOpen() = Unit
+}
+
+// Uncontended calls borrow one recursive lock per thread. A second caller
+// (including reentry) must pin the same lock to the event before it may
+// wait. That CAS prevents reuse by an unrelated event with a waiter present.
+@kotlin.native.concurrent.ThreadLocal
+private var idleSourceLock: EventLockStorage? = null
+
+internal class SharedSourceLock(val storage: EventLockStorage)
+
+internal actual inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>, block: () -> R): R {
+    while (true) {
+        when (val current = event.projectedLock()) {
+            null -> {
+                val storage = idleSourceLock ?: createEventLock()
+                if (!event.changeProjectedLock(null, storage)) continue
+                idleSourceLock = null
+                try {
+                    return withEventLock(storage, block)
+                } finally {
+                    if (event.changeProjectedLock(storage, null)) idleSourceLock = storage
+                }
+            }
+            is SharedSourceLock -> return withEventLock(current.storage, block)
+            else -> {
+                val shared = SharedSourceLock(current as EventLockStorage)
+                if (event.changeProjectedLock(current, shared)) return withEventLock(shared.storage, block)
+            }
+        }
+    }
+}

@@ -115,6 +115,12 @@ private object WinRTProjectionInboundJvmEntryPoints {
         return pointer
     }
 
+    // Called only when a generated event binding initializes. A scoped stub
+    // must still reject use after close, even when the binding is cached.
+    @Synchronized
+    fun scopeOf(address: RawAddress): Arena? =
+        scopes.values.firstOrNull { entries -> entries.pointers.values.any { address in it.values } }?.arena
+
     private fun layoutForCarrier(type: Class<*>): MemoryLayout = when (type) {
         java.lang.Byte.TYPE -> ValueLayout.JAVA_BYTE
         java.lang.Short.TYPE -> ValueLayout.JAVA_SHORT
@@ -146,4 +152,11 @@ internal fun winRTJvmProjectionInboundEntryPoint(ownerClassName: String, methodN
     return WinRTProjectionInboundJvmEntryPoints.getOrCreate(
         Class.forName(ownerClassName, true, caller.classLoader), methodName, MethodHandles.lookup(),
     )
+}
+
+internal actual class EventEntryLifetime actual constructor(address: RawAddress) {
+    private val arena = WinRTProjectionInboundJvmEntryPoints.scopeOf(address)
+    actual fun checkOpen() {
+        check(arena == null || arena.scope().isAlive) { "The inbound scope for this loader has been closed." }
+    }
 }

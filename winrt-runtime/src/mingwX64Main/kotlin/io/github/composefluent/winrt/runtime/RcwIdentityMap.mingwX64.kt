@@ -188,8 +188,12 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     }
 
     actual fun tryPublishOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject): Boolean {
-        val reference = target.nativeObject
-        if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != pointerKey) return false
+        val reference = if (target is FusedClosedCollectionOwner) {
+            if (!target.matchesUnpublishedFusedKey(pointerKey)) return false
+            null
+        } else target.nativeObject.also {
+            if (!it.isUnpublishedEmbeddedAgile || it.embeddedCallPointer.value != pointerKey) return false
+        }
         return useStorage { it.tryPublishOwned(pointerKey, closedRcwHash(pointerKey, shape), target, reference, shape) }
     }
 
@@ -523,6 +527,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         private fun detachOwned(target: IWinRTObject, persist: Boolean) {
             if (target is WinRTGeneratedDelegateReference) target.detachBindingFromIdentity(persist)
             else if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) target.detachFusedFromIdentity(persist)
+            else if (target is FusedClosedCollectionOwner && target.pointerBits != 0L) target.detachFusedFromIdentity(persist)
             else target.nativeObject.detachEmbeddedFromIdentity(target, persist)
         }
 
@@ -863,7 +868,10 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             val handle = createUnretainedExternalRCRef(target)
             if (target is WinRTGeneratedDelegateReference) {
                 target.transferBindingToIdentity()
-            } else if (!(reference?.transferEmbeddedToIdentity(target) ?: (target as WinRTObjectBase<*>).transferFusedToIdentity())) {
+            } else if (!(reference?.transferEmbeddedToIdentity(target) ?: when (target) {
+                    is FusedClosedCollectionOwner -> target.transferFusedToIdentity()
+                    else -> (target as WinRTObjectBase<*>).transferFusedToIdentity()
+                })) {
                 disposeExternalRCRef(handle)
                 return false
             }

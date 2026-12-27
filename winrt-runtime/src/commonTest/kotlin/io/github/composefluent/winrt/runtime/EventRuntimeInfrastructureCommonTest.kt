@@ -654,6 +654,127 @@ class EventRuntimeInfrastructureCommonTest {
         }
     }
 
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun projected_source_lock_serializes_contenders_and_allows_recursive_entry() {
+        TestEventHost().use { host ->
+            host.createReference().use { owner ->
+                val binding = WinRTEventHandlerBinding<Int>(WinRTDelegateValueKind.INT32, testIntEventDescriptor)
+                val event = binding.createEvent(owner, IInspectableVftblSlots.FirstCustom, false) as WinRTEvent.Projected<*>
+                var calls = 0
+                withProjectedLock(event) { calls++ }
+                assertNull(event.projectedLock())
+                runBlocking {
+                    List(4) {
+                        async(Dispatchers.Default) {
+                            repeat(500) {
+                                withProjectedLock(event) {
+                                    val before = calls
+                                    withProjectedLock(event) { calls = before + 1 }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                assertEquals(2001, calls)
+            }
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun fused_default_event_shares_one_callback_and_revokes_without_materialization() {
+        val binding = WinRTEventHandlerBinding<Int>(
+            WinRTDelegateValueKind.INT32, testIntEventDescriptor,
+            winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
+        )
+        TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+            host.createReference().use { reference ->
+                val owner = object : WinRTObjectBase<InspectableReference>(
+                    null, WinRTTypeHandle("test.EventHost", reference.interfaceId),
+                    reference.acquireOwnedPointer().value, false, null, false,
+                ) {}
+                try {
+                    val slot = IInspectableVftblSlots.FirstCustom
+                    val event = binding.createEvent(owner, slot, true)
+                    val other = binding.createEvent(reference, slot, false)
+                    val received = mutableListOf<Int>()
+                    WinRTLifetime().use { lifetime ->
+                        lifetime.capture { event.add { _, value -> received += value } }
+                        val token = other.add { _, value -> received += value * 2 }
+                        assertEquals(1, host.registrations)
+                        host.invokeStatic(7)
+                        other.remove(token)
+                        assertEquals(listOf(7, 14), received)
+                        assertFalse(owner.hasMaterializedNativeObject)
+                    }
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertFalse(owner.hasMaterializedNativeObject)
+                    host.lastRemovedToken = null
+                    event.add { _, _ -> }
+                    EventSourceShutdownRegistry.closeAllForTests()
+                    assertEquals(host.token, host.lastRemovedToken)
+                    assertFalse(owner.hasMaterializedNativeObject)
+                } finally {
+                    owner.nativeObject.close()
+                }
+            }
+        }
+    }
+
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun fused_event_releases_the_only_weak_owner_on_each_eviction_path() {
+        val binding = WinRTEventHandlerBinding<Int>(
+            WinRTDelegateValueKind.INT32, testIntEventDescriptor,
+            winRTProjectionInboundEntryPoint(::invokeStaticEventSourceHandler),
+        )
+        for (path in listOf("unsubscribe", "publisher", "clear")) {
+            var releases = 0
+            val weak = WinRTInspectableComObject(
+                interfaceDefinitions = listOf(WinRTInspectableInterfaceDefinition(
+                    interfaceId = IID.IWeakReference,
+                    baseKind = WinRTComInterfaceBaseKind.IUnknown,
+                    methods = listOf(WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr_Ptr) { args ->
+                        PlatformAbi.writePointer(args[1] as RawAddress, RawAddress.Null)
+                        KnownHResults.S_OK.value
+                    }),
+                )),
+                defaultInterfaceId = IID.IWeakReference,
+                cleanupAction = { releases++ },
+            )
+            try {
+                TestEventHost(retainHandler = true, weakPublisher = true).use { host ->
+                    host.weakResult = {
+                        weak.createPrimaryReference().use { it.acquireOwnedPointer().asRawAddress() }
+                    }
+                    host.createReference().use { owner ->
+                        val event = binding.createEvent(owner, IInspectableVftblSlots.FirstCustom, false)
+                        val token = event.add { _, _ -> }
+                        weak.close()
+                        assertEquals(0, releases, path)
+                        assertEquals(1, weak.currentReferenceCount(), path)
+                        when (path) {
+                            "unsubscribe" -> event.remove(token)
+                            "publisher" -> {
+                                owner.close()
+                                host.close()
+                            }
+                            "clear" -> EventSourceCache.clearForTests()
+                        }
+                        assertEquals(1, releases, path)
+                        if (path == "clear") event.remove(token)
+                    }
+                }
+            } finally {
+                weak.close()
+                EventSourceCache.clearForTests()
+                EventSourceShutdownRegistry.clearForTests()
+            }
+            assertEquals(1, releases, path)
+        }
+    }
+
     @Test
     fun prepared_event_handler_source_preserves_callbacks_and_registration_lifetime() {
         // CsWinRT's generated EventHandlerEventSource subclass selects its closed
@@ -2206,6 +2327,7 @@ class EventRuntimeInfrastructureCommonTest {
         var failNextAdd = false
         var failAfterRetaining = false
         var failRemove = false
+        var weakResult: (() -> RawAddress)? = null
         var failWeakReference: (() -> Unit)? = null
         val referenceCount: Int get() = host.currentReferenceCount()
         var registrations = 0
@@ -2280,7 +2402,7 @@ class EventRuntimeInfrastructureCommonTest {
                 WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) { args ->
                     val fail = failWeakReference
                     if (fail == null) {
-                        PlatformAbi.writePointer(args[0] as RawAddress, createManagedWeakReferencePointer(host))
+                        PlatformAbi.writePointer(args[0] as RawAddress, weakResult?.invoke() ?: createManagedWeakReferencePointer(host))
                         KnownHResults.S_OK.value
                     } else {
                         PlatformAbi.writePointer(args[0] as RawAddress, RawAddress.Null)

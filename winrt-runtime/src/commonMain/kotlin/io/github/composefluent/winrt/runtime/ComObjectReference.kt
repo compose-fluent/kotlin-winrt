@@ -344,6 +344,8 @@ open class ComObjectReference internal constructor(
      * Whether a call through this reference runs on the calling thread instead of entering the
      * apartment that the reference was created in.
      */
+    internal val isAgileEventPublisher: Boolean get() = ownerForInspection?.callsAreFreeThreaded ?: true
+
     internal val isCallableInCurrentContext: Boolean
         get() {
             val owner = ownerForInspection ?: return true
@@ -586,6 +588,9 @@ open class IUnknownReference : ComObjectReference {
     )
     internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) :
         super(null, shape.interfaceId, pointer, unpublished = true)
+
+    internal constructor(target: FusedClosedCollectionOwner, shape: ClosedProjectionShape, registration: Any) :
+        super(null, shape.interfaceId, RawComPtr(target.pointerBits), adoptedRegistration = registration)
 
     internal constructor(comPtr: ComPtr?) : super(comPtr)
     internal constructor(interfaceId: Guid, ownedAgilePointer: RawComPtr) :

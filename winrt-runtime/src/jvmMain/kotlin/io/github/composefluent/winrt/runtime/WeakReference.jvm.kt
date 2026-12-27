@@ -46,3 +46,11 @@ internal actual inline fun <R> EventFacadeLock.outsideEventBookkeeping(block: ()
         lock()
     }
 }
+
+internal actual abstract class EventStateReference actual constructor(state: EventSourceState<*>) :
+    java.lang.ref.WeakReference<EventSourceState<*>>(state) {
+    actual override fun get(): EventSourceState<*>? = super.get()
+}
+
+internal actual inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>, block: () -> R): R =
+    synchronized(event, block)

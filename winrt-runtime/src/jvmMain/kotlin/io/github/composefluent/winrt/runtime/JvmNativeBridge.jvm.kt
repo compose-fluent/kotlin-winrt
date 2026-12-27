@@ -394,10 +394,29 @@ internal actual fun tryActivateDefaultInstance(
 internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
     if (!JvmNativeBridge.isAvailable) return readWeakReferenceViaQuery()
     if (!hasEmbeddedOwner && !comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
-    return readOwnedAbiResult { active ->
-        val result = JvmNativeBridge.weakResult.invokeExact(active.asRawAddress().value) as Long
-        if (result < 0L) WinRTPlatformApi.checkSucceededRaw(result.toInt())
-        RawAddress(result)
+    return readOwnedAbiResult(::bridgeWeakResult)
+}
+
+private fun bridgeWeakResult(pointer: RawComPtr): RawAddress {
+    val result = JvmNativeBridge.weakResult.invokeExact(pointer.value) as Long
+    if (result < 0L) WinRTPlatformApi.checkSucceededRaw(result.toInt())
+    return RawAddress(result)
+}
+
+internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress {
+    if (JvmNativeBridge.isAvailable) return bridgeWeakResult(pointer)
+    var owned = RawAddress.Null
+    try {
+        tryWithLeasedQueryInterface(pointer, IID.IWeakReferenceSource, { false }, { RawComPtr.Null }) { source ->
+            withVtablePointerResult(source, WeakReferenceSourceVftblSlots.GetWeakReference) { hr, weak ->
+                if (hr < 0) throwOwnedInterfaceResultFailure(hr, weak, "IWeakReferenceSource.GetWeakReference")
+                owned = weak
+            }
+        }
+        return owned
+    } catch (failure: Throwable) {
+        if (owned != RawAddress.Null) ComWrappersSupport.failOwnedProjection(owned, failure)
+        throw failure
     }
 }
 

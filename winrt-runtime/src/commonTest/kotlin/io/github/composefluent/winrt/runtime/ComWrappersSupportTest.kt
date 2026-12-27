@@ -84,16 +84,16 @@ class ComWrappersSupportTest {
 
             override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? = null
         }
-        state.binding.store(WinRTManagedProjectionStateBinding(0, retired))
+        state.publish(WinRTManagedProjectionStateBinding(0, retired))
         assertEquals(RawAddress(8), state.tryBorrowInspectableAbi())
-        assertNull(state.binding.load())
+        assertNull(state.snapshot())
         assertEquals(RawAddress.Null, state.tryBorrowInspectableAbi())
 
         val current = object : WinRTManagedProjectionAbiSource by retired {}
         val published = WinRTManagedProjectionStateBinding(1, current).withInspectable(RawAddress(16))
-        state.binding.store(published)
+        state.publish(published)
         state.detachBinding(retired)
-        assertSame(published, state.binding.load())
+        assertSame(published, state.snapshot())
         assertEquals(RawAddress(16), state.tryBorrowInspectableAbi())
     }
 
@@ -116,7 +116,7 @@ class ComWrappersSupportTest {
             ): WinRTProjectionMarshaler? = null
         }
         val state = WinRTManagedProjectionState()
-        state.binding.store(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
+        state.publish(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
 
         assertEquals(expectedAbi, state.tryBorrowAbi(expectedInterfaceId))
         assertEquals(expectedAbi, state.tryBorrowAbi(expectedInterfaceId))
@@ -156,7 +156,7 @@ class ComWrappersSupportTest {
 
             override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? = null
         }
-        state.binding.store(WinRTManagedProjectionStateBinding(0, source))
+        state.publish(WinRTManagedProjectionStateBinding(0, source))
         assertEquals(inspectable, state.tryBorrowInspectableAbi())
         inspectable = RawAddress(24L)
         repeat(3) {
@@ -202,7 +202,7 @@ class ComWrappersSupportTest {
             }
         }
         val state = WinRTManagedProjectionState()
-        state.binding.store(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
+        state.publish(WinRTManagedProjectionStateBinding(generation = 0, cache = source))
 
         val first = state.tryAcquireCallLease(managedValue, interfaceId)
         assertEquals(1, sourceCalls)
@@ -2251,7 +2251,7 @@ class ComWrappersSupportTest {
 
         // CsWinRT ComWrapperCache.GetValue must remain authoritative when the optional
         // object-owned binding is absent, including while a competing caller publishes it.
-        owner.winRTManagedProjectionState()!!.binding.store(null)
+        owner.winRTManagedProjectionState()!!.publish(null)
         assertNull(ComWrappersSupport.tryAcquireCachedCCWCallLease(value, interfaceId))
         ComWrappersSupport.createCCWForObjectForMarshaling(value, interfaceId).use { marshaler ->
             assertEquals(directPointer, PlatformAbi.pointerKey(marshaler.abi))

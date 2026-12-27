@@ -8,6 +8,7 @@ import kotlin.contracts.ExperimentalContracts
 import kotlin.contracts.InvocationKind
 import kotlin.contracts.contract
 import kotlin.reflect.KClass
+import kotlinx.atomicfu.atomic
 
 /**
  * Runtime projection helper layer corresponding to `.cswinrt/src/WinRT.Runtime/Projections/IEnumerable*`,
@@ -762,6 +763,16 @@ internal class CollectionLayouts<T>(private val element: WinRTReferenceValueAdap
     @kotlin.concurrent.Volatile
     private var cachedExplicitView: ClosedProjectionShape? = null
 
+    @kotlin.concurrent.Volatile
+    private var cachedViewLayout: WinRTListProjection.Layout<T>? = null
+
+    fun viewLayout(type: WinRTTypeHandle, shape: ClosedProjectionShape): WinRTListProjection.Layout<T> {
+        val recent = cachedViewLayout
+        if (recent != null && recent.type === type && recent.shape === shape) return recent
+        return WinRTListProjection.Layout(element, type, directSlots = true, shape = shape)
+            .also { cachedViewLayout = it }
+    }
+
     fun explicitViewShape(interfaceId: Guid): ClosedProjectionShape {
         val recent = cachedExplicitView
         if (recent != null && recent.interfaceId == interfaceId) return recent
@@ -980,36 +991,58 @@ object WinRTReadOnlyListProjection {
     }
 
     class FromAbiHelper<T> internal constructor(
-        private val vectorView: WinRTVectorViewReference,
-        private val elementAdapter: WinRTReferenceValueAdapter<T>,
-        override val primaryTypeHandle: WinRTTypeHandle,
-        private val directSlots: Boolean,
-    ) : AbstractList<T>(), IWinRTObject, AutoCloseable {
+        vectorView: WinRTVectorViewReference?,
+        private val layout: WinRTListProjection.Layout<T>,
+        internal val embeddedPointerBits: Long = 0L,
+    ) : AbstractList<T>(), FusedClosedCollectionOwner {
+        @kotlin.concurrent.Volatile
+        private var _vector: WinRTVectorViewReference? = null
+        private val embeddedLeases = atomic(0)
+        private val embeddedRegistration = atomic<Any?>(null)
+        init {
+            if (vectorView != null) _vector = vectorView
+        }
+        internal val hasMaterializedNativeObject get() = _vector != null
+        private val elementAdapter get() = layout.element
+        private val directSlots get() = layout.directSlots
+        override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
+        internal val fusedShape get() = checkNotNull(layout.shape)
+        internal val leaseCount get() = embeddedLeases.value
+        internal fun changeLeases(old: Int, new: Int) = embeddedLeases.compareAndSet(old, new)
+        internal val currentRegistration get() = embeddedRegistration.value
+        internal fun swapRegistration(old: Any?, new: Any?) = embeddedRegistration.compareAndSet(old, new)
+
+        private val vectorView: WinRTVectorViewReference get() = _vector ?: withObjectReferenceLock(this) {
+            _vector ?: (materializeVector() as WinRTVectorViewReference).also { _vector = it }
+        }
+
         internal constructor(
             owner: ComPtr, elementAdapter: WinRTReferenceValueAdapter<T>, primaryTypeHandle: WinRTTypeHandle,
-        ) : this(WinRTVectorViewReference(owner), elementAdapter, primaryTypeHandle, true)
+        ) : this(WinRTVectorViewReference(owner), WinRTListProjection.Layout(elementAdapter, primaryTypeHandle, true))
 
         // Existing callers can supply a subclass that overrides the ABI accessors.
         internal constructor(
             vectorView: WinRTVectorViewReference,
             elementAdapter: WinRTReferenceValueAdapter<T>,
             primaryTypeHandle: WinRTTypeHandle,
-        ) : this(vectorView, elementAdapter, primaryTypeHandle, false)
+        ) : this(vectorView, WinRTListProjection.Layout(elementAdapter, primaryTypeHandle, false))
 
         override val nativeObject: ComObjectReference get() = vectorView
         override fun iterator(): Iterator<T> =
-            if (directSlots) VectorBatchIterator(vectorView, 9, elementAdapter)
+            if (directSlots) VectorBatchIterator(this, 9, elementAdapter)
             else super.iterator()
-        override val size: Int get() = vectorView.listSize()
+        override val size: Int get() = if (embeddedPointerBits != 0L) vectorSize() else vectorView.listSize()
         override fun get(index: Int): T =
-            if (directSlots) vectorView.projectedListGet(index, elementAdapter)
+            if (embeddedPointerBits != 0L) vectorGet(index, elementAdapter)
+            else if (directSlots) vectorView.projectedListGet(index, elementAdapter)
             else vectorView.listGet(index, elementAdapter)
         override fun indexOf(element: T): Int =
-            if (directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
+            if (embeddedPointerBits != 0L) vectorIndexOf(element, elementAdapter, WinRTCollectionSlots.VectorViewIndexOf)
+            else if (directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
                 vectorView.comPtr.projectedStringIndexOf(element, WinRTCollectionSlots.VectorViewIndexOf, "IVectorView.IndexOf")
             } else vectorView.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
-        override fun close() = vectorView.close()
+        override fun close() = closeVector()
     }
 
     fun <T> createMarshaler(
@@ -1099,15 +1132,16 @@ object WinRTReadOnlyListProjection {
             typeHandleFactory = typeHandleFactory,
         ) { owner, typeHandle ->
             FromAbiHelper(
-                vectorView = if (owner == null) WinRTVectorViewReference(pointer.asRawComPtr(), shape)
-                    else WinRTVectorViewReference(owner),
-                elementAdapter = elementAdapter,
-                primaryTypeHandle = typeHandle,
-                directSlots = true,
+                vectorView = owner?.let { WinRTVectorViewReference(it) },
+                layout = elementAdapter.collections.viewLayout(typeHandle, shape),
+                embeddedPointerBits = if (owner == null) pointer.value else 0L,
             )
         }
     }
 }
+
+private fun throwNegativeListIndex(): Nothing =
+    throw IllegalArgumentException("index must be non-negative.")
 
 object WinRTListProjection {
     fun <T> referenceAdapter(name: String, element: WinRTReferenceValueAdapter<T>): WinRTReferenceValueAdapter<MutableList<T>> {
@@ -1127,7 +1161,7 @@ object WinRTListProjection {
             interfaceId,
         )
         internal val cacheShape = ClosedProjectionShape(interfaceId, elementAdapter.projectionMapping)
-        internal val layout = Layout(elementAdapter, typeHandle, directSlots = true)
+        internal val layout = Layout(elementAdapter, typeHandle, directSlots = true, shape = cacheShape)
     }
 
     fun <T> descriptor(elementAdapter: WinRTReferenceValueAdapter<T>): Descriptor<T> =
@@ -1139,15 +1173,61 @@ object WinRTListProjection {
         val element: WinRTReferenceValueAdapter<T>,
         val type: WinRTTypeHandle,
         val directSlots: Boolean,
+        val shape: ClosedProjectionShape? = null,
     ) {
         // Only the built-in adapter owns an HSTRING directly. Equal IIDs can still have custom mappings.
         val directStrings = preferDirectVectorSlots && directSlots && element === WinRTReferenceValueAdapters.string
     }
 
     class FromAbiHelper<T> internal constructor(
-        private val vector: WinRTVectorReference,
+        vector: WinRTVectorReference?,
         private val layout: Layout<T>,
-    ) : AbstractMutableList<T>(), IWinRTObject, AutoCloseable {
+        internal val embeddedPointerBits: Long = 0L,
+    ) : AbstractMutableList<T>(), FusedClosedCollectionOwner {
+        @kotlin.concurrent.Volatile
+        private var _vector: WinRTVectorReference? = null
+        private val embeddedLeases = atomic(0)
+        private val embeddedRegistration = atomic<Any?>(null)
+        init {
+            if (vector != null) _vector = vector
+        }
+        internal val hasMaterializedNativeObject get() = _vector != null
+        internal val fusedShape get() = checkNotNull(layout.shape)
+        internal val leaseCount get() = embeddedLeases.value
+        internal fun changeLeases(old: Int, new: Int) = embeddedLeases.compareAndSet(old, new)
+        internal val currentRegistration get() = embeddedRegistration.value
+        internal fun swapRegistration(old: Any?, new: Any?) = embeddedRegistration.compareAndSet(old, new)
+
+        private fun beginExternalVectorCall(): RawComObjectReferenceSupport? = vector.beginCallWithState()
+        private fun externalVectorPointer(state: RawComObjectReferenceSupport?): RawComPtr = vector.pointerForCallState(state)
+        private fun endExternalVectorCall(state: RawComObjectReferenceSupport?) = vector.endCallWithState(state)
+
+        // Keep the uncontended IVector path on this concrete receiver without
+        // inlining ComObjectReference's full fallback into every hot frame.
+        internal inline fun <R> withVectorPointer(block: (RawComPtr) -> R): R {
+            val bits = embeddedPointerBits
+            val state = if (bits != 0L) {
+                if (!changeLeases(0, 1)) beginNestedVectorCall()
+                null
+            } else {
+                beginExternalVectorCall()
+            }
+            try {
+                return block(if (bits != 0L) RawComPtr(bits) else externalVectorPointer(state))
+            } finally {
+                if (bits != 0L) {
+                    if (!changeLeases(1, 0)) endNestedVectorCall()
+                    winRTKeepAlive(this)
+                } else {
+                    endExternalVectorCall(state)
+                }
+            }
+        }
+
+        private val vector: WinRTVectorReference get() = _vector ?: withObjectReferenceLock(this) {
+            _vector ?: (materializeVector() as WinRTVectorReference).also { _vector = it }
+        }
+
         internal constructor(owner: ComPtr, descriptor: Descriptor<T>) :
             this(WinRTVectorReference(owner), descriptor.layout)
 
@@ -1162,43 +1242,101 @@ object WinRTListProjection {
         override val primaryTypeHandle: WinRTTypeHandle get() = layout.type
         override val nativeObject: ComObjectReference get() = vector
         override fun iterator(): MutableIterator<T> =
-            if (layout.directSlots) VectorBatchIterator(vector, 16, elementAdapter, this)
+            if (layout.directSlots) VectorBatchIterator(this, 16, elementAdapter, this)
             else super.iterator()
-        override val size: Int get() = if (directStrings) vector.projectedVectorSize() else vector.listSize()
+        override val size: Int get() {
+            val bits = embeddedPointerBits
+            if (bits == 0L) return externalSize()
+            if (!embeddedLeases.compareAndSet(0, 1)) beginNestedVectorCall()
+            val raw = try {
+                readScalarGetterBits(RawAddress(bits), WinRTCollectionSlots.VectorSize)
+            } finally {
+                if (!embeddedLeases.compareAndSet(1, 0)) endNestedVectorCall()
+                winRTKeepAlive(this)
+            }
+            return raw.toUInt().toIntChecked("IVector.Size")
+        }
+
+        private fun externalSize(): Int =
+            if (directStrings) vector.projectedVectorSize() else vector.listSize()
+
         @Suppress("UNCHECKED_CAST")
-        override fun get(index: Int): T = when {
+        override fun get(index: Int): T {
+            val bits = embeddedPointerBits
+            if (!directStrings || bits == 0L) return slowGet(index)
+            if (index < 0) throwNegativeListIndex()
+            if (!embeddedLeases.compareAndSet(0, 1)) beginNestedVectorCall()
+            return try {
+                projectedStringGetAt(RawComPtr(bits), WinRTCollectionSlots.VectorGetAt, index.toUInt()) as T
+            } finally {
+                if (!embeddedLeases.compareAndSet(1, 0)) endNestedVectorCall()
+                winRTKeepAlive(this)
+            }
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun slowGet(index: Int): T = when {
             directStrings -> vector.projectedStringGet(index) as T
+            embeddedPointerBits != 0L -> vectorGet(index, elementAdapter)
             layout.directSlots -> vector.projectedListGet(index, elementAdapter)
             else -> vector.listGet(index, elementAdapter)
         }
         override fun indexOf(element: T): Int =
-            if (layout.directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
+            if (embeddedPointerBits != 0L) vectorIndexOf(element, elementAdapter, WinRTCollectionSlots.VectorIndexOf)
+            else if (layout.directSlots && element is String && elementAdapter === WinRTReferenceValueAdapters.string) {
                 vector.comPtr.projectedStringIndexOf(element, WinRTCollectionSlots.VectorIndexOf, "IVector.IndexOf")
             } else vector.listIndexOf(element, elementAdapter)
         override fun contains(element: T): Boolean = indexOf(element) >= 0
-        override fun remove(element: T): Boolean = vector.listRemove(indexOf(element))
+        override fun remove(element: T): Boolean {
+            val index = indexOf(element)
+            if (index < 0) return false
+            removePosition(index.toUInt())
+            return true
+        }
         override fun set(index: Int, element: T): T =
-            updateVectorAt(index) { vector.setElement(it, element, elementAdapter) }
+            updateVectorAt(index) {
+                if (embeddedPointerBits != 0L) vectorWrite(10, element, elementAdapter, it)
+                else vector.setElement(it, element, elementAdapter)
+            }
         @Suppress("UNCHECKED_CAST")
         internal fun appendLiteral(value: String): Boolean {
             if (!directStrings) return add(value as T)
-            vector.appendProjectedString(value, literal = true)
+            appendProjectedString(value, literal = true)
             return true
         }
 
         override fun add(element: T): Boolean {
             // Caller-supplied vectors must still dispatch through their virtual append().
             if (directStrings && element is String) {
-                vector.appendProjectedString(element)
+                appendProjectedString(element)
                 return true
             }
-            return vector.listAdd(element, elementAdapter)
+            if (embeddedPointerBits == 0L) return vector.listAdd(element, elementAdapter)
+            vectorWrite(WinRTCollectionSlots.VectorAppend, element, elementAdapter)
+            return true
         }
 
-        override fun add(index: Int, element: T) = vector.listAdd(index, element, elementAdapter)
-        override fun removeAt(index: Int): T = updateVectorAt(index) { vector.removeAt(it) }
-        override fun clear() = vector.clear()
-        override fun close() = vector.close()
+        override fun add(index: Int, element: T) {
+            if (embeddedPointerBits == 0L) return vector.listAdd(index, element, elementAdapter)
+            require(index >= 0) { "index must be non-negative." }
+            if (index == size) add(element) else vectorWrite(11, element, elementAdapter, index.toUInt())
+        }
+
+        private fun removePosition(index: UInt) {
+            if (embeddedPointerBits == 0L) return vector.removeAt(index)
+            withVectorPointer {
+                WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invokeArgs(it, WinRTCollectionSlots.VectorRemoveAt, index))
+            }
+        }
+
+        override fun removeAt(index: Int): T = updateVectorAt(index, ::removePosition)
+        override fun clear() {
+            if (embeddedPointerBits == 0L) return vector.clear()
+            withVectorPointer {
+                WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(it, WinRTCollectionSlots.VectorClear))
+            }
+        }
+        override fun close() = closeVector()
     }
 
     fun <T> createMarshaler(
@@ -1258,7 +1396,7 @@ object WinRTListProjection {
             typeHandleFactory = { descriptor.typeHandle },
             factory = { owner, _ ->
                 if (owner != null) FromAbiHelper(owner, descriptor)
-                else FromAbiHelper(WinRTVectorReference(pointer.asRawComPtr(), descriptor.cacheShape), descriptor.layout)
+                else FromAbiHelper(null, descriptor.layout, pointer.value)
             },
         )
     }

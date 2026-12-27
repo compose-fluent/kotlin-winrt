@@ -424,15 +424,19 @@ internal actual class ClosedInterfaceRcwIdentityCache actual constructor() {
     }
 
     actual fun tryPublishOwned(pointerKey: Long, shape: ClosedProjectionShape, target: IWinRTObject): Boolean {
-        val reference = target.nativeObject
-        if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != pointerKey ||
-            hasFinalizer.get(target.javaClass)) return false
+        val reference = if (target is FusedClosedCollectionOwner) {
+            if (!target.matchesUnpublishedFusedKey(pointerKey)) return false
+            null
+        } else target.nativeObject.also {
+            if (!it.isUnpublishedEmbeddedAgile || it.embeddedCallPointer.value != pointerKey) return false
+        }
+        if (hasFinalizer.get(target.javaClass)) return false
         val hash = closedRcwHash(pointerKey, shape)
         val stripe = stripe(hash)
         synchronized(stripe) {
             if (stripe.find(pointerKey, shape, hash)?.get() != null) return false
             val entry = stripe.prepare(pointerKey, shape, target)
-            if (!reference.transferEmbeddedToIdentity(target)) return false
+            if (!(reference?.transferEmbeddedToIdentity(target) ?: (target as FusedClosedCollectionOwner).transferFusedToIdentity())) return false
             entry.arm()
             stripe.install(hash, entry)
             Reference.reachabilityFence(target)
@@ -603,7 +607,8 @@ private class ClosedRcwIdentityReference(
 
     fun detach(target: IWinRTObject, persist: Boolean) {
         if (ownedPointer.value == 0L) return
-        target.nativeObject.detachEmbeddedFromIdentity(target, persist)
+        if (target is FusedClosedCollectionOwner && target.pointerBits != 0L) target.detachFusedFromIdentity(persist)
+        else target.nativeObject.detachEmbeddedFromIdentity(target, persist)
         ownedPointer.getAndSet(0L)
         Reference.reachabilityFence(target)
     }

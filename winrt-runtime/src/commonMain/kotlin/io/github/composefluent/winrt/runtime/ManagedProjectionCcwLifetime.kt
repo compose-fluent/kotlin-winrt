@@ -10,6 +10,7 @@ internal abstract class ManagedProjectionCcwCleanup(target: Any? = null) :
     PlatformProjectionCleanup(target), () -> Unit {
     internal var previous: ManagedProjectionCcwCleanup? = null
     internal var next: ManagedProjectionCcwCleanup? = null
+    @kotlin.concurrent.Volatile
     internal var registered = false
 
     // Native runs this resource directly on the standard Cleaner queue. Match the

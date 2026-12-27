@@ -676,3 +676,8 @@ private class NativeFinalizationState(
 }
 
 internal actual abstract class PlatformProjectionCleanup actual constructor(target: Any?)
+
+// Native's dynamic value::class allocates a wrapper. Final implementations
+// can supply a class literal, while open classes need the runtime type.
+internal actual fun ccwImplementationType(value: Any): kotlin.reflect.KClass<*> =
+    (value as? WinRTManagedProjectionTypeOwner)?.winRTManagedProjectionImplementationType() ?: value::class

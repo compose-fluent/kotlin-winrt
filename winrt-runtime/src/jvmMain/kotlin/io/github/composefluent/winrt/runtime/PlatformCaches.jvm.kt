@@ -651,3 +651,11 @@ internal actual fun createManagedProjectionCcwFinalizationRegistration(
 ): Any = resource.also { Reference.reachabilityFence(target) }
 
 internal actual fun armCompactCcwCollection(registration: Any?): Boolean = false
+
+// Reflection.getOrCreateKotlinClass allocates a ClassReference per call
+// without kotlin-reflect. Cache only the type, never registration results.
+private object CcwImplementationTypes : ClassValue<KClass<*>>() {
+    override fun computeValue(type: Class<*>): KClass<*> = type.kotlin
+}
+
+internal actual fun ccwImplementationType(value: Any): KClass<*> = CcwImplementationTypes.get(value.javaClass)

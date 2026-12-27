@@ -8,6 +8,42 @@ import kotlin.test.assertSame
 
 class WinRTMapResultWitnessTest {
     @Test
+    fun builtInClassCheckRejectsDelegatedImplementations() {
+        val wrapper = object : kotlin.reflect.KClass<String> by String::class {}
+        for (type in listOf(Int::class, String::class, WinRTMapResultWitnessTest::class)) {
+            assertEquals(true, isBuiltInKClass(type))
+        }
+        assertEquals(false, isBuiltInKClass(wrapper))
+    }
+
+    @Test
+    fun nestedWitnessesAndExceptionalExit() {
+        val identities = RcwIdentityMap()
+        val proof = identities.put(123L, this)
+        val outer = acquireWinRTMapResultWitness()
+        assertFailsWith<IllegalStateException> {
+            try {
+                outer.entry = proof
+                outer.inUse = true
+                val nested = acquireWinRTMapResultWitness()
+                assertEquals(false, nested === outer)
+                releaseWinRTMapResultWitness(nested)
+                assertSame(proof, outer.entry)
+                assertEquals(true, outer.inUse)
+                error("stop")
+            } finally {
+                releaseWinRTMapResultWitness(outer)
+            }
+        }
+        val reused = acquireWinRTMapResultWitness()
+        assertSame(outer, reused)
+        assertNull(reused.entry)
+        assertEquals(false, reused.inUse)
+        releaseWinRTMapResultWitness(reused)
+        identities.clear()
+    }
+
+    @Test
     fun custom_map_get_remains_observable_on_miss_reentry_and_failure() {
         val witness = WinRTMapResultWitness()
         val first = Any()

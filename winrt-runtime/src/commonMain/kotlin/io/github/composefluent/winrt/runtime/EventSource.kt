@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.runtime
 
 import kotlin.jvm.JvmInline
@@ -11,15 +13,15 @@ import windows.foundation.EventRegistrationToken
  * Kotlin lambdas plus `WinRTDelegateHandle`.
  */
 abstract class EventSource<T : Any> private constructor(
-    private val objectReference: ComObjectReference,
-    private val index: Int,
-    private val addHandler: ((ComObjectReference, ComObjectReference) -> EventRegistrationToken)?,
-    private val removeHandler: ((ComObjectReference, EventRegistrationToken) -> Unit)?,
+    internal val objectReference: ComObjectReference,
+    internal val index: Int,
+    internal val addHandler: ((ComObjectReference, ComObjectReference) -> EventRegistrationToken)?,
+    internal val removeHandler: ((ComObjectReference, EventRegistrationToken) -> Unit)?,
 ) {
-    private val lock = EventLock()
+    internal val lock = EventLock()
     // Match CsWinRT's dormant EventSource shape: an unsubscribed source has no cache probe or
     // weak state yet. The first subscribe/unsubscribe lookup still consults the shared cache.
-    private var state: EventSourceState.CacheReference? = null
+    internal var state: EventSourceState.CacheReference? = null
 
     protected constructor(
         objectReference: ComObjectReference,
@@ -52,75 +54,123 @@ abstract class EventSource<T : Any> private constructor(
         subscribe(handler, null)
     }
 
-    internal fun subscribe(handler: T, issuer: EventSourceTokenIssuer?): EventSourceRegistration? =
-        lock.withLock {
-            // Allocate once under the source lock, before native add can reenter.
-            // The state receives only the detached sequence, never the issuer.
-            val sequence = issuer?.let { facade ->
-                facade.sequence ?: EventSourceTokenSequence().also { facade.sequence = it }
-            }
-            var knownPublisher: EventSourceCache.CacheEntry? = null
-            while (true) {
-                val existing = getStateUnsafe {
-                    EventSourceCache.getState(objectReference, index) { knownPublisher = it }
-                } ?: break
-                if (!existing.hasComReferences()) {
-                    if (!existing.retiring) existing.close()
-                    break
-                }
-                val registration = sequence?.let(::EventSourceRegistration)
-                if (existing.addHandler(handler, registration)) return@withLock registration
-                // Last removal won the state lock. Look up its replacement.
-                knownPublisher = null
-            }
-            val state = createEventSourceState()
-            val registration = if (state.hasHandlers()) sequence?.let(::EventSourceRegistration) else sequence?.firstRegistration()
-            state.addHandler(handler, registration)
-            val stateReference = state.getWeakReferenceForCache()
-            try {
-                val invoke = state.eventInvoke
-                // A transferred callback alone can remove the cache entry on
-                // final release without retaining another reference to the state.
-                if (useCompactManagedCcwOwner && addHandler == null && state === invoke &&
-                    state is EventSourceState.Callback<*>
-                ) {
-                    val pointer = createCompactRegistration(invoke)
-                    if (pointer != RawAddress.Null) {
-                        try {
-                            state.initializeCompactEvent(pointer)
-                            registerPointer(state, pointer, knownPublisher)
-                        } catch (error: Throwable) {
-                            state.abortCompactPublication()
-                            throw error
-                        } finally {
-                            disposeComAbi(pointer)
-                        }
-                        return@withLock registration
-                    }
-                }
+    internal fun subscribe(handler: T, issuer: EventSourceTokenIssuer?) =
+        EventSubscription<T>(this).subscribe(handler, issuer)
 
-                val host = if (addHandler == null) createRegistrationHost(invoke) else null
-                if (host != null) {
+    fun unsubscribe(handler: T) = EventSubscription<T>(this).unsubscribe(handler)
+
+    internal fun unsubscribe(sequence: EventSourceTokenSequence, token: EventRegistrationToken) =
+        EventSubscription<T>(this).unsubscribe(sequence, token)
+
+    internal fun newState() = createEventSourceState()
+    internal fun marshal(handler: T) = createMarshaler(handler)
+}
+
+// Both the public extensible source and a generated facade run this exact
+// transaction. The view is erased and never retained by a callback or cache.
+@JvmInline
+@Suppress("UNCHECKED_CAST")
+internal value class EventSubscription<T : Any>(private val source: Any) {
+    private val custom get() = source as? EventSource<T>
+    private val projected get() = source as WinRTEvent.Projected<T>
+    private val objectReference get() = custom?.objectReference ?: projected.backend
+    private val index get() = custom?.index ?: projected.index
+    private val addHandler get() = custom?.addHandler
+    private val removeHandler get() = custom?.removeHandler
+    private var state: EventSourceState.CacheReference?
+        get() = if (source is EventSource<*>) source.state else projected.state
+        set(value) {
+            if (source is EventSource<*>) source.state = value else projected.state = value
+        }
+
+    private inline fun <R> withLock(block: () -> R): R =
+        if (source is EventSource<*>) source.lock.withLock(block) else withProjectedLock(projected, block)
+
+    private fun createEventSourceState() = custom?.newState()
+        ?: projected.binding.createEventSourceState(EventPublisher(objectReference).pointer.asRawAddress(), index)
+
+    private fun createMarshaler(handler: T) = custom?.marshal(handler) ?: projected.binding.createMarshaler(handler)
+
+    private fun createCompactRegistration(handler: T): RawAddress =
+        if (source is EventSource<*>) (source as EventSource<T>).createCompactRegistration(handler)
+        else projected.binding.createCompactRegistration(handler)
+
+    private fun createRegistrationHost(handler: T): WinRTInspectableComObject? =
+        if (source is EventSource<*>) (source as EventSource<T>).createRegistrationHost(handler)
+        else projected.binding.createRegistrationHost(handler)
+
+    internal fun subscribe(handler: T, issuer: EventSourceTokenIssuer?): EventSourceRegistration? =
+        withLock { subscribeLocked(handler, issuer) }
+
+    private fun subscribeLocked(handler: T, issuer: EventSourceTokenIssuer?): EventSourceRegistration? {
+        // Allocate once under the source lock, before native add can reenter.
+        // The state receives only the detached sequence, never the issuer.
+        val sequence = issuer?.let { facade ->
+            facade.sequence ?: EventSourceTokenSequence().also { facade.sequence = it }
+        }
+        var knownPublisher: EventSourceCache.CacheEntry? = null
+        while (true) {
+            val existing = getStateUnsafe {
+                EventSourceCache.getState(objectReference, index) { knownPublisher = it }
+            } ?: break
+            if (!existing.hasComReferences()) {
+                if (!existing.retiring) existing.close()
+                break
+            }
+            val registration = sequence?.let(::EventSourceRegistration)
+            if (existing.addHandler(handler, registration)) return registration
+            // Last removal won the state lock. Look up its replacement.
+            knownPublisher = null
+        }
+        if (source is WinRTEvent.Projected<*>) source.binding.checkOpen()
+        val state = createEventSourceState()
+        val registration = if (state.hasHandlers()) sequence?.let(::EventSourceRegistration) else sequence?.firstRegistration()
+        state.addHandler(handler, registration)
+        val stateReference = state.getWeakReferenceForCache()
+        try {
+            val invoke = state.eventInvoke
+            // A transferred callback alone can remove the cache entry on
+            // final release without retaining another reference to the state.
+            if (useCompactManagedCcwOwner && addHandler == null && state === invoke &&
+                state is EventSourceState.Callback<*>
+            ) {
+                val pointer = createCompactRegistration(invoke)
+                if (pointer != RawAddress.Null) {
                     try {
-                        host.addCleanupAction(stateReference)
-                        val pointer = host.initialPrimaryReference()
-                        state.initializeReferenceTracking(pointer, host)
+                        state.initializeCompactEvent(pointer)
                         registerPointer(state, pointer, knownPublisher)
+                    } catch (error: Throwable) {
+                        state.abortCompactPublication()
+                        throw error
                     } finally {
-                        host.releaseKnownLocalReference()
+                        disposeComAbi(pointer)
                     }
-                } else {
-                    subscribeWithHandle(state, invoke)
-                    publishRegistration(state, knownPublisher)
-                }
-            } catch (error: Throwable) {
-                if (this.state === stateReference) this.state = null
-                ComWrappersSupport.rethrowAfterProjectionCleanup(error) {
-                    state.use { it.eventInvokeHandle?.close() }
+                    return registration
                 }
             }
-            registration
+
+            val host = if (addHandler == null) createRegistrationHost(invoke) else null
+            if (host != null) {
+                try {
+                    host.addCleanupAction(stateReference)
+                    val pointer = host.initialPrimaryReference()
+                    state.initializeReferenceTracking(pointer, host)
+                    registerPointer(state, pointer, knownPublisher)
+                } finally {
+                    host.releaseKnownLocalReference()
+                }
+            } else {
+                subscribeWithHandle(state, invoke)
+                publishRegistration(state, knownPublisher)
+            }
+        } catch (error: Throwable) {
+            if (this.state === stateReference) this.state = null
+            ComWrappersSupport.rethrowAfterProjectionCleanup(error) {
+                state.use { it.eventInvokeHandle?.close() }
+            }
         }
+        return registration
+    }
 
     // Hold a local COM reference through publication. Add may release its
     // handler or reenter close before it returns the token.
@@ -151,7 +201,7 @@ abstract class EventSource<T : Any> private constructor(
         } else {
             eventInvokeHandle.createReference().use { reference ->
                 state.initializeReferenceTracking(reference.pointer.asRawAddress())
-                state.token = addHandler(objectReference, reference)
+                state.token = checkNotNull(addHandler)(objectReference as ComObjectReference, reference)
             }
         }
     }
@@ -173,14 +223,18 @@ abstract class EventSource<T : Any> private constructor(
                     removeHandlerSlot = index + 1,
                 )
             } else EventSourceShutdownRegistry.registerCallback(
-                objectReference = objectReference,
+                objectReference = objectReference as ComObjectReference,
                 state = state,
                 token = state.token,
                 removeHandler = requireNotNull(removeHandler),
             ),
         )
         this.state = stateReference
-        EventSourceCache.create(objectReference, index, stateReference, knownPublisher)
+        try {
+            EventSourceCache.create(objectReference, index, stateReference, knownPublisher)
+        } finally {
+            stateReference.finishAdmission()
+        }
         state.transferDelegateToNativeOwnership()
     }
 
@@ -190,7 +244,7 @@ abstract class EventSource<T : Any> private constructor(
         unsubscribeIf { it.removeRegistration(sequence, token) }
 
     private inline fun unsubscribeIf(removeAndCheckEmpty: (EventSourceState<T>) -> Boolean) {
-        lock.withLock {
+        withLock {
             val resolvedState = getStateUnsafe { EventSourceCache.getState(objectReference, index) } ?: return@withLock
             if (!removeAndCheckEmpty(resolvedState)) {
                 // getStateUnsafe already cached the state. Equality may have replaced it.
@@ -204,7 +258,7 @@ abstract class EventSource<T : Any> private constructor(
         if (addHandler == null) {
             StandardDelegates.removeEventHandlerAbi(objectReference, index + 1, state.abiToken)
         } else {
-            requireNotNull(removeHandler)(objectReference, state.token)
+            requireNotNull(removeHandler)(objectReference as ComObjectReference, state.token)
         }
     }
 
@@ -242,3 +296,5 @@ internal expect class EventLockStorage
 internal expect fun createEventLock(): EventLockStorage
 internal expect fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage
 internal expect inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R
+
+internal expect inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>, block: () -> R): R

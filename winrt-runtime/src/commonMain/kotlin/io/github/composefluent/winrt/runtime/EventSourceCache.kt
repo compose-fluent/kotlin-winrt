@@ -12,7 +12,7 @@ internal object EventSourceCache {
     private val caches = EventPublisherTable()
 
     fun create(
-        obj: ComObjectReference,
+        obj: Any,
         index: Int,
         state: EventSourceState.CacheReference,
         knownPublisher: CacheEntry? = null,
@@ -20,7 +20,7 @@ internal object EventSourceCache {
         if (knownPublisher != null) {
             // Keep the current apartment's publisher alive through admission. A new
             // registration or a reused address has a different immutable cache entry.
-            val reused = obj.withLeasedPointer { pointer ->
+            val reused = EventPublisher(obj).withPointer { pointer ->
                 lock.withLock {
                     if (state.disposed) return@withLock true
                     if (caches[PlatformAbi.pointerKey(pointer)] !== knownPublisher) return@withLock false
@@ -30,12 +30,12 @@ internal object EventSourceCache {
             }
             if (reused) return
         }
-        val weak = obj.readWeakReferencePointer()
+        val weak = EventPublisher(obj).readWeakReference()
         if (PlatformAbi.isNull(weak)) return
         val owner = createEventPublisherOwner(weak.asRawComPtr())
         val candidate = ComWrappersSupport.withProjectionFailureCleanup(owner) { CacheEntry(owner) }
         val retired = ComWrappersSupport.withProjectionFailureCleanup<CacheEntry?>(candidate) {
-            val key = PlatformAbi.pointerKey(obj.pointer)
+            val key = PlatformAbi.pointerKey(EventPublisher(obj).pointer)
             withPublisher(key) { entry, alive ->
                 // Acquiring or resolving the weak reference can reenter unsubscribe.
                 // Return the unused weak owner for release outside the cache lock.
@@ -56,15 +56,15 @@ internal object EventSourceCache {
 
     // Only subscription needs the publisher hint. Share the ordinary lookup
     // across removal paths without allocating a callback on their cache hits.
-    fun getState(obj: ComObjectReference, index: Int): EventSourceState.CacheReference? =
+    fun getState(obj: Any, index: Int): EventSourceState.CacheReference? =
         getState(obj, index) {}
 
     inline fun getState(
-        obj: ComObjectReference,
+        obj: Any,
         index: Int,
         rememberPublisher: (CacheEntry) -> Unit,
     ): EventSourceState.CacheReference? {
-        val key = PlatformAbi.pointerKey(obj.pointer)
+        val key = PlatformAbi.pointerKey(EventPublisher(obj).pointer)
         var stale: CacheEntry? = null
         val state = withPublisher(key) { entry, alive ->
             if (entry == null) null else if (alive) {

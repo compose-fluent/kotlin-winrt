@@ -61,13 +61,17 @@ class WinRTJvmInboundLifetimeTest {
         val loader = controller.layer().findLoader("boundary.callbacks")
         val scope = WinRTJvmProjectionInboundScope(loader)
         val entry = loader.loadClass("boundary.callback.Callback").getMethod("entry")
+        val lifetime: EventEntryLifetime
         try {
             val pointer = entry.invoke(null) as Long
+            lifetime = EventEntryLifetime(RawAddress(pointer))
+            lifetime.checkOpen()
             assertEquals(pointer, entry.invoke(null))
             assertEquals(73, Linker.nativeLinker().downcallHandle(MemorySegment.ofAddress(pointer),
                 FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG)).invokeWithArguments(0L))
             assertFailsWith<IllegalStateException> { WinRTJvmProjectionInboundScope(loader) }
         } finally { scope.close() }
+        assertFailsWith<IllegalStateException> { lifetime.checkOpen() }
         assertIs<IllegalStateException>(assertFailsWith<InvocationTargetException> { entry.invoke(null) }.cause)
         return WeakReference(loader) to scope
     }

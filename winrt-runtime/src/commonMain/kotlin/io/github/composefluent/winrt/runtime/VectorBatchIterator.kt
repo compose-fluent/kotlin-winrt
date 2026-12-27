@@ -2,7 +2,7 @@ package io.github.composefluent.winrt.runtime
 
 /** Keep only projected elements between calls. Kotlin iterators have no close protocol. */
 internal class VectorBatchIterator<T>(
-    private val owner: ComObjectReference,
+    private val owner: FusedClosedCollectionOwner,
     private val slot: Int,
     private val adapter: WinRTReferenceValueAdapter<T>,
     private val mutable: MutableList<T>? = null,
@@ -47,7 +47,7 @@ internal class VectorBatchIterator<T>(
             val count = PlatformAbi.slice(items, bytes, 4)
             var failure: Throwable? = null
             try {
-                owner.withLeasedPointer { active ->
+                owner.withVectorPointer { active ->
                     WinRTPlatformApi.checkSucceededRaw(
                         ComVtableInvoker.invokeArgs(active, slot, cursor.toUInt(), CAPACITY, items, count),
                     )

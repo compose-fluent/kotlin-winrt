@@ -303,9 +303,17 @@ private class NativeCompactManagedOwner(
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
     private val firstIndex: Int,
-) : CompactCallOwner(value) {
-    private val address = primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes
-    private val abi get() = RawAddress(address)
+) : CompactCallOwner(value, RawAddress(primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes)) {
+    private val address get() = abi.value
+    // Compare unboxed words without returning a managed Guid through a
+    // Kotlin/Native reference result slot on every projected call.
+    private val firstLow = descriptor.shape.recordDefinitions[firstIndex].interfaceId.abiLowBits
+    private val firstHigh = descriptor.shape.recordDefinitions[firstIndex].interfaceId.abiHighBits
+    override fun matchesFirstIid(iid: Guid) = iid.abiLowBits == firstLow && iid.abiHighBits == firstHigh
+
+    override val inspectableAbi: RawAddress = descriptor.shape.inspectableInterfaceIndex.let { index ->
+        if (index < 0) RawAddress.Null else interfacePointer(index)
+    }
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
 
@@ -325,13 +333,17 @@ private class NativeCompactManagedOwner(
 
     override fun pointerFor(interfaceId: Guid): RawAddress {
         val shape = descriptor.shape
-        if (shape.recordDefinitions[firstIndex].interfaceId == interfaceId) return abi
+        if (matchesFirstIid(interfaceId)) return abi
         val index = shape.interfaceIndex(interfaceId)
         return if (index < 0) RawAddress.Null else interfacePointer(index)
     }
 
     override fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress =
-        acquireOwnedInterface(descriptor.shape.interfaceIndexByAbiWords(iidLow, iidHigh), knownManagedValue)
+        acquireOwnedInterface(
+            if (iidLow == firstLow && iidHigh == firstHigh) firstIndex
+            else descriptor.shape.interfaceIndexByAbiWords(iidLow, iidHigh),
+            knownManagedValue,
+        )
 
     private fun acquireOwnedInterface(index: Int, knownManagedValue: Any): RawAddress {
         if (index < 0) return RawAddress.Null

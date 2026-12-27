@@ -1156,7 +1156,25 @@ internal actual fun createTypeNameInput(name: String, kind: Int): TypeNameInput 
 }
 
 internal actual fun putBorrowedTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: kotlin.reflect.KClass<*>?) {
-    val name = TypeProjection.resolveManagedTypeName(value)
+    putManagedTypeName(instance, slot, TypeProjection.resolveManagedTypeName(value))
+}
+
+@PublishedApi
+internal fun winRTInvokeObjectJavaTypeNameSetter(receiver: WinRTObjectBase<*>, slot: Int, value: Class<*>?) {
+    beginObjectCallJvm(receiver)
+    try {
+        putBorrowedJavaTypeNameForActiveCall(pointerForActiveObjectCallJvm(receiver), slot, value)
+    } finally {
+        endObjectCallJvm(receiver)
+    }
+}
+
+@PublishedApi
+internal fun putBorrowedJavaTypeNameForActiveCall(instance: RawComPtr, slot: Int, value: Class<*>?) {
+    putManagedTypeName(instance, slot, TypeProjection.resolveManagedJavaTypeName(value))
+}
+
+private fun putManagedTypeName(instance: RawComPtr, slot: Int, name: ManagedTypeName) {
     val abi = name.input.abi
     val hr = try {
         if (JvmNativeBridge.isAvailable) JvmNativeBridge.putTypeName(instance.asRawAddress().value, slot, abi.value)

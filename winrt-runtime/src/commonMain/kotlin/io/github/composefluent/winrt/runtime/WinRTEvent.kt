@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.runtime
 
 import androidx.collection.MutableLongLongMap
@@ -56,6 +58,11 @@ open class WinRTEvent<T : Any> private constructor(
     // instance for custom unsubscribe callbacks.
     private val initialClaim = atomic<Any?>(null)
 
+    // Projected sources use firstSourceToken, so the custom token slot is
+    // available for the Native recursive lock. JVM uses the facade monitor.
+    internal fun projectedLock(): Any? = initialClaim.value
+    internal fun changeProjectedLock(expected: Any?, update: Any?) = initialClaim.compareAndSet(expected, update)
+
     // A regular source may claim its first occurrence without allocating a
     // registration list or a lock. Promotion must win the same CAS, even when
     // already holding the lock, so it cannot restore a removed occurrence.
@@ -76,7 +83,7 @@ open class WinRTEvent<T : Any> private constructor(
     @Suppress("UNCHECKED_CAST")
     private fun claimFirstSourceHandler(expected: T? = null): T? {
         val first = registrations.value ?: return null
-        if (first is Registrations<*> || this !is SourceEvent || this is XamlSourceEvent) return null
+        if (first is Registrations<*> || this !is SourceEvent || xamlLifetime) return null
         // Only a source facade stores the handler directly. Custom equality and
         // XAML lifetime tracking must still run through the locked bookkeeping.
         if (expected != null && (expected !== first || !hasIdentityEventHandlerEquality(first))) return null
@@ -94,7 +101,7 @@ open class WinRTEvent<T : Any> private constructor(
     fun add(handler: T?): EventRegistrationToken {
         // CsWinRT EventRegistrationTokenTable<T>.AddEventHandler(null) is a no-op.
         if (handler == null) return EventRegistrationToken()
-        if (this !is XamlSourceEvent) return subscribeHandler(handler)
+        if (this !is SourceEvent || !xamlLifetime) return subscribeHandler(handler)
         val owner = currentWinRTLifetime ?: return subscribeHandler(handler)
         val token = subscribeHandler(handler)
         val release = lockForRegistrations().withFacadeLock {
@@ -161,7 +168,7 @@ open class WinRTEvent<T : Any> private constructor(
     }
 
     operator fun plusAssign(handler: T?) {
-        if (handler != null && this is SourceEvent && this !is XamlSourceEvent) {
+        if (handler != null && this is SourceEvent && !xamlLifetime) {
             subscribeDiscardingToken(handler)
         } else {
             add(handler)
@@ -200,7 +207,7 @@ open class WinRTEvent<T : Any> private constructor(
                 if (current.isEmpty && registrations.value === current) clearRegistrations()
             }
         } ?: return null
-        if (this is XamlSourceEvent) forget(token)
+        if (this is SourceEvent && xamlLifetime) forget(token)
         return handler
     }
 
@@ -528,7 +535,7 @@ open class WinRTEvent<T : Any> private constructor(
         fun <T : Any> fromEventSource(eventSource: EventSource<T>): WinRTEvent<T> = SourceEvent(eventSource)
 
         /** Instance event property participating in an explicit [WinRTLifetime.capture]. */
-        fun <T : Any> fromXamlEventSource(eventSource: EventSource<T>): WinRTEvent<T> = XamlSourceEvent(eventSource)
+        fun <T : Any> fromXamlEventSource(eventSource: EventSource<T>): WinRTEvent<T> = SourceEvent(eventSource, true)
     }
 
     // The compiler has proved both callbacks forward to this same table.
@@ -549,10 +556,9 @@ open class WinRTEvent<T : Any> private constructor(
     }
 
     // Each facade has its own token sequence. The shared native callback can serve several facades.
-    private open class SourceEvent<T : Any>(source: EventSource<T>) :
+    internal open class SourceEvent<T : Any>(source: Any, val xamlLifetime: Boolean = false) :
         WinRTEvent<T>(source, null, null, null), EventSourceTokenIssuer {
-        @Suppress("UNCHECKED_CAST")
-        private val source get() = backend as EventSource<T>
+        private val source get() = EventSubscription<T>(if (this is Projected) this else backend)
 
         override var sequence: EventSourceTokenSequence?
             get() = backendState as EventSourceTokenSequence?
@@ -568,20 +574,7 @@ open class WinRTEvent<T : Any> private constructor(
         override fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
             if (handler != null) source.unsubscribe(checkNotNull(sequence), token)
         }
-    }
 
-    // Kept on the facade, never on the native callback's EventSourceState. The
-    // lifetime can thus hold an active source, but the source cannot root its owner.
-    private class Release(
-        @kotlin.concurrent.Volatile var event: WinRTEvent<*>?,
-        val token: EventRegistrationToken,
-        var next: Release?,
-    ) : WinRTLifetime.Revocable {
-        override val revoked: Boolean get() = event == null
-        override fun close() { event?.remove(token) }
-    }
-
-    private class XamlSourceEvent<T : Any>(source: EventSource<T>) : SourceEvent<T>(source) {
         // Protected by this facade's registration lock. Tokens are unique within
         // the facade. The last matching handler and explicit token use the same path.
         private var releases: Release? = null
@@ -603,6 +596,26 @@ open class WinRTEvent<T : Any> private constructor(
                 current = current.next
             }
         }
+    }
+
+    internal class Projected<T : Any>(
+        owner: Any,
+        val index: Int,
+        val binding: WinRTEventBinding<T>,
+        xamlLifetime: Boolean,
+    ) : SourceEvent<T>(owner, xamlLifetime) {
+        var state: EventSourceState.CacheReference? = null
+    }
+
+    // Kept on the facade, never on the native callback's EventSourceState. The
+    // lifetime can thus hold an active source, but the source cannot root its owner.
+    internal class Release(
+        @kotlin.concurrent.Volatile var event: WinRTEvent<*>?,
+        val token: EventRegistrationToken,
+        var next: Release?,
+    ) : WinRTLifetime.Revocable {
+        override val revoked: Boolean get() = event == null
+        override fun close() { event?.remove(token) }
     }
 
     // A custom source can return the very same token object after it was removed.
@@ -689,7 +702,7 @@ open class WinRTEvent<T : Any> private constructor(
         override var sequence: EventSourceTokenSequence? = null
 
         fun add(handler: T): EventRegistrationToken =
-            subscribeSource(source, this, handler)
+            subscribeSource(EventSubscription(source), this, handler)
 
         fun remove(token: EventRegistrationToken, handler: T?) {
             if (handler != null) source.unsubscribe(checkNotNull(sequence), token)
@@ -702,7 +715,7 @@ internal interface EventSourceTokenIssuer {
 }
 
 private fun <T : Any> subscribeSource(
-    source: EventSource<T>, issuer: EventSourceTokenIssuer, handler: T, discardToken: Boolean = false,
+    source: EventSubscription<T>, issuer: EventSourceTokenIssuer, handler: T, discardToken: Boolean = false,
 ): EventRegistrationToken {
     val registration = checkNotNull(source.subscribe(handler, issuer))
     val value = checkNotNull(issuer.sequence).reserve()

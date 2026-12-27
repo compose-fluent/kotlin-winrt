@@ -151,6 +151,15 @@ internal expect fun invokeMapTryLookup(
 ): Long
 
 open class WinRTCollectionReferenceBase : IUnknownReference {
+    internal constructor(target: FusedClosedCollectionOwner, shape: ClosedProjectionShape, registration: Any) :
+        super(target, shape, registration) {
+        closedIdentityShape = shape
+        registrationTarget = target
+    }
+
+    // A persisted cleaner observes the original helper even after promotion.
+    private var registrationTarget: FusedClosedCollectionOwner? = null
+
     internal var closedIdentityShape: ClosedProjectionShape? = null
         private set
     internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape) {
@@ -487,6 +496,9 @@ open class WinRTIteratorReference : WinRTCollectionReferenceBase {
 }
 
 open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
+    internal constructor(target: FusedClosedCollectionOwner, shape: ClosedProjectionShape, registration: Any) :
+        super(target, shape, registration)
+
     internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
     internal constructor(owner: ComPtr) : super(owner)
 
@@ -544,6 +556,9 @@ open class WinRTVectorViewReference : WinRTCollectionReferenceBase {
 }
 
 open class WinRTVectorReference : WinRTCollectionReferenceBase {
+    internal constructor(target: FusedClosedCollectionOwner, shape: ClosedProjectionShape, registration: Any) :
+        super(target, shape, registration)
+
     internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) : super(pointer, shape)
     internal constructor(owner: ComPtr) : super(owner)
 
