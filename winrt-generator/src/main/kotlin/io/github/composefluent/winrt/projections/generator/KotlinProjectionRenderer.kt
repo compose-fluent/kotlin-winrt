@@ -1493,7 +1493,10 @@ class KotlinProjectionRenderer(
                 modifiers = eventModifiers,
                 eventSourceOwnerTypeName = eventSourceBinding?.ownerTypeName,
                 eventSourceEventTypeName = eventSourceBinding?.eventTypeBinding?.typeName,
-                eventSourceObjectReference = eventSourceBinding?.let { CodeBlock.of(it.memberBinding.ownerCachePropertyName) },
+                eventSourceObjectReference = eventSourceBinding?.let {
+                    if (plan.usesFusedOwner() && it.ownerTypeName == plan.defaultInterfaceName) CodeBlock.of("this")
+                    else CodeBlock.of(it.memberBinding.ownerCachePropertyName)
+                },
                 eventSourceAddSlot = eventSourceBinding?.memberBinding?.slotCodeBlock(),
                 fallbackToAddRemove = addBinding == null,
                 xamlLifetime = plan.type.hasXamlEventLifetime,

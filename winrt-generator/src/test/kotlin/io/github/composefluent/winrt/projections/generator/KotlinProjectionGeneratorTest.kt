@@ -2218,9 +2218,9 @@ class KotlinProjectionGeneratorTest {
         assertTrue(jvm, jvm.contains("__winrtEventChangedCache: WinRTEvent<WidgetChangedHandler>? = null"))
         assertTrue(jvm, jvm.contains("get() = __winrtEventChangedCache ?: __winrtEventChangedMake()"))
         assertTrue(jvm, jvm.contains("WinRTEventProjectionHelper_"))
-        assertTrue(jvm, jvm.contains(".createEventSource_"))
+        assertTrue(jvm, jvm.contains(".createEvent_"))
         assertTrue(jvm, jvm.contains("IWidget.Metadata.CHANGED_ADD_SLOT"))
-        assertTrue(jvm, jvm.contains(if (xaml) "WinRTEvent.fromXamlEventSource(it)" else "WinRTEvent.fromEventSource(it)"))
+        assertTrue(jvm, jvm.contains("xamlLifetime = $xaml"))
         assertTrue(jvm, jvm.contains("override fun addChanged(handler: WidgetChangedHandler?): EventRegistrationToken"))
         assertTrue(jvm, jvm.contains(if (xaml) "changed.addUnscoped(handler)" else "changed.add(handler)"))
         assertTrue(jvm, jvm.contains("override fun removeChanged(token: EventRegistrationToken)"))
@@ -7979,7 +7979,7 @@ class KotlinProjectionGeneratorTest {
 
         assertTrue(contents.contains("private class NativeProjection("))
         assertTrue(contents.contains("WinRTEventProjectionHelper_"))
-        assertTrue(contents.contains(".createEventSource_"))
+        assertTrue(contents.contains(".createEvent_"))
         assertTrue(contents.contains("ICalculator.Metadata.CHANGED_ADD_SLOT"))
         assertTrue(contents.contains(".add(handler)"))
         assertTrue(contents.contains(".remove(token)"))
@@ -8210,7 +8210,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(widgetContents.contains("val changed: WinRTEvent<EventHandler<Int>>"))
         assertTrue(widgetContents.contains("__winrtEventChangedCache ?: __winrtEventChangedMake()"))
         assertTrue(widgetContents.contains("WinRTEventProjectionHelper_"))
-        assertTrue(widgetContents.contains(".createEventSource_"))
+        assertTrue(widgetContents.contains(".createEvent_"))
         assertTrue(widgetContents.contains("StaticInterfaces.iWidgetStatics()"))
         assertTrue(widgetContents.contains("STATIC_CHANGED_ADD_SLOT"))
     }
@@ -15330,7 +15330,7 @@ class KotlinProjectionGeneratorTest {
             .joinToString("\n") { it.contents }
 
         assertFalse(filesByName.containsKey("PropertyChangedEventHandler.kt"))
-        assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("EventHandlerEventSource<PropertyChangedEventArgs?>"))
+        assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("WinRTEventHandlerBinding<PropertyChangedEventArgs?>"))
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("private val EVENT_HANDLER_IID_"))
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("Guid(\"E3DE52F6-1E32-5DA6-BB2D-B5B6096C962D\")"))
         assertFalse(eventProjectionHelpers, eventProjectionHelpers.contains("_EventSource_"))
@@ -15818,6 +15818,7 @@ class KotlinProjectionGeneratorTest {
                         WinRTTypeDefinition(
                             namespace = "Sample.Xaml",
                             name = "TypeHost",
+                            isSealedType = true,
                             kind = WinRTTypeKind.RuntimeClass,
                             defaultInterfaceName = "Sample.Xaml.ITypeHost",
                             methods = contract.methods,
@@ -15840,6 +15841,8 @@ class KotlinProjectionGeneratorTest {
         val classContents = filesByName.getValue("TypeHost.kt").contents
         val supportContents = filesByName.getValue("WinRTModulePlatformAbiCall.kt").contents
 
+        assertTrue(classContents, classContents.contains("input = \"typeName\""))
+        assertFalse(interfaceContents, interfaceContents.contains("input = \"typeName\""))
         assertTrue(interfaceContents, interfaceContents.contains("import kotlin.reflect.KClass"))
         assertTrue(interfaceContents, interfaceContents.contains("fun currentType(): KClass<*>?"))
         assertTrue(interfaceContents, interfaceContents.contains("fun setCurrentType(type: KClass<*>?)"))
@@ -19203,14 +19206,15 @@ class KotlinProjectionGeneratorTest {
         assertFalse(eventProjectionHelpers.contains("eventSourceFactoryFor"))
         assertFalse(eventProjectionHelpers.contains("eventHandlerEventSourceFactoryFor"))
         assertFalse(eventProjectionHelpers.contains("WinRTEventSourceFactory?"))
-        assertTrue(eventProjectionHelpers.contains("EventHandlerEventSource<"))
+        assertTrue(eventProjectionHelpers.contains("WinRTEventHandlerBinding<"))
         assertTrue(eventProjectionHelpers, eventProjectionHelpers.contains("argsKind ="))
         assertTrue(eventProjectionHelpers.contains("@WinRTProjectionInboundCallSite"))
         assertTrue(eventProjectionHelpers.contains("handler: EventHandler<Int>"))
         assertTrue(eventProjectionHelpers.contains("sender: Any?"))
         assertTrue(eventProjectionHelpers.contains("args: Int"))
-        assertTrue(eventProjectionHelpers.normalizedSource().contains("EventHandlerEventSource<Int>(objectReference = objectReference, argsKind ="))
-        assertFalse(eventProjectionHelpers.contains("EVENT_HANDLER_ABI_ENTRY_POINT_"))
+        assertTrue(eventProjectionHelpers.normalizedSource().contains("WinRTEventHandlerBinding<Int>(argsKind ="))
+        assertTrue(eventProjectionHelpers.contains("private val binding: WinRTEventBinding<*>"))
+        assertTrue(eventProjectionHelpers.normalizedSource().contains("binding.createEvent(objectReference, vtableIndexForAddHandler, xamlLifetime)"))
         assertTrue(eventProjectionHelpers.contains("abiType = \"System.Object\""))
         assertTrue(eventProjectionHelpers.contains("abiType = \"kotlin.Int\""))
         assertTrue(eventProjectionHelpers.contains("handler.invoke(sender, args)"))
@@ -19221,18 +19225,18 @@ class KotlinProjectionGeneratorTest {
         assertTrue(Regex("internal fun invokeEvent_[0-9a-f]{16}\\(").findAll(eventProjectionHelpers).count() >= 1)
         assertFalse(eventProjectionHelpers.contains("\"_EventSource_Windows_Foundation_TypedEventHandler"))
         assertTrue(eventProjectionHelpers.contains(Regex("""internal class _EventSource_[0-9a-f]{16}""")))
-        assertTrue(eventProjectionHelpers.contains("EventSource<TypedEventHandler<Widget?, Int>>"))
+        assertTrue(eventProjectionHelpers.contains("WinRTEventBinding<TypedEventHandler<Widget?, Int>>"))
         // The C++/WinRT TypedEventHandler<TSender, TResult> implementation calls the closed
         // delegate directly. The projected widget sender still follows its borrowed ABI recipe.
-        val typedMarshaler = eventProjectionHelpers.substringAfter("EventSource<TypedEventHandler<Widget?, Int>>")
+        val typedMarshaler = eventProjectionHelpers.substringAfter("WinRTEventBinding<TypedEventHandler<Widget?, Int>>")
             .substringBefore("override fun createEventSourceState").normalizedSource()
         assertTrue(typedMarshaler, typedMarshaler.contains("createEventSourceDelegate(Marshaler.descriptor, handler,"))
         assertTrue(typedMarshaler, typedMarshaler.contains("winRTProjectionInboundEntryPoint(::invokeEvent_"))
         assertFalse(typedMarshaler.contains(" is io.github.composefluent.winrt.runtime.WinRTProjectedDelegate"))
         val typedState = eventProjectionHelpers.normalizedSource()
         assertTrue(typedState, typedState.contains(
-            "override fun createEventSourceState(): EventSourceState<TypedEventHandler<Widget?, Int>> = " +
-                "typedEventHandlerState(RawAddress(nativeObjectReference.pointer.value), eventIndex)"
+            "override fun createEventSourceState(pointer: RawAddress, eventIndex: Int): EventSourceState<TypedEventHandler<Widget?, Int>> = " +
+                "typedEventHandlerState(RawAddress(pointer.value), eventIndex)"
         ))
         assertTrue(typedState, typedState.contains(
             "object : EventSourceState.Callback<TypedEventHandler<S, A>>(publisher, index), TypedEventHandler<S, A>"
@@ -19241,7 +19245,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(typedState, typedState.contains("forEachHandler { it(sender, args) }"))
         assertFalse(eventProjectionHelpers.contains("usesSharedEventHandlerSource = true,\n    genericArgumentTypeNames = listOf(\"Sample.Foundation.Widget\", \"Int\")"))
         assertFalse(eventProjectionHelpers.contains("internal class _EventSource_Sample_Foundation_WidgetHandler"))
-        assertTrue(eventProjectionHelpers.contains("EventSource<WidgetHandler>"))
+        assertTrue(eventProjectionHelpers.contains("WinRTEventBinding<WidgetHandler>"))
         assertTrue(typedState, typedState.contains("object : EventSourceState<WidgetHandler>("))
         assertTrue(typedState, typedState.contains("override fun createEventInvoke(): WidgetHandler = this"))
         assertTrue(eventProjectionHelpers.contains("WinRTDelegateBridge.createProjectedDelegateHandle(handler)"))
@@ -19249,7 +19253,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(eventProjectionHelpers.normalizedSource().contains("WinRTDelegateBridge.createDelegate(Marshaler.descriptor)"))
         assertFalse(eventProjectionHelpers.contains("return handler.createWinRTDelegateHandle()"))
         assertFalse(eventProjectionHelpers.contains("\"_EventSource_Sample_Foundation_WidgetHandler\" ->"))
-        assertTrue(eventProjectionHelpers.contains(Regex("""_EventSource_[0-9a-f]{16}\(objectReference, vtableIndexForAddHandler\)""")))
+        assertTrue(eventProjectionHelpers.contains(Regex("""_EventSource_[0-9a-f]{16}\(\)""")))
         assertFalse(eventProjectionHelpers.contains("internal class _EventSource_Windows_Foundation_Collections_MapChangedEventHandler"))
         val observableMapType = "Windows.Foundation.Collections.IObservableMap<String, System.Object>"
         val mapChangedType = "Windows.Foundation.Collections.MapChangedEventHandler<String, System.Object>"
@@ -19300,7 +19304,7 @@ class KotlinProjectionGeneratorTest {
         assertFalse(eventProjectionHelpers.contains("fun createEventSource("))
         assertFalse(eventProjectionHelpers.contains("WinRTEventSourceRuntime.createEventSource("))
         assertTrue(eventProjectionHelpers.contains("internal object WinRTEventProjectionHelper_"))
-        assertTrue(eventProjectionHelpers.contains("fun createEventSource_"))
+        assertTrue(eventProjectionHelpers.contains("fun createEvent_"))
         assertFalse(eventProjectionHelpers.contains("No WinRT event source registered"))
         assertFalse(eventProjectionHelpers.contains("ownerType = \"Sample.Foundation.IWidget\""))
         assertFalse(eventProjectionHelpers.contains("install:"))
@@ -24573,7 +24577,7 @@ class KotlinProjectionGeneratorTest {
         assertTrue(propertySetContents.contains("{ _iObservableMapCache },"))
         assertTrue(propertySetContents.contains("_iObservableMapCache = value"))
         assertFalse(propertySetContents.contains("WinRTObjectReferenceCache"))
-        assertTrue(propertySetContents.contains(".createEventSource_"))
+        assertTrue(propertySetContents.contains(".createEvent_"))
         assertTrue(propertySetContents.contains("_iObservableMap,"))
         assertFalse(propertySetContents.contains("nativeObject, IObservableMap.Metadata.MAPCHANGED_ADD_SLOT"))
         assertTrue(valueSetContents.contains("get() = _iPropertySetProjection.mapChanged"))

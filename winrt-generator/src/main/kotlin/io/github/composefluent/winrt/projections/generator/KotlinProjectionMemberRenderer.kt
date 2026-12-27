@@ -606,6 +606,9 @@ private fun pointerInputContract(
     if (parameter.category != WinRTMetadataParameterCategory.In) return null
     val input = parameter.typeBinding
     val marker = abiContract("default", slot)
+    if (customStructAbi(input)?.borrowedSetterFunctionName == "putBorrowedTypeName") {
+        return marker.addMember("input = %S", "typeName").build()
+    }
     return when (input.kind) {
         KotlinProjectionAbiValueKind.Object -> marker.addMember("input = %S", "inspectable").build()
         KotlinProjectionAbiValueKind.ProjectedInterface, KotlinProjectionAbiValueKind.ProjectedRuntimeClass -> {

@@ -628,6 +628,8 @@ class KotlinProjectionSupportRenderer private constructor(
             .map { index ->
                 val fileName = "${eventProjectionHelperFilePrefix}_${index.toString().padStart(3, '0')}"
                 val fileSpec = supportFileSpec(fileName)
+                    .addAnnotation(AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+                        .addMember("%T::class", ClassName(PROJECTIONS_CLASS_NAME.packageName, "InternalWinRTApi")).build())
                     .apply {
                         inboundCallSiteChunks.getOrNull(index).orEmpty().forEach(::addFunction)
                         val types = helperTypeChunks.getOrNull(index).orEmpty()
@@ -3716,15 +3718,12 @@ ${invocation.toString().prependIndent("                        ")}
         return TypeSpec.classBuilder(descriptor.sourceClassName)
             .addModifiers(KModifier.INTERNAL)
             .addTypeVariables(eventSourceTypeVariables(descriptor))
-            .primaryConstructor(
-                FunSpec.constructorBuilder()
-                    .addParameter("objectReference", ClassName("io.github.composefluent.winrt.runtime", "ComObjectReference"))
-                    .addParameter("vtableIndexForAddHandler", Int::class)
-                    .build(),
-            )
-            .superclass(ClassName("io.github.composefluent.winrt.runtime", "EventSource").parameterizedBy(delegateType))
-            .addSuperclassConstructorParameter("objectReference")
-            .addSuperclassConstructorParameter("vtableIndexForAddHandler")
+            .superclass(ClassName("io.github.composefluent.winrt.runtime", "WinRTEventBinding").parameterizedBy(delegateType))
+            .apply {
+                if (inboundCallSite != null) addSuperclassConstructorParameter(
+                    "%M(::%L)", WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME, inboundCallSite.functionName,
+                )
+            }
             .addType(marshaler)
             .addFunction(
                 FunSpec.builder("createMarshaler")
@@ -3734,19 +3733,21 @@ ${invocation.toString().prependIndent("                        ")}
                     .addCode(
                         if (inboundCallSite == null) eventSourceCreateMarshalerCode(invokeShape, supportOwnerIdentity)
                         else CodeBlock.of(
-                            "return %T.createEventSourceDelegate(Marshaler.descriptor, handler, %M(::%L))\n",
-                            WINRT_DELEGATE_BRIDGE_CLASS_NAME, WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME, inboundCallSite.functionName,
+                            "return %T.createEventSourceDelegate(Marshaler.descriptor, handler, abiEntryPoint)\n",
+                            WINRT_DELEGATE_BRIDGE_CLASS_NAME,
                         ),
                     )
                     .build(),
             )
             .addFunction(
                 FunSpec.builder("createEventSourceState")
+                    .addParameter("pointer", RAW_ADDRESS_CLASS_NAME)
+                    .addParameter("eventIndex", Int::class)
                     .addModifiers(KModifier.OVERRIDE)
                     .returns(ClassName("io.github.composefluent.winrt.runtime", "EventSourceState").parameterizedBy(delegateType))
                     .addCode(
                         if (sharedState) CodeBlock.of(
-                            "return typedEventHandlerState(%T(nativeObjectReference.pointer.value), eventIndex)\n", RAW_ADDRESS_CLASS_NAME,
+                            "return typedEventHandlerState(%T(pointer.value), eventIndex)\n", RAW_ADDRESS_CLASS_NAME,
                         ) else eventSourceStateCode(delegatePlan, invokeShape, delegateType, inboundCallSite),
                     )
                     .build(),
@@ -3847,7 +3848,7 @@ ${invocation.toString().prependIndent("                        ")}
         }
         if (stateImplementsDelegate) {
             return CodeBlock.of(
-                "return object : %T%L<%T>(%T(nativeObjectReference.pointer.value), eventIndex), %T {\n" +
+                "return object : %T%L<%T>(%T(pointer.value), eventIndex), %T {\n" +
                     "    override fun createEventInvoke(): %T = this\n" +
                     "    override fun invoke(%L) {\n%L\n    }\n}\n",
                 ClassName("io.github.composefluent.winrt.runtime", "EventSourceState"),
@@ -3863,7 +3864,7 @@ ${invocation.toString().prependIndent("                        ")}
             CodeBlock.of("%T({ %L%L\n})", delegateType, typedLambdaHeader, lambdaBody)
         }
         return CodeBlock.of(
-            "return object : %T<%T>(%T(nativeObjectReference.pointer.value), eventIndex) {\n" +
+            "return object : %T<%T>(%T(pointer.value), eventIndex) {\n" +
                 "    override fun createEventInvoke(): %T = %L\n" +
                 "}\n",
             ClassName("io.github.composefluent.winrt.runtime", "EventSourceState"),
@@ -3950,18 +3951,25 @@ ${invocation.toString().prependIndent("                        ")}
     ): TypeSpec? {
         val name = eventSourceOwnerHelperName(descriptor.ownerTypeName, descriptor.eventTypeName, supportOwnerIdentity)
         val builder = TypeSpec.objectBuilder(name).addModifiers(KModifier.INTERNAL)
-        val createEventSource = if (descriptor.usesSharedEventHandlerSource) {
+        val binding = if (descriptor.usesSharedEventHandlerSource) {
             builder.sharedEventHandlerSource(descriptor, eventTypes, eventInboundCallSites[descriptor.eventTypeName]) ?: return null
         } else {
             if (!canRenderEventSourceHelper(descriptor, eventTypes, plansByType)) return null
-            CodeBlock.of("%L(objectReference, vtableIndexForAddHandler)", eventSourceConstructorCode(descriptor))
+            CodeBlock.of("%L()", eventSourceConstructorCode(descriptor))
         }
+        builder.addProperty(
+            PropertySpec.builder("binding", ClassName("io.github.composefluent.winrt.runtime", "WinRTEventBinding").parameterizedBy(STAR))
+                .addModifiers(KModifier.PRIVATE)
+                .initializer(binding)
+                .build(),
+        )
         builder.addFunction(
             FunSpec.builder(eventSourceCreateFunctionName(descriptor.eventTypeName, descriptor.ownerTypeName))
-                .addParameter("objectReference", ClassName("io.github.composefluent.winrt.runtime", "ComObjectReference"))
+                .addParameter("objectReference", Any::class)
                 .addParameter("vtableIndexForAddHandler", Int::class)
-                .returns(ClassName("io.github.composefluent.winrt.runtime", "EventSource").parameterizedBy(STAR).copy(nullable = true))
-                .addCode("return %L\n", createEventSource)
+                .addParameter("xamlLifetime", Boolean::class)
+                .returns(ClassName("io.github.composefluent.winrt.runtime", "WinRTEvent").parameterizedBy(STAR))
+                .addCode("return binding.createEvent(objectReference, vtableIndexForAddHandler, xamlLifetime)\n")
                 .build(),
         )
         return builder.build()
@@ -4017,7 +4025,7 @@ ${invocation.toString().prependIndent("                        ")}
         var delegateDescriptorPropertyName: String? = null
         if (declared != null && !declared.binding.containsOpenGenericShape()) {
             val suffix = eventSourceCreateFunctionName(descriptor.eventTypeName, descriptor.ownerTypeName)
-                .removePrefix("createEventSource_").uppercase()
+                .removePrefix("createEvent_").uppercase()
             val iidName = "EVENT_HANDLER_IID_$suffix"
             addProperty(
                 PropertySpec.builder(iidName, GUID_CLASS_NAME)
@@ -4043,30 +4051,20 @@ ${invocation.toString().prependIndent("                        ")}
         }
         val argumentKind = typeRenderer.delegateParameterKindCode(projected.argument)
         val argumentType = typeRenderer.resolveValueTypeName(projected.argument)
+        val metadata = delegateDescriptorPropertyName?.let { CodeBlock.of("%L", it) } ?: CodeBlock.of(
+            "%T(interfaceId = %L, parameterKinds = listOf(%T.OBJECT, %L), returnKind = %T.UNIT)",
+            WINRT_DELEGATE_DESCRIPTOR_CLASS_NAME, interfaceIdExpression, WINRT_DELEGATE_VALUE_KIND_CLASS_NAME,
+            argumentKind, WINRT_DELEGATE_VALUE_KIND_CLASS_NAME,
+        )
         return CodeBlock.builder()
             .add(
-                "%T<%T>(objectReference = objectReference",
-                ClassName("io.github.composefluent.winrt.runtime", "EventHandlerEventSource"),
-                argumentType,
+                "%T<%T>(argsKind = %L, delegateDescriptor = %L",
+                ClassName("io.github.composefluent.winrt.runtime", "WinRTEventHandlerBinding"),
+                argumentType, argumentKind, metadata,
             )
             .apply {
-                // A closed descriptor and generated entry point select the non-null
-                // constructor. Keep entry resolution at this call: JVM scopes can close.
-                if (inboundCallSite == null || delegateDescriptorPropertyName == null) {
-                    add(", interfaceId = %L", interfaceIdExpression)
-                }
-            }
-            .add(", argsKind = %L, vtableIndexForAddHandler = vtableIndexForAddHandler", argumentKind)
-            .apply {
-                delegateDescriptorPropertyName?.let { propertyName ->
-                    add(", delegateDescriptor = %L", propertyName)
-                }
                 inboundCallSite?.let { callSite ->
-                    add(
-                        ", abiEntryPoint = %M(::%L)",
-                        WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME,
-                        callSite.functionName,
-                    )
+                    add(", abiEntryPoint = %M(::%L)", WINRT_PROJECTION_INBOUND_ENTRY_POINT_FUNCTION_NAME, callSite.functionName)
                 }
             }
             .add(")")

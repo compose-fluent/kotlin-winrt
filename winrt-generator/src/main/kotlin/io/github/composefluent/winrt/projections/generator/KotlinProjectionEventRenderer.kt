@@ -160,10 +160,9 @@ internal fun KotlinProjectionRenderer.addEventProperty(
         return
     }
     val createValue = if (eventSourceOwnerTypeName != null && eventSourceObjectReference != null && eventSourceAddSlot != null) {
-        val factory = if (xamlLifetime) "fromXamlEventSource" else "fromEventSource"
         CodeBlock.builder()
             .addStatement(
-                "val __eventSource = %T.%L(%L, %L) as? %T",
+                "val __eventSource = %T.%L(%L, %L, xamlLifetime = %L) as? %T",
                 ClassName(
                     WINRT_EVENT_PROJECTION_HELPERS_CLASS_NAME.packageName,
                     eventSourceOwnerHelperName(
@@ -180,23 +179,20 @@ internal fun KotlinProjectionRenderer.addEventProperty(
                 ),
                 eventSourceObjectReference,
                 eventSourceAddSlot,
-                WINRT_EVENT_SOURCE_CLASS_NAME.parameterizedBy(typeName),
+                xamlLifetime,
+                eventType,
             )
             .apply {
                 if (fallbackToAddRemove) {
                     addStatement(
-                        "__eventSource?.let { %T.%L(it) } ?: %T(::add%L, ::remove%L)",
-                        WINRT_EVENT_CLASS_NAME,
-                        factory,
+                        "__eventSource ?: %T(::add%L, ::remove%L)",
                         WINRT_EVENT_CLASS_NAME,
                         event.name,
                         event.name,
                     )
                 } else {
                     addStatement(
-                        "__eventSource?.let { %T.%L(it) } ?: error(%S)",
-                        WINRT_EVENT_CLASS_NAME,
-                        factory,
+                        "__eventSource ?: error(%S)",
                         "Event source ${event.name} is not registered.",
                     )
                 }
@@ -1276,7 +1272,7 @@ internal fun KotlinProjectionRenderer.canRenderInterfaceWrapper(plan: KotlinType
 internal fun eventSourceCreateFunctionName(eventType: String, ownerType: String): String {
     val digest = MessageDigest.getInstance("SHA-256")
         .digest("$eventType\t$ownerType".toByteArray(StandardCharsets.UTF_8))
-    return "createEventSource_${digest.take(8).joinToString("") { byte -> "%02x".format(byte) }}"
+    return "createEvent_${digest.take(8).joinToString("") { byte -> "%02x".format(byte) }}"
 }
 
 internal fun sharedEventHandlerInboundCallSiteFunctionName(
