@@ -78,14 +78,16 @@ class RuntimeClassIdentityEventJvmTest {
             var sender: Any? = null
             val handler: EventHandler<Int> = { value, _ -> sender = value }
 
-            instance.intPropertyChanged += handler
             try {
+                instance.intPropertyChanged += handler
+                kotlin.test.assertFalse(instance.hasMaterializedNativeObject)
                 instance.raiseIntChanged()
-            } finally {
                 instance.intPropertyChanged -= handler
+                assertSame(instance, sender)
+                kotlin.test.assertFalse(instance.hasMaterializedNativeObject)
+            } finally {
+                instance.nativeObject.close()
             }
-
-            assertSame(instance, sender)
         }
     }
 }

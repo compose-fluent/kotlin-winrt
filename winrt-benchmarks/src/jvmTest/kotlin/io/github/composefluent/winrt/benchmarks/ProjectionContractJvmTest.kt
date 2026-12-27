@@ -24,6 +24,35 @@ class ProjectionContractJvmTest {
         }.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
             .map { it.name().stringValue() }
 
+        for (method in listOf("setPrimitiveType", "setWinRTType", "setNonWinRTType")) {
+            val setter = calls("ReflectionPerf", method)
+            assertTrue("winRTInvokeObjectJavaTypeNameSetter" in setter, setter.toString())
+            assertFalse("getOrCreateKotlinClass" in setter)
+        }
+
+        val managed = model("ManagedEvents")
+        val slot = managed.fields().single { it.fieldName().stringValue() == "__kotlinWinRTManagedProjectionBinding" }
+        assertTrue(slot.flags().has(java.lang.reflect.AccessFlag.VOLATILE))
+        assertFalse(managed.fields().any { it.fieldType().stringValue().contains("WinRTManagedProjectionState") })
+        assertTrue(calls("ManagedEvents", "<init>") == listOf("<init>"))
+        val activation = model("/benchmarkcomponent/EventOperations\$ActivationFactory").methods()
+            .single { it.methodName().stringValue().startsWith("__winrtActivateRaw_createInstance") }
+        val operations = calls("/benchmarkcomponent/EventOperations\$ActivationFactory", activation.methodName().stringValue())
+        assertTrue("winRTReadManagedProjectionBinding" in operations)
+        assertFalse("winRTManagedProjectionState" in operations.takeWhile { it != "winRTReadManagedProjectionBinding" })
+
+        val make = model("/benchmarkcomponent/ClassWithMarshalingRoutines").methods().single {
+            it.methodName().stringValue() == "__winrtEventIntPropertyChangedMake"
+        }.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
+        assertFalse(make.any { it.name().stringValue() in setOf("getNativeObject", "get_defaultInterface", "fromEventSource") })
+        val factory = make.single { it.name().stringValue().startsWith("createEvent_") }
+        val helper = "/" + factory.owner().asInternalName()
+        val creation = calls(helper, factory.name().stringValue())
+        assertTrue("createEvent" in creation)
+        assertFalse(creation.any { it == "lookup" || it.contains("InboundEntryPoint") || it == "<init>" })
+        val initialization = calls(helper, "<clinit>")
+        assertTrue(initialization.count { it.startsWith("winRTJvmProjectionInboundEntryPoint") } == 1, initialization.toString())
+
         for ((owner, method, activation) in listOf(
             Triple("ReflectionPerf", "setUri", "__winrtActivateRaw_createUri"),
             Triple("QueryInterfacePerf", "defaultObjectParameters", "winRTActivateRawInspectable"),

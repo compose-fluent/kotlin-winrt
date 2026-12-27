@@ -10,6 +10,9 @@ import io.github.composefluent.winrt.runtime.EventRegistrationTokenTable
 import io.github.composefluent.winrt.runtime.IWinRTObject
 import io.github.composefluent.winrt.runtime.WinRTEvent
 import io.github.composefluent.winrt.runtime.WinRTObjectDisposedException
+import io.github.composefluent.winrt.runtime.InternalWinRTApi
+import io.github.composefluent.winrt.runtime.RuntimeScope
+import io.github.composefluent.winrt.runtime.WinRTManagedProjectionLifetimeOwner
 import io.github.composefluent.winrt.runtime.WinRTManagedProjectionStateOwner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -52,6 +55,36 @@ private class FailingAuthoredEvents : IEvents by EmptyAuthoredEvents() {
 }
 
 class AuthoredEventInitializationTest {
+    @Test
+    @OptIn(InternalWinRTApi::class)
+    fun concurrent_event_operations_publish_one_managed_binding() = runBlocking {
+        val source = EmptyAuthoredEvents()
+        val owner = source as WinRTManagedProjectionLifetimeOwner
+        assertNull(owner.winRTReadManagedProjectionBinding())
+        val start = CompletableDeferred<Unit>()
+        val jobs = List(4) {
+            async(Dispatchers.Default) {
+                start.await()
+                RuntimeScope.initializeMultithreaded().use {
+                    val operation = EventOperations(source)
+                    operation.nativeObject.use {
+                        val binding = assertNotNull(owner.winRTReadManagedProjectionBinding())
+                        ComWrappersSupport.createCCWForObject(source, IEvents.Metadata.IID).use { reference ->
+                            binding to reference.pointer.asRawAddress()
+                        }
+                    }
+                }
+            }
+        }
+        start.complete(Unit)
+        val results = jobs.awaitAll()
+        results.forEach { (binding, pointer) ->
+            assertSame(results.first().first, binding)
+            assertEquals(results.first().second, pointer)
+            assertNotEquals(RawAddress.Null, pointer)
+        }
+    }
+
     @Test
     fun concurrent_first_ccw_and_event_access_share_one_owner() = runBlocking {
         val source = EmptyAuthoredEvents()
