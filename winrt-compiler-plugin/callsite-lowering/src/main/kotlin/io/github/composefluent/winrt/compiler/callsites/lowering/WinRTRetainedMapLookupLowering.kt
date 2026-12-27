@@ -41,7 +41,7 @@ import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.types.typeOrNull
 import org.jetbrains.kotlin.ir.types.typeWith
-import org.jetbrains.kotlin.ir.util.constructors
+import org.jetbrains.kotlin.ir.builders.irTry
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.util.getAnnotation
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
@@ -91,7 +91,11 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
         }
         val runtime by lazy {
             val witness = finder.findClass(witnessClassId) ?: return@lazy null
-            val init = witness.owner.constructors.singleOrNull { it.parameters.isEmpty() } ?: return@lazy null
+            val acquire = helper("acquireWinRTMapResultWitness") ?: return@lazy null
+            val release = helper("releaseWinRTMapResultWitness") ?: return@lazy null
+            if (acquire.parameters.isNotEmpty() || acquire.returnType != witness.defaultType ||
+                release.parameters.singleOrNull()?.type != witness.defaultType || release.returnType != builtins.unitType
+            ) return@lazy null
             val helper = finder.findFunctions(witnessRead).singleOrNull()?.owner ?: return@lazy null
             if (helper.typeParameters.size != 2 || helper.parameters.size != 4) return@lazy null
             val key = helper.typeParameters[0].symbol.defaultType
@@ -99,7 +103,7 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
             if (helper.parameters.map { it.type } != listOf(
                     builtins.mapClass.typeWith(key, value), key, value.makeNullable(), witness.defaultType,
                 ) || helper.returnType != value.makeNullable()) return@lazy null
-            init.symbol to helper.symbol
+            Triple(acquire.symbol, release.symbol, helper.symbol)
         }
         // An older runtime without the complete helper set will
         // continue to use the original four-argument previous-result call.
@@ -205,10 +209,9 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                     // incoming old value when repeat's index==0 shortcut skips the first comparison.
                     if (body.statements.take(index).none { it === match.previous } ||
                         !match.hasPrivatePrevious(declaration)) continue
-                    val (init, helper) = runtime ?: continue
+                    val (acquire, release, helper) = runtime ?: continue
                     val builder = DeclarationIrBuilder(plugin, declaration.symbol, loop.startOffset, loop.endOffset)
                     body.statements[index] = builder.irBlock(resultType = loop.type) {
-                        val witness = irTemporary(irCall(init), "mapResultWitness")
                         val get = match.get
                         // Read only immutable receiver fields before a nonempty
                         // repeat. Only literal strings can move with them.
@@ -226,7 +229,6 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                             arguments[0] = get.arguments[0]
                             arguments[1] = get.arguments[1]
                             arguments[2] = irGet(match.previous)
-                            arguments[3] = irGet(witness)
                         }
                         if (bind != null && receiver != null) {
                             val values = irTemporary(irCall(bind.values.symbol).apply {
@@ -250,8 +252,10 @@ internal fun lowerRetainedMapLookups(module: IrModuleFragment, plugin: IrPluginC
                                 read.arguments[7] = irGet(handle)
                             }
                         }
+                        val witness = irTemporary(irCall(acquire), "mapResultWitness")
+                        read.arguments[3] = irGet(witness)
                         if (match.current == null) match.assignment.value = read else match.current.initializer = read
-                        +loop
+                        +irTry(loop.type, loop, emptyList(), irCall(release).apply { arguments[0] = irGet(witness) })
                     }
                 }
             }
@@ -362,7 +366,7 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
     val initialized = body.statements.take(index).filterIsInstance<IrVariable>()
         .filterTo(mutableSetOf()) { !it.isVar && it.initializer != null }
     val builder = DeclarationIrBuilder(plugin, declaration.symbol, loop.startOffset, loop.endOffset)
-    val locals = mutableMapOf<IrValueDeclaration, Triple<IrVariable, IrVariable, IrVariable>>()
+    val locals = mutableMapOf<IrValueDeclaration, Triple<IrVariable, IrVariable, Lazy<IrVariable>>>()
     val handles = mutableMapOf<Pair<IrValueDeclaration, String>, IrVariable>()
     val select = values.symbol
     val resolve = owner.symbol
@@ -390,9 +394,11 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
                         arguments[0] = irGet(receiver)
                         arguments[1] = irGet(adapterLocal)
                     }, "mapOwner")
-                    val mapClass = irTemporary(irCall(selectClass).apply {
-                        arguments[0] = irGet(adapterLocal)
-                    }, "mapClass")
+                    val mapClass = lazy {
+                        irTemporary(irCall(selectClass).apply {
+                            arguments[0] = irGet(adapterLocal)
+                        }, "mapClass")
+                    }
                     Triple(adapterLocal, pointerOwner, mapClass)
                 }
                 val literal = get.literalString()
@@ -412,7 +418,7 @@ private fun SelectedMapLookup.lowerOrdinaryReads(
                     arguments[1] = get.arguments[1]
                     arguments[2] = irGet(adapter)
                     arguments[3] = irGet(owner)
-                    if (checked == null) arguments[4] = irGet(expected)
+                    if (checked == null) arguments[4] = irGet(expected.value)
                     if (handle != null) arguments[arguments.size - 1] = irGet(handle)
                 }
                 return if (checked == null) call else irEquals(call, irBoolean(false))

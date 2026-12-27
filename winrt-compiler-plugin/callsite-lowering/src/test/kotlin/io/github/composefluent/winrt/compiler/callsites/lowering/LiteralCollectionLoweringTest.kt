@@ -42,6 +42,10 @@ class LiteralCollectionLoweringTest {
                 ClassReader(File(output, "io/github/composefluent/winrt/runtime/ReadsKt.class").readBytes()).accept(node, 0)
                 fun instructions(name: String) = node.methods.single { it.name == name }.instructions.toArray().toList()
                 fun calls(name: String) = instructions(name).filterIsInstance<MethodInsnNode>().map { it.name }
+                assertTrue("selectPreviousMapType" !in calls("hits"))
+                assertTrue("acquireWinRTMapResultWitness" in calls("retain"))
+                assertTrue(calls("retain").count { it == "releaseWinRTMapResultWitness" } >= 2)
+                assertTrue(node.methods.single { it.name == "retain" }.tryCatchBlocks.any { it.type == null })
                 for (name in listOf("hits", "retain", "parameter")) {
                     val code = instructions(name)
                     val loop = code.filterIsInstance<JumpInsnNode>().single { code.indexOf(it.label) < code.indexOf(it) }
@@ -66,6 +70,8 @@ class LiteralCollectionLoweringTest {
         annotation class WindowsRuntimeType(val signature: String)
         @WindowsRuntimeType("rc(Test)") class Item
         class WinRTMapResultWitness
+        fun acquireWinRTMapResultWitness() = WinRTMapResultWitness()
+        fun releaseWinRTMapResultWitness(w: WinRTMapResultWitness) {}
         class ComPtr
         class WinRTReferenceValueAdapter<T>
         typealias Values = WinRTReferenceValueAdapter<*>?

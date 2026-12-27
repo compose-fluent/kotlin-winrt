@@ -7,6 +7,7 @@ import org.jetbrains.kotlin.cli.jvm.K2JVMCompiler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.jetbrains.org.objectweb.asm.ClassReader
+import org.jetbrains.org.objectweb.asm.Opcodes
 import org.jetbrains.org.objectweb.asm.tree.ClassNode
 import org.jetbrains.org.objectweb.asm.tree.MethodInsnNode
 import org.junit.Test
@@ -16,6 +17,29 @@ import java.io.PrintStream
 import java.nio.file.Files
 
 class CallSiteCompilationBoundaryTest {
+    @Test
+    fun separately_compiled_projected_interface_uses_one_volatile_owner_slot() = inDirectory { root ->
+        val library = compile(root, "projected", """
+            package boundary.projected
+            import io.github.composefluent.winrt.runtime.WinRTProjectedInterface
+            @WinRTProjectedInterface interface Events
+        """.trimIndent())
+        val consumer = compile(root, "managed", """
+            package boundary.consumer
+            class ManagedEvents : boundary.projected.Events
+        """.trimIndent(), library)
+        val node = ClassNode().apply {
+            ClassReader(File(consumer, "boundary/consumer/ManagedEvents.class").readBytes()).accept(this, 0)
+        }
+        val field = node.fields.single { it.name == "__kotlinWinRTManagedProjectionBinding" }
+        assertTrue(field.access and Opcodes.ACC_VOLATILE != 0)
+        assertTrue(field.access and Opcodes.ACC_PRIVATE != 0)
+        assertTrue(node.methods.single { it.name == "<init>" }.instructions.none { it.opcode == Opcodes.NEW })
+        val read = node.methods.single { it.name == "winRTReadManagedProjectionBinding" }
+        assertEquals(listOf(Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ARETURN),
+            read.instructions.map { it.opcode }.filter { it >= 0 })
+    }
+
     @Test
     fun scoped_activation_requires_exact_binary_factory_and_dispatch_contracts() = inDirectory { root ->
         val library = compile(root, "activation", """
@@ -41,6 +65,8 @@ class CallSiteCompilationBoundaryTest {
             open class Open(ref: IInspectableReference) : WinRTObjectBase<IInspectableReference>(ref, null), Sink {
                 @WinRTAbiContract("default", 6, input = "inspectable")
                 override fun put(value: Any?) {}
+                @WinRTAbiContract("default", 9, input = "typeName")
+                fun type(value: kotlin.reflect.KClass<*>?) {}
             }
             @WinRTMetadataType("Test.Target", WinRTMetadataType.Kind.RuntimeClass)
             class Target(ref: IInspectableReference) : WinRTObjectBase<IInspectableReference>(ref, null) {
@@ -50,12 +76,22 @@ class CallSiteCompilationBoundaryTest {
                 fun typed(value: Value) {}
                 @WinRTAbiContract("default", 8, input = "interface", iidLow = 11, iidHigh = 23)
                 fun other(value: Value) {}
+                @WinRTAbiContract("default", 9, input = "typeName")
+                fun type(value: kotlin.reflect.KClass<*>?) {}
+                @set:WinRTAbiContract("default", 10, input = "typeName")
+                var newType: kotlin.reflect.KClass<*>? = null
             }
         """.trimIndent())
         val consumer = compile(root, "scoped", """
             package boundary.consumer
             import boundary.activation.*
             import boundary.activation.Target
+            fun literal(t: Target) = t.type(Int::class)
+            fun setter(t: Target) { t.newType = Target::class }
+            fun dynamic(t: Target, value: kotlin.reflect.KClass<*>?) = t.type(value)
+            fun runtime(t: Target, obj: Any) = t.type(obj::class)
+            fun nothing(t: Target) = t.type(Nothing::class)
+            fun openType(t: Open) = t.type(String::class)
             fun plain(t: Target) = t.put(Value())
             fun typed(t: Target) = t.typed(Value())
             fun text(t: Target) = t.typed(Value("test"))
@@ -69,6 +105,13 @@ class CallSiteCompilationBoundaryTest {
         }
         fun calls(name: String) = node.methods.single { it.name == name }.instructions.toArray()
             .filterIsInstance<MethodInsnNode>().map { it.name.substringBefore('-') }
+        for (name in listOf("literal", "setter")) {
+            val code = calls(name)
+            assertTrue(code.toString(), "winRTInvokeObjectJavaTypeNameSetter" in code && "getOrCreateKotlinClass" !in code)
+        }
+        for (name in listOf("dynamic", "runtime", "nothing", "openType")) {
+            assertTrue(name, "type" in calls(name) && "winRTInvokeObjectJavaTypeNameSetter" !in calls(name))
+        }
         for ((name, activation) in mapOf("plain" to "winRTActivateRawInspectable",
             "typed" to "winRTActivateRawDefaultInterface", "text" to "createRaw")) {
             val code = calls(name)

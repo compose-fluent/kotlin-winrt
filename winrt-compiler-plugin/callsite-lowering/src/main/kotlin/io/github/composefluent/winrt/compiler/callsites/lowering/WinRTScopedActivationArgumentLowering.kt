@@ -5,6 +5,11 @@ package io.github.composefluent.winrt.compiler.callsites.lowering
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
 import org.jetbrains.kotlin.backend.common.lower.DeclarationIrBuilder
+import org.jetbrains.kotlin.platform.jvm.isJvm
+import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
+import org.jetbrains.kotlin.ir.types.IrSimpleType
+import org.jetbrains.kotlin.ir.types.IrStarProjection
+import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.builders.*
@@ -28,20 +33,20 @@ private fun IrClass.isFinalProjection() =
     kind == ClassKind.CLASS && modality == Modality.FINAL && typeParameters.isEmpty() &&
         (getAnnotation(metadataType)?.arguments?.getOrNull(1) as? IrGetEnumValue)?.symbol?.owner?.name?.asString() == "RuntimeClass"
 
-private tailrec fun IrExpression.freshArgument(): IrConstructorCall? = when {
-    this is IrConstructorCall -> this
-    this is IrTypeOperatorCall && operator == IrTypeOperator.IMPLICIT_CAST -> argument.freshArgument()
-    else -> null
+private tailrec fun IrExpression.setterArgument(): IrExpression = when {
+    this is IrTypeOperatorCall && operator == IrTypeOperator.IMPLICIT_CAST -> argument.setterArgument()
+    else -> this
 }
 
-/** Only consume the constructor expression itself. A local, even one used just
+/** Only consume a class literal or the constructor expression itself. A local, even one used just
  * once, may have exposed its wrapper before the call. */
 internal fun lowerScopedActivationArguments(module: IrModuleFragment, plugin: IrPluginContext) {
     module.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
         override fun visitCall(expression: IrCall): IrExpression {
             val call = super.visitCall(expression) as IrCall
             if (call.arguments.size != 2 || call.type != plugin.irBuiltIns.unitType || call.superQualifierSymbol != null) return call
-            val fresh = call.arguments[1]?.freshArgument() ?: return call
+            val argument = call.arguments[1]?.setterArgument() ?: return call
+            if (argument !is IrConstructorCall && argument !is IrClassReference) return call
             val receiver = call.arguments[0] ?: return call
             val method = call.symbol.owner
             val owner = method.parent as? IrClass ?: return call
@@ -55,6 +60,43 @@ internal fun lowerScopedActivationArguments(module: IrModuleFragment, plugin: Ir
             val input = method.abiContract() ?: return call
             val slot = input.fact("slot", -1)
             if (slot < 6 || input.fact("kind", "") != "default") return call
+            if (argument is IrClassReference) {
+                if (input.fact("input", "") != "typeName" || plugin.platform?.isJvm() != true) return call
+                val parameter = method.parameters[1].type as? IrSimpleType ?: return call
+                if (parameter.classOrNull != plugin.irBuiltIns.kClassClass ||
+                    parameter.arguments.singleOrNull() !is IrStarProjection) return call
+                val literal = argument.symbol as? IrClassSymbol ?: return call
+                if (literal == plugin.irBuiltIns.nothingClass || literal.owner.name.isSpecial ||
+                    literal.owner.parent is IrFunction) return call
+                val finder = plugin.finderForSource(currentFile)
+                val invoke = finder.findFunctions(CallableId(runtimePackage,
+                    Name.identifier("winRTInvokeObjectJavaTypeNameSetter"))).singleOrNull() ?: return call
+                val params = invoke.owner.parameters
+                if (params.size != 3 || params[0].type.classFqName != FqName("$runtimePackage.WinRTObjectBase") ||
+                    !receiver.type.isSubtypeOfClass(params[0].type.classOrNull ?: return call) ||
+                    params[1].type != plugin.irBuiltIns.intType || params[2].type.classFqName != FqName("java.lang.Class") ||
+                    invoke.owner.returnType != call.type) return call
+                val javaId = CallableId(FqName("kotlin.jvm"), Name.identifier("java"))
+                // The stdlib can expose more than one java property for KClass.
+                val getter = finder.findProperties(javaId).firstNotNullOfOrNull { property ->
+                    property.owner.getter?.takeIf {
+                        it.parameters.singleOrNull()?.type?.classOrNull == plugin.irBuiltIns.kClassClass &&
+                            it.typeParameters.size == 1 && it.returnType.classOrNull == params[2].type.classOrNull
+                    }
+                } ?: return call
+                val scope = currentScope?.scope?.scopeOwnerSymbol ?: return call
+                val builder = DeclarationIrBuilder(plugin, scope, call.startOffset, call.endOffset)
+                return builder.irCall(invoke).apply {
+                    arguments[0] = receiver
+                    arguments[1] = builder.irInt(slot)
+                    arguments[2] = builder.irCall(getter.symbol).apply {
+                        type = params[2].type.classOrNull!!.typeWith(argument.classType)
+                        typeArguments[0] = argument.classType
+                        arguments[0] = argument
+                    }
+                }
+            }
+            val fresh = argument as IrConstructorCall
             val ctor = fresh.symbol.owner
             val type = ctor.parent as? IrClass ?: return call
             if (!type.isFinalProjection() || type.symbol != fresh.type.classOrNull || ctor.isPrimary ||

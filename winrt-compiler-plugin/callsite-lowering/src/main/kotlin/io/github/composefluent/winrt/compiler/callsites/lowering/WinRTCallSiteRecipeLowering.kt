@@ -375,24 +375,19 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         )
     }
 
-    private val tryAcquireWinRTManagedProjectionCallLease: IrSimpleFunctionSymbol by lazy {
+    private val beginManagedProjectionCall: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
-            "tryAcquireWinRTManagedProjectionCallLease",
-            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "tryAcquireWinRTManagedProjectionCallLease", listOf("kotlin.Any?", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "io.github.composefluent.winrt.runtime.WinRTProjectionMarshaler?"),
+            "beginManagedProjectionCall",
+            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "beginManagedProjectionCall",
+                listOf("kotlin.Any", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "$MANAGED_CALL?"),
         ) ?: abortCallSiteLowering()
     }
 
-    private val tryAcquireWinRTManagedProjectionCallLeaseWithState: IrSimpleFunctionSymbol by lazy {
+    private val endManagedProjectionCall: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
-            "tryAcquireWinRTManagedProjectionCallLease with projected state",
-            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "tryAcquireWinRTManagedProjectionCallLease", listOf("kotlin.Any", "io.github.composefluent.winrt.runtime.WinRTManagedProjectionState?", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "io.github.composefluent.winrt.runtime.WinRTProjectionMarshaler?"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val releaseWinRTManagedProjectionCallLease: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "releaseWinRTManagedProjectionCallLease",
-            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "releaseWinRTManagedProjectionCallLease", listOf("io.github.composefluent.winrt.runtime.WinRTProjectionMarshaler", "kotlin.Any"), "kotlin.Unit"),
+            "endManagedProjectionCall",
+            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "endManagedProjectionCall",
+                listOf(MANAGED_CALL, "kotlin.Any"), "kotlin.Unit"),
         ) ?: abortCallSiteLowering()
     }
 
@@ -400,13 +395,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         requiredCallSiteSymbol(
             "tryBorrowWinRTManagedProjectionAbi",
             resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "tryBorrowWinRTManagedProjectionAbi", listOf("kotlin.Any?", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "io.github.composefluent.winrt.runtime.RawAddress"),
-        ) ?: abortCallSiteLowering()
-    }
-
-    private val tryBorrowWinRTManagedProjectionAbiWithState: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "tryBorrowWinRTManagedProjectionAbi with projected state",
-            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "tryBorrowWinRTManagedProjectionAbi", listOf("kotlin.Any", "io.github.composefluent.winrt.runtime.WinRTManagedProjectionState?", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "io.github.composefluent.winrt.runtime.RawAddress"),
         ) ?: abortCallSiteLowering()
     }
 
@@ -444,13 +432,6 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ReceiverStateSymbols(begin, pointer, end)
     }
 
-    private val winRTManagedProjectionStateAccessor: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
-            "WinRTManagedProjectionStateAccess.winRTManagedProjectionState",
-            resolver.function(WINRT_MANAGED_PROJECTION_STATE_ACCESS_FQ_NAME, "winRTManagedProjectionState", emptyList(), "io.github.composefluent.winrt.runtime.WinRTManagedProjectionState?"),
-        ) ?: abortCallSiteLowering()
-    }
-
     private val nativeProjectionInput by lazy {
         resolver.classSymbol(FqName("io.github.composefluent.winrt.runtime.WinRTNativeProjectionInput"))
     }
@@ -482,7 +463,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         val marshaler = "$WINRT_PROJECTION_MARSHALER_FQ_NAME?"
         resolver.topLevelFunction(
             WINRT_RUNTIME_PACKAGE_FQ_NAME, "endProjectedInterfaceCallJvm",
-            listOf("kotlin.Any?", marshaler, marshaler, "$WINRT_COM_OBJECT_REFERENCE_FQ_NAME?"),
+            listOf("kotlin.Any?", "$MANAGED_CALL?", marshaler, "$WINRT_COM_OBJECT_REFERENCE_FQ_NAME?"),
             "kotlin.Unit",
         )
     }
@@ -3987,8 +3968,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 val platformAbi = platformAbi ?: return null
                 val nullPointer = platformAbiStaticProperty(builder, platformAbiNullPointerGetter)
                     ?: return null
-                val hasDirectManagedStateAccess = stableValue.type.classOrNull
-                    ?.hasSupertype(WINRT_MANAGED_PROJECTION_STATE_ACCESS_FQ_NAME) == true
+                val callClass = resolver.classSymbol(FqName(MANAGED_CALL)) ?: return null
+                val callAbi = callClass.propertyGetter("abi") ?: return null
+                val callType = callClass.owner.defaultType
                 val marshalerType = marshalerClass.defaultType
                 val nullableMarshalerType = marshalerType.makeNullable()
                 val address = irTemporary(
@@ -3998,7 +3980,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
                 )
                 val callLease = irTemporary(
-                    builder.irNull(nullableMarshalerType),
+                    builder.irNull(callType.makeNullable()),
                     nameHint = "managedProjectedCallLease",
                     isMutable = true,
                     origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
@@ -4026,38 +4008,16 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     resultType = pluginContext.irBuiltIns.unitType,
                 ) {
                     fun prepareManagedInput(): IrExpression = builder.irBlock(resultType = pluginContext.irBuiltIns.booleanType) {
-                        val managedState = if (hasDirectManagedStateAccess) {
-                            irTemporary(
-                                resolver.memberCall(
-                                    builder,
-                                    winRTManagedProjectionStateAccessor,
-                                    nonNullManagedValue(),
-                                    emptyList(),
-                                ),
-                                nameHint = "managedProjectionState",
-                                isMutable = false,
-                                origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
-                            )
-                        } else {
-                            null
-                        }
-                        fun managedCall(symbol: IrSimpleFunctionSymbol): IrExpression {
-                            val arguments = buildList {
-                                add(builder.irGet(stableValue))
-                                managedState?.let { add(builder.irGet(it)) }
-                                add(builder.irGet(typeHandle))
-                            }
-                            return resolver.topLevelCall(builder, symbol, arguments)
-                        }
-                        +builder.irSet(callLease.symbol, managedCall(
-                            if (managedState == null) tryAcquireWinRTManagedProjectionCallLease else tryAcquireWinRTManagedProjectionCallLeaseWithState,
+                        +builder.irSet(callLease.symbol, resolver.topLevelCall(
+                            builder, beginManagedProjectionCall, listOf(nonNullManagedValue(), builder.irGet(typeHandle)),
                         ))
                         +builder.irIfNull(
                             type = pluginContext.irBuiltIns.booleanType,
                             subject = builder.irGet(callLease),
                             thenPart = builder.irBlock(resultType = pluginContext.irBuiltIns.booleanType) {
-                                +builder.irSet(address.symbol, managedCall(
-                                    if (managedState == null) tryBorrowWinRTManagedProjectionAbi else tryBorrowWinRTManagedProjectionAbiWithState,
+                                +builder.irSet(address.symbol, resolver.topLevelCall(
+                                    builder, tryBorrowWinRTManagedProjectionAbi,
+                                    listOf(builder.irGet(stableValue), builder.irGet(typeHandle)),
                                 ))
                                 +builder.irCall(isNullPointer).apply {
                                     arguments[0] = builder.irGetObject(platformAbi)
@@ -4066,7 +4026,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             },
                             elsePart = builder.irBlock(resultType = pluginContext.irBuiltIns.booleanType) {
                                 +builder.irSet(address.symbol, resolver.memberCall(
-                                    builder, winRTProjectionMarshalerAbiGetter, nonNullMarshaler(callLease), emptyList(),
+                                    builder, callAbi, builder.irAs(builder.irGet(callLease), callType), emptyList(),
                                 ))
                                 +builder.irBoolean(false)
                             },
@@ -4163,8 +4123,8 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     ),
                     elsePart = resolver.topLevelCall(
                         builder,
-                        releaseWinRTManagedProjectionCallLease,
-                        listOf(nonNullMarshaler(callLease), nonNullManagedValue()),
+                        endManagedProjectionCall,
+                        listOf(builder.irAs(builder.irGet(callLease), callType), nonNullManagedValue()),
                     ),
                 )
                 +builder.irTry(
@@ -4843,17 +4803,6 @@ private fun IrClassSymbol.rawComPtrConstructor(): IrConstructorSymbol? =
             parameters.drop(1).all { parameter -> parameter.defaultValue != null }
     }?.symbol
 
-private fun IrClassSymbol.hasSupertype(
-    fqName: FqName,
-    visited: MutableSet<IrClassSymbol> = mutableSetOf(),
-): Boolean {
-    if (!visited.add(this)) return false
-    if (owner.fqNameWhenAvailable == fqName) return true
-    return owner.superTypes.any { type ->
-        type.classOrNull?.hasSupertype(fqName, visited) == true
-    }
-}
-
 private val WINRT_RUNTIME_PACKAGE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime")
 private val WINRT_COM_OBJECT_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComObjectReference")
 private val WINRT_NATIVE_SCALAR_SCRATCH_FRAME_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeScalarScratchFrame")
@@ -4862,8 +4811,7 @@ private val WINRT_NATIVE_HSTRING_REFERENCE_FRAME_FQ_NAME = FqName("io.github.com
 private val WINRT_NATIVE_STRING_MARSHALLER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.NativeStringMarshaller")
 private val WINRT_PLATFORM_ABI_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.PlatformAbi")
 private val WINRT_PLATFORM_API_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTPlatformApi")
-private val WINRT_MANAGED_PROJECTION_STATE_ACCESS_FQ_NAME =
-    FqName("io.github.composefluent.winrt.runtime.WinRTManagedProjectionStateAccess")
+private const val MANAGED_CALL = "io.github.composefluent.winrt.runtime.ManagedProjectionCall"
 private val WINRT_PROJECTION_MARSHALER_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTProjectionMarshaler")
 private val WINRT_IUNKNOWN_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.IUnknownReference")
 private val WINRT_INSPECTABLE_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.InspectableReference")
