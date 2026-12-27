@@ -15,7 +15,11 @@ class WeakReference<T : Any>(
     private var nativeWeakReference = target?.let { WeakReferenceInterop.tryCreateNativeWeakReference(it) }
     // Managed-only targets can expire without a COM lookup. During a mutation
     // or native resolve the published lock also serializes reentrant callbacks.
-    private val targetAccess = atomic<Any?>(if (nativeWeakReference == null) ManagedOnly else null)
+    private val targetAccess = atomic<Any?>(null)
+
+    init {
+        if (nativeWeakReference == null) targetAccess.value = ManagedOnly
+    }
 
     private object ManagedOnly
     internal object PreviouslyAccessed
@@ -174,7 +178,10 @@ internal object WeakReferenceInterop {
         val winrtObject = target as? IWinRTObject
         if (winrtObject?.hasUnwrappableNativeObject == true) {
             return try {
-                winrtObject.nativeObject.tryGetProjectedWeakReference()
+                if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
+                    val weak = target.withLeasedObjectPointer { readAgileEventWeakReference(it) }
+                    ComWrappersSupport.projectOwnedWeakReference(weak, projectedWeakReferenceType)
+                } else winrtObject.nativeObject.tryGetProjectedWeakReference()
             } finally {
                 winRTKeepAlive(target)
             }

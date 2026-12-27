@@ -721,3 +721,5 @@ expect object WinRTPlatformApi {
 inline fun WinRTPlatformApi.checkSucceededRaw(result: Int) {
     HResult(result).requireSuccess()
 }
+
+internal expect fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject?

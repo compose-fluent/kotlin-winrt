@@ -9,6 +9,11 @@ internal expect abstract class ComFinalizationOwner() {
     internal fun releaseFinalizerOwnedLocalPointer(pointer: RawAddress, identity: RawAddress)
 }
 
+internal fun releaseTemporaryDelegatePointer(pointer: RawAddress) {
+    if (ReferenceTrackerManager.isCollecting && ReferenceTrackerManager.deferAgilePointer(pointer)) return
+    WinRTPlatformApi.releaseRaw(pointer)
+}
+
 // Explicit releases wait for the tracking walk, never for a GC waiter.
 internal inline fun releaseAfterTracking(crossinline release: () -> Unit) {
     if (ReferenceTrackerManager.isCollecting && ReferenceTrackerManager.deferFinalizerRelease { release() }) return

@@ -127,7 +127,12 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     }
 
     @kotlin.concurrent.Volatile
-    private var _nativeObject: T? = nativeObject
+    private var _nativeObject: T? = null
+
+    init {
+        if (nativeObject != null) _nativeObject = nativeObject
+    }
+
     @PublishedApi internal var embeddedPointerBits = 0L
         private set
     private val embeddedLeases = atomic(0)
@@ -160,8 +165,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
 
     internal fun initializeFusedOwner(bits: Long, canonical: Boolean) {
         embeddedPointerBits = bits
-        embeddedRegistration.value = if (canonical) UnpublishedCanonicalEmbeddedRegistration
-            else UnpublishedEmbeddedRegistration
+        if (canonical) embeddedRegistration.value = UnpublishedCanonicalEmbeddedRegistration
     }
 
     final override var nativeObject: T
@@ -185,11 +189,15 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     internal val hasVerifiedCanonicalIdentity: Boolean
         get() = embeddedRegistration.value === UnpublishedCanonicalEmbeddedRegistration
 
-    internal val isFusedUnpublished: Boolean get() = embeddedRegistration.value.isUnpublishedRegistration()
+    // A null registration belongs to the constructor only for a fused pointer.
+    private fun Any?.isUnpublishedFused() =
+        embeddedPointerBits != 0L && (this == null || this === UnpublishedCanonicalEmbeddedRegistration)
+
+    internal val isFusedUnpublished: Boolean get() = embeddedRegistration.value.isUnpublishedFused()
 
     internal fun transferFusedToIdentity(): Boolean {
         val old = embeddedRegistration.value
-        return old.isUnpublishedRegistration() && embeddedRegistration.compareAndSet(old, this)
+        return old.isUnpublishedFused() && embeddedRegistration.compareAndSet(old, this)
     }
 
     // The shard lock can call this while a materializer waits for the shard.
@@ -202,7 +210,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
                     val cleaner = registerEmbeddedPointer(this, RawAddress(embeddedPointerBits))
                     if (embeddedRegistration.compareAndSet(this, cleaner)) return
                     disarmEmbeddedPointer(cleaner)
-                } else if (embeddedRegistration.compareAndSet(this, UnpublishedEmbeddedRegistration)) {
+                } else if (embeddedRegistration.compareAndSet(this, null)) {
                     return
                 }
                 continue
@@ -214,11 +222,11 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     }
 
     internal fun persistFusedIfUnpublished() {
-        val old = embeddedRegistration.value ?: return
-        if (old.isUnpublishedRegistration()) persistRegistration(old)
+        val old = embeddedRegistration.value
+        if (old.isUnpublishedFused()) persistRegistration(old)
     }
 
-    private fun persistRegistration(old: Any) {
+    private fun persistRegistration(old: Any?) {
         val cleaner = registerEmbeddedPointer(this, RawAddress(embeddedPointerBits))
         if (!embeddedRegistration.compareAndSet(old, cleaner)) disarmEmbeddedPointer(cleaner)
     }
@@ -241,7 +249,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
                     reference = candidate
                     break
                 }
-                if (current.isUnpublishedRegistration()) {
+                if (current.isUnpublishedFused()) {
                     persistFusedIfUnpublished()
                     continue
                 }

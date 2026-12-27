@@ -150,6 +150,32 @@ internal actual fun constructGeneratedDelegate(
 ): WinRTGeneratedDelegateReference =
     constructDelegateWithOwner(createProjectedResultOwner(pointer, interfaceId, policy), factory)
 
+private val temporaryShells = ThreadLocal.withInitial(::JvmTemporaryDelegateShell)
+
+private class JvmTemporaryDelegateShell {
+    private var type: WinRTTemporaryDelegateInvocation? = null
+    private var spare: WinRTGeneratedDelegateReference? = null
+    private var otherType: WinRTTemporaryDelegateInvocation? = null
+    private var otherSpare: WinRTGeneratedDelegateReference? = null
+
+    fun take(invocation: WinRTTemporaryDelegateInvocation): WinRTGeneratedDelegateReference? {
+        if (type === invocation) return spare.also { spare = null }
+        if (otherType !== invocation) return null
+        return otherSpare.also { otherSpare = null }
+    }
+
+    fun keep(invocation: WinRTTemporaryDelegateInvocation, value: WinRTGeneratedDelegateReference) {
+        if (type !== invocation) {
+            if (spare != null) {
+                otherType = type
+                otherSpare = spare
+            }
+            type = invocation
+        }
+        spare = value
+    }
+}
+
 internal actual fun constructUnpublishedGeneratedDelegate(
     pointer: RawComPtr, interfaceId: Guid,
     invocation: WinRTTemporaryDelegateInvocation?,
@@ -162,7 +188,9 @@ internal actual fun constructUnpublishedGeneratedDelegate(
         ComWrappersSupport.withProjectionFailureCleanup(raw) { ComThreadingSupport.isFreeThreaded(pointer) }
     if (!agile) return constructGeneratedDelegate(pointer, interfaceId, WinRTObjectReferenceMarshalingType.Standard, factory)
     return ComWrappersSupport.withProjectionFailureCleanup(raw) {
-        factory(null).also { it.bind(pointer, invocation != null) }
+        val previous = if (invocation != null && invocation.reusesUnobservedShells) temporaryShells.get().take(invocation) else null
+        if (previous != null) previous.also { it.rebindUnpublishedShell(pointer) }
+        else factory(null).also { it.bind(pointer, invocation != null) }
     }
 }
 
@@ -178,8 +206,10 @@ internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership(
 }
 
 internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
+    val reserved = invocation != null && directOwner == null
+    if (removed && reserved && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
     try {
-        if (invocation != null && directOwner == null) endDelegateCall()
+        if (reserved) endDelegateCall()
     } finally {
         if (removed || privateAfterClear()) close()
     }
@@ -189,6 +219,21 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     WinRTProjectedReference(owner as ComPtr?) {
     private val leases = atomic(UNBOUND)
     private var raw = PlatformAbi.nullComPtr
+
+    // Retirement under the identity lock proved that nobody observed this
+    // wrapper. Keep only its private reservation across calls, never a COM count.
+    internal fun retireForReuse(invocation: WinRTTemporaryDelegateInvocation): Boolean {
+        if (delegateBinding !== UnpublishedBinding || leases.value != 1) return false
+        val previous = raw
+        raw = PlatformAbi.nullComPtr
+        temporaryShells.get().keep(invocation, this)
+        releaseTemporaryDelegatePointer(previous.asRawAddress())
+        return true
+    }
+
+    internal fun rebindUnpublishedShell(pointer: RawComPtr) {
+        raw = pointer
+    }
 
     internal fun bind(pointer: RawComPtr, reserve: Boolean) {
         check(directOwner == null && changeDelegateBinding(null, UnpublishedBinding)) { "Delegate already bound." }

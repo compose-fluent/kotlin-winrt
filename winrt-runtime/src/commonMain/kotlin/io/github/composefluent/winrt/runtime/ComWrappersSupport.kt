@@ -789,11 +789,11 @@ object ComWrappersSupport {
 
     @PublishedApi
     internal fun constructTemporaryDelegate(
-        pointer: RawAddress, key: Long, invocation: WinRTTemporaryDelegateInvocation,
+        pointer: RawAddress, key: Long, policy: WinRTObjectReferenceMarshalingType, invocation: WinRTTemporaryDelegateInvocation,
     ): WinRTGeneratedDelegateReference = if (supportsConditionalRcwPublication && key == pointer.value) {
-        constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation, factory = invocation.factory)
+        constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation, policy, factory = invocation.factory)
     } else {
-        constructGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, invocation.factory)
+        constructGeneratedDelegate(pointer.asRawComPtr(), invocation.type.interfaceId, policy, invocation.factory)
     }
 
     // Null gives the caller exclusive responsibility for retiring the scoped identity.
@@ -884,20 +884,27 @@ object ComWrappersSupport {
         return create(key, directKey, policy)
     }
 
-    internal fun projectOwnedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? {
+    // Keep the miss shared by the fused and materialized callers. A single
+    // caller lets LLVM fold the entire publication frame back into the hit.
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun projectOwnedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? {
         if (pointer == RawAddress.Null) return null
+        return reuseOwnedWeakReference(pointer, type) ?: projectWeakReferenceMiss(pointer, type)
+    }
+
+    private fun reuseOwnedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? {
         val cached = withProjectionFailureCleanup(pointer) { hotRcwCandidate(pointer.value) }
         if (cached is SingleInterfaceOptimizedObject && cached.primaryTypeHandle === type &&
-            !cached.nativeObject.isDisposed
+            !cached.isObjectDisposed
         ) {
             WinRTPlatformApi.releaseRaw(pointer)
             return cached
         }
-        return projectUncachedWeakReference(pointer, type)
+        return null
     }
 
     // Keep construction and publication roots off the Native cache-hit frame.
-    private fun projectUncachedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
+    internal fun projectUncachedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
         findOrCreateOwnedReference(pointer, type) { key, directKey, policy ->
             val reference = IUnknownReference(pointer.asRawComPtr(), type.interfaceId, policy,
                 unpublished = useTableOwnedDelegateResults && key == directKey)
@@ -921,14 +928,16 @@ object ComWrappersSupport {
 
     @PublishedApi
     internal inline fun lookupTemporaryDelegateAfterHint(
-        pointer: RawAddress, type: WinRTTypeHandle, candidate: Any?, onIdentity: (Long) -> Unit,
+        pointer: RawAddress, type: WinRTTypeHandle, candidate: Any?,
+        onIdentity: (Long, WinRTObjectReferenceMarshalingType) -> Unit,
     ): Any? {
         val directKey = pointer.value
         val cached = withProjectionFailureCleanup(pointer) {
             val direct = candidate ?: pendingTemporaryDelegate(directKey)
             (if (direct != null) validateTemporaryDelegateHint(directKey, direct, type) else null) ?: run {
-                val key = rcwCacheKey(pointer)
-                onIdentity(key)
+                var policy = WinRTObjectReferenceMarshalingType.Unknown
+                val key = probeIdentityAndAgility(pointer) { policy = it }
+                onIdentity(key, policy)
                 findTypedRcwAfterDirectMiss(key, directKey, type)
             }
         }
@@ -2106,16 +2115,65 @@ object ComWrappersSupport {
         return if (cache is CompactCallOwner) cache.beginCall(iid) else cache.tryAcquireCallLease(value, iid)
     }
 
-    @OptIn(ExperimentalAtomicApi::class)
-    private fun getOrCreateOwnedHosts(
+    @Suppress("NOTHING_TO_INLINE")
+    private inline fun getOrCreateOwnedHosts(
         value: WinRTManagedProjectionLifetimeOwner,
         initialMetadataKey: CcwMetadataKey,
         allowCompact: Boolean,
         firstInterfaceId: Guid?,
     ): CachedCcwHosts {
+        if (allowCompact && initialMetadataKey.isDefault && useCompactManagedCcwOwner &&
+            value is WinRTCompiledProjectionLifetimeOwner && value.winRTReadManagedProjectionBinding() == null
+        ) {
+            tryPublishFreshCompactOwner(value, firstInterfaceId)?.let { return it }
+        }
+        return lockedOwnedHosts(value, initialMetadataKey, allowCompact, firstInterfaceId)
+    }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private fun tryPublishFreshCompactOwner(
+        value: WinRTCompiledProjectionLifetimeOwner, firstInterfaceId: Guid?,
+    ): CompactCallOwner? {
+        // Only immutable layouts can be speculatively constructed. A user factory
+        // must run exactly once, and a Cleaner must be attached under the owner lock.
+        if (value is WinRTComposableObject || value is IWinRTObject ||
+            value is ComObjectReference || value is WinRTProjectedDelegate
+        ) return null
+        val epoch = ccwHostCacheGeneration.load()
+        val definition = CcwFactoryRegistry.findRegistration(value).augmentedStaticDefinition ?: return null
+        val fresh = createCompactManagedCcwOwner(value, definition, firstInterfaceId) ?: return null
+        fresh.generation = epoch
+        var linked = false
+        try {
+            val registration = createManagedProjectionCcwFinalizationRegistration(value, fresh)
+            ManagedProjectionCcwRegistry.register(fresh, registration)
+            linked = true
+            if (value.winRTCompareAndSetManagedProjectionBinding(null, fresh)) {
+                return fresh
+            }
+        } catch (failure: Throwable) {
+            if (linked) ManagedProjectionCcwRegistry.release(fresh) else fresh.releaseCacheRoots()
+            throw failure
+        }
+        ManagedProjectionCcwRegistry.release(fresh)
+        return null
+    }
+
+    @OptIn(ExperimentalAtomicApi::class)
+    private fun lockedOwnedHosts(
+        value: WinRTManagedProjectionLifetimeOwner, initialMetadataKey: CcwMetadataKey,
+        allowCompact: Boolean, firstInterfaceId: Guid?,
+    ): CachedCcwHosts {
         return withObjectReferenceLock(value) {
             val currentGeneration = ccwHostCacheGeneration.load()
-            val slot = value.winRTReadManagedProjectionBinding()
+            var slot = value.winRTReadManagedProjectionBinding()
+            // A noncompact request can race a compact publisher that never takes
+            // this lock. Reserve the state before invoking any factory or Cleaner.
+            if (slot == null && value is WinRTCompiledProjectionLifetimeOwner) {
+                val reserved = WinRTManagedProjectionState()
+                slot = if (value.winRTCompareAndSetManagedProjectionBinding(null, reserved)) reserved
+                    else value.winRTReadManagedProjectionBinding()
+            }
             if (slot is CachedCcwHosts && slot.isLive(currentGeneration)) return@withObjectReferenceLock slot
             val state = slot as? WinRTManagedProjectionState
             state?.ownedBinding?.let { current ->
@@ -2663,7 +2721,7 @@ object ComWrappersSupport {
         pointer: RawAddress, key: Long, direct: Long, construct: FusedRuntimeClassConstructor,
         cache: Boolean, type: WinRTTypeHandle?, expected: KClass<*>? = null,
     ): Any {
-        val candidate = withProjectionFailureCleanup(pointer) { construct.construct(pointer.value, key == direct) }
+        val candidate = withProjectionFailureCleanup(pointer) { construct.construct(pointer.value, false) }
         try {
             val winner = publishCacheableRcw(candidate, key, direct, type, expected, discardLoser = cache)
             if (cache && winner !== candidate && !candidate.isObjectDisposed) candidate.closeFusedEmbeddedIfUnpublished()
@@ -2794,16 +2852,39 @@ object ComWrappersSupport {
 
     internal open class CachedCcwHosts(value: Any) :
         ManagedProjectionCcwCleanup(value as? WinRTManagedProjectionLifetimeOwner), WinRTManagedProjectionAbiSource, CcwEventOwner {
-        private val defaultHost = atomic<WinRTInspectableComObject?>(null)
-        @kotlin.concurrent.Volatile
-        private var projectionState: WinRTManagedProjectionState? = null
-        @kotlin.concurrent.Volatile
-        private var slowState: CachedCcwSlowState? = null
+        // Promotion is one-way. A concurrent host removal must follow the host
+        // into the promoted state, never replace that state with null.
+        private val stateOrHost = atomic<Any?>(null)
+        private val slowState get() = stateOrHost.value as? CachedCcwSlowState
+        private val defaultHost: WinRTInspectableComObject?
+            get() = when (val value = stateOrHost.value) {
+                is CachedCcwSlowState -> value.host.value
+                else -> value as? WinRTInspectableComObject
+            }
+
+        private fun clearHost(): WinRTInspectableComObject? {
+            while (true) {
+                val value = stateOrHost.value ?: return null
+                if (value is CachedCcwSlowState) return value.host.getAndSet(null)
+                if (stateOrHost.compareAndSet(value, null)) return value as WinRTInspectableComObject
+            }
+        }
+
+        protected var lastLease: CompactCallLease?
+            get() = slowState?.lastLease
+            set(value) { slowStateOrCreate().lastLease = value }
+
+        protected fun readCompactObserver(): Any? = slowState?.compactObserver
+
+        protected fun writeCompactObserver(value: Any?) {
+            if (value == null) slowState?.compactObserver = null
+            else slowStateOrCreate().compactObserver = value
+        }
 
         fun initialize(key: CcwMetadataKey, value: Any, registration: CcwRegistrationResolution, definition: WinRTCcwDefinition?) {
             val host = createHost(key, value, registration, definition)
-            if (key.isDefault) defaultHost.value = host
-            else slowState = CachedCcwSlowState(specializedHosts = mutableMapOf(key to host))
+            if (key.isDefault) stateOrHost.value = host
+            else stateOrHost.value = CachedCcwSlowState(specializedHosts = mutableMapOf(key to host))
         }
 
         // Written before volatile publication. Registry unlink invalidates even
@@ -2823,16 +2904,16 @@ object ComWrappersSupport {
             if (registered) tryBorrowAbi(IID.IInspectable) else RawAddress.Null
 
         fun attachProjectionState(state: WinRTManagedProjectionState) {
-            projectionState = state
+            slowStateOrCreate().projectionState = state
         }
 
         fun contains(metadataKey: CcwMetadataKey): Boolean =
-            if (metadataKey.isDefault) defaultHost.value != null || compactLifetime != null
+            if (metadataKey.isDefault) defaultHost != null || compactLifetime != null
             else get(metadataKey) != null
 
         private fun defaultHostOrNull(): WinRTInspectableComObject? =
-            defaultHost.value ?: compactLifetime?.hostOrNull()?.also { host ->
-                defaultHost.compareAndSet(null, host)
+            defaultHost ?: compactLifetime?.hostOrNull()?.also { host ->
+                if (!stateOrHost.compareAndSet(null, host)) slowState?.let { it.host.compareAndSet(null, host) }
             }
 
         fun tryAcquireCompactAbi(iidLow: Long, iidHigh: Long, value: Any): RawAddress =
@@ -2887,7 +2968,7 @@ object ComWrappersSupport {
             val state = slowStateOrCreate()
             return state.lock.withLock {
                 if (metadataKey.isDefault) {
-                    defaultHost.value ?: createHost(metadataKey, value).also { defaultHost.value = it }
+                    defaultHost ?: createHost(metadataKey, value).also { state.host.value = it }
                 } else {
                     val hosts = state.specializedHosts
                         ?: mutableMapOf<CcwMetadataKey, WinRTInspectableComObject>().also {
@@ -2917,13 +2998,13 @@ object ComWrappersSupport {
         }
 
         fun remove(metadataKey: CcwMetadataKey) {
-            projectionState?.invalidateBorrowedAbi(this)
+            slowState?.projectionState?.invalidateBorrowedAbi(this)
             // The default host is stored independently of the specialized-host map.  Cleanup of
             // the ordinary CCW path must not allocate the slow state (and its lock) just to clear
             // that slot; the slow state is only needed when an array/declaration-specific host
             // has actually been requested.
             if (metadataKey.isDefault) {
-                defaultHost.value = null
+                clearHost()
                 return
             }
             val state = slowStateOrCreate()
@@ -2936,8 +3017,8 @@ object ComWrappersSupport {
         }
 
         override fun releaseCacheRoots() {
-            val attached = projectionState
-            projectionState = null
+            val attached = slowState?.projectionState
+            slowState?.projectionState = null
             attached?.detachBinding(this)
             val specializedHosts = slowState?.let { state ->
                 state.activeLock?.withLock {
@@ -2951,10 +3032,10 @@ object ComWrappersSupport {
             val compact = compactLifetime
             if (compact != null) {
                 // The compact owner releases the baseline even after host adoption.
-                defaultHost.value = null
+                clearHost()
                 compact.releaseBaseline()
             } else {
-                defaultHost.getAndSet(null)?.releaseInitialReference()
+                clearHost()?.releaseInitialReference()
             }
             specializedHosts?.forEach(WinRTInspectableComObject::releaseInitialReference)
         }
@@ -2971,23 +3052,24 @@ object ComWrappersSupport {
         }
 
         override fun tryBorrowAbi(interfaceId: Guid): RawAddress =
-            defaultHost.value?.tryBorrowCachedAbi(interfaceId) ?: RawAddress.Null
+            defaultHost?.tryBorrowCachedAbi(interfaceId) ?: RawAddress.Null
 
         override fun tryAcquireCallLease(
             knownManagedValue: Any,
             interfaceId: Guid,
         ): WinRTProjectionMarshaler? =
-            defaultHost.value?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
+            defaultHost?.tryAcquireCachedCallLease(interfaceId, knownManagedValue)
 
         override fun eventTables(create: Boolean): CcwEventTables? =
             if (create) slowStateOrCreate() else slowState
 
         private fun slowStateOrCreate(): CachedCcwSlowState {
-            slowState?.let { return it }
-            return ComWrappersSupport.ccwSlowStateCreationLock.withLock {
-                slowState ?: CachedCcwSlowState().also { created ->
-                    slowState = created
-                }
+            while (true) {
+                val old = stateOrHost.value
+                if (old is CachedCcwSlowState) return old
+                val created = CachedCcwSlowState()
+                created.host.value = old as? WinRTInspectableComObject
+                if (stateOrHost.compareAndSet(old, created)) return created
             }
         }
 
@@ -3001,6 +3083,11 @@ object ComWrappersSupport {
     private class CachedCcwSlowState(
         var specializedHosts: MutableMap<CcwMetadataKey, WinRTInspectableComObject>? = null,
     ) : CcwEventTables() {
+        val host = atomic<WinRTInspectableComObject?>(null)
+        @kotlin.concurrent.Volatile var projectionState: WinRTManagedProjectionState? = null
+        @kotlin.concurrent.Volatile var lastLease: CompactCallLease? = null
+        @kotlin.concurrent.Volatile var compactObserver: Any? = null
+
         // An event-only publisher needs no platform lock. All weak slots and specialized
         // hosts are installed under this lock, so a read or final cleanup can skip it
         // while it is absent. A pre-populated specialized host starts with its lock.

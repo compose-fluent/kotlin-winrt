@@ -615,6 +615,7 @@ private val runtimeCleaner: Cleaner by lazy { Cleaner.create() }
 // off the pointer queue lets the COM workers batch adjacent Releases.
 private object ProjectionCleanupQueue {
     val queue = ReferenceQueue<Any>()
+    val finalizable = ConcurrentHashMap.newKeySet<FinalizableProjection>()
 
     init {
         Thread.ofPlatform().daemon().inheritInheritableThreadLocals(false)
@@ -623,7 +624,11 @@ private object ProjectionCleanupQueue {
                     try {
                         when (val node = queue.remove()) {
                             is ManagedProjectionCcwCleanup -> node.invoke()
-                            else -> (node as FinalizableProjection).cleanup.invoke()
+                            is FinalizableProjection -> {
+                                finalizable.remove(node)
+                                node.cleanup.get()?.invoke()
+                            }
+                            else -> error("Unexpected projection reference")
                         }
                     } catch (_: InterruptedException) {
                         // Process-wide service, like the reference reclaimer.
@@ -636,19 +641,32 @@ private object ProjectionCleanupQueue {
 // The intrusive registry already roots each cleanup until reset or reclamation.
 // Share its weak referent with the compact slot. A resurrectable owner must
 // instead wait for phantom reachability before dropping its native baseline.
-private class FinalizableProjection(target: Any, val cleanup: ManagedProjectionCcwCleanup) :
+private class FinalizableProjection(target: Any, val cleanup: WeakReference<ManagedProjectionCcwCleanup>) :
     PhantomReference<Any>(target, ProjectionCleanupQueue.queue)
 
 internal actual abstract class PlatformProjectionCleanup actual constructor(target: Any?) :
     WeakReference<Any>(target, if (target == null || hasFinalizer.get(target.javaClass)) null else ProjectionCleanupQueue.queue) {
-    private val finalization = if (target != null && hasFinalizer.get(target.javaClass))
-        FinalizableProjection(target, this as ManagedProjectionCcwCleanup) else null
+    init {
+        if (target != null && hasFinalizer.get(target.javaClass)) {
+            // The registry roots the cleanup until unlink. A reset can drop it early.
+            ProjectionCleanupQueue.finalizable.add(FinalizableProjection(target, WeakReference(this as ManagedProjectionCcwCleanup)))
+        }
+    }
 }
 
 internal actual fun createManagedProjectionCcwFinalizationRegistration(
     target: Any,
     resource: ManagedProjectionCcwCleanup,
 ): Any = resource.also { Reference.reachabilityFence(target) }
+
+@InternalWinRTApi
+fun winRTManagedBindingHandle(owner: KClass<*>): java.lang.invoke.VarHandle =
+    java.lang.invoke.MethodHandles.privateLookupIn(owner.java, java.lang.invoke.MethodHandles.lookup())
+        .findVarHandle(owner.java, "__kotlinWinRTManagedProjectionBinding", Any::class.java)
+
+@InternalWinRTApi
+fun winRTCompareManagedBinding(handle: java.lang.invoke.VarHandle, owner: Any, expected: Any?, update: Any?): Boolean =
+    handle.compareAndSet(owner, expected, update)
 
 internal actual fun armCompactCcwCollection(registration: Any?): Boolean = false
 

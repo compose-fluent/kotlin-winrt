@@ -115,7 +115,7 @@ internal actual class RcwIdentityMap actual constructor() {
         // can reenter the map, acquire the object lock or return a different owner.
         if (target !is WinRTObjectBase<*> && target !is InspectableReference) return false
         if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
-            if (target.embeddedPointerBits != key || !target.isFusedUnpublished) return false
+            if (target.embeddedPointerBits != key) return false
             return withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, null) }
         }
         val reference = target.nativeObject

@@ -128,7 +128,9 @@ abstract class WinRTTemporaryDelegateInvocation protected constructor(
 
     /** Returns the ABI-owned getter result. Zero takes the source expression's null branch. */
     @Suppress("NOTHING_TO_INLINE")
-    inline fun readOwnedPointer(receiver: IWinRTObject, slot: Int): Long = readOwnedReference(receiver.nativeObject, slot)
+    inline fun readOwnedPointer(receiver: IWinRTObject, slot: Int): Long =
+        if (receiver is WinRTObjectBase<*>) winRTReadOwnedInterfaceGetter(receiver, slot).value
+        else readOwnedReference(receiver.nativeObject, slot)
 
     @PublishedApi
     internal fun readOwnedReference(reference: ComObjectReference, slot: Int): Long =
@@ -180,9 +182,13 @@ abstract class WinRTTemporaryDelegateInvocation protected constructor(
     ): R {
         val raw = RawAddress(pointer)
         var key = pointer
-        val cached = ComWrappersSupport.lookupTemporaryDelegateAfterHint(raw, type, candidateHint) { key = it }
+        var policy = WinRTObjectReferenceMarshalingType.Unknown
+        val cached = ComWrappersSupport.lookupTemporaryDelegateAfterHint(raw, type, candidateHint) { identity, marshaling ->
+            key = identity
+            policy = marshaling
+        }
         if (cached != null) return invoke(cached)
-        val candidate = ComWrappersSupport.constructTemporaryDelegate(raw, key, this)
+        val candidate = ComWrappersSupport.constructTemporaryDelegate(raw, key, policy, this)
         val published = ComWrappersSupport.publishTemporaryDelegate(key, pointer, type, candidate)
         if (published != null) return invoke(published)
         return scoped(key, candidate)

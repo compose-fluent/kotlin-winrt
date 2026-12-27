@@ -9,6 +9,39 @@ import kotlin.test.assertTrue
 @OptIn(InternalWinRTApi::class)
 class ManagedProjectionCcwLifetimeTest {
     @Test
+    fun state_promotion_racing_first_publication_preserves_the_winning_owner() {
+        if (!useCompactManagedCcwOwner) return
+        ComWrappersSupport.clearRegistriesForTests()
+        try {
+            ComWrappersSupport.registerStaticCcwDefinition(Owner::class, compactDefinition())
+            val type = WinRTTypeHandle("test.Owner", interfaceId)
+            val targets = Array<Any>(64) { Owner() }
+            val calls = arrayOfNulls<ManagedProjectionCall>(targets.size)
+            val states = arrayOfNulls<WinRTManagedProjectionState>(targets.size)
+            runReferenceContentionWorkers(2) { worker ->
+                targets.forEachIndexed { index, target ->
+                    if (worker == 0) states[index] = (target as WinRTManagedProjectionLifetimeOwner).winRTManagedProjectionState()
+                    else calls[index] = assertNotNull(beginManagedProjectionCall(target, type))
+                }
+            }
+            targets.forEachIndexed { index, target ->
+                val owner = target as WinRTManagedProjectionLifetimeOwner
+                val state = assertNotNull(states[index])
+                val call = assertNotNull(calls[index])
+                try {
+                    assertTrue(owner.winRTReadManagedProjectionBinding() === state)
+                    assertEquals(call.abi, state.tryBorrowAbi(interfaceId))
+                    assertTrue(!owner.winRTCompareAndSetManagedProjectionBinding(null, call))
+                } finally {
+                    endManagedProjectionCall(call, target)
+                }
+            }
+        } finally {
+            ComWrappersSupport.clearRegistriesForTests()
+        }
+    }
+
+    @Test
     fun direct_slot_publishes_one_identity_and_rejects_retired_readers() {
         if (!useCompactManagedCcwOwner) return
         ComWrappersSupport.clearRegistriesForTests()

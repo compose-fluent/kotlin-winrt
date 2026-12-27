@@ -102,6 +102,11 @@ interface WinRTManagedProjectionStateAccess {
 
 interface WinRTManagedProjectionStateOwner : WinRTManagedProjectionStateAccess
 
+// Only compiler-owned slots can publish a compact owner without a separate
+// finalization hook. Handwritten owners keep serialized registration and attachment.
+@InternalWinRTApi
+interface WinRTCompiledProjectionLifetimeOwner : WinRTManagedProjectionLifetimeOwner
+
 /** Compiler hook implemented only when the owner's exact runtime class is statically known. */
 interface WinRTManagedProjectionTypeOwner : WinRTManagedProjectionStateOwner {
     fun winRTManagedProjectionImplementationType(): KClass<*>
@@ -121,18 +126,28 @@ interface WinRTManagedProjectionLifetimeOwner : WinRTManagedProjectionStateOwner
     @InternalWinRTApi
     fun winRTWriteManagedProjectionBinding(binding: Any)
 
+    // The compatibility writer only accepts published (non-null) bindings.
+    @InternalWinRTApi
+    fun winRTCompareAndSetManagedProjectionBinding(expected: Any?, update: Any?): Boolean =
+        withObjectReferenceLock(this) {
+            if (winRTReadManagedProjectionBinding() !== expected) return@withObjectReferenceLock false
+            if (expected !== update) winRTWriteManagedProjectionBinding(requireNotNull(update))
+            true
+        }
+
     // Explicit consumers can request a stable, detachable state even before
     // publication. Generated calls never invoke this compatibility accessor.
     @OptIn(InternalWinRTApi::class)
     override fun winRTManagedProjectionState(): WinRTManagedProjectionState =
         withObjectReferenceLock(this) {
-            when (val current = winRTReadManagedProjectionBinding()) {
-                is WinRTManagedProjectionState -> current
-                else -> WinRTManagedProjectionState().also { state ->
-                    if (current is ComWrappersSupport.CachedCcwHosts) current.attachStateView(state)
-                    winRTWriteManagedProjectionBinding(state)
-                }
+            var current = winRTReadManagedProjectionBinding()
+            while (current !is WinRTManagedProjectionState) {
+                val state = WinRTManagedProjectionState()
+                if (current is ComWrappersSupport.CachedCcwHosts) current.attachStateView(state)
+                if (winRTCompareAndSetManagedProjectionBinding(current, state)) return@withObjectReferenceLock state
+                current = winRTReadManagedProjectionBinding()
             }
+            current
         }
 }
 

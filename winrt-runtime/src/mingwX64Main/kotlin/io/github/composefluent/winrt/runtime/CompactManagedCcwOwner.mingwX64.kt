@@ -107,6 +107,11 @@ private class CompactManagedOwnerDescriptor(
     val runtimeClassName: String?,
 ) {
     val lock = PlatformLock()
+    val interfaces = Array(shape.interfaceCount) { index ->
+        val iid = shape.recordDefinitions[index].interfaceId
+        CompactInterfaceLayout(iid.abiLowBits, iid.abiHighBits,
+            (shape.inspectableInterfaceIndex - index) * managedComInterfaceObjectSizeBytes)
+    }
     val marshalingType = if (shape.referencesAreAgile) WinRTObjectReferenceMarshalingType.Agile else WinRTObjectReferenceMarshalingType.Unknown
 }
 
@@ -298,6 +303,8 @@ private external fun readAcquireWord(counter: Long): Long
 @GCUnsafeCall("kotlin_winrt_managed_owner_end_borrowed_call")
 private external fun endCompactBorrowedCall(address: Long): Int
 
+private class CompactInterfaceLayout(val low: Long, val high: Long, val inspectableOffset: Long)
+
 private class NativeCompactManagedOwner(
     value: Any,
     primary: Long,
@@ -307,12 +314,12 @@ private class NativeCompactManagedOwner(
     private val address get() = abi.value
     // Compare unboxed words without returning a managed Guid through a
     // Kotlin/Native reference result slot on every projected call.
-    private val firstLow = descriptor.shape.recordDefinitions[firstIndex].interfaceId.abiLowBits
-    private val firstHigh = descriptor.shape.recordDefinitions[firstIndex].interfaceId.abiHighBits
+    private val firstLow = descriptor.interfaces[firstIndex].low
+    private val firstHigh = descriptor.interfaces[firstIndex].high
     override fun matchesFirstIid(iid: Guid) = iid.abiLowBits == firstLow && iid.abiHighBits == firstHigh
 
     override val inspectableAbi: RawAddress = descriptor.shape.inspectableInterfaceIndex.let { index ->
-        if (index < 0) RawAddress.Null else interfacePointer(index)
+        if (index < 0) RawAddress.Null else RawAddress(address + descriptor.interfaces[firstIndex].inspectableOffset)
     }
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)

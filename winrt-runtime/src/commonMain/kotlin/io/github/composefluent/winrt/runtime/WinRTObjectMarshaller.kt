@@ -63,6 +63,9 @@ internal fun borrowDefaultPointerForMarshaling(value: Any?, type: WinRTTypeHandl
 // Only generated native inputs promise an inspectable ABI and a stable native identity.
 @PublishedApi
 internal fun tryBeginInspectableInput(value: Any?): Any? {
+    if (value is WinRTProjectedDelegate && value !is IWinRTObject) {
+        return ProjectedDelegateCcwCache.acquireCallReference(value)
+    }
     if (value !is WinRTObjectBase<*> || value !is WinRTNativeProjectionInput ||
         value is WinRTManagedProjectionStateOwner || value is WinRTComposableObject ||
         value is WinRTProjectedDelegate || !value.hasUnwrappableNativeObject
@@ -80,6 +83,7 @@ internal fun tryBeginInspectableInput(value: Any?): Any? {
 @PublishedApi
 internal fun inspectableInputPointer(reference: Any?): RawAddress = when (reference) {
     is WinRTObjectBase<*> -> RawAddress(reference.embeddedPointerBits)
+    is WinRTInspectableComObject -> reference.initialInspectableReference()
     is ComObjectReference -> reference.embeddedCallPointer.asRawAddress()
     else -> RawAddress.Null
 }
@@ -89,6 +93,7 @@ internal fun endInspectableInput(reference: Any?) {
     if (reference == null) return
     try {
         if (reference is WinRTObjectBase<*>) reference.endFusedEmbeddedCall()
+        else if (reference is WinRTInspectableComObject) reference.releaseCallReference()
         else (reference as ComObjectReference).endEmbeddedCall()
     } finally {
         winRTKeepAlive(reference)

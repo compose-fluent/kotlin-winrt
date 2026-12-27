@@ -18,6 +18,26 @@ class FusedProjectionTest {
         WinRTObjectBase<IInspectableReference>(null, type, bits, canonical, null), WinRTNativeProjectionInput
 
     @Test
+    fun unpublishedRegistrationTransfersOnlyForLiveEmbeddedPointers() {
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, emptyList()))).use { host ->
+            val initial = host.state.currentReferenceCount()
+            for (persist in listOf(false, true)) {
+                val value = Wrapper(checkNotNull(host.tryCreateDetachedReference(iid)).value, false, type)
+                assertTrue(value.isFusedUnpublished)
+                assertTrue(value.transferFusedToIdentity())
+                assertFalse(value.transferFusedToIdentity())
+                assertFalse(value.isFusedUnpublished)
+                value.detachFusedFromIdentity(persist)
+                assertEquals(!persist, value.isFusedUnpublished)
+                if (persist) value.nativeObject.close() else value.closeFusedEmbeddedIfUnpublished()
+                assertTrue(value.isObjectDisposed)
+                assertFalse(value.isFusedUnpublished)
+                assertEquals(initial, host.state.currentReferenceCount())
+            }
+        }
+    }
+
+    @Test
     fun callsAndCacheHitsStayFusedUntilInspection() {
         val getter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) {
             PlatformAbi.writeInt32(it.single() as RawAddress, 42)
@@ -43,6 +63,8 @@ class FusedProjectionTest {
             assertEquals(baseline + 1, host.state.currentReferenceCount())
             assertSame(winner, project { _, _ -> error("Cache miss") })
             assertEquals(42, readFused(winner, 6))
+            assertSame(winner, WeakReference(winner).tryGetTarget())
+            assertFalse(winner.hasMaterializedNativeObject)
             WinRTObjectMarshaller.createInputMarshaler(winner).use { input ->
                 assertEquals(winner.embeddedPointerBits, input.abi.value)
                 assertFalse(winner.hasMaterializedNativeObject)

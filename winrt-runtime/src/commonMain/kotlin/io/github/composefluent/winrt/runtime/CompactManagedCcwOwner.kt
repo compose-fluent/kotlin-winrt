@@ -123,9 +123,6 @@ internal abstract class CompactCallOwner(value: Any, final override val abi: Raw
         override fun close() { retained.getAndSet(null)?.let { owner.endCall(it) } }
     }
 
-    @kotlin.concurrent.Volatile
-    private var last: CompactCallLease? = null
-
     final override fun tryAcquireCallLease(knownManagedValue: Any, interfaceId: Guid): WinRTProjectionMarshaler? =
         tryAcquireCallLease(interfaceId, knownManagedValue)
 
@@ -136,7 +133,7 @@ internal abstract class CompactCallOwner(value: Any, final override val abi: Raw
     internal fun acquireView(interfaceId: Guid): CompactCallLease? {
         val pointer = pointerFor(interfaceId)
         if (pointer == RawAddress.Null) return null
-        val lease = last?.takeIf { it.abi == pointer } ?: CompactCallLease(pointer, this).also { last = it }
+        val lease = lastLease?.takeIf { it.abi == pointer } ?: CompactCallLease(pointer, this).also { lastLease = it }
         return if (acquire()) lease else null
     }
 }

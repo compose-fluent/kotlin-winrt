@@ -481,7 +481,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         val previous = raw
         raw = PlatformAbi.nullComPtr
         TemporaryDelegateShell.keep(invocation, this)
-        releaseAfterTracking { WinRTPlatformApi.releaseRaw(previous.asRawAddress()) }
+        releaseTemporaryDelegatePointer(previous.asRawAddress())
         return true
     }
 

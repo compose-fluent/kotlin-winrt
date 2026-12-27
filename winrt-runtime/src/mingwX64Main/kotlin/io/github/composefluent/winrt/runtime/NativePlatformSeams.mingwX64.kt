@@ -2345,3 +2345,7 @@ internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress 
     if (hr < 0) throwOwnedInterfaceResultFailure(hr, weak, "IWeakReferenceSource.GetWeakReference")
     return weak
 }
+
+@kotlin.native.NoInline
+internal actual fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
+    ComWrappersSupport.projectUncachedWeakReference(pointer, type)

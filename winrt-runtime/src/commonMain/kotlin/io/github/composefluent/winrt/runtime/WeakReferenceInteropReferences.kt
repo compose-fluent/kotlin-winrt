@@ -20,7 +20,7 @@ internal fun ComObjectReference.tryGetWeakReference(): WeakReferenceReference? {
 // CsWinRT's IWeakReferenceSourceMethods.GetWeakReference projects the owned out pointer
 // through MarshalInterface<IWeakReference>.FromAbi and the existing RCW identity cache.
 // IWeakReference is IUnknown-based; this must not use the untyped IInspectable path.
-private val projectedWeakReferenceType = WinRTTypeHandle(
+internal val projectedWeakReferenceType = WinRTTypeHandle(
     projectedTypeName = "WinRT.Interop.IWeakReference",
     interfaceId = IID.IWeakReference,
 )

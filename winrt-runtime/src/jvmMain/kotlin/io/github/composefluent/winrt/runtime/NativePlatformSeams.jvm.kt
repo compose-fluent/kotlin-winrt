@@ -882,3 +882,6 @@ internal fun vtableEntry(pointer: MemorySegment, slot: Int): MemorySegment {
 }
 
 internal fun MemorySegment.asRawAddress(): RawAddress = RawAddress(address())
+
+internal actual fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
+    ComWrappersSupport.projectUncachedWeakReference(pointer, type)

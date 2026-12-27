@@ -10,8 +10,10 @@ internal abstract class ManagedProjectionCcwCleanup(target: Any? = null) :
     PlatformProjectionCleanup(target), () -> Unit {
     internal var previous: ManagedProjectionCcwCleanup? = null
     internal var next: ManagedProjectionCcwCleanup? = null
-    @kotlin.concurrent.Volatile
-    internal var registered = false
+    private val linked = kotlinx.atomicfu.atomic(0)
+    internal var registered: Boolean
+        get() = linked.value != 0
+        set(value) { linked.value = if (value) 1 else 0 }
 
     // Native runs this resource directly on the standard Cleaner queue. Match the
     // stdlib cleanup action exception boundary without allocating a capturing action.
