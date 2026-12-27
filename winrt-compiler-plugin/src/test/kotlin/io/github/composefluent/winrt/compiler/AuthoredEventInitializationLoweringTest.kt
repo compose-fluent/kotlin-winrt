@@ -30,6 +30,9 @@ class AuthoredEventInitializationLoweringTest {
                 private class Empty : Events {
                     private val table = EventRegistrationTokenTable.create<String>()
                     override val event = WinRTEvent<String>(table::addEventHandler, { table.removeEventHandler(it) })
+                    fun addDirect(value: String) = event.add(value)
+                    fun removeDirect(token: windows.foundation.EventRegistrationToken) = event.remove(token)
+                    fun roundTrip() = event.remove(event.add("temporary"))
                     fun values(): String { var text = ""; table.forEachHandler { text += it }; return text }
                     fun effectfulEmpty() = table.forEachHandler(action())
                 }
@@ -76,6 +79,18 @@ class AuthoredEventInitializationLoweringTest {
                     check(tableField.get(untouched) == null)
                     check(untouched.values().isEmpty())
                     check(tableField.get(untouched) == null)
+                    val direct = Empty()
+                    val facade = direct.javaClass.getDeclaredField("event").apply { isAccessible = true }
+                    direct.removeDirect(windows.foundation.EventRegistrationToken())
+                    check(tableField.get(direct) == null && facade.get(direct) == null)
+                    direct.roundTrip()
+                    check(direct.values().isEmpty())
+                    val token = direct.addDirect("a")
+                    direct.addDirect("b")
+                    check(facade.get(direct) == null && direct.values() == "ab")
+                    direct.event -= "b"
+                    direct.event.remove(token)
+                    check(direct.values().isEmpty())
                     untouched.effectfulEmpty(); check(effects == 1); effects = 0
                     val owner = Empty()
                     check(owner.values().isEmpty())
@@ -128,6 +143,12 @@ class AuthoredEventInitializationLoweringTest {
                     assertTrue(calls.none { it.owner.contains("EventRegistrationTokenTable") && it.name == "create" })
                     assertTrue(node.methods.single { it.name == "values" }.instructions.toArray()
                         .filterIsInstance<MethodInsnNode>().none { it.name == "getTable" })
+                    for ((method, target) in listOf("addDirect" to "addEventHandler", "removeDirect" to "removeEventHandler")) {
+                        val invoked = node.methods.single { it.name == method }.instructions.toArray()
+                            .filterIsInstance<MethodInsnNode>()
+                        assertTrue(invoked.any { it.name == target })
+                        assertFalse(invoked.any { it.name == "getEvent" || method == "removeDirect" && it.name == "getTable" })
+                    }
                     assertTrue(node.fields.filter { it.name == "table" || it.name == "event" }
                         .all { it.access and Opcodes.ACC_VOLATILE != 0 })
                 }

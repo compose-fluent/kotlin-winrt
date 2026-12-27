@@ -17,6 +17,123 @@ import java.nio.file.Files
 
 class CallSiteCompilationBoundaryTest {
     @Test
+    fun scoped_activation_requires_exact_binary_factory_and_dispatch_contracts() = inDirectory { root ->
+        val library = compile(root, "activation", """
+            package boundary.activation
+            import io.github.composefluent.winrt.runtime.*
+            @WinRTMetadataType("Test.Value", WinRTMetadataType.Kind.RuntimeClass)
+            @WinRTAbiContract("activation", factory = "ActivationFactory", iidLow = 11, iidHigh = 22)
+            class Value private constructor(ref: IInspectableReference?) : WinRTObjectBase<IInspectableReference>(ref, null) {
+                constructor() : this(null)
+                @WinRTAbiContract("factoryConstructor", 7, factory = "createRaw")
+                constructor(text: String) : this(null)
+                object ActivationFactory {
+                    @PublishedApi internal fun __winrtDirectFactory(): IUnknownReference = TODO()
+                    @PublishedApi @WinRTAbiContract("rawFactory", 7)
+                    internal fun createRaw(text: String): RawAddress = TODO()
+                }
+            }
+            interface Sink {
+                @WinRTAbiContract("default", 6, input = "inspectable")
+                fun put(value: Any?)
+            }
+            @WinRTMetadataType("Test.Open", WinRTMetadataType.Kind.RuntimeClass)
+            open class Open(ref: IInspectableReference) : WinRTObjectBase<IInspectableReference>(ref, null), Sink {
+                @WinRTAbiContract("default", 6, input = "inspectable")
+                override fun put(value: Any?) {}
+            }
+            @WinRTMetadataType("Test.Target", WinRTMetadataType.Kind.RuntimeClass)
+            class Target(ref: IInspectableReference) : WinRTObjectBase<IInspectableReference>(ref, null) {
+                @WinRTAbiContract("default", 6, input = "inspectable")
+                fun put(value: Any?) {}
+                @WinRTAbiContract("default", 7, input = "interface", iidLow = 11, iidHigh = 22)
+                fun typed(value: Value) {}
+                @WinRTAbiContract("default", 8, input = "interface", iidLow = 11, iidHigh = 23)
+                fun other(value: Value) {}
+            }
+        """.trimIndent())
+        val consumer = compile(root, "scoped", """
+            package boundary.consumer
+            import boundary.activation.*
+            import boundary.activation.Target
+            fun plain(t: Target) = t.put(Value())
+            fun typed(t: Target) = t.typed(Value())
+            fun text(t: Target) = t.typed(Value("test"))
+            fun wrong(t: Target) = t.other(Value())
+            fun named(t: Target) { val v = Value(); t.put(v) }
+            fun viaOpen(t: Open) = t.put(Value())
+            fun viaInterface(t: Sink) = t.put(Value())
+        """.trimIndent(), library)
+        val node = ClassNode().apply {
+            ClassReader(File(consumer, "boundary/consumer/ScopedKt.class").readBytes()).accept(this, 0)
+        }
+        fun calls(name: String) = node.methods.single { it.name == name }.instructions.toArray()
+            .filterIsInstance<MethodInsnNode>().map { it.name.substringBefore('-') }
+        for ((name, activation) in mapOf("plain" to "winRTActivateRawInspectable",
+            "typed" to "winRTActivateRawDefaultInterface", "text" to "createRaw")) {
+            val code = calls(name)
+            assertTrue(code.toString(), activation in code && "winRTInvokeObjectRawPointerSetter" in code)
+            assertTrue(code.toString(), "<init>" !in code && code.count { it == "winRTReleaseActivation" } == 2)
+            assertTrue(node.methods.single { it.name == name }.tryCatchBlocks.any { it.type == null })
+        }
+        for (name in listOf("wrong", "named", "viaOpen", "viaInterface")) {
+            assertTrue(name, "<init>" in calls(name) && "winRTReleaseActivation" !in calls(name))
+        }
+    }
+
+    @Test
+    fun published_factory_keeps_the_owned_result_unboxed_through_inline_run() = inDirectory { root ->
+        val output = compile(root, "factory", """
+            package boundary.factory
+            import io.github.composefluent.winrt.runtime.*
+            @OptIn(InternalWinRTApi::class)
+            @WinRTMetadataType("Test.Widget", WinRTMetadataType.Kind.RuntimeClass)
+            class Widget private constructor(
+                ref: IInspectableReference?, __winrtRegisterIdentity: Boolean, __winrtBits: Long = 0L,
+                canonical: Boolean = false, factory: ActivationFactoryReference? = null
+            ) : WinRTObjectBase<IInspectableReference>(ref, WinRTTypeHandle("Test.Widget", IID.IInspectable),
+                __winrtBits, canonical, factory) {
+                init { if (__winrtRegisterIdentity) ComWrappersSupport.registerFusedRuntimeClassWrapper(this) }
+                constructor(bits: Long) : this(ActivationFactory.create(bits), true)
+                object ActivationFactory {
+                    fun create(bits: Long) = kotlin.run {
+                        val result = InspectableReference(RawComPtr(bits), IID.IInspectable,
+                            WinRTObjectReferenceMarshalingType.Agile)
+                        result
+                    }
+                }
+            }
+        """.trimIndent())
+        val node = ClassNode().apply {
+            ClassReader(File(output, "boundary/factory/Widget\$ActivationFactory.class").readBytes()).accept(this, 0)
+        }
+        val publish = node.methods.single { it.name == "__winrtPublish_create" }
+        assertEquals("(J)J", publish.desc)
+        val calls = publish.instructions.toArray().filterIsInstance<MethodInsnNode>()
+        assertTrue(calls.any { it.name.startsWith("winRTAdoptFusedAgile") })
+        assertTrue(calls.none { it.name == "valueOf" || it.owner.endsWith("/InspectableReference") })
+    }
+
+    @Test
+    fun default_call_uses_the_object_lease_from_a_separately_compiled_runtime() = inDirectory { root ->
+        val consumer = compile(root, "fused", """
+            package boundary.fused
+            import io.github.composefluent.winrt.runtime.*
+            @WinRTProjectionCallSite
+            fun read(receiver: WinRTObjectBase<*>, slot: Int): Int = TODO()
+        """.trimIndent(), fullPlugin = true)
+        val node = ClassNode().apply {
+            ClassReader(File(consumer, "boundary/fused/FusedKt.class").readBytes()).accept(this, 0)
+        }
+        val calls = node.methods.single { it.name == "read" }.instructions.toArray()
+            .filterIsInstance<MethodInsnNode>().map { it.name }
+        assertTrue(calls.toString(), "beginObjectCallJvm" in calls)
+        assertTrue(calls.toString(), "pointerForActiveObjectCallJvm" in calls)
+        assertTrue(calls.toString(), "endObjectCallJvm" in calls)
+        assertTrue(calls.toString(), "beginFusedEmbeddedCall" !in calls)
+    }
+
+    @Test
     fun generic_event_sam_reads_runtime_class_signatures_from_dependency_annotations() = inDirectory { root ->
         // CsWinRT GuidGenerator.GetSignature includes the declared runtime class's default IID.
         // A consumer must retain this contract without the producer's registrar sidecar.
@@ -125,7 +242,8 @@ class CallSiteCompilationBoundaryTest {
         }.single { it.name == "read" }
         val calls = read.instructions.toArray().filterIsInstance<MethodInsnNode>()
         val probe = calls.indexOfFirst { it.name.startsWith("findRcwCandidateForOwnedRuntimeClass") }
-        val live = calls.indexOfFirst { it.name == "isDisposed" }
+        val live = calls.indexOfFirst { it.name == "isObjectDisposed" }
+        assertTrue(calls.none { it.name == "tryGetInitializedNativeObject" || it.name == "getNativeObject" })
         val wrap = calls.indexOfFirst { it.owner == "boundary/library/Widget\$Metadata" && it.name.startsWith("wrapOwned") }
         assertTrue(calls.joinToString { it.name }, probe >= 0 && live > probe && wrap > live)
         assertTrue(calls.none { it.owner.endsWith("/InspectableReference") && it.name == "<init>" })

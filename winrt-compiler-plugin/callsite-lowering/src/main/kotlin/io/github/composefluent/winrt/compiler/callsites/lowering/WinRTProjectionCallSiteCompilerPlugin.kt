@@ -136,6 +136,7 @@ fun lowerWinRTProjectionCallSites(
     lowerWinRTProjectionReads(moduleFragment, pluginContext)
     val context = WinRTCallSiteLoweringContext(moduleFragment, pluginContext)
     lowerFreshSecondaryGetters(moduleFragment, pluginContext)
+    lowerScopedActivationArguments(moduleFragment, pluginContext)
     lowerTemporaryProjectionCalls(moduleFragment, pluginContext, pluginContext.platform?.isNative() == true)
     lowerRetainedMapLookups(moduleFragment, pluginContext)
     val nativeCaptureFunctions = lowerFreshDelegateProjectionCalls(moduleFragment, pluginContext, context, freshAdapters)
@@ -564,7 +565,9 @@ private fun validateCallSiteFunction(
     if (parameters.size != descriptor.functionParameterCount + 2) {
         return "must declare receiver, slot, and exactly ${descriptor.functionParameterCount} marshaler parameters"
     }
-    if (parameters[0].type.classFqName != WINRT_COM_OBJECT_REFERENCE_FQ_NAME) {
+    if (parameters[0].type.classFqName != WINRT_COM_OBJECT_REFERENCE_FQ_NAME &&
+        parameters[0].type.classFqName != WINRT_OBJECT_BASE_RECEIVER
+    ) {
         return "must use ComObjectReference as its first parameter"
     }
     if (parameters[0].type.isNullable()) return "must use a non-null ComObjectReference receiver"
@@ -661,6 +664,7 @@ private fun IrDeclaration.callSiteSourceLocation(): CompilerMessageLocation? {
 private fun IrClassSymbol.singleValueConstructor(): IrConstructorSymbol? =
     owner.declarations.filterIsInstance<IrConstructor>().singleOrNull { it.regularParameters().size == 1 }?.symbol
 
+internal val WINRT_OBJECT_BASE_RECEIVER = FqName("io.github.composefluent.winrt.runtime.WinRTObjectBase")
 private val WINRT_COM_OBJECT_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComObjectReference")
 private val WINRT_OUT_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.WinRTOut")
 private val KOTLIN_UNIT_FQ_NAME = FqName("kotlin.Unit")
