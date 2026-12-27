@@ -8,6 +8,16 @@ import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.IrElement
+import org.jetbrains.kotlin.ir.builders.declarations.addProperty
+import org.jetbrains.kotlin.ir.builders.declarations.addBackingField
+import org.jetbrains.kotlin.ir.builders.declarations.addDefaultGetter
+import org.jetbrains.kotlin.ir.builders.irCall
+import org.jetbrains.kotlin.ir.builders.irExprBody
+import org.jetbrains.kotlin.ir.expressions.impl.IrRichPropertyReferenceImpl
+import org.jetbrains.kotlin.ir.builders.declarations.buildFun
+import org.jetbrains.kotlin.name.SpecialNames
+import org.jetbrains.kotlin.ir.types.typeWith
+import org.jetbrains.kotlin.name.CallableId
 import org.jetbrains.kotlin.ir.builders.declarations.addField
 import org.jetbrains.kotlin.ir.builders.declarations.addFunction
 import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
@@ -29,6 +39,7 @@ import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.util.defaultType
+import org.jetbrains.kotlin.ir.util.file
 import org.jetbrains.kotlin.ir.util.fqNameWhenAvailable
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.ir.visitors.acceptChildrenVoid
@@ -94,7 +105,8 @@ internal fun lowerWinRTManagedProjectionStateOwners(
     val attach = hooks[WINRT_MANAGED_PROJECTION_FINALIZATION_METHOD_NAME]
     val read = hooks["winRTReadManagedProjectionBinding"]
     val write = hooks["winRTWriteManagedProjectionBinding"]
-    if (attach == null || read == null || write == null) {
+    val cas = hooks["winRTCompareAndSetManagedProjectionBinding"]
+    if (attach == null || read == null || write == null || cas == null) {
         pluginContext.reportManagedProjectionStateError("requires managed binding and finalization methods")
         return
     }
@@ -104,8 +116,8 @@ internal fun lowerWinRTManagedProjectionStateOwners(
         .sortedBy { candidate -> candidate.inheritanceDepth(depths, mutableSetOf()) }
         .forEach { candidate ->
             if (!candidate.hasSupertype(WINRT_MANAGED_PROJECTION_STATE_OWNER_FQ_NAME)) {
-                injectManagedProjectionState(candidate, ownerClass, accessMethod, lifetimeOwnerClass,
-                    attach.symbol, read.symbol, write.symbol, pluginContext)
+                injectManagedProjectionState(candidate, ownerClass, accessMethod,
+                    attach.symbol, read.symbol, write.symbol, cas.symbol, pluginContext)
             }
             if (candidate.modality == Modality.FINAL && typeOwnerClass != null && implementationTypeMethod != null &&
                 !candidate.hasSupertype(WINRT_MANAGED_PROJECTION_TYPE_OWNER_FQ_NAME)) {
@@ -181,10 +193,10 @@ private fun injectManagedProjectionState(
     klass: IrClass,
     ownerClass: IrClassSymbol,
     accessMethod: IrSimpleFunctionSymbol,
-    lifetimeOwnerClass: IrClassSymbol,
     attachFinalizationMethod: IrSimpleFunctionSymbol,
     read: IrSimpleFunctionSymbol,
     write: IrSimpleFunctionSymbol,
+    cas: IrSimpleFunctionSymbol,
     pluginContext: IrPluginContext,
 ) {
     val conflictingMethod = klass.declarations
@@ -210,7 +222,7 @@ private fun injectManagedProjectionState(
     if (klass.declarations.any { declaration ->
             declaration is IrSimpleFunction &&
                 declaration.origin != IrDeclarationOrigin.FAKE_OVERRIDE &&
-                declaration.name in listOf(attachFinalizationMethod.owner.name, read.owner.name, write.owner.name)
+                declaration.name in listOf(attachFinalizationMethod.owner.name, read.owner.name, write.owner.name, cas.owner.name)
         }) {
         pluginContext.reportManagedProjectionStateError(
             "cannot inject managed binding into ${klass.fqNameWhenAvailable}: " +
@@ -226,20 +238,35 @@ private fun injectManagedProjectionState(
             declaration.parameters.none { parameter -> parameter.kind == IrParameterKind.Regular }
     }
 
-    klass.superTypes = klass.superTypes + lifetimeOwnerClass.owner.defaultType
+    val compiledOwner = requireNotNull(pluginContext.findManagedProjectionClass(
+        ClassId.topLevel(FqName("io.github.composefluent.winrt.runtime.WinRTCompiledProjectionLifetimeOwner")), klass.file
+    ))
+    klass.superTypes = klass.superTypes + compiledOwner.owner.defaultType
     injectManagedProjectionFinalization(klass, attachFinalizationMethod, pluginContext)
-    val field = klass.addField {
+    val jvm = pluginContext.platform?.isJvm() == true
+    val bindingName = Name.identifier("__kotlinWinRTManagedProjectionBinding")
+    val property = if (jvm) null else klass.addProperty {
+        name = bindingName
+        visibility = DescriptorVisibilities.PRIVATE
+        isVar = true
+    }
+    val field = property?.addBackingField {
+        type = pluginContext.irBuiltIns.anyNType
+        visibility = DescriptorVisibilities.PRIVATE
+        isFinal = false
+    } ?: klass.addField {
         startOffset = klass.startOffset
         endOffset = klass.endOffset
         origin = IrDeclarationOrigin.DEFINED
-        name = Name.identifier("__kotlinWinRTManagedProjectionBinding")
+        name = bindingName
         type = pluginContext.irBuiltIns.anyNType
         visibility = DescriptorVisibilities.PRIVATE
         isFinal = false
     }
     val volatile = pluginContext.referenceConstructors(ClassId.topLevel(FqName("kotlin.concurrent.Volatile"))).single()
     field.annotations += DeclarationIrBuilder(pluginContext, field.symbol).irAnnotation(volatile)
-    for (hook in listOf(read, write)) {
+    property?.addDefaultGetter(klass, pluginContext.irBuiltIns)
+    for (hook in listOf(read, write, cas)) {
         val function = klass.addFunction(
             name = hook.owner.name.asString(),
             returnType = hook.owner.returnType,
@@ -253,8 +280,69 @@ private fun injectManagedProjectionState(
         val builder = DeclarationIrBuilder(pluginContext, function.symbol, klass.startOffset, klass.endOffset)
         function.body = builder.irBlockBody {
             val receiver = irGet(requireNotNull(function.dispatchReceiverParameter))
-            if (hook == read) +irReturn(irGetField(receiver, field))
-            else +irSetField(receiver, field, irGet(function.addValueParameter("binding", pluginContext.irBuiltIns.anyType)))
+            when (hook) {
+                read -> +irReturn(irGetField(receiver, field))
+                write -> +irSetField(receiver, field, irGet(function.addValueParameter("binding", pluginContext.irBuiltIns.anyType)))
+                else -> {
+                    val any = pluginContext.irBuiltIns.anyNType
+                    val expected = function.addValueParameter("expected", any)
+                    val update = function.addValueParameter("update", any)
+                    if (property != null) {
+                        // The Native volatile-field lowering recognizes a bound property
+                        // reference here and replaces it with the field CAS intrinsic.
+                        val intrinsic = pluginContext.referenceFunctions(
+                            CallableId(FqName("kotlin.concurrent"), Name.identifier("compareAndSetField"))
+                        ).single()
+                        fun accessor(setter: Boolean): IrSimpleFunction {
+                            val local = pluginContext.irFactory.buildFun {
+                                startOffset = klass.startOffset
+                                endOffset = klass.endOffset
+                                name = SpecialNames.ANONYMOUS
+                                visibility = DescriptorVisibilities.LOCAL
+                                returnType = if (setter) pluginContext.irBuiltIns.unitType else any
+                            }.apply { parent = function }
+                            val owner = local.addValueParameter("owner", klass.defaultType)
+                            local.body = DeclarationIrBuilder(pluginContext, local.symbol).irBlockBody {
+                                if (setter) +irSetField(irGet(owner), field, irGet(local.addValueParameter("value", any)))
+                                else +irReturn(irGetField(irGet(owner), field))
+                            }
+                            return local
+                        }
+                        val reference = IrRichPropertyReferenceImpl(
+                            klass.startOffset, klass.endOffset, pluginContext.irBuiltIns.kMutableProperty0Class.typeWith(any),
+                            property.symbol, accessor(false), accessor(true), null,
+                        ).apply { boundValues += receiver }
+                        +irReturn(irCall(intrinsic).apply {
+                            typeArguments[0] = any
+                            arguments[0] = reference
+                            arguments[1] = irGet(expected)
+                            arguments[2] = irGet(update)
+                        })
+                    } else {
+                        fun runtime(name: String) = pluginContext.referenceFunctions(
+                            CallableId(WINRT_MANAGED_PROJECTION_STATE_FQ_NAME.parent(), Name.identifier(name))
+                        ).single()
+                        val makeHandle = runtime("winRTManagedBindingHandle")
+                        val handle = klass.addField {
+                            name = Name.identifier("__kotlinWinRTManagedBindingHandle")
+                            type = makeHandle.owner.returnType
+                            visibility = DescriptorVisibilities.PRIVATE
+                            isFinal = true
+                            isStatic = true
+                        }
+                        handle.initializer = irExprBody(irCall(makeHandle).apply {
+                            arguments[0] = IrClassReferenceImpl(klass.startOffset, klass.endOffset,
+                                makeHandle.owner.parameters.single().type, klass.symbol, klass.defaultType)
+                        })
+                        +irReturn(irCall(runtime("winRTCompareManagedBinding")).apply {
+                            arguments[0] = irGetField(null, handle)
+                            arguments[1] = receiver
+                            arguments[2] = irGet(expected)
+                            arguments[3] = irGet(update)
+                        })
+                    }
+                }
+            }
         }
     }
 }

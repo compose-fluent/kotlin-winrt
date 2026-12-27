@@ -35,6 +35,13 @@ class CallSiteCompilationBoundaryTest {
         assertTrue(field.access and Opcodes.ACC_VOLATILE != 0)
         assertTrue(field.access and Opcodes.ACC_PRIVATE != 0)
         assertTrue(node.methods.single { it.name == "<init>" }.instructions.none { it.opcode == Opcodes.NEW })
+        val handle = node.fields.single { it.name == "__kotlinWinRTManagedBindingHandle" }
+        val flags = Opcodes.ACC_PRIVATE or Opcodes.ACC_STATIC or Opcodes.ACC_FINAL
+        assertEquals(flags, handle.access and flags)
+        assertEquals(1, node.fields.count { it.access and Opcodes.ACC_STATIC == 0 })
+        val cas = node.methods.single { it.name == "winRTCompareAndSetManagedProjectionBinding" }
+        assertTrue(cas.instructions.any { it.opcode == Opcodes.GETSTATIC })
+        assertTrue(cas.instructions.none { it.opcode == Opcodes.MONITORENTER })
         val read = node.methods.single { it.name == "winRTReadManagedProjectionBinding" }
         assertEquals(listOf(Opcodes.ALOAD, Opcodes.GETFIELD, Opcodes.ARETURN),
             read.instructions.map { it.opcode }.filter { it >= 0 })
