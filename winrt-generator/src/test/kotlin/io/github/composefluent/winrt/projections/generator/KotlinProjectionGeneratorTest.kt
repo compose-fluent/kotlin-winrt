@@ -798,7 +798,9 @@ class KotlinProjectionGeneratorTest {
 
         val ordinary = declaration(3)
         val agile = declaration(2)
-        val payload = 220_000 - (grouped(ordinary, 1_000).single().contents.length - 1_000) - 10
+        // Size the boundary against the private fused constructor and inline call site.
+        // The activation helper alone must still be excluded from shard accounting.
+        val payload = 220_000 - (grouped(agile, 1_000).single().contents.length - 1_000) + 10
         val before = grouped(ordinary, payload).single()
         val after = grouped(agile, payload).single()
         assertEquals(before.relativePath, after.relativePath)
@@ -3300,12 +3302,12 @@ class KotlinProjectionGeneratorTest {
                 .single { it.relativePath.endsWith("/AppInfo.kt") }.contents
         }
 
-        val source = project()
+        val source = project().replace(Regex("\\s+"), " ")
         assertTrue(source, source.contains("@WinRTActivationInt32Getter"))
         assertTrue(source, source.contains("internal fun __winrtActivateUnpublished()"))
         assertTrue(source, source.contains("AppInfo(reference, false)"))
-        assertTrue(source, source.contains("this(ActivationFactory.activate(), true)"))
-        assertTrue(source, source.contains("reference.close()"))
+        assertTrue(source, source.contains("this(null, true, 0L, false, ActivationFactory._activationFactory)"))
+        assertTrue(source, source.contains("AppInfo(null, false, 0L, false, _activationFactory)"))
         for (ordinary in listOf(project(agile = null), project(agile = 3L), project("Boolean"),
             project(sealed = false), project(activate = false))) {
             assertFalse(ordinary, ordinary.contains("WinRTActivationInt32Getter"))

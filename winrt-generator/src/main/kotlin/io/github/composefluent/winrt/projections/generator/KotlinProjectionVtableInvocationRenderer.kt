@@ -7,13 +7,15 @@ internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
     invokeTargetExpression: String,
     slotExpression: String,
     callPlan: KotlinProjectionAbiCallPlan,
+    objectReceiver: Boolean = false,
 ): CodeBlock =
-    renderInlineAbiInvocation(invokeTargetExpression, CodeBlock.of("%L", slotExpression), callPlan)
+    renderInlineAbiInvocation(invokeTargetExpression, CodeBlock.of("%L", slotExpression), callPlan, objectReceiver)
 
 internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
     invokeTargetExpression: String,
     slotExpression: CodeBlock,
     callPlan: KotlinProjectionAbiCallPlan,
+    objectReceiver: Boolean = false,
 ): CodeBlock {
     val support = modulePlatformAbiCalls ?: inlineOnlyModulePlatformAbiCallSupport()
     val invocation = composeTypedProjectionCallSite(callPlan, support)
@@ -23,6 +25,7 @@ internal fun KotlinProjectionRenderer.renderInlineAbiInvocation(
         } else invokeTargetExpression,
         slotExpression = slotExpression,
         invocation = invocation,
+        objectReceiver = objectReceiver,
     )
     return CodeBlock.builder()
         .apply {

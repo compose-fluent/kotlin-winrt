@@ -528,6 +528,7 @@ internal class KotlinExpectActualProjectionRenderer(
                 if (hasPrimaryTypeHandle) CodeBlock.of("Metadata.TYPE_HANDLE") else CodeBlock.of("null"),
             )
         }
+        if (plan.usesFusedOwner()) builder.addFusedOwnerArguments()
         val wrapperConstructor = FunSpec.constructorBuilder()
             .addModifiers(KModifier.ACTUAL)
             .addModifiers(plan.runtimeClassWrapperConstructorVisibility())
@@ -537,13 +538,13 @@ internal class KotlinExpectActualProjectionRenderer(
             builder.primaryConstructor(
                 FunSpec.constructorBuilder()
                     .addModifiers(KModifier.PRIVATE)
-                    .addParameter("_inner", IINSPECTABLE_REFERENCE_CLASS_NAME)
-                    .addParameter("__winrtRegisterIdentity", Boolean::class)
+                    .addOwnerParameters(plan)
                     .build(),
             )
             builder.addFunction(wrapperConstructor.callThisConstructor("_inner", "true").build())
             builder.addInitializerBlock(CodeBlock.of(
-                "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
+                if (plan.usesFusedOwner()) "if (__winrtRegisterIdentity) %T.registerFusedRuntimeClassWrapper(this)\n"
+                        else "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
                 COM_WRAPPERS_SUPPORT_CLASS_NAME,
             ))
         } else {

@@ -1,5 +1,6 @@
 package io.github.composefluent.winrt.projections.generator
 
+import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.AnnotationSpec
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
@@ -228,7 +229,13 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
         referenceExpression: String,
         slotExpression: CodeBlock,
         invocation: KotlinTypedProjectionCallSiteInvocation,
+        objectReceiver: Boolean = false,
     ): CodeBlock {
+        if (objectReceiver) {
+            record(invocation.plan)
+            return inlineInvocation(invocation.plan, listOf(CodeBlock.of("this"), slotExpression) + invocation.arguments,
+                objectReceiver = true)
+        }
         val target = invocationTarget(invocation.plan)
         return renderTargetInvocation(
             target = target,
@@ -598,8 +605,11 @@ class KotlinModulePlatformAbiCallSupport internal constructor(
     internal fun inlineInvocation(
         plan: KotlinTypedProjectionCallSitePlan,
         arguments: List<CodeBlock>,
+        objectReceiver: Boolean = false,
     ): CodeBlock {
-        val parameterTypes = listOf(COM_OBJECT_REFERENCE_CLASS_NAME, Int::class.asClassName()) +
+        val receiver = if (objectReceiver) WINRT_OBJECT_BASE_CLASS_NAME.parameterizedBy(com.squareup.kotlinpoet.STAR)
+            else COM_OBJECT_REFERENCE_CLASS_NAME
+        val parameterTypes = listOf(receiver, Int::class.asClassName()) +
             plan.parameters.map(KotlinTypedProjectionCallSiteParameter::type)
         require(arguments.size == parameterTypes.size) {
             "WinMD call-site plan ${plan.functionName} expected ${parameterTypes.size} typed arguments, " +

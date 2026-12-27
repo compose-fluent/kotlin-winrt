@@ -334,7 +334,7 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
 ): FunSpec? {
     val (binding, callPlan) = prepareBoundMethodCall(plan, method) ?: return null
     val objectShape = runtimeObjectMethodShape(method)
-    val invocation = renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan)
+    val invocation = renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan, plan.fusesReceiver(binding.ownerCachePropertyName))
     val modifiers = objectShape?.let { listOf(KModifier.OVERRIDE) } ?: runtimeClassMemberModifiers(plan, binding)
     // Expose WinMD call facts before external Native inline lowering. Fresh SAM
     // analysis belongs to the caller compiler, not to runtime cache inspection.
@@ -357,6 +357,9 @@ internal fun KotlinProjectionRenderer.renderBoundMethod(
         .addMethodGenericParameters(method, objectShape)
         .addModifiers(modifiers)
         .apply {
+            if (objectShape == null && usesPrimaryReceiver && method.genericParameterCount == 0) {
+                pointerInputContract(plan, binding)?.let { addAnnotation(it) }
+            }
             ownedResultMarker(plan, binding, callPlan.returnBinding, getter = false,
                 primaryReceiver = usesPrimaryReceiver && method.genericParameterCount == 0 && method.genericParameters.isEmpty(),
                 parameters = callPlan.parameterSlots,
@@ -591,6 +594,29 @@ internal fun KotlinTypeProjectionPlan.supportsScopedActivation(binding: KotlinPr
         (supportsScopedFastAbiActivation() ||
             (fastAbiClassDescriptor == null && usesUnpublishedSealedRuntimeClassFactory() && hasAgileDefaultActivation()))
 
+private fun pointerInputContract(
+    plan: KotlinTypeProjectionPlan,
+    binding: KotlinProjectionInstanceMemberBinding,
+): AnnotationSpec? {
+    val slot = binding.slot ?: return null
+    if (slot < 6 || !plan.type.isSealedType || binding.ownerCachePropertyName != "_defaultInterface" ||
+        binding.ownerInterfaceQualifiedName != binding.slotInterfaceQualifiedName || binding.suppressHResultCheck ||
+        binding.returnBinding.kind != KotlinProjectionAbiValueKind.Unit) return null
+    val parameter = binding.parameterBindings.singleOrNull() ?: return null
+    if (parameter.category != WinRTMetadataParameterCategory.In) return null
+    val input = parameter.typeBinding
+    val marker = abiContract("default", slot)
+    return when (input.kind) {
+        KotlinProjectionAbiValueKind.Object -> marker.addMember("input = %S", "inspectable").build()
+        KotlinProjectionAbiValueKind.ProjectedInterface, KotlinProjectionAbiValueKind.ProjectedRuntimeClass -> {
+            val iid = input.interfaceId ?: return null
+            if (input.typeArguments.isNotEmpty()) return null
+            marker.addMember("input = %S, iidLow = %LL, iidHigh = %LL", "interface", iid.abiLowBits, iid.abiHighBits).build()
+        }
+        else -> null
+    }
+}
+
 internal fun KotlinProjectionRenderer.renderBoundProperty(
     plan: KotlinTypeProjectionPlan,
     property: WinRTPropertyDefinition,
@@ -657,13 +683,15 @@ internal fun KotlinProjectionRenderer.renderBoundProperty(
         .addProjectedAttributeAnnotations(getterBinding.projectedAttributes)
         .getter(getter.addCode("%L\n", renderInlineAbiInvocation(
             getterBinding.ownerCachePropertyName, getterBinding.slotExpressionString(), getterPlan,
+            plan.fusesReceiver(getterBinding.ownerCachePropertyName),
         )).build())
     if (!property.isReadOnly) {
         val setterInvocation = calls.getOrNull(1)?.let { (binding, callPlan) ->
-            renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan)
+            renderInlineAbiInvocation(binding.ownerCachePropertyName, binding.slotExpressionString(), callPlan, plan.fusesReceiver(binding.ownerCachePropertyName))
         } ?: missingAbiBindingError("property ${property.name} setter")
         val setter = FunSpec.setterBuilder().addParameter("value", resolveValueTypeName(propertyTypeName))
         calls.getOrNull(1)?.first?.let { binding ->
+            if (plan.usesInnerForDefaultInterface()) pointerInputContract(plan, binding)?.let { setter.addAnnotation(it) }
             if (plan.type.isSealedType && plan.composableFactoryBindings.isEmpty() && plan.usesInnerForDefaultInterface() &&
                 binding.ownerCachePropertyName == "_defaultInterface" && !binding.suppressHResultCheck &&
                 binding.ownerInterfaceQualifiedName == binding.slotInterfaceQualifiedName &&
@@ -1063,3 +1091,7 @@ private fun KotlinProjectionRenderer.renderRequiredForwardProperty(
 
 internal fun WinRTMethodDefinition.projectedMethodName(): String =
     name.replaceFirstChar(Char::lowercase)
+
+
+private fun KotlinTypeProjectionPlan.fusesReceiver(property: String): Boolean =
+    property == "_defaultInterface" && usesFusedOwner() && usesInnerForDefaultInterface()

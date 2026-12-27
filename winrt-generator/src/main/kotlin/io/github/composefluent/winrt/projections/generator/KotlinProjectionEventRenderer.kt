@@ -15,10 +15,12 @@ import io.github.composefluent.winrt.runtime.RawAddress
 import io.github.composefluent.winrt.runtime.WinRTTypeSignature
 import io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType
 import com.squareup.kotlinpoet.ANY
+import com.squareup.kotlinpoet.asClassName
 import com.squareup.kotlinpoet.ClassName
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FunSpec
 import com.squareup.kotlinpoet.KModifier
+import com.squareup.kotlinpoet.MemberName
 import com.squareup.kotlinpoet.ParameterSpec
 import com.squareup.kotlinpoet.ParameterizedTypeName.Companion.parameterizedBy
 import com.squareup.kotlinpoet.PropertySpec
@@ -471,7 +473,7 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
             )
             .addProperty(
                 PropertySpec.builder("_activationFactory", ACTIVATION_FACTORY_REFERENCE_CLASS_NAME)
-                    .addModifiers(KModifier.PRIVATE)
+                    .addModifiers(if (plan.usesFusedOwner()) KModifier.INTERNAL else KModifier.PRIVATE)
                     .initializer("%T.get(RUNTIME_CLASS)", ACTIVATION_FACTORY_CLASS_NAME)
                     .build(),
             )
@@ -543,17 +545,23 @@ internal fun KotlinProjectionRenderer.buildCompanionShell(
                             .addAnnotation(PublishedApi::class)
                             .addModifiers(KModifier.INTERNAL)
                             .returns(type)
-                            .addStatement("val reference = activate()")
-                            .beginControlFlow("try")
-                            .addStatement("return %T(reference, false)", type)
-                            .nextControlFlow("catch (failure: Throwable)")
-                            .beginControlFlow("try")
-                            .addStatement("reference.close()")
-                            .nextControlFlow("catch (cleanup: Throwable)")
-                            .addStatement("failure.addSuppressed(cleanup)")
-                            .endControlFlow()
-                            .addStatement("throw failure")
-                            .endControlFlow()
+                            .apply {
+                                if (plan.usesFusedOwner()) {
+                                    addStatement("return %T(null, false, 0L, false, _activationFactory)", type)
+                                } else {
+                                    addStatement("val reference = activate()")
+                                    beginControlFlow("try")
+                                    addStatement("return %T(reference, false)", type)
+                                    nextControlFlow("catch (failure: Throwable)")
+                                    beginControlFlow("try")
+                                    addStatement("reference.close()")
+                                    nextControlFlow("catch (cleanup: Throwable)")
+                                    addStatement("failure.addSuppressed(cleanup)")
+                                    endControlFlow()
+                                    addStatement("throw failure")
+                                    endControlFlow()
+                                }
+                            }
                             .build(),
                     )
                 }
@@ -690,6 +698,12 @@ internal fun KotlinProjectionRenderer.renderFactoryConstructors(plan: KotlinType
     if (!retainsFactories(plan)) return emptyList()
     return plan.activationMethods.map { operation ->
         FunSpec.constructorBuilder()
+            .apply {
+                if (plan.supportsRawFactory(operation)) {
+                    addAnnotation(abiContract("factoryConstructor", metadataSlotExpression(operation.owner, operation.slotName))
+                        .addMember("factory = %S", operation.rawEntry).build())
+                }
+            }
             .addParameters(factoryParameters(operation.method.parameters))
             .callThisConstructor(
                 CodeBlock.of(
@@ -753,10 +767,13 @@ private fun KotlinProjectionRenderer.prepareFactoryCall(
     plan: KotlinTypeProjectionPlan,
     operation: KotlinProjectionFactoryMethod,
     derived: Boolean = false,
+    raw: Boolean = false,
 ): KotlinProjectionAbiCallPlan {
     val parameters = operation.bindParameters(abiTypesFor(plan.typesByQualifiedName))
     val composable = operation.composable != null
-    val result = if (composable) {
+    val result = if (raw) {
+        KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.RawAddress, RAW_ADDRESS_CLASS_NAME.canonicalName)
+    } else if (composable) {
         KotlinProjectionAbiTypeBinding(KotlinProjectionAbiValueKind.Unit, "Unit")
     } else {
         val reference = KotlinProjectionAbiTypeBinding(
@@ -779,7 +796,10 @@ private fun KotlinProjectionRenderer.prepareFactoryCall(
 
 internal fun KotlinProjectionRenderer.collectFactoryCallSites(plan: KotlinTypeProjectionPlan) {
     if (!retainsFactories(plan)) return
-    for (operation in plan.activationMethods) collectCallSite(prepareFactoryCall(plan, operation))
+    for (operation in plan.activationMethods) {
+        collectCallSite(prepareFactoryCall(plan, operation))
+        if (plan.supportsRawFactory(operation)) collectCallSite(prepareFactoryCall(plan, operation, raw = true))
+    }
     for (operation in plan.composableMethods) {
         if (operation.parameters == null) continue
         collectCallSite(prepareFactoryCall(plan, operation), callerOwnedResultType = WINRT_COMPOSABLE_FACTORY_RESULT_CLASS_NAME)
@@ -791,19 +811,48 @@ internal fun KotlinProjectionRenderer.collectFactoryCallSites(plan: KotlinTypePr
 }
 
 internal fun KotlinProjectionRenderer.renderActivationFactoryCreateFunctions(plan: KotlinTypeProjectionPlan): List<FunSpec> =
-    plan.activationMethods.map { operation ->
+    plan.activationMethods.flatMap { operation ->
+        val target = if (plan.activatableFactoryInterfaceIid != null) "_factoryInterface" else "acquire()"
+        val slot = metadataSlotExpression(operation.owner.qualifiedName, operation.slotName)
         val invocation = renderInlineAbiInvocation(
-            invokeTargetExpression = if (plan.activatableFactoryInterfaceIid != null) "_factoryInterface" else "acquire()",
-            slotExpression = metadataSlotExpression(operation.owner.qualifiedName, operation.slotName),
-            callPlan = prepareFactoryCall(plan, operation),
+            target, slot, prepareFactoryCall(plan, operation),
         )
-        FunSpec.builder(operation.name)
+        val normal = FunSpec.builder(operation.name)
             .addModifiers(KModifier.INTERNAL)
             .addParameters(factoryParameters(operation.method.parameters))
             .returns(IINSPECTABLE_REFERENCE_CLASS_NAME)
             .addCode("%L\n", invocation)
             .build()
+        if (!plan.supportsRawFactory(operation)) return@flatMap listOf(normal)
+        val raw = FunSpec.builder(operation.rawEntry)
+            .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
+            .addModifiers(KModifier.INTERNAL)
+            .addAnnotation(PublishedApi::class)
+            .addAnnotation(ClassName(RAW_ADDRESS_CLASS_NAME.packageName, "InternalWinRTApi"))
+            .addAnnotation(abiContract("rawFactory", slot).build())
+            .addParameters(normal.parameters)
+            .returns(RAW_ADDRESS_CLASS_NAME)
+            .apply {
+                val call = prepareFactoryCall(plan, operation, raw = true)
+                val parameter = normal.parameters.singleOrNull()
+                if (parameter != null && parameter.type == String::class.asClassName() &&
+                    call.parameterBindings.single().typeBinding.kind == KotlinProjectionAbiValueKind.String) {
+                    addStatement("return %M(this._factoryInterface, %L, %N)",
+                        MemberName(RAW_ADDRESS_CLASS_NAME.packageName, "winRTActivateRawString"), slot, parameter)
+                } else {
+                    // The COM_REFERENCE output recipe rolls back partial results on failure.
+                    addCode(renderInlineAbiInvocation(target, slot, call))
+                }
+            }
+            .build()
+        listOf(normal, raw)
     }
+
+private val KotlinProjectionFactoryMethod.rawEntry get() = "__winrtActivateRaw_$name"
+
+private fun KotlinTypeProjectionPlan.supportsRawFactory(operation: KotlinProjectionFactoryMethod) =
+    type.isSealedType && supportsDirectActivation() && activatableFactoryInterfaceIid != null &&
+        !operation.method.isNoException && operation.method.parameters.isNotEmpty()
 
 private fun KotlinProjectionRenderer.renderComposableFactoryCreateFunctions(
     plan: KotlinTypeProjectionPlan,
@@ -988,6 +1037,9 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
         )
     }
     val sealedFactory = plan.usesUnpublishedSealedRuntimeClassFactory()
+    val fusedArgument = if (plan.usesFusedOwner()) {
+        CodeBlock.of(", { bits, canonical -> %T(null, false, bits, canonical) }", projectedClassName)
+    } else CodeBlock.of("")
     fun wrapperInput(name: String) = if (sealedFactory && normalizeSealedWrapperInputs) plan.wrapperInput(name) else CodeBlock.of("%L", name)
     val knownSealedMarshaling = plan.registeredMarshalingType() != null
     fun sealedPolicy() = if (knownSealedMarshaling) CodeBlock.of("MARSHALING_TYPE")
@@ -1025,8 +1077,8 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                             // bridge from the JVM compiler for both projection artifacts.
                             tag(RetainReferenceBody::class, RetainReferenceBody)
                             addStatement(
-                                "return %T.wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, %L, %T::class) { reference -> %T(reference, false) }",
-                                COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, projectedClassName,
+                                "return %T.wrapOwnedSealedRuntimeClass(pointer, TYPE_HANDLE, %L, %T::class%L) { reference -> %T(reference, false) }",
+                                COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, fusedArgument, projectedClassName,
                             )
                         } else {
                             addStatement("return wrap(%T(pointer.asRawComPtr(), DEFAULT_INTERFACE_IID, MARSHALING_TYPE))", IINSPECTABLE_REFERENCE_CLASS_NAME)
@@ -1050,8 +1102,8 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     if (factory == Factory.None) return@apply
                     if (factory == Factory.SealedRuntimeClass) {
                         add(
-                            "%T.registerSealedRuntimeClassFactory(TYPE_HANDLE, %L) { instance, registerIdentity -> %T(%L, registerIdentity) }\n",
-                            COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), projectedClassName, wrapperInput("instance"),
+                            "%T.registerSealedRuntimeClassFactory(TYPE_HANDLE, %L%L) { instance, registerIdentity -> %T(%L, registerIdentity) }\n",
+                            COM_WRAPPERS_SUPPORT_CLASS_NAME, sealedPolicy(), fusedArgument, projectedClassName, wrapperInput("instance"),
                         )
                     } else {
                         add(
@@ -1270,7 +1322,7 @@ internal fun KotlinTypeProjectionPlan.supportsDirectActivation() =
     defaultInterfaceIid != null && type.genericParameterCount == 0 &&
         KotlinProjectionCompanionKind.ActivationFactory in companionKinds &&
         composableFactoryBindings.isEmpty() &&
-        (supportsScopedFastAbiActivation() || instanceMemberBindings.any(::supportsScopedActivation))
+        (type.isSealedType || supportsScopedFastAbiActivation() || instanceMemberBindings.any(::supportsScopedActivation))
 
 internal fun KotlinTypeProjectionPlan.directComposition() =
     if (fastAbiClassDescriptor == null || defaultInterfaceIid == null || type.genericParameterCount != 0 ||

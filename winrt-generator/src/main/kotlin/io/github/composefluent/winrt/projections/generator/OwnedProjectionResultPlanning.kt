@@ -84,7 +84,9 @@ internal fun KotlinProjectionRenderer.ownedResultMarker(
     return listOf(contract.build(), legacy)
 }
 
-internal fun abiContract(kind: String, slot: Int) =
+internal fun abiContract(kind: String, slot: Int) = abiContract(kind, com.squareup.kotlinpoet.CodeBlock.of("%L", slot))
+
+internal fun abiContract(kind: String, slot: com.squareup.kotlinpoet.CodeBlock) =
     AnnotationSpec.builder(io.github.composefluent.winrt.runtime.WinRTAbiContract::class)
         .tag(OmitFromFacadeSize::class, OmitFromFacadeSize)
         .addMember("kind = %S, slot = %L, version = 1", kind, slot)

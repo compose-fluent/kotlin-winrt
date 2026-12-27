@@ -1210,6 +1210,7 @@ class KotlinProjectionRenderer(
             if (!supportsDerivedComposableConstruction) {
                 builder.addSuperclassConstructorParameter(wrapperInner)
                 builder.addSuperclassConstructorParameter(primaryTypeHandleExpression)
+                if (plan.usesFusedOwner()) builder.addFusedOwnerArguments()
             }
         }
         if (supportsDerivedComposableConstruction) {
@@ -1257,8 +1258,7 @@ class KotlinProjectionRenderer(
             builder.primaryConstructor(
                 FunSpec.constructorBuilder()
                     .addModifiers(KModifier.PRIVATE)
-                    .addParameter("_inner", IINSPECTABLE_REFERENCE_CLASS_NAME)
-                    .addParameter("__winrtRegisterIdentity", BOOLEAN)
+                    .addOwnerParameters(plan)
                     .build(),
             )
             builder.addFunction(constructorBuilder.callThisConstructor(plan.wrapperInput("_inner"), CodeBlock.of("true")).build())
@@ -1290,7 +1290,8 @@ class KotlinProjectionRenderer(
             builder.addInitializerBlock(
                 if (usesUnpublishedFactory) {
                     CodeBlock.of(
-                        "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
+                        if (plan.usesFusedOwner()) "if (__winrtRegisterIdentity) %T.registerFusedRuntimeClassWrapper(this)\n"
+                        else "if (__winrtRegisterIdentity) {\n    %T.registerRuntimeClassWrapper(this, nativeObject)\n}\n",
                         COM_WRAPPERS_SUPPORT_CLASS_NAME,
                     )
                 } else if (plan.requiresOpenRuntimeClassShell()) {
@@ -1447,7 +1448,10 @@ class KotlinProjectionRenderer(
         if (KotlinProjectionCompanionKind.ActivationFactory in plan.companionKinds && retainsFactories(plan)) {
             builder.addFunction(
                 FunSpec.constructorBuilder()
-                    .callThisConstructor(CodeBlock.of("ActivationFactory.activate(), %L", if (usesUnpublishedFactory && !scopedFastAbi) "true" else "kotlin.Unit"))
+                    .callThisConstructor(
+                        if (plan.usesFusedOwner()) CodeBlock.of("null, true, 0L, false, ActivationFactory._activationFactory")
+                        else CodeBlock.of("ActivationFactory.activate(), %L", if (usesUnpublishedFactory && !scopedFastAbi) "true" else "kotlin.Unit"),
+                    )
                     .build(),
             )
             renderFactoryConstructors(plan).forEach(builder::addFunction)
@@ -4054,6 +4058,31 @@ private val WINRT_ENUM_CONSTANT_CLASS_NAME =
 
 // CsWinRT 3 sealed callbacks leave identity publication to ComWrappers. Keep
 // activation and composable/inherited construction on their existing ownership path.
+internal fun KotlinTypeProjectionPlan.usesFusedOwner(): Boolean =
+    usesUnpublishedSealedRuntimeClassFactory() &&
+        activationMarshalingType == io.github.composefluent.winrt.runtime.WinRTObjectReferenceMarshalingType.Agile
+
+internal fun TypeSpec.Builder.addFusedOwnerArguments() {
+    addAnnotation(AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+        .addMember("%T::class", ClassName("io.github.composefluent.winrt.runtime", "InternalWinRTApi")).build())
+    addSuperclassConstructorParameter("__winrtBits")
+    addSuperclassConstructorParameter("__winrtCanonical")
+    addSuperclassConstructorParameter("__winrtActivation")
+    addSuperclassConstructorParameter("__winrtRegisterIdentity || __winrtActivation == null")
+}
+
+internal fun FunSpec.Builder.addOwnerParameters(plan: KotlinTypeProjectionPlan): FunSpec.Builder = apply {
+    val fused = plan.usesFusedOwner()
+    addParameter("_inner", IINSPECTABLE_REFERENCE_CLASS_NAME.copy(nullable = fused))
+    addParameter("__winrtRegisterIdentity", BOOLEAN)
+    if (fused) {
+        addParameter(ParameterSpec.builder("__winrtBits", Long::class).defaultValue("0L").build())
+        addParameter(ParameterSpec.builder("__winrtCanonical", BOOLEAN).defaultValue("false").build())
+        addParameter(ParameterSpec.builder("__winrtActivation", ACTIVATION_FACTORY_REFERENCE_CLASS_NAME.copy(nullable = true))
+            .defaultValue("null").build())
+    }
+}
+
 internal fun KotlinTypeProjectionPlan.usesUnpublishedSealedRuntimeClassFactory(): Boolean =
     type.kind == WinRTTypeKind.RuntimeClass && type.isSealedType &&
         type.genericParameterCount == 0 && defaultInterfaceIid != null &&
