@@ -3,8 +3,35 @@ package io.github.composefluent.winrt.runtime
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 class DefaultActivationTest {
+    @Test
+    fun canonical_unpublished_owner_can_close_promote_or_persist_once() {
+        WinRTInspectableComObject.inspectableBox("payload", "test.CanonicalActivation").use { host ->
+            val before = host.state.currentReferenceCount()
+            repeat(3) { action ->
+                val owned = checkNotNull(host.tryCreateDetachedReference(IID.IInspectable))
+                val ref = InspectableReference(owned.asRawComPtr(), IID.IInspectable,
+                    WinRTObjectReferenceMarshalingType.Agile, unpublished = true, canonicalIdentity = true)
+                ref.use {
+                    assertTrue(ref.isUnpublishedEmbeddedAgile)
+                    assertTrue(ref.hasVerifiedCanonicalIdentity)
+                    when (action) {
+                        0 -> ref.close()
+                        1 -> assertSame(ref.comPtr, ref.comPtr)
+                        else -> ref.persistUnpublishedEmbeddedRegistration()
+                    }
+                    assertFalse(ref.hasVerifiedCanonicalIdentity)
+                    assertFalse(ref.isUnpublishedEmbeddedAgile)
+                }
+                assertEquals(before, host.state.currentReferenceCount())
+            }
+        }
+    }
+
     @Test
     fun typed_activation_queries_the_default_vtable_and_releases_the_untyped_result() {
         if (!PlatformRuntime.isWindows) return
@@ -21,6 +48,8 @@ class DefaultActivationTest {
             PlatformAbi.writePointer(defaultPointer, defaultVtable)
             var references = 1
             var defaultQueries = 0
+            var canonical = false
+            var identityQueries = 0
             var trackerQueries = 0
             var trackerReceiver = RawAddress.Null
             val releaseOrder = mutableListOf<RawAddress>()
@@ -29,13 +58,14 @@ class DefaultActivationTest {
             val query = ComAbiInteropBridge.createRawWordComMethodCallback(IUnknownVftbl.QueryInterface) { self, iidWord, outWord, _, _, _, _ ->
                 val iid = PlatformAbi.readGuid(RawAddress(iidWord))
                 if (iid == defaultIid) defaultQueries++
+                if (iid == IID.IUnknown) identityQueries++
                 if (iid == IID.IReferenceTracker) {
                     trackerQueries++
                     trackerReceiver = RawAddress(self)
                 }
                 if (iid == defaultIid || iid == IID.IInspectable || iid == IID.IUnknown || iid == IID.IAgileObject) {
                     references++
-                    PlatformAbi.writePointer(RawAddress(outWord), if (iid == defaultIid) defaultPointer else pointer)
+                    PlatformAbi.writePointer(RawAddress(outWord), if (iid == defaultIid || canonical && iid == IID.IUnknown) defaultPointer else pointer)
                     if (iid == defaultIid) defaultQueryStatus.value else KnownHResults.S_OK.value
                 } else {
                     PlatformAbi.writePointer(RawAddress(outWord), RawAddress.Null)
@@ -100,12 +130,42 @@ class DefaultActivationTest {
                         assertEquals(KnownHResults.E_FAIL, failedActivation.hResult)
                         assertEquals(1, references)
 
+                        val agile = WinRTObjectReferenceMarshalingType.Agile
+                        val failedTyped = assertFailsWith<WinRTRuntimeException> {
+                            winRTActivateForPublication(factory, defaultIid, agile)
+                        }
+                        assertEquals(KnownHResults.E_FAIL, failedTyped.hResult)
+                        assertEquals(1, references)
+
                         activationStatus = KnownHResults.S_OK
                         defaultQueryStatus = KnownHResults.E_FAIL
                         for (type in listOf(WinRTObjectReferenceMarshalingType.Unknown, WinRTObjectReferenceMarshalingType.Agile)) {
+                            releaseOrder.clear()
                             val failedQuery = assertFailsWith<WinRTRuntimeException> { factory.activateDefaultInstance(defaultIid, type) }
                             assertEquals(KnownHResults.E_FAIL, failedQuery.hResult)
                             assertEquals(2, trackerQueries)
+                            assertEquals(listOf(defaultPointer, pointer), releaseOrder)
+                            assertEquals(1, references)
+                        }
+
+                        defaultQueryStatus = KnownHResults.S_OK
+                        for (same in listOf(false, true)) {
+                            canonical = same
+                            identityQueries = 0
+                            ActivationFactoryReferenceSupport.activateInstance(factory, defaultIid, agile, unpublished = true).use { ref ->
+                                if (!same) assertFalse(ref.hasVerifiedCanonicalIdentity)
+                                val wrapper = object : WinRTObjectBase<IInspectableReference>(ref, null) {}
+                                ComWrappersSupport.registerRuntimeClassWrapper(wrapper, ref)
+                                assertFalse(ref.isUnpublishedEmbeddedAgile)
+                                if (same) assertEquals(1, identityQueries)
+                                val key = if (same) defaultPointer else pointer
+                                repeat(5) {
+                                    WinRTPlatformApi.addRefRaw(key)
+                                    assertSame(wrapper, ComWrappersSupport.projectOwnedInspectable(key, true, true))
+                                    assertEquals(2, references)
+                                }
+                                assertSame(wrapper, ComWrappersSupport.findHotCachedRcwForComObject(key))
+                            }
                             assertEquals(1, references)
                         }
                     }

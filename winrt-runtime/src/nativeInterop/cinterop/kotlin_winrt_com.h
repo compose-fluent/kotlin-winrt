@@ -37,6 +37,17 @@ static inline uint32_t kotlin_winrt_create_scalar_result_fls_index(void) {
 
 typedef uint32_t (__stdcall *kotlin_winrt_ref_count_function)(void*);
 
+/* Returns the 32-bit refcount in the low dword, or a high-dword code (1/2/3)
+ * when the COM object, its vtable, or the requested slot is null. */
+static inline uint64_t kotlin_winrt_unknown_ref_count(uint64_t address, int32_t slot) {
+    if (!address) return UINT64_C(1) << 32;
+    void **vtable = *(void ***)(uintptr_t)address;
+    if (!vtable) return UINT64_C(2) << 32;
+    kotlin_winrt_ref_count_function fn = (kotlin_winrt_ref_count_function)vtable[slot];
+    if (!fn) return UINT64_C(3) << 32;
+    return (uint64_t)fn((void *)(uintptr_t)address);
+}
+
 /* Each Release may call back into Kotlin and start a tracking walk or another
  * finalizer wait. Check both acquire loads before consuming the next pointer.
  * A callback marker or malformed vtable returns to the ordered Kotlin drain. */
@@ -422,31 +433,6 @@ static inline kotlin_winrt_query_result kotlin_winrt_query_interface_result(
     return kotlin_winrt_interface_result_at_slot(address, 0, iid_low, iid_high);
 }
 
-/* For agile activation the second output is the tracker on success, or the
- * activation reference on failed QI. Kotlin captures the error before releasing
- * either output. A failed QI can echo its input without transferring ownership. */
-static inline int32_t kotlin_winrt_activate_and_qi_default(
-    uint64_t factory, uint64_t low, uint64_t high, uint64_t tracker_low, uint64_t tracker_high, uint64_t storage) {
-    uint64_t *out = (uint64_t *)(uintptr_t)storage;
-    kotlin_winrt_query_result instance = kotlin_winrt_pointer_result(factory, 6);
-    out[0] = instance[0];
-    out[1] = 0;
-    if (FAILED((HRESULT)instance[1])) return (int32_t)instance[1];
-    if (!instance[0]) return E_POINTER;
-    kotlin_winrt_query_result result = kotlin_winrt_query_interface_result(instance[0], low, high);
-    if (FAILED((HRESULT)result[1]) || !result[0]) {
-        out[0] = result[0] == instance[0] ? 0 : result[0];
-        out[1] = instance[0];
-        return FAILED((HRESULT)result[1]) ? (int32_t)result[1] : E_POINTER;
-    }
-    kotlin_winrt_query_result tracker = kotlin_winrt_query_interface_result(result[0], tracker_low, tracker_high);
-    IUnknown *activated = (IUnknown *)(uintptr_t)instance[0];
-    activated->lpVtbl->Release(activated);
-    out[0] = result[0];
-    if (SUCCEEDED((HRESULT)tracker[1])) out[1] = tracker[0];
-    return S_OK;
-}
-
 /* NativeReferenceEquals in CsWinRT queries IUnknown for canonical identity.
  * The caller keeps its input object alive: the temporary QI reference can be
  * released before returning the identity word. Failed QI transfers no reference.
@@ -515,6 +501,45 @@ static inline kotlin_winrt_query_result kotlin_winrt_query_iunknown_identity(uin
     /* Canonical COM identity is always IID_IUnknown, including for tear-offs. */
     static const GUID iid = { 0, 0, 0, { 0xc0, 0, 0, 0, 0, 0, 0, 0x46 } };
     return kotlin_winrt_release_identity_result(kotlin_winrt_interface_result_with_iid(address, 0, &iid));
+}
+
+/* Success: default interface and either zero, bit 32 (identity fallback), or
+ * an aligned tracker tagged with bit 1. Failure: owned instance and HRESULT
+ * in the high word, bit 0 set, bit 1 for QI and bit 2 for a distinct output.
+ * Only a broken QI writing a second owned pointer on failure needs a spill. */
+static inline kotlin_winrt_query_result kotlin_winrt_activate_qi_and_identity_wide(
+    uint64_t factory, uint64_t low, uint64_t high, uint64_t tracker_low, uint64_t tracker_high,
+    int32_t verify_identity, void (*spill)(uint64_t)) {
+    kotlin_winrt_query_result instance = kotlin_winrt_pointer_result(factory, 6);
+    HRESULT hr = (HRESULT)instance[1];
+    if (FAILED(hr) || !instance[0]) {
+        if (SUCCEEDED(hr)) hr = E_POINTER;
+        return (kotlin_winrt_query_result){ instance[0], ((uint64_t)(uint32_t)hr << 32) | 1 };
+    }
+    kotlin_winrt_query_result result = kotlin_winrt_query_interface_result(instance[0], low, high);
+    hr = (HRESULT)result[1];
+    if (FAILED(hr) || !result[0]) {
+        if (SUCCEEDED(hr)) hr = E_POINTER;
+        uint64_t status = ((uint64_t)(uint32_t)hr << 32) | 3;
+        if (result[0] && result[0] != instance[0]) {
+            spill(result[0]);
+            status |= 4;
+        }
+        return (kotlin_winrt_query_result){ instance[0], status };
+    }
+    kotlin_winrt_query_result tracker = kotlin_winrt_query_interface_result(result[0], tracker_low, tracker_high);
+    uint64_t status = 0;
+    if (SUCCEEDED((HRESULT)tracker[1]) && tracker[0]) {
+        /* Tracker adoption promotes the owner, so no sentinel can survive. */
+        status = tracker[0] | 2;
+    } else if (verify_identity) {
+        kotlin_winrt_query_result identity = kotlin_winrt_query_iunknown_identity(result[0]);
+        hr = (HRESULT)identity[1];
+        if (hr != E_NOINTERFACE && identity[0] && (FAILED(hr) || identity[0] != result[0]))
+            status = UINT64_C(1) << 32;
+    }
+    kotlin_winrt_unknown_ref_count(instance[0], 2);
+    return (kotlin_winrt_query_result){ result[0], status };
 }
 
 /* An owned IInspectable is held across both reentrant calls. Release the

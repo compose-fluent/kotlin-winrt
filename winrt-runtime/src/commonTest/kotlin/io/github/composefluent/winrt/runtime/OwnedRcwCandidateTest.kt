@@ -11,6 +11,30 @@ private class CandidateBase(reference: ComObjectReference?) : WinRTObjectBase<Co
 
 class OwnedRcwCandidateTest {
     @Test
+    fun owned_inspectable_reads_the_table_then_hot_reader_and_evicts_a_closed_wrapper() {
+        val payload = Any()
+        WinRTInspectableComObject.inspectableBox(payload).use { host ->
+            val reference = host.createReference(IID.IInspectable)
+            val pointer = reference.pointer.asRawAddress()
+            val wrapper = CandidateBase(reference)
+            fun project(): Any? = ComWrappersSupport.projectOwnedInspectable(
+                checkNotNull(host.tryCreateDetachedReference(IID.IInspectable)), tryUseCache = true, unwrapManaged = true,
+            )
+            reference.use {
+                ComWrappersSupport.registerRuntimeClassWrapper(wrapper, reference)
+                repeat(5) {
+                    assertSame(wrapper, project())
+                    assertEquals(2, host.state.currentReferenceCount())
+                }
+                assertSame(wrapper, ComWrappersSupport.findHotCachedRcwForComObject(pointer))
+            }
+            assertSame(payload, project())
+            assertNull(ComWrappersSupport.findRcwCandidateForOwnedRuntimeClass(pointer))
+            assertEquals(1, host.state.currentReferenceCount())
+        }
+    }
+
+    @Test
     fun candidate_lookup_preserves_owned_reference_and_defers_liveness_validation() {
         // C++/WinRT adopts typed ABI results directly. Kotlin retains ComWrappers-style
         // identity, while the generated caller owns the type/liveness proof and commit.

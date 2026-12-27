@@ -3,6 +3,11 @@ package io.github.composefluent.winrt.runtime
 import kotlinx.atomicfu.atomic
 
 private object UnpublishedEmbeddedRegistration
+private object UnpublishedCanonicalEmbeddedRegistration
+
+private fun Any?.isUnpublishedRegistration(): Boolean =
+    this === UnpublishedEmbeddedRegistration || this === UnpublishedCanonicalEmbeddedRegistration
+
 private object ReleasedEmbeddedRegistration
 
 open class ComObjectReference internal constructor(
@@ -11,6 +16,7 @@ open class ComObjectReference internal constructor(
     private val embeddedPointer: RawComPtr,
     consumeOnFailure: Boolean = false,
     unpublished: Boolean = false,
+    canonicalIdentity: Boolean = false,
 ) : AutoCloseable {
     internal constructor(directOwner: ComPtr?) : this(directOwner, null, PlatformAbi.nullComPtr)
 
@@ -20,7 +26,7 @@ open class ComObjectReference internal constructor(
     // The table weakly observes the wrapper. Retaining its nativeObject must keep
     // that same wrapper alive until the tracing collector can reclaim both.
     private val registration = atomic<Any?>(if (embeddedId == null) null else if (unpublished) {
-        UnpublishedEmbeddedRegistration
+        if (canonicalIdentity) UnpublishedCanonicalEmbeddedRegistration else UnpublishedEmbeddedRegistration
     } else try {
         registerEmbeddedPointer(this, embeddedPointer.asRawAddress())
     } catch (failure: Throwable) {
@@ -29,15 +35,21 @@ open class ComObjectReference internal constructor(
     })
 
     internal val isUnpublishedEmbeddedAgile: Boolean
-        get() = registration.value === UnpublishedEmbeddedRegistration
+        get() = registration.value.isUnpublishedRegistration()
+
+    internal val hasVerifiedCanonicalIdentity: Boolean
+        get() = registration.value === UnpublishedCanonicalEmbeddedRegistration
 
     internal fun ownsEmbeddedIdentity(target: IWinRTObject): Boolean = registration.value === target
 
-    internal fun transferEmbeddedToIdentity(target: IWinRTObject): Boolean =
-        registration.compareAndSet(UnpublishedEmbeddedRegistration, target)
+    internal fun transferEmbeddedToIdentity(target: IWinRTObject): Boolean {
+        val current = registration.value
+        return current.isUnpublishedRegistration() && registration.compareAndSet(current, target)
+    }
 
     internal fun persistUnpublishedEmbeddedRegistration() {
-        if (isUnpublishedEmbeddedAgile) replaceRegistration(UnpublishedEmbeddedRegistration)
+        val current = registration.value ?: return
+        if (current.isUnpublishedRegistration()) replaceRegistration(current)
     }
 
     private fun replaceRegistration(expected: Any) {
@@ -81,7 +93,7 @@ open class ComObjectReference internal constructor(
                     .also { it.close() }
             }
             var current = registration.value
-            while (current is IWinRTObject || current === UnpublishedEmbeddedRegistration) {
+            while (current is IWinRTObject || current.isUnpublishedRegistration()) {
                 if (current is IWinRTObject) {
                     ComWrappersSupport.detachEmbeddedIdentityOwnership(embeddedPointer.value, current, persist = true)
                 } else persistUnpublishedEmbeddedRegistration()
@@ -119,7 +131,7 @@ open class ComObjectReference internal constructor(
                 continue
             }
             if (!registration.compareAndSet(current, ReleasedEmbeddedRegistration)) continue
-            if (current !== UnpublishedEmbeddedRegistration) disarmEmbeddedPointer(current)
+            if (!current.isUnpublishedRegistration()) disarmEmbeddedPointer(current)
             releaseAfterTracking { disposeComAbi(embeddedPointer.asRawAddress()) }
             return
         }
@@ -562,9 +574,10 @@ open class IUnknownReference : ComObjectReference {
 
     internal constructor(
         pointer: RawComPtr, iid: Guid, policy: WinRTObjectReferenceMarshalingType, unpublished: Boolean,
+        canonicalIdentity: Boolean = false,
     ) : super(
         classifyProjectedOwner(pointer, iid, policy), iid, pointer,
-        consumeOnFailure = true, unpublished = unpublished,
+        consumeOnFailure = true, unpublished = unpublished, canonicalIdentity = canonicalIdentity,
     )
     internal constructor(pointer: RawComPtr, shape: ClosedProjectionShape) :
         super(null, shape.interfaceId, pointer, unpublished = true)
@@ -671,7 +684,11 @@ private fun classifyProjectedOwner(raw: RawComPtr, id: Guid, type: WinRTObjectRe
 class InspectableReference : ComObjectReference, IWinRTObject {
     internal constructor(
         pointer: RawComPtr, iid: Guid, type: WinRTObjectReferenceMarshalingType, unpublished: Boolean,
-    ) : super(classifyProjectedOwner(pointer, iid, type), iid, pointer, consumeOnFailure = true, unpublished = unpublished)
+        canonicalIdentity: Boolean = false,
+    ) : super(
+        classifyProjectedOwner(pointer, iid, type), iid, pointer,
+        consumeOnFailure = true, unpublished = unpublished, canonicalIdentity = canonicalIdentity,
+    )
 
     internal constructor(comPtr: ComPtr) : super(comPtr)
 

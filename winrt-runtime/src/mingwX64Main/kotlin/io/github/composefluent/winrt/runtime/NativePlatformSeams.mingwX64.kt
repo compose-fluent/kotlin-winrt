@@ -11,7 +11,8 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_co_task_mem_
 import io.github.composefluent.winrt.runtime.nativeapi.kw_async_call_and_try_complete
 import io.github.composefluent.winrt.runtime.nativeapi.kw_async_put_completed
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference
-import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_and_qi_default
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_qi_and_identity_wide
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_unknown_ref_count
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_retain_delegate
@@ -2096,13 +2097,16 @@ internal inline fun invokeUnknownRefCountMethod(
     unknown: RawAddress,
     slot: Int,
 ): UInt {
-    // Ordinary CFunction calls preserve the Native/managed transition: COM may
-    // reenter Kotlin, including during the final Release.
-    // CsWinRT's IUnknownVftbl uses the same native-word lookup for AddRef/Release
-    // as other interface methods. Reuse it here without CPointerVar conversions.
-    val function = nativeVtableEntryWord(unknown.asRawComPtr(), slot)
-        .toNativeCPointer<CFunction<(COpaquePointer?) -> UInt>>()!!
-    return function.invoke(unknown.value.toNativeCPointer<COpaque>())
+    // Keep an ordinary cinterop transition because final Release can reenter Kotlin.
+    val result = kotlin_winrt_unknown_ref_count(unknown.value.toULong(), slot)
+    if (result > UInt.MAX_VALUE.toULong()) {
+        when (result shr 32) {
+            1uL -> nativeNullComObjectPointer()
+            2uL -> nativeNullComVtable()
+            else -> nativeNullComVtableSlot(slot)
+        }
+    }
+    return result.toUInt()
 }
 
 private const val runtimeAssetsDirectoryName = "windows-package-runtime-assets"
@@ -2216,6 +2220,16 @@ private fun <T : Function<Int>> RawAddress.asCFunction(): CPointer<CFunction<T>>
 private fun RawAddress.asModuleHandle(): CPointer<HINSTANCE__>? =
     if (value == 0L) null else value.toCPointer()
 
+// A failed QI may leave both the instance and a distinct out pointer. The
+// callback is the last action before returning and we drain the spill before
+// translating the error or performing any potentially reentrant cleanup.
+@kotlin.native.concurrent.ThreadLocal
+private var failedActivationOutput = 0L
+
+private fun spillActivationOutput(output: ULong) {
+    failedActivationOutput = output.toLong()
+}
+
 internal actual fun tryActivateDefaultInstance(
     factory: ActivationFactoryReference,
     interfaceId: Guid,
@@ -2223,25 +2237,45 @@ internal actual fun tryActivateDefaultInstance(
     unpublished: Boolean,
 ): IInspectableReference? {
     if (marshalingType === WinRTObjectReferenceMarshalingType.Unknown || interfaceId == IID.IInspectable) return null
-    return acquireNativeStructScratchFrame(16, 8).use { frame ->
-        val tracker = IID.IReferenceTracker
-        frame.writePointerAt(8, RawAddress.Null)
-        try {
-            val result = factory.readOwnedAbiResult { active ->
-                val hr = kotlin_winrt_activate_and_qi_default(
-                    active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
-                    tracker.abiLowBits.toULong(), tracker.abiHighBits.toULong(), frame.pointer.value.toULong(),
-                )
-                val output = frame.readPointerAt(0)
-                if (hr < 0) throwOwnedInterfaceResultFailure(hr, output,
-                    if (frame.readPointerAt(8).value == 0L) "IActivationFactory.ActivateInstance" else "IUnknown.QueryInterface")
-                output
+    val agile = marshalingType === WinRTObjectReferenceMarshalingType.Agile
+    val tracker = IID.IReferenceTracker
+    var status = 0L
+    var unclaimed = RawAddress.Null
+    try {
+        val result = factory.readOwnedAbiResult { active ->
+            val pair = kotlin_winrt_activate_qi_and_identity_wide(
+                active.value.toULong(), interfaceId.abiLowBits.toULong(), interfaceId.abiHighBits.toULong(),
+                tracker.abiLowBits.toULong(), tracker.abiHighBits.toULong(),
+                if (agile && unpublished) 1 else 0, staticCFunction(::spillActivationOutput),
+            )
+            val output = RawAddress(pair.getLongAt(0))
+            status = pair.getLongAt(1)
+            if (status != 0L) {
+                if (status and 1L != 0L) {
+                    val hr = (status shr 32).toInt()
+                    if (status and 2L == 0L) throwOwnedInterfaceResultFailure(hr, output, "IActivationFactory.ActivateInstance")
+                    unclaimed = output
+                    val distinct = if (status and 4L == 0L) RawAddress.Null else {
+                        RawAddress(failedActivationOutput).also { failedActivationOutput = 0L }
+                    }
+                    throwOwnedInterfaceResultFailure(hr, distinct, "IUnknown.QueryInterface")
+                }
+                if (status and 2L != 0L) unclaimed = RawAddress(status and 2L.inv())
             }
-            ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame, unpublished)
-        } finally {
-            val unclaimed = frame.readPointerAt(8)
-            if (unclaimed.value != 0L) WinRTPlatformApi.releaseRaw(unclaimed)
+            output
         }
+        val reference = InspectableReference(result.asRawComPtr(), interfaceId, marshalingType, unpublished,
+            canonicalIdentity = status == 0L && agile && unpublished)
+        if (unclaimed.value == 0L) return reference
+        return ComWrappersSupport.withProjectionFailureCleanup(reference) {
+            val owner = reference.comPtr
+            val owned = unclaimed
+            unclaimed = RawAddress.Null
+            owner.consumeActivationTracker(owned)
+            reference
+        }
+    } finally {
+        if (unclaimed.value != 0L) WinRTPlatformApi.releaseRaw(unclaimed)
     }
 }
 

@@ -282,6 +282,18 @@ class ReferenceTrackerInteropTest {
                         assertEquals(1, host.trackerDisconnectCalls)
                         assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
 
+                        // IInspectable bypasses fused activation. Exercise the tracker lane
+                        // with a distinct requested IID and an unpublished agile owner.
+                        winRTActivateForPublication(factory, IID.IUnknown, WinRTObjectReferenceMarshalingType.Agile).use {
+                            assertTrue(it.comPtr.hasReferenceTracker)
+                            assertEquals(3, host.trackerQueries)
+                            assertEquals(3, host.trackerConnectCalls)
+                        }
+                        host.releaseDisconnectedReferenceSources()
+                        assertEquals(6, host.objectReleaseCalls)
+                        assertEquals(2, host.trackerDisconnectCalls)
+                        assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
+
                         // A failed QI can leave the activated address in its out slot without an AddRef.
                         host.forcedQueryOutput = host.objectPointer
                         for (hr in listOf(KnownHResults.E_NOINTERFACE, KnownHResults.E_FAIL)) {

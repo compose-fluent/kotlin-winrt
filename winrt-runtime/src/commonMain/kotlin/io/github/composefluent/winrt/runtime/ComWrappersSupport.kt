@@ -418,7 +418,28 @@ object ComWrappersSupport {
     ): Any? {
         if (PlatformAbi.isNull(pointer)) return null
         val directPointerKey = PlatformAbi.pointerKey(pointer)
-        val existing = withProjectionFailureCleanup(pointer) {
+        // JVM benefits from the smaller shared lookup on alternating reads.
+        val existing = if (inlineManagedProjectionCalls && tryUseCache) {
+            // Pending publications are already visible in readEntry. Probe the
+            // weak reader once and consult the table only on a miss.
+            val hot = rcwCache.getHotEntry(directPointerKey)?.getHotValue()
+            if (hot != null) {
+                // Only generated owners have known non-throwing accessors.
+                val owner = when (hot) {
+                    is WinRTObjectBase<*> -> hot.tryGetInitializedNativeObject()
+                    is WinRTProjectedReference -> hot
+                    else -> null
+                }
+                if (owner != null && !owner.isDisposed) {
+                    WinRTPlatformApi.releaseRaw(pointer)
+                    return hot
+                }
+            }
+            withProjectionFailureCleanup(pointer) {
+                val cached = validateCachedRcw(directPointerKey, hot ?: rcwCache.readEntry(directPointerKey), null)
+                cached ?: if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer) else null
+            }
+        } else withProjectionFailureCleanup(pointer) {
             val cached = if (tryUseCache) findCachedRcw(directPointerKey) else null
             cached ?: if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer) else null
         }
@@ -703,6 +724,11 @@ object ComWrappersSupport {
                         if (winner != null && winner !== candidate) {
                             candidate.close()
                             return@withProjectionFailureCleanup winner as T
+                        }
+                        // A reused COM address may still hold an uncollected disposed wrapper;
+                        // retry table-owned publication once findCachedRcw has evicted it.
+                        if (winner == null && rcwCache.tryPublishOwnedDelegate(key, candidate)) {
+                            return@withProjectionFailureCleanup candidate as T
                         }
                     }
                     candidate.persistUnpublishedOwnership()
@@ -1259,21 +1285,24 @@ object ComWrappersSupport {
         discardLoser: Boolean = false,
     ): Any {
         if (incoming != null && incoming.isUnpublishedEmbeddedAgile) {
-            if ((candidate is WinRTObjectBase<*> || candidate === incoming) &&
-                candidate is IWinRTObject && candidate.nativeObject === incoming &&
-                rcwCache.tryPublishOwnedAgileObject(pointerKey, candidate)
-            ) {
+            val canOwn = (candidate is WinRTObjectBase<*> || candidate === incoming) &&
+                candidate is IWinRTObject && candidate.nativeObject === incoming
+            if (canOwn && rcwCache.tryPublishOwnedAgileObject(pointerKey, candidate)) {
                 if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
                 return candidate
             }
-            if (discardLoser) {
+            if (discardLoser || canOwn) {
                 val winner = findCachedRcw(pointerKey, staticallyDeterminedType)
-                if (winner != null && winner !== candidate &&
+                if (discardLoser && winner != null && winner !== candidate &&
                     (expectedRuntimeClass == null || expectedRuntimeClass.isInstance(winner))
                 ) {
                     incoming.close()
                     if (directPointerKey != pointerKey) rcwCache[directPointerKey] = winner
                     return winner
+                }
+                if (winner == null && canOwn && rcwCache.tryPublishOwnedAgileObject(pointerKey, candidate)) {
+                    if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
+                    return candidate
                 }
             }
             incoming.persistUnpublishedEmbeddedRegistration()
@@ -1577,6 +1606,13 @@ object ComWrappersSupport {
     /** A generated wrapper already owns its native reference and can enter the identity cache. */
     fun registerRuntimeClassWrapper(value: IWinRTObject, instance: ComObjectReference) {
         try {
+            // Only fused Native activation proves identity before publication.
+            // Keep adoption and tear-offs on the leased path through the COM query.
+            if (inlineManagedProjectionCalls && instance.hasVerifiedCanonicalIdentity) {
+                val key = PlatformAbi.pointerKey(instance.embeddedCallPointer.asRawAddress())
+                publishCacheableRcw(value, key, key, incoming = instance)
+                return
+            }
             instance.withLeasedPointer { pointer ->
                 val address = pointer.asRawAddress()
                 if (!PlatformAbi.isNull(address)) {
