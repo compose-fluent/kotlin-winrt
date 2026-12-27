@@ -33,6 +33,9 @@ class ProjectionContractJvmTest {
         val managed = model("ManagedEvents")
         val slot = managed.fields().single { it.fieldName().stringValue() == "__kotlinWinRTManagedProjectionBinding" }
         assertTrue(slot.flags().has(java.lang.reflect.AccessFlag.VOLATILE))
+        val handle = managed.fields().single { it.fieldName().stringValue() == "__kotlinWinRTManagedBindingHandle" }
+        assertTrue(handle.flags().has(java.lang.reflect.AccessFlag.STATIC))
+        assertTrue("winRTCompareManagedBinding" in calls("ManagedEvents", "winRTCompareAndSetManagedProjectionBinding"))
         assertFalse(managed.fields().any { it.fieldType().stringValue().contains("WinRTManagedProjectionState") })
         assertTrue(calls("ManagedEvents", "<init>") == listOf("<init>"))
         val activation = model("/benchmarkcomponent/EventOperations\$ActivationFactory").methods()
