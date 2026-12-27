@@ -2,13 +2,13 @@ package io.github.composefluent.winrt.runtime
 
 import kotlinx.atomicfu.atomic
 
-private object UnpublishedEmbeddedRegistration
-private object UnpublishedCanonicalEmbeddedRegistration
+internal object UnpublishedEmbeddedRegistration
+internal object UnpublishedCanonicalEmbeddedRegistration
 
-private fun Any?.isUnpublishedRegistration(): Boolean =
+internal fun Any?.isUnpublishedRegistration(): Boolean =
     this === UnpublishedEmbeddedRegistration || this === UnpublishedCanonicalEmbeddedRegistration
 
-private object ReleasedEmbeddedRegistration
+internal object ReleasedEmbeddedRegistration
 
 open class ComObjectReference internal constructor(
     private val initialOwner: ComPtr?,
@@ -17,6 +17,7 @@ open class ComObjectReference internal constructor(
     consumeOnFailure: Boolean = false,
     unpublished: Boolean = false,
     canonicalIdentity: Boolean = false,
+    adoptedRegistration: Any? = null,
 ) : AutoCloseable {
     internal constructor(directOwner: ComPtr?) : this(directOwner, null, PlatformAbi.nullComPtr)
 
@@ -25,7 +26,7 @@ open class ComObjectReference internal constructor(
     private var promoted: ComPtr? = null
     // The table weakly observes the wrapper. Retaining its nativeObject must keep
     // that same wrapper alive until the tracing collector can reclaim both.
-    private val registration = atomic<Any?>(if (embeddedId == null) null else if (unpublished) {
+    private val registration = atomic<Any?>(adoptedRegistration ?: if (embeddedId == null) null else if (unpublished) {
         if (canonicalIdentity) UnpublishedCanonicalEmbeddedRegistration else UnpublishedEmbeddedRegistration
     } else try {
         registerEmbeddedPointer(this, embeddedPointer.asRawAddress())
@@ -33,6 +34,10 @@ open class ComObjectReference internal constructor(
         if (consumeOnFailure) ComWrappersSupport.failOwnedProjection(embeddedPointer.asRawAddress(), failure)
         throw failure
     })
+
+    internal fun seedEmbeddedCalls(count: Int) {
+        leases.value = count
+    }
 
     internal val isUnpublishedEmbeddedAgile: Boolean
         get() = registration.value.isUnpublishedRegistration()
@@ -682,6 +687,15 @@ private fun classifyProjectedOwner(raw: RawComPtr, id: Guid, type: WinRTObjectRe
 }
 
 class InspectableReference : ComObjectReference, IWinRTObject {
+    // The JVM registration observes the original wrapper. Keep its referent
+    // reachable for as long as the exported reference can lend the pointer.
+    private var registrationTarget: WinRTObjectBase<*>? = null
+
+    internal constructor(target: WinRTObjectBase<*>, iid: Guid, cleaner: Any) :
+        super(null, iid, RawComPtr(target.embeddedPointerBits), adoptedRegistration = cleaner) {
+        registrationTarget = target
+    }
+
     internal constructor(
         pointer: RawComPtr, iid: Guid, type: WinRTObjectReferenceMarshalingType, unpublished: Boolean,
         canonicalIdentity: Boolean = false,

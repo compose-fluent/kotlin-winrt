@@ -51,8 +51,7 @@ internal expect inline fun tryFindOwnedRuntimeClassRcwCandidate(pointer: RawAddr
 @PublishedApi
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun isLiveRuntimeClassRcwCandidate(value: WinRTObjectBase<*>): Boolean {
-    val reference = value.tryGetInitializedNativeObject() ?: return false
-    return !reference.isDisposed
+    return value.hasInitializedNativeObject && !value.isObjectDisposed
 }
 
 @PublishedApi

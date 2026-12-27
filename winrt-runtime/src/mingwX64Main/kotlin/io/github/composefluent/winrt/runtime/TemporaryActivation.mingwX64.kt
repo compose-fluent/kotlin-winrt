@@ -9,6 +9,15 @@ internal fun beginTemporaryActivation(receiver: WinRTNativeProjectionInput): Lon
 // borrow identity for a getter without opting into direct marshaling as an input.
 @PublishedApi
 internal fun beginTemporaryObjectActivation(receiver: IWinRTObject): Long {
+    if (receiver is WinRTObjectBase<*> && receiver.embeddedPointerBits != 0L) {
+        return try {
+            receiver.withLeasedObjectPointer { pointer ->
+                ComWrappersSupport.publishActivation(receiver, pointer.asRawAddress(), canScope = true)
+            }
+        } catch (failure: Throwable) {
+            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { receiver.nativeObject.close() }
+        }
+    }
     val reference = receiver.nativeObject
     var key = 0L
     try {

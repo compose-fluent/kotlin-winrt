@@ -1,11 +1,20 @@
+@file:OptIn(InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.runtime
 
 import kotlin.reflect.KClass
+
+/** A primitive signature avoids boxing the owned pointer at the package boundary. */
+@InternalWinRTApi
+fun interface FusedRuntimeClassConstructor {
+    fun construct(pointerBits: Long, canonicalIdentity: Boolean): WinRTObjectBase<*>
+}
 
 /** One registration per generated type. Other factory consumers can still supply their owned inspectable. */
 internal class GeneratedSealedRuntimeClassFactory(
     val type: WinRTTypeHandle,
     val marshalingType: WinRTObjectReferenceMarshalingType,
+    val fused: FusedRuntimeClassConstructor?,
     val construct: (IInspectableReference, Boolean) -> IWinRTObject,
 ) : (IInspectableReference) -> Any {
     override fun invoke(instance: IInspectableReference): Any = construct(instance, true)

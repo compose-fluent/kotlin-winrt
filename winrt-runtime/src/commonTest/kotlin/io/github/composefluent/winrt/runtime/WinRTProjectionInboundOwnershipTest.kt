@@ -186,6 +186,33 @@ class WinRTProjectionInboundOwnershipTest {
     }
 
     @Test
+    fun external_alias_collisions_preserve_exact_keys_and_retirement() {
+        PlatformAbi.confinedScope().use { scope ->
+            val table = PlatformAbi.allocatePointerArray(scope, 3)
+            val pointers = List(257) {
+                PlatformAbi.allocatePointerSlot(scope).also { PlatformAbi.writePointer(it, table) }
+            }
+            val first = Any()
+            val next = Any()
+            WinRTInspectableComObject.inspectableBox(first).use { owner ->
+                WinRTInspectableComObject.inspectableBox(next).use { other ->
+                    for (pointer in pointers) {
+                        owner.registerExternalPointerAlias(pointer)
+                        other.registerExternalPointerAlias(pointer)
+                    }
+                    for (pointer in pointers) {
+                        assertSame(first, WinRTInspectableComObject.findManagedValue(pointer))
+                        owner.retireExternalPointerAlias(pointer)
+                        assertNull(WinRTInspectableComObject.findManagedValue(pointer))
+                        other.registerExternalPointerAlias(pointer)
+                    }
+                    for (pointer in pointers) assertSame(next, WinRTInspectableComObject.findManagedValue(pointer))
+                }
+            }
+        }
+    }
+
+    @Test
     fun registered_external_alias_preserves_managed_identity() {
         val managedValue = Any()
         PlatformAbi.confinedScope().use { scope ->

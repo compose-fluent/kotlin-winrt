@@ -70,6 +70,10 @@ internal actual class RcwIdentityMap actual constructor() {
 
     actual fun tryPublishOwnedAgileObject(key: Long, target: IWinRTObject): Boolean {
         if (key == 0L || target !is WinRTObjectBase<*> && target !is InspectableReference) return false
+        if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
+            if (target.embeddedPointerBits != key || !target.isFusedUnpublished) return false
+            return publishOwned(key, target) { target.transferFusedToIdentity() }
+        }
         val reference = target.nativeObject
         if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != key) return false
         return publishOwned(key, target) { reference.transferEmbeddedToIdentity(target) }
@@ -311,6 +315,7 @@ internal actual class RcwIdentityReference(
     fun detach(target: IWinRTObject, persist: Boolean) {
         if (ownedPointer.value == 0L) return
         if (target is WinRTGeneratedDelegateReference) target.detachBindingFromIdentity(persist)
+        else if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) target.detachFusedFromIdentity(persist)
         else target.nativeObject.detachEmbeddedFromIdentity(target, persist)
         ownedPointer.getAndSet(0L)
         Reference.reachabilityFence(target)

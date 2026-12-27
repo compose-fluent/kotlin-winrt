@@ -1,5 +1,7 @@
 package io.github.composefluent.winrt.runtime
 
+import kotlinx.atomicfu.atomic
+
 /**
  * Compiler hook for final generated RCWs whose projected interfaces always use their native
  * identity. Authored and composable objects can select a managed or outer identity at call time.
@@ -69,6 +71,11 @@ interface IWinRTObject {
 private fun IWinRTObject.nativePrimaryTypeHandle(): WinRTTypeHandle? =
     primaryTypeHandle?.takeIf { it.interfaceId == nativeObject.interfaceId }
 
+// Use the platform's lateinit intrinsic, including on Native where the exception is internal.
+private object UninitializedProjection {
+    lateinit var nativeObject: ComObjectReference
+}
+
 abstract class WinRTObjectBase<T : ComObjectReference>(
     nativeObject: T?,
     primaryTypeHandle: WinRTTypeHandle?,
@@ -109,7 +116,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         crossinline read: () -> IUnknownReference?,
         crossinline publish: (IUnknownReference) -> Unit,
     ): ComObjectReference? {
-        if (nativeObject.isDisposed) throwDisposedObjectReference()
+        if (isObjectDisposed) throwDisposedObjectReference()
         val cached = cachedInterfaceForMarshaling(type) ?: read()
         if (cached != null) {
             if (cached.isDisposed) throwDisposedObjectReference()
@@ -119,24 +126,212 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         return publishGeneratedWinRTObjectReference(candidate, read, publish)
     }
 
-    final override lateinit var nativeObject: T
-        protected set
+    @kotlin.concurrent.Volatile
+    private var _nativeObject: T? = nativeObject
+    @PublishedApi internal var embeddedPointerBits = 0L
+        private set
+    private val embeddedLeases = atomic(0)
+    private val embeddedRegistration = atomic<Any?>(null)
 
-    /**
-     * Composable constructors may publish their identity before assigning the native reference.
-     * Cache metadata must be able to observe that lifecycle state without triggering the lateinit
-     * getter; callers fall back to the regular IWinRTObject validation until it is initialized.
-     */
-    @PublishedApi
-    internal fun tryGetInitializedNativeObject(): T? =
-        if (this::nativeObject.isInitialized) nativeObject else null
+    @InternalWinRTApi
+    protected constructor(
+        reference: T?, type: WinRTTypeHandle, bits: Long, canonical: Boolean,
+        activation: ActivationFactoryReference?, unpublished: Boolean = true,
+    ) : this(reference, type) {
+        if (activation != null) {
+            val eager = ActivationFactoryReferenceSupport.activateInstance(
+                activation, type.interfaceId, WinRTObjectReferenceMarshalingType.Agile, this,
+            )
+            @Suppress("UNCHECKED_CAST")
+            if (eager != null) _nativeObject = eager as T
+        } else if (bits != 0L) {
+            initializeFusedOwner(bits, canonical)
+        }
+        if (!unpublished && embeddedPointerBits != 0L) persistFusedForActivation()
+    }
+
+    internal fun persistFusedForActivation() {
+        try {
+            persistFusedIfUnpublished()
+        } catch (failure: Throwable) {
+            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { closeFusedEmbeddedIfUnpublished() }
+        }
+    }
+
+    internal fun initializeFusedOwner(bits: Long, canonical: Boolean) {
+        embeddedPointerBits = bits
+        embeddedRegistration.value = if (canonical) UnpublishedCanonicalEmbeddedRegistration
+            else UnpublishedEmbeddedRegistration
+    }
+
+    final override var nativeObject: T
+        get() = _nativeObject ?: materializeReference()
+        protected set(value) { _nativeObject = value }
+
+    @PublishedApi internal val hasInitializedNativeObject: Boolean
+        get() = embeddedPointerBits != 0L || _nativeObject != null
+
+    internal val hasMaterializedNativeObject: Boolean get() = _nativeObject != null
+
+    @PublishedApi internal val isObjectDisposed: Boolean
+        get() = if (embeddedPointerBits == 0L) nativeObject.isDisposed else {
+            val count = embeddedLeases.value
+            if (count == PROMOTED) nativeObject.isDisposed else count < 0
+        }
+
+    @PublishedApi internal fun tryGetInitializedNativeObject(): T? =
+        if (hasInitializedNativeObject) nativeObject else null
+
+    internal val hasVerifiedCanonicalIdentity: Boolean
+        get() = embeddedRegistration.value === UnpublishedCanonicalEmbeddedRegistration
+
+    internal val isFusedUnpublished: Boolean get() = embeddedRegistration.value.isUnpublishedRegistration()
+
+    internal fun transferFusedToIdentity(): Boolean {
+        val old = embeddedRegistration.value
+        return old.isUnpublishedRegistration() && embeddedRegistration.compareAndSet(old, this)
+    }
+
+    // The shard lock can call this while a materializer waits for the shard.
+    // Never take the object lock or enter COM here.
+    internal fun detachFusedFromIdentity(persist: Boolean) {
+        while (true) {
+            val current = embeddedRegistration.value
+            if (current === this) {
+                if (persist) {
+                    val cleaner = registerEmbeddedPointer(this, RawAddress(embeddedPointerBits))
+                    if (embeddedRegistration.compareAndSet(this, cleaner)) return
+                    disarmEmbeddedPointer(cleaner)
+                } else if (embeddedRegistration.compareAndSet(this, UnpublishedEmbeddedRegistration)) {
+                    return
+                }
+                continue
+            }
+            // Materialization already handed table ownership to the InspectableReference.
+            (current as ComObjectReference).detachEmbeddedFromIdentity(this, persist)
+            return
+        }
+    }
+
+    internal fun persistFusedIfUnpublished() {
+        val old = embeddedRegistration.value ?: return
+        if (old.isUnpublishedRegistration()) persistRegistration(old)
+    }
+
+    private fun persistRegistration(old: Any) {
+        val cleaner = registerEmbeddedPointer(this, RawAddress(embeddedPointerBits))
+        if (!embeddedRegistration.compareAndSet(old, cleaner)) disarmEmbeddedPointer(cleaner)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun materializeReference(): T {
+        if (embeddedPointerBits == 0L) {
+            return UninitializedProjection.nativeObject as T
+        }
+        return withObjectReferenceLock(this) {
+            _nativeObject?.let { return it }
+            val iid = primaryTypeHandle!!.interfaceId
+            lateinit var reference: InspectableReference
+            while (true) {
+                val current = embeddedRegistration.value
+                if (current === this) {
+                    // Preserve table ownership without detaching or allocating a cleaner.
+                    val candidate = InspectableReference(this, iid, this)
+                    if (!embeddedRegistration.compareAndSet(this, candidate)) continue
+                    reference = candidate
+                    break
+                }
+                if (current.isUnpublishedRegistration()) {
+                    persistFusedIfUnpublished()
+                    continue
+                }
+                reference = InspectableReference(this, iid, checkNotNull(current))
+                embeddedRegistration.value = reference
+                break
+            }
+            // Publish the count before exposing the reference. A call observing
+            // PROMOTED in this short interval waits on this same lock in the getter.
+            while (true) {
+                val count = embeddedLeases.value
+                reference.seedEmbeddedCalls(count)
+                if (embeddedLeases.compareAndSet(count, PROMOTED)) break
+            }
+            (reference as T).also { _nativeObject = it }
+        }
+    }
+
+    internal fun closeFusedEmbeddedIfUnpublished() {
+        val release = withObjectReferenceLock(this) {
+            if (!isFusedUnpublished || !embeddedLeases.compareAndSet(0, Int.MIN_VALUE)) false
+            else {
+                embeddedRegistration.value = ReleasedEmbeddedRegistration
+                true
+            }
+        }
+        if (release) releaseAfterTracking { disposeComAbi(RawAddress(embeddedPointerBits)) }
+        else nativeObject.close()
+    }
+
+    @PublishedApi internal fun beginFusedEmbeddedCall() {
+        if (!embeddedLeases.compareAndSet(0, 1)) beginNested()
+    }
+
+    private fun beginNested() {
+        beginAgileLease(
+            { embeddedLeases.value }, { a, b -> embeddedLeases.compareAndSet(a, b) },
+            { nativeObject.beginEmbeddedCall() },
+        )
+    }
+
+    @PublishedApi internal fun endFusedEmbeddedCall() {
+        if (!embeddedLeases.compareAndSet(1, 0)) endNested()
+    }
+
+    private fun endNested() {
+        endAgileLease(
+            { embeddedLeases.value }, { a, b -> embeddedLeases.compareAndSet(a, b) },
+            { nativeObject.endEmbeddedCall() }, { error("Unexpected closed fused lease") },
+        )
+    }
+
+    // Keep the external-owner fallback out of each generated default member.
+    @PublishedApi internal fun beginExternalCall() = nativeObject.beginCallWithState()
+    @PublishedApi internal fun externalPointer(state: RawComObjectReferenceSupport?) = nativeObject.pointerForCallState(state)
+    @PublishedApi internal fun endExternalCall(state: RawComObjectReferenceSupport?) = nativeObject.endCallWithState(state)
+
+    @PublishedApi @Suppress("NOTHING_TO_INLINE")
+    internal inline fun beginObjectCallWithState(): RawComObjectReferenceSupport? {
+        if (embeddedPointerBits == 0L) return beginExternalCall()
+        beginFusedEmbeddedCall()
+        return null
+    }
+
+    @PublishedApi @Suppress("NOTHING_TO_INLINE")
+    internal inline fun pointerForObjectCallState(state: RawComObjectReferenceSupport?): RawComPtr =
+        if (embeddedPointerBits != 0L) RawComPtr(embeddedPointerBits) else externalPointer(state)
+
+    @PublishedApi @Suppress("NOTHING_TO_INLINE")
+    internal inline fun endObjectCallWithState(state: RawComObjectReferenceSupport?) {
+        if (embeddedPointerBits == 0L) return endExternalCall(state)
+        try {
+            endFusedEmbeddedCall()
+        } finally {
+            winRTKeepAlive(this)
+        }
+    }
+
+    internal inline fun <R> withLeasedObjectPointer(block: (RawComPtr) -> R): R {
+        val state = beginObjectCallWithState()
+        try {
+            return block(pointerForObjectCallState(state))
+        } finally {
+            endObjectCallWithState(state)
+        }
+    }
 
     final override var primaryTypeHandle: WinRTTypeHandle? = primaryTypeHandle
         protected set
 
-    init {
-        nativeObject?.let { this.nativeObject = it }
-    }
 }
 
 private val winRTObjectSupport =

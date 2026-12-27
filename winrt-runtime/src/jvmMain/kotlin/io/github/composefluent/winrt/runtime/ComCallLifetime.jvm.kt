@@ -35,6 +35,31 @@ internal fun endComCallJvm(reference: ComObjectReference) {
     }
 }
 
+@PublishedApi
+internal fun beginObjectCallJvm(target: WinRTObjectBase<*>) {
+    if (target.embeddedPointerBits != 0L) target.beginFusedEmbeddedCall()
+    else beginComCall(target.nativeObject)
+}
+
+@PublishedApi
+internal fun pointerForActiveObjectCallJvm(target: WinRTObjectBase<*>): RawComPtr {
+    val bits = target.embeddedPointerBits
+    return if (bits != 0L) RawComPtr(bits) else pointerForActiveComCall(target.nativeObject)
+}
+
+@PublishedApi
+internal fun endObjectCallJvm(target: WinRTObjectBase<*>) {
+    if (target.embeddedPointerBits != 0L) {
+        try {
+            target.endFusedEmbeddedCall()
+        } finally {
+            winRTKeepAlive(target)
+        }
+    } else {
+        endComCallJvm(target.nativeObject)
+    }
+}
+
 // K2 copies the finally block to every exit. Keep the argument cleanup here once.
 @PublishedApi
 @JvmSynthetic

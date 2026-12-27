@@ -114,6 +114,10 @@ internal actual class RcwIdentityMap actual constructor() {
         // Eviction reads this property under the shard lock. Custom accessors
         // can reenter the map, acquire the object lock or return a different owner.
         if (target !is WinRTObjectBase<*> && target !is InspectableReference) return false
+        if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
+            if (target.embeddedPointerBits != key || !target.isFusedUnpublished) return false
+            return withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, null) }
+        }
         val reference = target.nativeObject
         if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != key) return false
         return withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, reference) }
@@ -518,6 +522,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
         private fun detachOwned(target: IWinRTObject, persist: Boolean) {
             if (target is WinRTGeneratedDelegateReference) target.detachBindingFromIdentity(persist)
+            else if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) target.detachFusedFromIdentity(persist)
             else target.nativeObject.detachEmbeddedFromIdentity(target, persist)
         }
 
@@ -856,9 +861,9 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             }
             if (found >= 0) slots.prepareDead(index)
             val handle = createUnretainedExternalRCRef(target)
-            if (reference == null) {
-                (target as WinRTGeneratedDelegateReference).transferBindingToIdentity()
-            } else if (!reference.transferEmbeddedToIdentity(target)) {
+            if (target is WinRTGeneratedDelegateReference) {
+                target.transferBindingToIdentity()
+            } else if (!(reference?.transferEmbeddedToIdentity(target) ?: (target as WinRTObjectBase<*>).transferFusedToIdentity())) {
                 disposeExternalRCRef(handle)
                 return false
             }

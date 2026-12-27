@@ -115,30 +115,83 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         composeTokenValue(delegateTypeHash, token)
     }
 
+    // Compare one snapshot, newest first. Equality can reenter and consume the
+    // match. Claim only its token, never a replacement added during comparison.
+    @PublishedApi
+    internal fun removeEventHandlerByHandler(handler: T): Boolean {
+        return when (val current = published.value ?: return false) {
+            is SingleRegistration -> {
+                val first = checkNotNull(current.singleHandler)
+                handler == first && removeRegistration(current, current.token, first) != null
+            }
+            is PairRegistration -> {
+                val handlers = checkNotNull(current.manyHandlers)
+                when {
+                    handler == handlers[1] -> removeRegistration(current, current.secondToken, handlers[1]) != null
+                    handler == handlers[0] -> removeRegistration(current, current.firstToken, handlers[0]) != null
+                    else -> false
+                }
+            }
+            else -> removeDictionaryHandler(handler)
+        }
+    }
+
+    private fun removeDictionaryHandler(handler: T): Boolean {
+        // The invocation snapshot already owns the immutable, ordered handlers.
+        // Capture only their keys in the same critical section, then release the
+        // writer lock before equality can reenter or wait for another writer.
+        lateinit var keys: IntArray
+        val snapshot = withEventRegistrationLock(this) {
+            keys = checkNotNull(tokens).keys.toIntArray()
+            checkNotNull(published.value)
+        }
+        val single = snapshot.singleHandler
+        if (single != null) return handler == single && removeRegistration(snapshot, keys[0], single) != null
+        val handlers = snapshot.manyHandlers ?: return false
+        for (index in handlers.indices.reversed()) {
+            val candidate = handlers[index]
+            if (handler == candidate) return removeRegistration(snapshot, keys[index], candidate) != null
+        }
+        return false
+    }
+
     fun removeEventHandler(token: EventRegistrationToken): T? {
         if (upper32Bits(token) != delegateTypeHash) return null
-        val low = lower32Bits(token)
+        return removeRegistration(published.value ?: return null, lower32Bits(token), null)
+    }
+
+    // Handler lookup already has the low word. Avoid creating a token and
+    // verify ownership again in case that word was reused during equality.
+    private fun removeRegistration(
+        snapshot: EventRegistrationTokenTableSnapshot<T>,
+        low: Int,
+        expected: T?,
+    ): T? {
+        // Try the snapshot we already read. If equality changed the table,
+        // retry the same token against its new representation without comparing again.
+        var current = snapshot
         while (true) {
-            val current = published.value ?: return null
-            if (current is PairRegistration<T>) {
+            if (current is SingleRegistration<T>) {
+                if (current.token != low || expected != null && current.singleHandler !== expected) return null
+                if (published.compareAndSet(current, null)) return current.singleHandler
+            } else if (current is PairRegistration<T>) {
                 val handlers = checkNotNull(current.manyHandlers)
                 val index = when (low) {
                     current.firstToken -> 0
                     current.secondToken -> 1
                     else -> return null
                 }
+                if (expected != null && handlers[index] !== expected) return null
                 val remaining = if (index == 0) current.secondToken else current.firstToken
                 if (published.compareAndSet(current, SingleRegistration(handlers[1 - index], remaining))) return handlers[index]
-                continue
-            }
-            if (current !is SingleRegistration<T>) {
+            } else {
                 return withEventRegistrationLock(this) {
                     val entries = checkNotNull(tokens)
+                    if (expected != null && entries[low] !== expected) return@withEventRegistrationLock null
                     entries.remove(low)?.also { published.value = composeHandlerSnapshot(entries) }
                 }
             }
-            if (current.token != low) return null
-            if (published.compareAndSet(current, null)) return current.singleHandler
+            current = published.value ?: return null
         }
     }
 

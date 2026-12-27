@@ -2235,6 +2235,7 @@ internal actual fun tryActivateDefaultInstance(
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
     unpublished: Boolean,
+    target: WinRTObjectBase<*>?,
 ): IInspectableReference? {
     if (marshalingType === WinRTObjectReferenceMarshalingType.Unknown || interfaceId == IID.IInspectable) return null
     val agile = marshalingType === WinRTObjectReferenceMarshalingType.Agile
@@ -2263,6 +2264,10 @@ internal actual fun tryActivateDefaultInstance(
                 if (status and 2L != 0L) unclaimed = RawAddress(status and 2L.inv())
             }
             output
+        }
+        if (target != null && result.value != 0L && unclaimed.value == 0L) {
+            target.initializeFusedOwner(result.value, status == 0L)
+            return null
         }
         val reference = InspectableReference(result.asRawComPtr(), interfaceId, marshalingType, unpublished,
             canonicalIdentity = status == 0L && agile && unpublished)

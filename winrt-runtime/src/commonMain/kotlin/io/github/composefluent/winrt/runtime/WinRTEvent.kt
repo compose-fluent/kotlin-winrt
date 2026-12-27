@@ -53,7 +53,7 @@ open class WinRTEvent<T : Any> private constructor(
     // published entry. Never overwrite the token while a reader can still
     // observe that handler. Later entries use normal locked bookkeeping.
     // A callback already returned an immutable token object. Keep that exact
-    // instance for custom unsubscribe callbacks. Tables need only the raw bits.
+    // instance for custom unsubscribe callbacks.
     private val initialClaim = atomic<Any?>(null)
 
     // A regular source may claim its first occurrence without allocating a
@@ -66,7 +66,6 @@ open class WinRTEvent<T : Any> private constructor(
             if (current is Registrations<*>) return current as Registrations<T>
             val token = when (this) {
                 is SourceEvent -> firstSourceToken
-                is TableEvent -> EventRegistrationToken(initialTokenValue)
                 else -> initialClaim.value as EventRegistrationToken
             }
             val single = SmallRegistrations(current as T, token)
@@ -124,8 +123,7 @@ open class WinRTEvent<T : Any> private constructor(
     private fun recordRegistration(handler: T, token: EventRegistrationToken): EventRegistrationToken {
         // Subscribe can reenter add/remove, so read the current state afterwards.
         if (this !is SourceEvent && handler !is Registrations<*> && registrations.value == null) {
-            val claimed = if (this is TableEvent) claimInitialToken(token.value)
-                else initialClaim.compareAndSet(null, token)
+            val claimed = initialClaim.compareAndSet(null, token)
             if (claimed && registrations.compareAndSet(null, handler)) return token
         }
         if (registrations.value == null && registrations.compareAndSet(null, SmallRegistrations(handler, token))) {
@@ -172,17 +170,7 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(token: EventRegistrationToken) {
         if (token.value == 0L) return
-        // A direct table issues unique tokens and has no custom unsubscribe
-        // callback. A racing promotion and removal compete for the same slot.
-        if (this is TableEvent) {
-            val first = registrations.value
-            if (first != null && first !is Registrations<*> && token.value == initialTokenValue &&
-                registrations.compareAndSet(first, null)
-            ) {
-                unsubscribeRegistration(token, null)
-                return
-            }
-        }
+        if (this is TableEvent) return unsubscribeRegistration(token, null)
         val first = if (token == firstSourceToken) claimFirstSourceHandler() else null
         if (first != null) unsubscribeRegistration(token, first)
         else removeRegistered(token, null)
@@ -218,6 +206,7 @@ open class WinRTEvent<T : Any> private constructor(
 
     fun remove(handler: T?): Boolean {
         if (handler == null) return false
+        if (this is TableEvent) return table.removeEventHandlerByHandler(handler)
         if (claimFirstSourceHandler(handler) == null) return removeRegistered(null, handler)
         unsubscribeRegistration(firstSourceToken, handler)
         return true
@@ -548,18 +537,11 @@ open class WinRTEvent<T : Any> private constructor(
         table: EventRegistrationTokenTable<T>,
         receiver: Any?,
     ) : WinRTEvent<T>(table, null, null, receiver) {
-        // The table always issues a nonzero type hash. Reserve the bits once,
-        // even if promotion wins, so a stale reader cannot observe another
-        // token paired with the same bare handler.
-        private val initialToken = atomic(0L)
-        val initialTokenValue get() = initialToken.value
-        fun claimInitialToken(value: Long): Boolean = initialToken.compareAndSet(0L, value)
-
         @Suppress("UNCHECKED_CAST")
-        private val table get() = backend as EventRegistrationTokenTable<T>
+        val table get() = backend as EventRegistrationTokenTable<T>
 
         override fun subscribeHandler(handler: T): EventRegistrationToken =
-            publish(handler, table.addEventHandler(handler))
+            table.addEventHandler(handler)
 
         override fun unsubscribeRegistration(token: EventRegistrationToken, handler: T?) {
             table.removeEventHandler(token)

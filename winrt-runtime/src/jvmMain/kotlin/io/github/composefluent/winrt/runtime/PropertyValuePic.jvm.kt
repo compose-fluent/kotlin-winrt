@@ -150,6 +150,13 @@ internal actual fun readOwnedInspectable(receiver: ComObjectReference, slot: Int
         winRTReadOwnedInterfaceGetter(receiver, slot), tryUseCache = true, unwrapManaged = true,
     )
 
+@PublishedApi
+internal actual fun readOwnedInspectable(receiver: WinRTObjectBase<*>, slot: Int): Any? =
+    if (hasPropertyTable) readFusedProperty(receiver, slot)
+    else ComWrappersSupport.projectOwnedInspectable(
+        winRTReadOwnedInterfaceGetter(receiver, slot), tryUseCache = true, unwrapManaged = true,
+    )
+
 private fun NativeStructScratchFrame.decodeProperty(code: Int): Any? {
     if (code == 4) return readInt32Carrier()
     if (code == 1028) return consumeOwnedInt32Array(readPointerAt(0), readPointerAt(8).value.toInt())
@@ -174,7 +181,7 @@ internal actual inline fun tryConsumeSystemProperty(pointer: RawAddress, hit: (A
 }
 
 @Suppress("NOTHING_TO_INLINE")
-private inline fun readFusedProperty(receiver: ComObjectReference, slot: Int): Any? =
+private inline fun readFusedProperty(receiver: Any, slot: Int): Any? =
     acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
         var code = 0
         val raw = receiver.readLeasedProperty(slot, 0, frame) { code = it }
@@ -186,17 +193,20 @@ private inline fun <T> readProperty(
     receiver: IWinRTObject, slot: Int, expected: Int, decode: (NativeStructScratchFrame, Int) -> T, cast: (Any?) -> T,
 ): T = acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
     var code = 0
-    val raw = receiver.nativeObject.readLeasedProperty(slot, expected, frame) { code = it }
+    val raw = (if (receiver is WinRTObjectBase<*>) receiver else receiver.nativeObject).readLeasedProperty(slot, expected, frame) { code = it }
     if (code > 0) decode(frame, code)
     else cast(ComWrappersSupport.projectOwnedInspectable(raw, tryUseCache = true, unwrapManaged = true))
 }
 
-private inline fun ComObjectReference.readLeasedProperty(
+private inline fun Any.readLeasedProperty(
     slot: Int, expected: Int, frame: NativeStructScratchFrame, crossinline report: (Int) -> Unit,
 ): RawAddress {
     var code = 0
     try {
-        return readOwnedAbiResult { active ->
+        return readPropertyAddress({ owned, failure ->
+            if (owned.value != 0L) ComWrappersSupport.failOwnedProjection(owned, failure)
+            throw failure
+        }) { active ->
             code = propertyRead(active.asRawAddress(), slot, expected, frame.pointer)
             report(code)
             if (code < 0) throwOwnedInterfaceResultFailure(code, frame.readPointerAt(0), "WinRT call")

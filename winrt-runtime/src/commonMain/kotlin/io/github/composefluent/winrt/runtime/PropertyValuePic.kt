@@ -58,6 +58,47 @@ internal expect inline fun tryConsumeSystemProperty(pointer: RawAddress, hit: (A
 internal expect fun readOwnedInspectable(receiver: ComObjectReference, slot: Int): Any?
 
 @PublishedApi
+internal expect fun readOwnedInspectable(receiver: WinRTObjectBase<*>, slot: Int): Any?
+
+// Only the two generated receiver types enter this path. Finish the lease before
+// decoding a result that may reenter COM. Roll back even when ending the call fails.
+internal inline fun Any.readPropertyAddress(
+    discard: (RawAddress, Throwable) -> Nothing,
+    crossinline read: (RawComPtr) -> RawAddress,
+): RawAddress {
+    if (this is ComObjectReference) return readLeasedAddress(beginCallWithState(), discard, read)
+    this as WinRTObjectBase<*>
+    if (embeddedPointerBits == 0L) {
+        val external = nativeObject
+        return external.readLeasedAddress(external.beginCallWithState(), discard, read)
+    }
+    beginFusedEmbeddedCall()
+    val result = try {
+        read(RawComPtr(embeddedPointerBits))
+    } catch (failure: Throwable) {
+        ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endObjectCallWithState(null) }
+    }
+    try {
+        endObjectCallWithState(null)
+    } catch (failure: Throwable) {
+        discard(result, failure)
+    }
+    return result
+}
+
+@PublishedApi
+internal fun winRTReadOwnedInterfaceGetter(receiver: WinRTObjectBase<*>, slot: Int): RawAddress =
+    receiver.readPropertyAddress({ owned, failure ->
+        if (owned.value != 0L) ComWrappersSupport.failOwnedProjection(owned, failure)
+        throw failure
+    }) { active ->
+        withVtablePointerResult(active, slot) { hr, pointer ->
+            if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
+            pointer
+        }
+    }
+
+@PublishedApi
 internal expect fun readOwnedInspectableAsInt32(receiver: IWinRTObject, slot: Int): Int
 
 @PublishedApi
@@ -77,4 +118,4 @@ internal expect fun readOwnedInspectableAsString(receiver: IWinRTObject, slot: I
 
 @PublishedApi
 internal fun readOwnedInspectableAsArray(receiver: IWinRTObject, slot: Int): Array<*> =
-    readOwnedInspectable(receiver.nativeObject, slot) as Array<*>
+    (if (receiver is WinRTObjectBase<*>) readOwnedInspectable(receiver, slot) else readOwnedInspectable(receiver.nativeObject, slot)) as Array<*>

@@ -6,14 +6,53 @@ interface WinRTProjectedDelegate {
     fun createWinRTDelegateHandle(): WinRTDelegateHandle
 }
 
+@PublishedApi
+internal fun beginProjectedObjectInput(value: Any?): Any? {
+    if (value == null) return null
+    borrowDefaultPointerForMarshaling(value, null)?.let { return it }
+    val reference = (value as IWinRTObject).nativeObject
+    reference.beginCall()
+    return reference
+}
+
+@PublishedApi
+internal fun projectedObjectInputPointer(owner: Any?): RawAddress = when (owner) {
+    is WinRTObjectBase<*> -> RawAddress(owner.embeddedPointerBits)
+    is ComObjectReference -> owner.pointerForActiveCall().asRawAddress()
+    else -> RawAddress.Null
+}
+
+@PublishedApi
+internal fun endProjectedObjectInput(owner: Any?) {
+    if (owner is ComObjectReference) owner.endCall() else endInspectableInput(owner)
+}
+
+// A typed input can reuse the default vtable only when no explicit cache
+// entry overrides it. Managed, composable and secondary views use normal lookup.
+@PublishedApi
+internal fun borrowDefaultPointerForMarshaling(value: Any?, type: WinRTTypeHandle?): Any? {
+    if (value !is WinRTObjectBase<*> || value.embeddedPointerBits == 0L ||
+        value !is WinRTNativeProjectionInput || value is WinRTManagedProjectionStateOwner ||
+        value is WinRTComposableObject || !value.hasUnwrappableNativeObject
+    ) return null
+    if (type != null && (value.primaryTypeHandle?.interfaceId != type.interfaceId ||
+            value.cachedInterfaceForMarshaling(type) != null)) return null
+    value.beginFusedEmbeddedCall()
+    return value
+}
+
 // Keep the exact leased reference across reentrant close, owner promotion or wrapper mutation.
 // Only generated native inputs promise an inspectable ABI and a stable native identity.
 @PublishedApi
-internal fun tryBeginInspectableInput(value: Any?): ComObjectReference? {
+internal fun tryBeginInspectableInput(value: Any?): Any? {
     if (value !is WinRTNativeProjectionInput || value !is WinRTObjectBase<*> ||
         value is WinRTManagedProjectionStateOwner || value is WinRTComposableObject ||
         value is WinRTProjectedDelegate || !value.hasUnwrappableNativeObject
     ) return null
+    if (value.embeddedPointerBits != 0L) {
+        value.beginFusedEmbeddedCall()
+        return value
+    }
     val reference = value.nativeObject as? InspectableReference ?: return null
     if (!reference.hasEmbeddedOwner) return null
     reference.beginEmbeddedCall()
@@ -21,14 +60,18 @@ internal fun tryBeginInspectableInput(value: Any?): ComObjectReference? {
 }
 
 @PublishedApi
-internal fun inspectableInputPointer(reference: ComObjectReference?): RawAddress =
-    reference?.embeddedCallPointer?.asRawAddress() ?: RawAddress.Null
+internal fun inspectableInputPointer(reference: Any?): RawAddress = when (reference) {
+    is WinRTObjectBase<*> -> RawAddress(reference.embeddedPointerBits)
+    is ComObjectReference -> reference.embeddedCallPointer.asRawAddress()
+    else -> RawAddress.Null
+}
 
 @PublishedApi
-internal fun endInspectableInput(reference: ComObjectReference?) {
+internal fun endInspectableInput(reference: Any?) {
     if (reference == null) return
     try {
-        reference.endEmbeddedCall()
+        if (reference is WinRTObjectBase<*>) reference.endFusedEmbeddedCall()
+        else (reference as ComObjectReference).endEmbeddedCall()
     } finally {
         winRTKeepAlive(reference)
     }

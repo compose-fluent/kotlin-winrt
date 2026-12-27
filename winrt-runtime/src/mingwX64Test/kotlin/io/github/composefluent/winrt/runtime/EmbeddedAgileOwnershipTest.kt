@@ -1,4 +1,5 @@
 @file:OptIn(
+    io.github.composefluent.winrt.runtime.InternalWinRTApi::class,
     kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlin.experimental.ExperimentalNativeApi::class,
     kotlin.native.runtime.NativeRuntimeApi::class,
@@ -28,6 +29,11 @@ private val embeddedAlias = Guid("14df0a32-ce91-4884-b895-7a481f8b1fb5")
 private val agile = WinRTObjectReferenceMarshalingType.Agile
 private class EmbeddedWrapper(reference: InspectableReference) :
     WinRTObjectBase<InspectableReference>(reference, embeddedType)
+
+private class FusedWrapper(bits: Long) :
+    WinRTObjectBase<IInspectableReference>(null, embeddedType, bits, true, null) {
+    init { ComWrappersSupport.registerFusedRuntimeClassWrapper(this) }
+}
 
 private fun embeddedHost() = WinRTInspectableComObject(
     listOf(
@@ -80,6 +86,14 @@ class EmbeddedAgileOwnershipTest {
     private fun drop(mode: Int, releases: AtomicInt) {
         embeddedHost().use { host ->
             host.addCleanupAction { releases.fetchAndAdd(1); Unit }
+            if (mode == 3) {
+                val value = FusedWrapper(host.owned().value)
+                value.withLeasedObjectPointer {
+                    assertSame(value, ComWrappersSupport.findObject(it.asRawAddress(), IWinRTObject::class))
+                }
+                assertFalse(value.hasMaterializedNativeObject)
+                return
+            }
             val target = when (mode) {
                 0 -> host.wrap()
                 1 -> ComWrappersSupport.createRcwForOwnedComObject(host.owned()) as IWinRTObject
@@ -97,9 +111,9 @@ class EmbeddedAgileOwnershipTest {
     @Test
     fun sweptReadersReleaseEachFinalReference() {
         val releases = AtomicInt(0)
-        repeat(3) { drop(it, releases) }
+        repeat(4) { drop(it, releases) }
         collect()
-        assertEquals(3, releases.load())
+        assertEquals(4, releases.load())
     }
 
     @Test

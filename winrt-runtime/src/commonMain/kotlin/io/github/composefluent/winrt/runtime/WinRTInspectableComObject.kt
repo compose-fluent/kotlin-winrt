@@ -1,6 +1,6 @@
 package io.github.composefluent.winrt.runtime
 
-import kotlin.concurrent.atomics.AtomicInt
+import kotlin.concurrent.atomics.AtomicArray
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
 import kotlinx.atomicfu.atomic
 
@@ -493,7 +493,7 @@ internal class WinRTInspectableComObject private constructor(
         }
         val key = PlatformAbi.pointerKey(pointer)
         val existing = platformTryWinRTProjectionInboundBinding(pointer.value)
-            ?: externalAliasRegistry[key]
+            ?: findRegisteredExternalAliasBinding(pointer)
         if (existing != null && existing.host !== this) {
             return
         }
@@ -502,11 +502,7 @@ internal class WinRTInspectableComObject private constructor(
         if (!aliases.add(key)) {
             return
         }
-        if (externalAliasRegistry.putIfAbsent(key, this) != null) {
-            aliases.remove(key)
-            return
-        }
-        incrementExternalPointerAliasCount()
+        if (!publishExternalAlias(key, this)) aliases.remove(key)
     }
 
     internal fun retireExternalPointerAlias(pointer: RawAddress) {
@@ -521,10 +517,15 @@ internal class WinRTInspectableComObject private constructor(
     }
 
     private fun removeExternalAlias(key: Long) {
-        try {
-            externalAliasRegistry.compute(key) { _, current -> if (current === this) null else current }
-        } finally {
-            decrementExternalPointerAliasCount()
+        val index = aliasBucket(key)
+        while (true) {
+            val entries = externalAliases.loadAt(index) ?: return
+            val found = entries.indexOfFirst { it.key == key && it.binding === this }
+            if (found < 0) return
+            val next = if (entries.size == 1) null else Array(entries.size - 1) {
+                entries[if (it < found) it else it + 1]
+            }
+            if (externalAliases.compareAndSetAt(index, entries, next)) return
         }
     }
 
@@ -1239,8 +1240,12 @@ internal class WinRTInspectableComObject private constructor(
             }
         }
 
-        private val externalAliasRegistry = ConcurrentCacheMap<Long, ManagedComInboundBinding>()
-        private val externalPointerAliasCount = AtomicInt(0)
+        // External aliases are rare, but every foreign IInspectable cache miss
+        // checks them. Publish immutable buckets so reads never box the key
+        // or hold a lock across a managed binding callback.
+        private class ExternalAlias(val key: Long, val binding: ManagedComInboundBinding)
+        private val externalAliases = AtomicArray(arrayOfNulls<Array<ExternalAlias>>(256))
+        private fun aliasBucket(key: Long) = (rcwIdentityHash(key) ushr 56).toInt()
 
         internal fun cachedShape(definition: WinRTCcwDefinition): ManagedCcwShape {
             @Suppress("UNCHECKED_CAST")
@@ -1301,29 +1306,20 @@ internal class WinRTInspectableComObject private constructor(
             platformTryWinRTProjectionInboundBinding(pointer.value)
                 ?: findRegisteredExternalAliasBinding(pointer)
 
-        private fun findRegisteredExternalAliasBinding(pointer: RawAddress): ManagedComInboundBinding? =
-            if (externalPointerAliasCount.load() == 0) {
-                null
-            } else {
-                externalAliasRegistry[PlatformAbi.pointerKey(pointer)]
-            }
-
-        private fun incrementExternalPointerAliasCount() {
-            while (true) {
-                val current = externalPointerAliasCount.load()
-                if (externalPointerAliasCount.compareAndSet(current, current + 1)) {
-                    return
-                }
-            }
+        private fun findRegisteredExternalAliasBinding(pointer: RawAddress): ManagedComInboundBinding? {
+            val key = pointer.value
+            val entries = externalAliases.loadAt(aliasBucket(key)) ?: return null
+            return entries.firstOrNull { it.key == key }?.binding
         }
 
-        private fun decrementExternalPointerAliasCount() {
+        private fun publishExternalAlias(key: Long, binding: ManagedComInboundBinding): Boolean {
+            val index = aliasBucket(key)
+            val entry = ExternalAlias(key, binding)
             while (true) {
-                val current = externalPointerAliasCount.load()
-                check(current > 0) { "External pointer alias count underflow." }
-                if (externalPointerAliasCount.compareAndSet(current, current - 1)) {
-                    return
-                }
+                val entries = externalAliases.loadAt(index)
+                if (entries != null && entries.any { it.key == key }) return false
+                val next = entries?.plus(entry) ?: arrayOf(entry)
+                if (externalAliases.compareAndSetAt(index, entries, next)) return true
             }
         }
 

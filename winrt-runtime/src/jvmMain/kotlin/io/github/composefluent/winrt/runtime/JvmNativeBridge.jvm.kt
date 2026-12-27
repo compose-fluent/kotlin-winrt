@@ -360,6 +360,7 @@ internal actual fun tryActivateDefaultInstance(
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
     unpublished: Boolean,
+    target: WinRTObjectBase<*>?,
 ): IInspectableReference? {
     // The typed IInspectable overload promises a separate QI reference, even on equality.
     if (!JvmNativeBridge.isAvailable || interfaceId == IID.IInspectable) return null
@@ -376,6 +377,10 @@ internal actual fun tryActivateDefaultInstance(
                 )
                 WinRTPlatformApi.checkSucceededRaw(hr)
                 frame.readPointerAt(0)
+            }
+            if (target != null && result.value != 0L && frame.readPointerAt(8).value == 0L) {
+                target.initializeFusedOwner(result.value, false)
+                return null
             }
             ActivationFactoryReferenceSupport.wrapActivatedInstance(result, interfaceId, marshalingType, frame, unpublished)
         } finally {

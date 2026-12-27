@@ -1,3 +1,4 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
 package io.github.composefluent.winrt.runtime
 
 import java.lang.ref.WeakReference
@@ -71,6 +72,41 @@ class RcwTableOwnershipJvmTest {
         assertEquals(0, count())
     }
 
+    private class Fused(type: WinRTTypeHandle, factory: ActivationFactoryReference) :
+        WinRTObjectBase<IInspectableReference>(null, type, 0L, false, factory) {
+        init { ComWrappersSupport.registerFusedRuntimeClassWrapper(this) }
+    }
+
+    @Test
+    fun fusedActivationCollectionAndRacingInspection() = withHost { source, count ->
+        withFactory({ source.acquireOwnedPointer().asRawAddress() }) { factory ->
+            fun abandon(): WeakReference<IWinRTObject> {
+                val target = Fused(type, factory)
+                assertFalse(target.hasMaterializedNativeObject)
+                return WeakReference(target)
+            }
+            awaitRelease(abandon(), count)
+            repeat(16) {
+                val target = Fused(type, factory)
+                target.withLeasedObjectPointer { raw ->
+                    val barrier = CyclicBarrier(4)
+                    val tasks = List(4) { index ->
+                        FutureTask {
+                            barrier.await(5, TimeUnit.SECONDS)
+                            target.nativeObject.also {
+                                if (index == 0) it.close() else it.comPtr
+                            }
+                        }.also { Thread(it).start() }
+                    }
+                    tasks.forEach { assertSame(target.nativeObject, it.get(5, TimeUnit.SECONDS)) }
+                    assertEquals(source.pointer, raw)
+                    assertEquals(1, count())
+                }
+                assertEquals(0, count())
+            }
+        }
+    }
+
     private class Activated(reference: IInspectableReference) : WinRTObjectBase<IInspectableReference>(reference, null) {
         init {
             ComWrappersSupport.registerRuntimeClassWrapper(this, reference)
@@ -109,6 +145,12 @@ class RcwTableOwnershipJvmTest {
                     host.releaseDisconnectedReferenceSources()
                     assertEquals(4, host.objectReleaseCalls)
                     assertEquals(1, host.trackerDisconnectCalls)
+                    val tracked = Fused(WinRTTypeHandle("test.FusedTracker", IID.IUnknown), factory)
+                    assertTrue(tracked.hasMaterializedNativeObject)
+                    assertTrue(tracked.nativeObject.hasReferenceTracker)
+                    tracked.nativeObject.close()
+                    host.releaseDisconnectedReferenceSources()
+                    assertEquals(2, host.trackerDisconnectCalls)
                     assertEquals(host.trackerAddRefFromSourceCalls, host.trackerReleaseFromSourceCalls)
                 }
             }

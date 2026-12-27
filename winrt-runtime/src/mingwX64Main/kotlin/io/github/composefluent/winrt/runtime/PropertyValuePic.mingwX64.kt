@@ -44,12 +44,12 @@ internal actual inline fun tryConsumeSystemProperty(pointer: RawAddress, hit: (A
     if (code > 0) hit(decodeWideProperty(code, payload, result.getIntAt(3)))
 }
 
-private inline fun <T> ComObjectReference.readWideProperty(
+private inline fun <T> Any.readWideProperty(
     slot: Int, expected: Int, consume: (Int, RawAddress, Int) -> T,
 ): T {
     // Keep the tag and array length in one word across lease cleanup.
     var status = 0L
-    val payload = readLeasedAddress(beginCallWithState(), { owned, failure ->
+    val payload = readPropertyAddress({ owned, failure ->
         discardWideProperty(status.toInt(), owned, (status ushr 32).toInt(), failure)
     }) { active ->
         val result = kotlin_winrt_property_read_wide(active.value.toULong(), slot, expected)
@@ -69,9 +69,16 @@ internal actual fun readOwnedInspectable(receiver: ComObjectReference, slot: Int
         else decodeWideProperty(code, payload, count)
     }
 
+@PublishedApi
+internal actual fun readOwnedInspectable(receiver: WinRTObjectBase<*>, slot: Int): Any? =
+    receiver.readWideProperty(slot, 0) { code, payload, count ->
+        if (code == 0) ComWrappersSupport.projectOwnedInspectableAfterPicMiss(payload, tryUseCache = true, unwrapManaged = true)
+        else decodeWideProperty(code, payload, count)
+    }
+
 private inline fun <T> readProperty(
     receiver: IWinRTObject, slot: Int, expected: Int, decode: (Long) -> T, cast: (Any?) -> T,
-): T = receiver.nativeObject.readWideProperty(slot, expected) { code, payload, _ ->
+): T = (if (receiver is WinRTObjectBase<*>) receiver else receiver.nativeObject).readWideProperty(slot, expected) { code, payload, _ ->
     if (code > 0) decode(payload.value)
     else cast(ComWrappersSupport.projectOwnedInspectable(payload, tryUseCache = true, unwrapManaged = true))
 }

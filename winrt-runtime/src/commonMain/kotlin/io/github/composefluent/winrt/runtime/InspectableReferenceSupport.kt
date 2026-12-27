@@ -5,6 +5,7 @@ internal expect fun tryActivateDefaultInstance(
     interfaceId: Guid,
     marshalingType: WinRTObjectReferenceMarshalingType,
     unpublished: Boolean = false,
+    target: WinRTObjectBase<*>? = null,
 ): IInspectableReference?
 
 // Only the generated constructor consumes these results. Direct factory calls and
@@ -26,6 +27,22 @@ internal fun winRTAdoptForPublication(
         unpublished = useTableOwnedDelegateResults)
 }
 
+// Only emitted for a statically agile sealed constructor. The public factory
+// continues to return a normal owned InspectableReference.
+@PublishedApi
+internal fun winRTAdoptFusedAgile(
+    pointerBits: Long, hr: Int, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): Long {
+    if (hr < 0) throwOwnedInterfaceResultFailure(hr, RawAddress(pointerBits), "WinRT call")
+    require(pointerBits != 0L) { "Null factory result for $interfaceId ($marshalingType)" }
+    return pointerBits
+}
+
+@PublishedApi
+internal fun winRTAdoptFusedAgile(
+    pointer: RawComPtr, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): Long = winRTAdoptFusedAgile(pointer.value, 0, interfaceId, marshalingType)
+
 internal object ActivationFactoryReferenceSupport {
     fun activateInstance(factory: ActivationFactoryReference): IInspectableReference =
         wrapActivatedInstance(activateOwnedInspectable(factory), IID.IInspectable, WinRTObjectReferenceMarshalingType.Unknown)
@@ -35,8 +52,17 @@ internal object ActivationFactoryReferenceSupport {
         interfaceId: Guid,
         marshalingType: WinRTObjectReferenceMarshalingType,
         unpublished: Boolean = false,
-    ): IInspectableReference {
-        tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished)?.let { return it }
+    ): IInspectableReference = checkNotNull(activateInstance(factory, interfaceId, marshalingType, null, unpublished))
+
+    fun activateInstance(
+        factory: ActivationFactoryReference,
+        interfaceId: Guid,
+        marshalingType: WinRTObjectReferenceMarshalingType,
+        target: WinRTObjectBase<*>?,
+        unpublished: Boolean = true,
+    ): IInspectableReference? {
+        tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished, target)?.let { return it }
+        if (target?.hasInitializedNativeObject == true) return null
         val activated = activateOwnedInspectable(factory)
         try {
             return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->
@@ -45,6 +71,20 @@ internal object ActivationFactoryReferenceSupport {
                     // block already owns its release. Keep rollback for a distinct output.
                     val output = if (pointer == activated) RawAddress.Null else pointer
                     throwOwnedInterfaceResultFailure(hr, output, "IUnknown.QueryInterface")
+                }
+                if (target != null && pointer.value != 0L) {
+                    val tracker = ComWrappersSupport.withProjectionFailureCleanup(pointer) {
+                        tryQueryComInterface(pointer, IID.IReferenceTracker)
+                    }
+                    if (tracker.value == 0L) {
+                        target.initializeFusedOwner(pointer.value, false)
+                        return null
+                    }
+                    val reference = InspectableReference(pointer.asRawComPtr(), interfaceId, marshalingType, true)
+                    return ComWrappersSupport.withProjectionFailureCleanup(reference) {
+                        reference.comPtr.consumeActivationTracker(tracker)
+                        reference
+                    }
                 }
                 wrapActivatedInstance(pointer, interfaceId, marshalingType, unpublished = unpublished)
             }

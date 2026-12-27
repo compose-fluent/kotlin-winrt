@@ -9,6 +9,71 @@ import windows.foundation.EventRegistrationToken
 /** Kotlin token bookkeeping around CsWinRT EventSource's subscribe/unsubscribe contract. */
 class WinRTEventTest {
     @Test
+    fun table_facade_and_direct_calls_share_lifo_registrations() {
+        val table = EventRegistrationTokenTable.create<String>()
+        val first = table.addEventHandler("same")
+        val event = winRTAuthoredTableEvent(table, this)
+        val second = event.add("same")
+        event -= "same"
+        assertEquals(null, table.removeEventHandler(second))
+        assertEquals("same", table.removeEventHandler(first))
+        event.remove(table.addEventHandler("direct"))
+        assertFalse(event.remove("direct"))
+    }
+
+    @Test
+    fun table_equality_cannot_claim_a_reentrant_replacement() {
+        class Handler(val id: Int, val onCompare: () -> Unit = {}) {
+            override fun hashCode() = id
+            override fun equals(other: Any?): Boolean {
+                onCompare()
+                return other is Handler && other.id == id
+            }
+        }
+        for (count in 1..4) {
+            val table = EventRegistrationTokenTable.create<Handler>()
+            val event = winRTAuthoredTableEvent(table, this)
+            val original = Handler(1)
+            repeat(count - 1) { event += Handler(1) }
+            val token = table.addEventHandler(original)
+            var comparisons = 0
+            assertFalse(event.remove(Handler(1) {
+                comparisons++
+                event.remove(token)
+                event += original
+            }))
+            assertEquals(1, comparisons)
+            val remaining = mutableListOf<Handler>()
+            table.forEachHandler { remaining += it }
+            assertEquals(count, remaining.size)
+            assertTrue(remaining.last() === original)
+            assertTrue(event.remove(Handler(1)))
+            table.forEachHandler { assertTrue(it !== original) }
+        }
+    }
+
+    @Test
+    fun table_comparison_can_promote_to_dictionary_without_losing_the_original_match() {
+        val table = EventRegistrationTokenTable.create<Any>()
+        val event = winRTAuthoredTableEvent(table, this)
+        val original = Any()
+        val token = event.add(original)
+        val probe = object {
+            override fun hashCode(): Int = error("No hash lookup needed")
+            override fun equals(other: Any?): Boolean {
+                event += original
+                table.addEventHandler("third")
+                return other === original
+            }
+        }
+        assertTrue(event.remove(probe))
+        assertEquals(null, table.removeEventHandler(token))
+        val remaining = mutableListOf<Any>()
+        table.forEachHandler { remaining += it }
+        assertEquals(listOf(original, "third"), remaining)
+    }
+
+    @Test
     fun removing_by_handler_returns_the_original_custom_token() {
         val issued = EventRegistrationToken(Long.MIN_VALUE)
         val event = WinRTEvent<String>({ issued }, { assertTrue(it === issued) })

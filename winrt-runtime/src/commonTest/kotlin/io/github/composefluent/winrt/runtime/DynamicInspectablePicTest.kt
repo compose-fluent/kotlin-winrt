@@ -32,6 +32,42 @@ class DynamicInspectablePicTest {
         }
     }
 
+    @OptIn(InternalWinRTApi::class)
+    @Test
+    fun reentrant_fused_factory_keeps_the_first_published_owner_and_releases_the_loser() = fixture { probe ->
+        ComWrappersSupport.clearRegistriesForTests()
+        val type = WinRTTypeHandle("test.DynamicPic", IID.IInspectable)
+        class Fused(bits: Long, canonical: Boolean) :
+            WinRTObjectBase<IInspectableReference>(null, type, bits, canonical, null)
+        var reenter = true
+        lateinit var nested: Fused
+        lateinit var loser: Fused
+        ComWrappersSupport.registerSealedRuntimeClassFactory(type, WinRTObjectReferenceMarshalingType.Agile,
+            { bits, canonical ->
+                val candidate = Fused(bits, canonical)
+                if (reenter) {
+                    reenter = false
+                    loser = candidate
+                    nested = ComWrappersSupport.createRcwForComObject(RawAddress(bits)) as Fused
+                }
+                candidate
+            },
+        ) { _, _ -> error("Unexpected reference factory") }
+        fun create() = ComWrappersSupport.createRcwForOwnedComObject(RawAddress(probe(0, 0))) as Fused
+        val result = create()
+        assertSame(nested, result)
+        assertFalse(result.hasMaterializedNativeObject)
+        assertTrue(loser.isObjectDisposed)
+        assertFalse(loser.hasMaterializedNativeObject)
+        result.nativeObject.close()
+        assertEquals(0L, probe(5, 0))
+        val names = probe(3, 0)
+        val hit = create()
+        assertFalse(hit.hasMaterializedNativeObject)
+        assertEquals(names, probe(3, 0))
+        hit.nativeObject.close()
+    }
+
     @Test
     fun fresh_instances_skip_names_but_aliases_follow_their_outer() = fixture { probe ->
         fun fresh() = RawAddress(probe(0, 0))
