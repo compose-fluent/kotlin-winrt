@@ -10,6 +10,12 @@ import io.github.composefluent.winrt.runtime.EventRegistrationTokenTable
 import io.github.composefluent.winrt.runtime.IWinRTObject
 import io.github.composefluent.winrt.runtime.WinRTEvent
 import io.github.composefluent.winrt.runtime.WinRTObjectDisposedException
+import io.github.composefluent.winrt.runtime.WinRTManagedProjectionStateOwner
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -46,6 +52,39 @@ private class FailingAuthoredEvents : IEvents by EmptyAuthoredEvents() {
 }
 
 class AuthoredEventInitializationTest {
+    @Test
+    fun concurrent_first_ccw_and_event_access_share_one_owner() = runBlocking {
+        val source = EmptyAuthoredEvents()
+        val start = CompletableDeferred<Unit>()
+        val ready = List(8) { CompletableDeferred<Unit>() }
+        val jobs = ready.mapIndexed { index, signal ->
+            async(Dispatchers.Default) {
+                signal.complete(Unit)
+                start.await()
+                val handler: EventHandler<Int> = { _, _ -> }
+                if (index % 2 == 0) source.addIntPropertyChanged(handler)
+                else source.intPropertyChanged.add(handler)
+                ComWrappersSupport.createCCWForObject(source, IEvents.Metadata.IID).use {
+                    val owner: Any = source
+                    Triple(it.pointer.asRawAddress(),
+                        assertNotNull((owner as WinRTManagedProjectionStateOwner).winRTManagedProjectionState()),
+                        source.intPropertyChanged)
+                }
+            }
+        }
+        ready.awaitAll()
+        start.complete(Unit)
+        val results = jobs.awaitAll()
+        for ((address, state, event) in results) {
+            assertNotEquals(RawAddress.Null, address)
+            assertEquals(results.first().first, address)
+            assertSame(results.first().second, state)
+            assertSame(source.intPropertyChanged, event)
+            event -= assertNotNull(source.firstIntHandler())
+        }
+        assertNull(source.firstIntHandler())
+    }
+
     @Test
     fun an_inbound_delegate_owns_its_reference_after_the_caller_and_event_release_it() {
         // C++/WinRT retains a delegate when storing its borrowed ABI argument.

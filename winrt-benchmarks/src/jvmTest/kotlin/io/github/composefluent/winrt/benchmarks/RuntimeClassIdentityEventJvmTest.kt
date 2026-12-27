@@ -16,6 +16,42 @@ import windows.foundation.EventHandler
 
 class RuntimeClassIdentityEventJvmTest {
     @Test
+    fun sealed_calls_borrow_default_slots_and_preserve_identity_before_inspection() {
+        RuntimeScope.initializeMultithreaded().use {
+            WinRTProjectionSupportIntrinsic.ensureInitialized()
+            val owner = benchmarkcomponent.ClassWithMultipleInterfaces()
+            val argument = benchmarkcomponent.ClassWithMultipleInterfaces()
+            val routines = ClassWithMarshalingRoutines()
+            val uri = windows.foundation.Uri("https://example.org/")
+            try {
+                owner.defaultObjectProperty = argument
+                assertSame(argument, owner.defaultObjectProperty)
+                routines.newUri = uri
+                val wrapped = checkNotNull(routines.newWrappedClassObject)
+                try {
+                    wrapped.defaultIntProperty = 42
+                    val observed = wrapped.defaultIntProperty
+                    for (value in listOf(owner, argument, routines, uri, wrapped)) {
+                        kotlin.test.assertFalse(value.hasMaterializedNativeObject, value.javaClass.name)
+                    }
+                    // The benchmark component need not store setter inputs. Compare
+                    // with the same getter through the explicit reference ABI.
+                    assertEquals(io.github.composefluent.winrt.runtime.WinRTProjectionIntrinsic.getInt32(
+                        wrapped.nativeObject, 6,
+                    ), observed)
+                } finally {
+                    wrapped.nativeObject.close()
+                }
+            } finally {
+                owner.nativeObject.close()
+                argument.nativeObject.close()
+                routines.nativeObject.close()
+                uri.nativeObject.close()
+            }
+        }
+    }
+
+    @Test
     fun existing_nullable_hits_the_direct_table_after_projection() {
         RuntimeScope.initializeMultithreaded().use {
             WinRTProjectionSupportIntrinsic.ensureInitialized()

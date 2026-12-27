@@ -24,6 +24,17 @@ class ProjectionContractJvmTest {
         }.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
             .map { it.name().stringValue() }
 
+        for ((owner, method, activation) in listOf(
+            Triple("ReflectionPerf", "setUri", "__winrtActivateRaw_createUri"),
+            Triple("QueryInterfacePerf", "defaultObjectParameters", "winRTActivateRawInspectable"),
+        )) {
+            val invoked = calls(owner, method)
+            assertTrue(invoked.any { it.startsWith(activation) }, invoked.toString())
+            assertTrue(invoked.any { it.startsWith("winRTInvokeObjectRawPointerSetter") })
+            assertTrue(invoked.count { it.startsWith("winRTReleaseActivation") } == 2)
+            assertFalse(invoked.any { it == "<init>" || it.contains("registerFused") })
+        }
+
         // Only delegating constructors can rely on immediate identity registration.
         fun checkPublication(owner: String, factoryMethod: String, helper: String) {
             val factory = "$owner\$ActivationFactory"
@@ -34,13 +45,17 @@ class ProjectionContractJvmTest {
             }, owner)
             assertTrue(calls(factory, specialized).any { it.startsWith(helper) }, factory)
         }
-        checkPublication("/benchmarkcomponent/ClassWithMultipleInterfaces", "activate", "winRTActivateForPublication")
-        checkPublication("/benchmarkcomponent/EventOperations", "createInstance", "winRTAdoptForPublication")
-        checkPublication("/windows/foundation/Uri", "createUri", "winRTAdoptForPublication")
+        val constructors = model("/benchmarkcomponent/ClassWithMultipleInterfaces").methods()
+            .filter { it.methodName().stringValue() == "<init>" }
+            .flatMap { it.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>() }
+            .map { it.name().stringValue() }
+        assertTrue("registerFusedRuntimeClassWrapper" in constructors)
+        assertFalse("getNativeObject" in constructors)
+        checkPublication("/benchmarkcomponent/EventOperations", "createInstance", "winRTAdoptFusedAgile")
+        checkPublication("/windows/foundation/Uri", "createUri", "winRTAdoptFusedAgile")
 
-        val site = getter.code().orElseThrow().elementStream().toList().filterIsInstance<InvokeInstruction>()
-            .single { it.name().stringValue().startsWith("callSite_") }
-        assertTrue("readOwnedInspectable" in calls("/" + site.owner().asInternalName(), site.name().stringValue()))
+        assertTrue("readOwnedInspectable" in calls("/benchmarkcomponent/ClassWithMarshalingRoutines",
+            "getExistingTypeErasedNullableObject"))
 
         val scalar = calls("ReflectionPerf", "readExistingNullable")
         assertTrue("readOwnedInspectableAsInt32" in scalar)
