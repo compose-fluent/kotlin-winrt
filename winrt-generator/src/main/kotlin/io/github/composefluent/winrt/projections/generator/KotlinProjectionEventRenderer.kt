@@ -1057,6 +1057,21 @@ internal fun KotlinProjectionRenderer.appendMetadataCompanionMembers(
                     .build(),
             )
         }
+        if (plan.usesFusedOwner()) {
+            builder.addFunction(
+                FunSpec.builder("wrapOwnedAfterCandidateMiss")
+                    .addAnnotation(PublishedApi::class)
+                    .addModifiers(KModifier.INTERNAL)
+                    .addParameter("pointer", RAW_ADDRESS_CLASS_NAME)
+                    .returns(projectedClassName)
+                    .tag(RetainReferenceBody::class, RetainReferenceBody)
+                    .addStatement(
+                        "return %T.wrapOwnedFusedRuntimeClass(pointer, %T::class, true%L)",
+                        COM_WRAPPERS_SUPPORT_CLASS_NAME, projectedClassName, fusedArgument,
+                    )
+                    .build(),
+            )
+        }
         if (sealedFactory || knownSealedMarshaling) {
             // Keep reference construction on the cache-miss path, as in the
             // CsWinRT sealed CreateObject callback. ABI callers need only the
