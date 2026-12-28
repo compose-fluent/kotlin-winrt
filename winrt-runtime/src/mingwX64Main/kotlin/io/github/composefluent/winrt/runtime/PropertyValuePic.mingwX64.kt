@@ -9,18 +9,21 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_property_rea
 internal actual fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, storage: RawAddress): Int =
     kotlin_winrt_property_read(receiver.value.toULong(), slot, kind, storage.value.toULong())
 
+private const val INLINE_INT32_ARRAY_CODE = 0x40000404
+
 @kotlin.native.NoInline
 private fun discardWideProperty(code: Int, payload: RawAddress, count: Int, failure: Throwable): Nothing {
     when {
         code == 0 && payload != RawAddress.Null -> ComWrappersSupport.failOwnedProjection(payload, failure)
         code == 12 -> failure.attemptRelease { NativeStringMarshaller.disposeAbi(payload) }
-        code > 1024 -> failure.attemptRelease { decodeWidePropertySlow(code, payload, count, discard = true) }
+        code > 1024 && code != INLINE_INT32_ARRAY_CODE -> failure.attemptRelease { decodeWidePropertySlow(code, payload, count, discard = true) }
     }
     throw failure
 }
 
 @kotlin.native.NoInline
 private fun decodeWideProperty(code: Int, payload: RawAddress, count: Int): Any? {
+    if (code == INLINE_INT32_ARRAY_CODE) return readBoxedInt32Array(payload, count)
     if (code == 4) return payload.value.toInt()
     if (code == 12) return try {
         NativeStringMarshaller.fromAbi(payload)
@@ -61,6 +64,7 @@ private inline fun <T> Any.readWideProperty(
     slot: Int, expected: Int, consume: (Int, RawAddress, Int) -> T,
 ): T {
     // Keep the tag and array length in one word across lease cleanup.
+    var inlineArray: Array<Any?>? = null
     var status = 0L
     val payload = readPropertyAddress({ owned, failure ->
         discardWideProperty(status.toInt(), owned, (status ushr 32).toInt(), failure)
@@ -70,8 +74,12 @@ private inline fun <T> Any.readWideProperty(
         val code = status.toInt()
         val raw = RawAddress(result.getLongAt(0))
         if (code < 0) throwOwnedInterfaceResultFailure(code, raw, "WinRT call")
+        // Ending the lease can reenter COM and overwrite the borrowed TLS buffer.
+        if (code == INLINE_INT32_ARRAY_CODE) inlineArray = readBoxedInt32Array(raw, result.getIntAt(3))
         raw
     }
+    @Suppress("UNCHECKED_CAST")
+    if (inlineArray != null) return inlineArray as T
     return consume(status.toInt(), payload, (status ushr 32).toInt())
 }
 

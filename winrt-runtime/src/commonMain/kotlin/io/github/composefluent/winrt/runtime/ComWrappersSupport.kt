@@ -703,8 +703,9 @@ object ComWrappersSupport {
         factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
     ): T? {
         if (pointer == RawAddress.Null) return null
+        val value = ownedHotCandidate(pointer)
+            ?: return createDelegateAfterDirectMiss(pointer, staticallyDeterminedType, factory)
         val cached = withProjectionFailureCleanup(pointer) {
-            val value = hotRcwCandidate(pointer.value) ?: return@withProjectionFailureCleanup null
             // The generated delegate is its own reference. Keep factory and publication
             // roots off the hit frame, including when a different projection won.
             if (value is WinRTGeneratedDelegateReference && !value.isDisposed) {
@@ -1018,9 +1019,13 @@ object ComWrappersSupport {
     @PublishedApi
     internal fun findRcwCandidateForOwnedRuntimeClass(pointer: RawAddress): Any? {
         if (pointer.value == 0L) return null
-        return withProjectionFailureCleanup(pointer) {
-            hotRcwCandidate(pointer.value)
-        }
+        return ownedHotCandidate(pointer)
+    }
+
+    // Only the weak read is unconditional. Pending publication may enter the identity store.
+    private fun ownedHotCandidate(pointer: RawAddress): Any? {
+        return rcwCache.getHotEntry(pointer.value)?.getHotValue()
+            ?: withProjectionFailureCleanup(pointer) { rcwCache.readPendingHotValue(pointer.value) }
     }
 
     /**

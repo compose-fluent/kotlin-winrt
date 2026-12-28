@@ -1,5 +1,11 @@
 package io.github.composefluent.winrt.runtime
 
+// Keep uncommon ownership paths out of Native call-site root frames.
+@OptIn(ExperimentalMultiplatform::class)
+@OptionalExpectation
+@Target(AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY)
+internal expect annotation class NoNativeInline()
+
 // Keep Native's call-site fast paths while JVM callers share the existing runtime methods.
 @PublishedApi
 internal expect val inlineManagedProjectionCalls: Boolean

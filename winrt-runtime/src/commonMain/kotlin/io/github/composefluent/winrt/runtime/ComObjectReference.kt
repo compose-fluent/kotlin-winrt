@@ -13,7 +13,7 @@ internal object ReleasedEmbeddedRegistration
 open class ComObjectReference internal constructor(
     private val initialOwner: ComPtr?,
     id: Guid?,
-    private val embeddedPointer: RawComPtr,
+    embeddedPointer: RawComPtr,
     consumeOnFailure: Boolean = false,
     unpublished: Boolean = false,
     canonicalIdentity: Boolean = false,
@@ -21,6 +21,8 @@ open class ComObjectReference internal constructor(
 ) : AutoCloseable {
     internal constructor(directOwner: ComPtr?) : this(directOwner, null, PlatformAbi.nullComPtr)
 
+    private val embeddedPointer: RawComPtr =
+        if (initialOwner == null && id != null) embeddedPointer else PlatformAbi.nullComPtr
     private val embeddedId = if (initialOwner == null) id else null
     private val leases = atomic(0)
     private var promoted: ComPtr? = null
@@ -254,7 +256,7 @@ open class ComObjectReference internal constructor(
 
     @PublishedApi internal val callOwner: ComPtr? get() = initialOwner
     @PublishedApi internal val embeddedCallPointer: RawComPtr
-        get() = if (embeddedId != null) embeddedPointer else PlatformAbi.nullComPtr
+        get() = embeddedPointer
 
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
@@ -267,8 +269,8 @@ open class ComObjectReference internal constructor(
     }
 
     @PublishedApi
-    @Suppress("NOTHING_TO_INLINE")
-    internal inline fun beginExternalReferenceCall(): RawComObjectReferenceSupport? {
+    @NoNativeInline
+    internal fun beginExternalReferenceCall(): RawComObjectReferenceSupport? {
         val owner = callOwner
         if (owner == null) {
             (this as WinRTGeneratedDelegateReference).beginDelegateCall()
@@ -289,8 +291,8 @@ open class ComObjectReference internal constructor(
     }
 
     @PublishedApi
-    @Suppress("NOTHING_TO_INLINE")
-    internal inline fun externalCallPointer(state: RawComObjectReferenceSupport?): RawComPtr {
+    @NoNativeInline
+    internal fun externalCallPointer(state: RawComObjectReferenceSupport?): RawComPtr {
         if (state != null) return state.pointerForCurrentContext()
         val owner = callOwner
         return if (owner != null) (owner as ComPtr.AgilePointerOwner).ownedPointer
@@ -326,8 +328,8 @@ open class ComObjectReference internal constructor(
     }
 
     @PublishedApi
-    @Suppress("NOTHING_TO_INLINE")
-    internal inline fun finishExternalReferenceCall() {
+    @NoNativeInline
+    internal fun finishExternalReferenceCall() {
         val owner = callOwner
         if (owner != null) owner.endCompactCall()
         else (this as WinRTGeneratedDelegateReference).endDelegateCall()
@@ -444,7 +446,7 @@ open class ComObjectReference internal constructor(
         }
     }
 
-    private fun queryEmbedded(
+    internal fun queryEmbedded(
         iid: Guid,
         required: Boolean,
         kind: ComReferenceWrapperKind = ComReferenceWrapperSupport.kindForInterfaceId(iid),
@@ -635,7 +637,11 @@ fun acquireInterfaceReference(instance: ComObjectReference, iid: Guid): IUnknown
 fun castOwnedInspectableReference(instance: IInspectableReference, iid: Guid): IInspectableReference {
     if (instance.interfaceId == iid) return instance
     return try {
-        InspectableReference(instance.comPtr.queryInterface(iid).getOrThrow())
+        if (instance.hasEmbeddedOwner) {
+            checkNotNull(instance.queryEmbedded(iid, required = true, kind = ComReferenceWrapperKind.Inspectable)) as IInspectableReference
+        } else {
+            InspectableReference(instance.comPtr.queryInterface(iid).getOrThrow())
+        }
     } finally {
         instance.close()
     }

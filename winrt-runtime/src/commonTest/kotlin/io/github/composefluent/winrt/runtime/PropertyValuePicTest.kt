@@ -35,7 +35,7 @@ class PropertyValuePicTest {
                 Guid("629bdbc8-d932-4ff4-96b9-8d96c5c1e858")).getOrThrow().use { factory ->
                 acquireNativeStructScratchFrame(8 + 65 * 4L, 8).use { frame ->
                     val data = PlatformAbi.slice(frame.pointer, 8, 65 * 4L)
-                    for (count in listOf(1, 4, 64, 65)) {
+                    for (count in listOf(1, 4, 16, 17, 64, 65)) {
                         val values = IntArray(count) { if (it == 2) 1729 else it - 1 }
                         copyPackedArrayToAbi(values, data)
                         WinRTPlatformApi.checkSucceededRaw(

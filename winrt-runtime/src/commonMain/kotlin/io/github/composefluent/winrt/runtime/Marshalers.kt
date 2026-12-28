@@ -688,6 +688,7 @@ object MarshalDelegate {
         WinRTBorrowedReferenceSupport.tryGetReference(value, interfaceType = null)
 
     @PublishedApi
+    @NoNativeInline
     internal fun acquireFallbackCallAbi(value: WinRTProjectedDelegate?, native: ComObjectReference?): RawAddress {
         if (native == null) return if (value == null) RawAddress.Null else ProjectedDelegateCcwCache.acquireMarshalingReference(value)
         if (native.borrowsNativePointer) return native.acquireOwnedPointer().asRawAddress()
@@ -703,8 +704,8 @@ object MarshalDelegate {
     }
 
     @PublishedApi
-    @Suppress("NOTHING_TO_INLINE")
-    internal inline fun releaseFallbackCallAbi(native: ComObjectReference?, abi: RawAddress) {
+    @NoNativeInline
+    internal fun releaseFallbackCallAbi(native: ComObjectReference?, abi: RawAddress) {
         if (native != null && !native.borrowsNativePointer) native.endCall()
         else disposeComAbi(abi)
     }
@@ -712,6 +713,7 @@ object MarshalDelegate {
     // A Kotlin local carries CsWinRT ObjectReferenceValue ownership without a heap wrapper.
     // A non-null token owns one reference to the host's immutable primary interface.
     @PublishedApi
+    @NoNativeInline
     internal fun tryAcquireLocalCallReference(value: WinRTProjectedDelegate?): WinRTInspectableComObject? {
         if (value !is WinRTManagedDelegateStorage) return null
         if (nativeCallReference(value) != null) return null

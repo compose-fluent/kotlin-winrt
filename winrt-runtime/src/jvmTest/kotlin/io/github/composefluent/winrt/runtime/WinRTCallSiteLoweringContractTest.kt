@@ -421,10 +421,12 @@ class WinRTCallSiteLoweringContractTest {
 
         val bytecode = methodBody("DirectDelegateCallSiteTestKt", "passDirectDelegate(")
         assertTrue(bytecode.contains("MarshalDelegate"), bytecode)
+        assertTrue("releaseFallbackCallAbi-" in bytecode, bytecode)
+        val fallback = methodBody("MarshalDelegate", "releaseFallbackCallAbi-")
         // Follow the shared owned-pointer cleanup if it survives JVM inlining.
-        val release = if ("ComCoreKt.\"disposeComAbi-" in bytecode) {
+        val release = if ("ComCoreKt.\"disposeComAbi-" in fallback) {
             methodBody("ComCoreKt", "disposeComAbi-")
-        } else bytecode
+        } else fallback
         assertTrue(Regex("""iconst_2\s+\d+:\s+invokevirtual[^\n]*invokeUnknownRefCountMethod""")
             .containsMatchIn(release), release)
         assertFalse(bytecode.contains("WinRTDelegateArgumentMarshaler"), bytecode)
@@ -778,12 +780,16 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(ordinaryReturn.contains("endComCallJvm"))
         val leases = javap("io.github.composefluent.winrt.runtime.ComCallLifetime_jvmKt")
         leases.methodBytecode("checkedPacked32").substringBefore("  private static final ")
-            .assertOrderedAfter("winRTJvmPackedGetter", "ExceptionHelpers.throwExceptionForHR")
+            .assertOrderedAfter("winRTJvmPackedGetter", "throwCallFailure")
         val write = bytecode.methodBytecode("writeInt")
         assertEquals(1, write.countOccurrences("winRTJvmWriteI32"), write)
         assertFalse(write.contains("beginComCall"))
         leases.methodBytecode("checkedWriteI32").substringBefore("  private static final ")
-            .assertOrderedAfter("winRTJvmInvokeI32", "ExceptionHelpers.throwExceptionForHR")
+            .assertOrderedAfter("winRTJvmInvokeI32", "throwCallFailure")
+        leases.methodBytecode("checkedNoArgs").substringBefore("  private static final ")
+            .assertOrderedAfter("winRTJvmInvokeVoid", "throwCallFailure")
+        assertTrue(leases.methodBytecode("throwCallFailure").substringBefore("  private static final ")
+            .contains("ExceptionHelpers.throwExceptionForHR"))
 
         val receiveArray = bytecode.methodBytecode("receiveArray")
         assertTrue(receiveArray.countOccurrences("acquireNativeScalarScratchFrame") >= 2)

@@ -5,6 +5,13 @@ package io.github.composefluent.winrt.runtime
 import windows.foundation.EventRegistrationToken
 import windows.foundation.EventHandler
 
+private fun interface EventArgumentDecoder {
+    fun decode(word: Long): Any?
+}
+
+private fun decodeEventSender(word: Long): Any? =
+    if (word == 0L) null else WinRTObjectMarshaller.fromAbi(RawAddress(word))
+
 typealias EventHandlerCallback<TArgs> = (Any?, TArgs) -> Unit
 
 /**
@@ -61,8 +68,30 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
     // native host can retain this capture independently of the source wrapper.
     internal class RawEventCallback<T>(
         private val handler: EventHandler<T>,
-        private val argsKind: WinRTDelegateValueKind,
+        argsKind: WinRTDelegateValueKind,
     ) : WinRTRawDelegateCallback {
+        // Inline the hottest event payload shapes without an interface-table call.
+        private val fastArgKind: Int = when (argsKind) {
+            WinRTDelegateValueKind.INT32 -> FAST_ARG_INT32
+            WinRTDelegateValueKind.OBJECT -> FAST_ARG_OBJECT
+            WinRTDelegateValueKind.BOOLEAN -> FAST_ARG_BOOLEAN
+            else -> FAST_ARG_OTHER
+        }
+
+        // Resolve uncommon ABI shapes once per registration.
+        private val decodeArgs: EventArgumentDecoder? = when (argsKind) {
+            WinRTDelegateValueKind.INT32,
+            WinRTDelegateValueKind.OBJECT,
+            WinRTDelegateValueKind.BOOLEAN -> null
+            WinRTDelegateValueKind.INT64 -> EventArgumentDecoder { word -> word }
+            WinRTDelegateValueKind.DOUBLE -> EventArgumentDecoder { word -> Double.fromBits(word) }
+            else -> {
+                val reader = argsKind.scalarReader
+                if (reader != null) EventArgumentDecoder(reader::fromBits)
+                else EventArgumentDecoder { word -> WinRTDelegateAbiMarshaller.decodeRawWordArgument(argsKind, word) }
+            }
+        }
+
         // The compact path admits only a state that dispatches through itself.
         internal val eventState get() = handler as EventSourceState.Callback<*>
 
@@ -71,11 +100,22 @@ class EventHandlerEventSource<TArgs> : EventSource<EventHandler<TArgs>> {
 
         @Suppress("UNCHECKED_CAST")
         override fun invoke(arg0: Long, arg1: Long, arg2: Long, arg3: Long, arg4: Long, arg5: Long, arg6: Long): Int {
-            handler(
-                WinRTDelegateAbiMarshaller.decodeRawWordArgument(WinRTDelegateValueKind.OBJECT, arg0),
-                WinRTDelegateAbiMarshaller.decodeRawWordArgument(argsKind, arg1) as T,
-            )
+            val sender = decodeEventSender(arg0)
+            val args = when (fastArgKind) {
+                FAST_ARG_INT32 -> arg1.toInt()
+                FAST_ARG_OBJECT -> decodeEventSender(arg1)
+                FAST_ARG_BOOLEAN -> (arg1.toInt() and 0xff) != 0
+                else -> decodeArgs!!.decode(arg1)
+            }
+            handler(sender, args as T)
             return KnownHResults.S_OK.value
+        }
+
+        private companion object {
+            const val FAST_ARG_INT32 = 0
+            const val FAST_ARG_OBJECT = 1
+            const val FAST_ARG_BOOLEAN = 2
+            const val FAST_ARG_OTHER = 3
         }
     }
 

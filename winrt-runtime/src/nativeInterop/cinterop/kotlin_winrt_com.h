@@ -48,6 +48,16 @@ static inline uint64_t kotlin_winrt_unknown_ref_count(uint64_t address, int32_t 
     return (uint64_t)fn((void *)(uintptr_t)address);
 }
 
+/* The inline Kotlin caller checks the address. A ULONG result always fits in
+ * the nonnegative half, leaving negative values for malformed interfaces. */
+static inline int64_t kotlin_winrt_release_fast(uint64_t address) {
+    void **vtable = *(void ***)(uintptr_t)address;
+    if (!vtable) return -1;
+    kotlin_winrt_ref_count_function release = (kotlin_winrt_ref_count_function)vtable[2];
+    if (!release) return -2;
+    return (uint32_t)release((void *)(uintptr_t)address);
+}
+
 /* Each Release may call back into Kotlin and start a tracking walk or another
  * finalizer wait. Check both acquire loads before consuming the next pointer.
  * A callback marker or malformed vtable returns to the ordered Kotlin drain. */
@@ -107,10 +117,25 @@ static inline uint64_t kotlin_winrt_map_try_lookup(
  * Keep an ordinary cinterop transition: QueryInterface may reenter Kotlin. */
 typedef uint64_t kotlin_winrt_query_result __attribute__((vector_size(16)));
 
+/* Borrowed only until the next property read on this thread. */
+static __thread int32_t kw_native_i32_inline[16];
+
+/* Keep a real bitcode symbol for the GCUnsafeCall leaf. */
+__attribute__((used)) int32_t kotlin_winrt_read_i32_at(uint64_t address, int32_t index) {
+    return ((const int32_t *)(uintptr_t)address)[index];
+}
+
 static inline kotlin_winrt_query_result kotlin_winrt_property_read_wide(
         uint64_t receiver, int32_t slot, int32_t expected) {
     uint64_t out[2] = {0, 0};
     int32_t code = kw_property_read(receiver, slot, expected, (uint64_t)(uintptr_t)out);
+    if (code == 1028 && out[0] && (uint32_t)out[1] <= 16) {
+        void *owned = (void *)(uintptr_t)out[0];
+        memcpy(kw_native_i32_inline, owned, (uint32_t)out[1] * sizeof(int32_t));
+        CoTaskMemFree(owned);
+        out[0] = (uint64_t)(uintptr_t)kw_native_i32_inline;
+        code = 0x40000404;
+    }
     // Force a pointer-width reload after the getter's 8-byte store. A widened
     // 16-byte load here stalls store forwarding on the empty-PIC path.
     return (kotlin_winrt_query_result){
@@ -323,6 +348,18 @@ static inline kotlin_winrt_query_result kotlin_winrt_property_type_and_scalar(
     kotlin_winrt_query_result value = kotlin_winrt_wide_result_no_args(address, slot);
     value[1] |= (uint64_t)code << 32;
     return value;
+}
+
+static inline int32_t kotlin_winrt_invoke_no_args(uint64_t address, int32_t slot) {
+    typedef HRESULT (WINAPI *invoke_fn)(void *);
+    void *object = (void *)(uintptr_t)address;
+    return ((invoke_fn)(*(void ***)object)[slot])(object);
+}
+
+static inline int32_t kotlin_winrt_invoke_i32(uint64_t address, int32_t slot, int32_t value) {
+    typedef HRESULT (WINAPI *invoke_fn)(void *, int32_t);
+    void *object = (void *)(uintptr_t)address;
+    return ((invoke_fn)(*(void ***)object)[slot])(object, value);
 }
 
 /* The packed getter writes at most a DWORD. A full-width DWORD read also

@@ -1244,6 +1244,7 @@ internal class WinRTInspectableComObject private constructor(
         // checks them. Publish immutable buckets so reads never box the key
         // or hold a lock across a managed binding callback.
         private class ExternalAlias(val key: Long, val binding: ManagedComInboundBinding)
+        @kotlin.concurrent.Volatile private var hasExternalAliases = false
         private val externalAliases = AtomicArray(arrayOfNulls<Array<ExternalAlias>>(256))
         private fun aliasBucket(key: Long) = (rcwIdentityHash(key) ushr 56).toInt()
 
@@ -1307,12 +1308,14 @@ internal class WinRTInspectableComObject private constructor(
                 ?: findRegisteredExternalAliasBinding(pointer)
 
         private fun findRegisteredExternalAliasBinding(pointer: RawAddress): ManagedComInboundBinding? {
+            if (!hasExternalAliases) return null
             val key = pointer.value
             val entries = externalAliases.loadAt(aliasBucket(key)) ?: return null
             return entries.firstOrNull { it.key == key }?.binding
         }
 
         private fun publishExternalAlias(key: Long, binding: ManagedComInboundBinding): Boolean {
+            hasExternalAliases = true
             val index = aliasBucket(key)
             val entry = ExternalAlias(key, binding)
             while (true) {

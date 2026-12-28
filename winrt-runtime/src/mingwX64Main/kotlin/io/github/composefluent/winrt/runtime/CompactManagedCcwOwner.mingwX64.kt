@@ -75,7 +75,7 @@ internal actual fun platformRawEventEntryPoint(signature: ComMethodSignature): R
 }
 
 private fun rawEvent(self: EventPointer, sender: EventPointer, args: Long): Int = try {
-    val target = winRTProjectionInboundManagedValue(self.asRawAddress().value) as? WinRTRawDelegateCallback
+    val target = knownCompactManagedOwnerValue(self.asRawAddress().value) as? WinRTRawDelegateCallback
     if (target == null) KnownHResults.E_POINTER.value else target.invoke(sender.asRawAddress().value, args, 0, 0, 0, 0, 0)
 } catch (failure: Throwable) {
     winRTProjectionInboundFailure(failure)

@@ -8,6 +8,22 @@ import kotlin.test.assertTrue
 
 class ComObjectReferenceOwnershipTest {
     @Test
+    fun owned_cast_keeps_agile_result_embedded_and_consumes_source_once() {
+        var releases = 0
+        val source = reference { releases++ }
+        assertSame(source, castOwnedInspectableReference(source, IID.IInspectable))
+        val result = castOwnedInspectableReference(source, IID.IAgileObject)
+        assertTrue(source.isDisposed)
+        assertTrue(result.hasEmbeddedOwner)
+        assertEquals(IID.IAgileObject, result.interfaceId)
+        assertEquals(result.pointer, result.embeddedCallPointer)
+        assertEquals(0, releases)
+        result.close()
+        result.close()
+        assertEquals(1, releases)
+    }
+
+    @Test
     fun projection_rollback_closes_once_and_preserves_the_primary_failure() {
         // C++/WinRT drops an adopted interface during unwind. A Kotlin close may
         // also throw, so its failure must remain attached to the original one.

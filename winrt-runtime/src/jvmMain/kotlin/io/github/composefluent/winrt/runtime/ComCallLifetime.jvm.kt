@@ -74,16 +74,24 @@ internal fun endProjectedInterfaceCallJvm(
     }
 }
 
+// A Unit signature avoids a synthetic KotlinNothingValueException at every call site.
+private fun throwCallFailure(hr: Int) = ExceptionHelpers.throwExceptionForHR(hr, "WinRT call")
+
+private fun checkedNoArgs(instance: RawComPtr, slot: Int) {
+    val hr = winRTJvmInvokeVoid(instance, slot)
+    if (hr < 0) throwCallFailure(hr)
+}
+
 private fun checkedPacked32(instance: RawComPtr, slot: Int): Int {
     val packed = winRTJvmPackedGetter(instance, slot)
-    val hr = winRTPackedScalarResultHResult(packed)
-    if (hr < 0) ExceptionHelpers.throwExceptionForHR(hr, "WinRT call")
+    val hr = (packed ushr 32).toInt()
+    if (hr < 0) throwCallFailure(hr)
     return packed.toInt()
 }
 
 private fun checkedWriteI32(instance: RawComPtr, slot: Int, value: Int) {
     val hr = winRTJvmInvokeI32(instance, slot, value)
-    if (hr < 0) ExceptionHelpers.throwExceptionForHR(hr, "WinRT call")
+    if (hr < 0) throwCallFailure(hr)
 }
 
 // Capture error info while the receiver is still leased, even on the slow path.
@@ -150,18 +158,39 @@ internal fun winRTJvmWriteI32(reference: ComObjectReference, slot: Int, value: I
 private fun writeI32Slow(reference: ComObjectReference, slot: Int, value: Int) =
     reference.externalCall { checkedWriteI32(it, slot, value) }
 
-private fun WinRTObjectBase<*>.finishEmbeddedJvm() {
+@PublishedApi
+internal fun winRTJvmInvokeNoArgs(target: WinRTObjectBase<*>, slot: Int): Unit {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return winRTJvmInvokeNoArgs(target.nativeObject, slot)
+    target.beginFusedEmbeddedCall()
     try {
-        endFusedEmbeddedCall()
+        return checkedNoArgs(RawComPtr(bits), slot)
     } finally {
-        winRTKeepAlive(this)
+        target.finishEmbeddedJvm()
     }
 }
 
-private fun ComObjectReference.finishEmbeddedJvm() {
+@PublishedApi
+internal fun winRTJvmInvokeNoArgs(reference: ComObjectReference, slot: Int): Unit {
+    val raw = reference.embeddedCallPointer
+    if (raw.value == 0L) return invokeNoArgsSlow(reference, slot)
+    reference.beginEmbeddedCall()
     try {
-        endEmbeddedCall()
+        return checkedNoArgs(raw, slot)
     } finally {
-        winRTKeepAlive(this)
+        reference.finishEmbeddedJvm()
     }
+}
+
+private fun invokeNoArgsSlow(reference: ComObjectReference, slot: Int) =
+    reference.externalCall { checkedNoArgs(it, slot) }
+
+private fun WinRTObjectBase<*>.finishEmbeddedJvm() {
+    endFusedEmbeddedCall()
+    winRTKeepAlive(this)
+}
+
+private fun ComObjectReference.finishEmbeddedJvm() {
+    endEmbeddedCall()
+    winRTKeepAlive(this)
 }

@@ -13,6 +13,7 @@ import io.github.composefluent.winrt.runtime.nativeapi.kw_async_call_and_try_com
 import io.github.composefluent.winrt.runtime.nativeapi.kw_async_put_completed
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_activate_qi_and_identity_wide
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_fast
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_unknown_ref_count
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_borrowed_base_int32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_classify_agility
@@ -226,33 +227,6 @@ private class SingleValueList<T>(private val value: T) : AbstractList<T>(), Rand
         if (index != 0) throw IndexOutOfBoundsException(index.toString())
         return value
     }
-}
-
-private val smallArrayInts = Array<Any>(256) { it + Byte.MIN_VALUE }
-private class CachedInt32Box(val value: Int, val boxed: Any)
-private val lastInt32Box = kotlin.concurrent.atomics.AtomicReference(boxUncachedInt32(0))
-
-@kotlin.native.NoInline
-private fun boxUncachedInt32(value: Int): CachedInt32Box = CachedInt32Box(value, value)
-
-// Read one immutable snapshot per array. Concurrent replacement affects only hit rate.
-internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
-    val result = arrayOfNulls<Any?>(length)
-    if (length == 0) return result
-    val source = data.asCPointer<IntVar>()
-    val small = smallArrayInts
-    val saved = lastInt32Box.load()
-    var recent = saved
-    for (index in result.indices) {
-        val value = source[index]
-        val offset = value - Byte.MIN_VALUE
-        result[index] = if (offset in small.indices) small[offset] else {
-            if (value != recent.value) recent = if (value == saved.value) saved else boxUncachedInt32(value)
-            recent.boxed
-        }
-    }
-    if (recent !== saved) lastInt32Box.store(recent)
-    return result
 }
 
 private fun queriedScalarArrayResult(pointer: RawAddress, interfaceId: Guid): Vector128 {
@@ -1765,8 +1739,16 @@ actual object WinRTPlatformApi {
     actual fun addRefRaw(unknown: RawAddress): UInt =
         invokeUnknownRefCountMethod(unknown, IUnknownVftblSlots.AddRef)
 
-    actual inline fun releaseRaw(unknown: RawAddress): UInt =
-        invokeUnknownRefCountMethod(unknown, IUnknownVftblSlots.Release)
+    actual inline fun releaseRaw(unknown: RawAddress): UInt {
+        if (unknown.value == 0L) nativeNullComObjectPointer()
+        // Ordinary cinterop transition: final Release can reenter Kotlin.
+        val count = kotlin_winrt_release_fast(unknown.value.toULong())
+        if (count < 0) {
+            if (count == -1L) nativeNullComVtable()
+            nativeNullComVtableSlot(IUnknownVftblSlots.Release)
+        }
+        return count.toUInt()
+    }
 
     actual fun dllGetActivationFactoryRaw(
         getActivationFactoryProc: RawAddress,

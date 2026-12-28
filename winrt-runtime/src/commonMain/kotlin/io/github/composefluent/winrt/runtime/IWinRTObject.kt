@@ -178,10 +178,16 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     internal val hasMaterializedNativeObject: Boolean get() = _nativeObject != null
 
     @PublishedApi internal val isObjectDisposed: Boolean
-        get() = if (embeddedPointerBits == 0L) nativeObject.isDisposed else {
-            val count = embeddedLeases.value
-            if (count == PROMOTED) nativeObject.isDisposed else count < 0
+        get() {
+            if (embeddedPointerBits != 0L) {
+                val count = embeddedLeases.value
+                if (count != PROMOTED) return count < 0
+            }
+            return isMaterializedObjectDisposed()
         }
+
+    @NoNativeInline
+    private fun isMaterializedObjectDisposed(): Boolean = nativeObject.isDisposed
 
     @PublishedApi internal fun tryGetInitializedNativeObject(): T? =
         if (hasInitializedNativeObject) nativeObject else null
