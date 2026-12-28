@@ -391,6 +391,14 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
+    private val tryBorrowManagedProjectionAbiCold by lazy {
+        resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "tryBorrowManagedProjectionAbiCold",
+            listOf("kotlin.Any", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"),
+            "io.github.composefluent.winrt.runtime.RawAddress",
+        )
+    }
+
     private val tryBorrowWinRTManagedProjectionAbi: IrSimpleFunctionSymbol by lazy {
         requiredCallSiteSymbol(
             "tryBorrowWinRTManagedProjectionAbi",
@@ -869,6 +877,18 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         }
         val slot = slots.singleOrNull()?.slot ?: return null
         val carrier = slot.recipe.abiCarriers.singleOrNull() ?: return null
+        if (directCallBackend.supportsNativeRecipeThunks && parameters.size == 2 &&
+            slot.direction == WinRTProjectionCallSiteSlotDirection.RETURN &&
+            slot.ownership == WinRTProjectionCallSiteOwnership.OWNED && carrier == WinRTProjectionCallSiteAbiCarrier.ADDRESS
+        ) {
+            val result = function.returnType.callSiteTypeName()
+            val getter = resolveNativeOwnedGetter(
+                slot.recipe.kind, result, slot.recipe.callables?.ownedGetterSymbol?.owner?.ownedGetterAbiType(),
+            ) { name ->
+                resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, name, listOf(receiver, "kotlin.Int"), result)
+            } ?: return null
+            return resolver.topLevelCall(builder, getter, parameters.map { builder.irGet(it) })
+        }
         if (!isScalarValueRecipe(slot.recipe) || slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION) return null
         if (slot.direction == WinRTProjectionCallSiteSlotDirection.IN) {
             if (carrier != WinRTProjectionCallSiteAbiCarrier.INT32 || slot.functionParameterCount != 1 ||
@@ -4093,8 +4113,8 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             subject = builder.irGet(callLease),
                             thenPart = builder.irBlock(resultType = pluginContext.irBuiltIns.booleanType) {
                                 +builder.irSet(address.symbol, resolver.topLevelCall(
-                                    builder, tryBorrowWinRTManagedProjectionAbi,
-                                    listOf(builder.irGet(stableValue), builder.irGet(typeHandle)),
+                                    builder, tryBorrowManagedProjectionAbiCold ?: tryBorrowWinRTManagedProjectionAbi,
+                                    listOf(nonNullManagedValue(), builder.irGet(typeHandle)),
                                 ))
                                 +builder.irCall(isNullPointer).apply {
                                     arguments[0] = builder.irGetObject(platformAbi)
@@ -4919,3 +4939,15 @@ private val DIRECT_INBOUND_LOWERING_RECIPE_KINDS = setOf(
     WinRTProjectionCallSiteRecipeKind.ENUM,
     WinRTProjectionCallSiteRecipeKind.PROJECTION,
 )
+
+// A missing runtime symbol leaves the original leased codec or scratch recipe in place.
+internal inline fun <T> resolveNativeOwnedGetter(
+    kind: WinRTProjectionCallSiteRecipeKind, result: String, codecType: String?, resolve: (String) -> T?,
+): T? = when {
+    kind == WinRTProjectionCallSiteRecipeKind.HSTRING && result == "kotlin.String" ->
+        resolve("winRTNativeReadOwnedString")
+    kind == WinRTProjectionCallSiteRecipeKind.STRUCT && result == "kotlin.reflect.KClass<*>?" &&
+        (codecType == "Windows.UI.Xaml.Interop.TypeName" || codecType == "Microsoft.UI.Xaml.Interop.TypeName") ->
+        resolve("winRTNativeReadOwnedTypeName")
+    else -> null
+}

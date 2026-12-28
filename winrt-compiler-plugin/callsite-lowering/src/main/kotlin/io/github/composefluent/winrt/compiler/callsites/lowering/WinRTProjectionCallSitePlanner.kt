@@ -1720,3 +1720,6 @@ private val WINRT_PROJECTION_ABI_TYPE_FQ_NAME = FqName(WINRT_PROJECTION_ABI_TYPE
 private val WINRT_PROJECTION_ABI_CODEC_FQ_NAME = FqName(WINRT_PROJECTION_ABI_CODEC_ANNOTATION_FQ_NAME)
 private val WINRT_PROJECTION_ABI_TYPE_CLASS_ID = ClassId.topLevel(WINRT_PROJECTION_ABI_TYPE_FQ_NAME)
 private val WINRT_PROJECTION_ABI_CODEC_CLASS_ID = ClassId.topLevel(WINRT_PROJECTION_ABI_CODEC_FQ_NAME)
+
+internal fun IrSimpleFunction.ownedGetterAbiType(): String? =
+    annotations.singleOrNull { it.type.classFqName == WINRT_PROJECTION_ABI_CODEC_FQ_NAME }?.stringArgument("type")

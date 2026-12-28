@@ -14,6 +14,18 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class WinRTCallSitePlanTest {
+    @Test
+    fun owned_getters_require_exact_shapes_and_available_runtime_symbols() {
+        val type = "Windows.UI.Xaml.Interop.TypeName"
+        val result = "kotlin.reflect.KClass<*>?"
+        assertEquals("winRTNativeReadOwnedString", resolveNativeOwnedGetter(Kind.HSTRING, "kotlin.String", null) { it })
+        assertEquals("winRTNativeReadOwnedTypeName", resolveNativeOwnedGetter(Kind.STRUCT, result, type) { it })
+        assertEquals(null, resolveNativeOwnedGetter<String>(Kind.HSTRING, "kotlin.String", null) { null })
+        assertEquals(null, resolveNativeOwnedGetter<String>(Kind.STRUCT, result, type) { null })
+        assertEquals(null, resolveNativeOwnedGetter(Kind.STRUCT, result, "Other.Type") { it })
+        assertEquals(null, resolveNativeOwnedGetter(Kind.HSTRING, "kotlin.String?", null) { it })
+    }
+
     private val int = WinRTProjectionCallSiteRecipe(Kind.VALUE, listOf(INT32), INT32, typeSignature = "Int32")
     private val text = WinRTProjectionCallSiteRecipe(Kind.HSTRING, listOf(ADDRESS), ADDRESS, typeSignature = "String")
     private val array = WinRTProjectionCallSiteRecipe(
