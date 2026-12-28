@@ -785,7 +785,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         lastFailureDetail = null
         function.body = builder.irBlockBody {
             val objectReceiver = parameters[0].type.classFqName == WINRT_OBJECT_BASE_RECEIVER
-            emitJvmScalarCall(builder, function, descriptor, foldedSlots, parameters, pluginContext)?.let { result ->
+            emitFusedScalarOrVoidCall(builder, function, descriptor, foldedSlots, parameters, pluginContext)?.let { result ->
                 +builder.irReturn(result)
                 return@irBlockBody
             }
@@ -846,7 +846,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         builder: DeclarationIrBuilder, recipe: WinRTProjectionCallSiteRecipe, value: IrExpression,
     ): IrExpression? = primitiveSymbols.toAbi(builder, recipe, value)
 
-    private fun emitJvmScalarCall(
+    private fun emitFusedScalarOrVoidCall(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
         descriptor: WinRTProjectionCallSiteDescriptor,
@@ -854,23 +854,28 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         parameters: List<IrValueParameter>,
         pluginContext: IrPluginContext,
     ): IrExpression? {
-        if (directCallBackend.supportsNativeRecipeThunks ||
-            descriptor.hResultPolicy != WinRTProjectionCallSiteHResultPolicy.CHECK
-        ) return null
-        val slot = slots.singleOrNull()?.slot ?: return null
-        val carrier = slot.recipe.abiCarriers.singleOrNull() ?: return null
-        if (!isScalarValueRecipe(slot.recipe) || slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION) return null
+        if (descriptor.hResultPolicy != WinRTProjectionCallSiteHResultPolicy.CHECK) return null
+        val prefix = if (directCallBackend.supportsNativeRecipeThunks) "winRTNative" else "winRTJvm"
         val receiver = when (parameters.first().type.classFqName) {
             WINRT_OBJECT_BASE_RECEIVER -> "$WINRT_OBJECT_BASE_RECEIVER<*>"
             WINRT_COM_OBJECT_REFERENCE_FQ_NAME -> WINRT_COM_OBJECT_REFERENCE_FQ_NAME.asString()
             else -> return null
         }
+        if (slots.isEmpty() && parameters.size == 2 && function.returnType == pluginContext.irBuiltIns.unitType) {
+            val invoke = resolver.topLevelFunction(
+                WINRT_RUNTIME_PACKAGE_FQ_NAME, prefix + "InvokeNoArgs", listOf(receiver, "kotlin.Int"), "kotlin.Unit",
+            ) ?: return null
+            return resolver.topLevelCall(builder, invoke, parameters.map { builder.irGet(it) })
+        }
+        val slot = slots.singleOrNull()?.slot ?: return null
+        val carrier = slot.recipe.abiCarriers.singleOrNull() ?: return null
+        if (!isScalarValueRecipe(slot.recipe) || slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION) return null
         if (slot.direction == WinRTProjectionCallSiteSlotDirection.IN) {
             if (carrier != WinRTProjectionCallSiteAbiCarrier.INT32 || slot.functionParameterCount != 1 ||
                 function.returnType != pluginContext.irBuiltIns.unitType || slot.recipe.hasInputPostCall()
             ) return null
             val write = resolver.topLevelFunction(
-                WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTJvmWriteI32", listOf(receiver, "kotlin.Int", "kotlin.Int"), "kotlin.Unit",
+                WINRT_RUNTIME_PACKAGE_FQ_NAME, prefix + "WriteI32", listOf(receiver, "kotlin.Int", "kotlin.Int"), "kotlin.Unit",
             ) ?: return null
             return emitScalarInputSlots(builder, function, slots, 0, parameters, pluginContext, emptyList(), emptyList()) { inputs, owners ->
                 if (owners.isNotEmpty()) return@emitScalarInputSlots null
@@ -887,7 +892,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             slot.ownership != WinRTProjectionCallSiteOwnership.NONE
         ) return null
         val read = resolver.topLevelFunction(
-            WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTJvmReadPacked32", listOf(receiver, "kotlin.Int"), "kotlin.Int",
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, prefix + "ReadPacked32", listOf(receiver, "kotlin.Int"), "kotlin.Int",
         ) ?: return null
         val raw = builder.irCall(read).apply {
             arguments[0] = builder.irGet(parameters[0])

@@ -183,12 +183,15 @@ class CallSiteCompilationBoundaryTest {
         }
         fun callsIn(name: String) = node.methods.single { it.name == name }.instructions.toArray()
             .filterIsInstance<MethodInsnNode>().map { it.name.substringBefore('-') }
-        for ((name, helper) in mapOf("read" to "winRTJvmReadPacked32", "write" to "winRTJvmWriteI32")) {
+        for ((name, helper) in mapOf(
+            "read" to "winRTJvmReadPacked32",
+            "write" to "winRTJvmWriteI32",
+            "invokeVoid" to "winRTJvmInvokeNoArgs",
+        )) {
             val fused = callsIn(name)
             assertTrue(fused.toString(), fused.count { it == helper } == 1)
             assertTrue(fused.toString(), fused.none { it == "beginObjectCallJvm" || it == "endObjectCallJvm" })
         }
-        assertTrue("winRTJvmInvokeVoid" in callsIn("invokeVoid"))
         val calls = callsIn("writeLong")
         assertTrue(calls.toString(), "winRTJvmInvokeI64" in calls)
         assertTrue(calls.toString(), "beginObjectCallJvm" in calls)

@@ -698,6 +698,7 @@ private class NativeCInteropSymbols private constructor(
     private val createScalarResultThunk: IrSimpleFunctionSymbol,
     private val createWideScalarResultThunk: IrSimpleFunctionSymbol,
     private val wideResultNoArgs: IrSimpleFunctionSymbol?,
+    private val hResultNoArgs: IrSimpleFunctionSymbol?,
     private val packedResultNoArgs: IrSimpleFunctionSymbol?,
     private val createReferenceScalarResultThunk: IrSimpleFunctionSymbol,
     private val scalarResultRecord: IrSimpleFunctionSymbol,
@@ -939,6 +940,7 @@ private class NativeCInteropSymbols private constructor(
         if (inputs.isEmpty()) {
             val getter = when (transport) {
                 NativeThunkTransport.WIDE_SCALAR_RESULT -> wideResultNoArgs
+                NativeThunkTransport.HRESULT -> hResultNoArgs
                 NativeThunkTransport.PACKED_SCALAR_RESULT -> packedResultNoArgs
                 else -> null
             }
@@ -1272,6 +1274,7 @@ private class NativeCInteropSymbols private constructor(
                 createScalarResultThunk,
                 createWideScalarResultThunk,
                 noInputGetter("winRTWideResultNoArgs", KOTLINX_CINTEROP_VECTOR128_FQ_NAME),
+                noInputGetter("winRTNativeHResultNoArgs", KOTLIN_INT_FQ_NAME),
                 noInputGetter("winRTPackedResultNoArgs", KOTLIN_LONG_FQ_NAME),
                 createReferenceScalarResultThunk,
                 scalarResultRecord,
