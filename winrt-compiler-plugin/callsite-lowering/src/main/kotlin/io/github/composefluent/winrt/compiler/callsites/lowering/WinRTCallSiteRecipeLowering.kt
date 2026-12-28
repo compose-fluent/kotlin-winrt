@@ -44,7 +44,12 @@ import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.declarations.impl.IrVariableImpl
+import org.jetbrains.kotlin.ir.expressions.IrBlockBody
+import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
+import org.jetbrains.kotlin.ir.expressions.IrExpressionBody
+import org.jetbrains.kotlin.ir.expressions.IrGetValue
+import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrCatch
 import org.jetbrains.kotlin.ir.expressions.impl.IrCatchImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrClassReferenceImpl
@@ -465,7 +470,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         ) ?: abortCallSiteLowering()
     }
 
-    // Older JVM runtimes and Native still use the expanded cleanup below.
+    private val nativeInputHelpers by lazy {
+        if (!directCallBackend.supportsNativeRecipeThunks) null else resolveNativeInputHelpers { name, args, result ->
+            resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, name, args, result)
+        }
+    }
+
+    // Older runtimes still use the expanded cleanup below.
     private val endProjectedInterfaceCallJvm: IrSimpleFunctionSymbol? by lazy {
         if (directCallBackend.supportsNativeRecipeThunks) return@lazy null
         val marshaler = "$WINRT_PROJECTION_MARSHALER_FQ_NAME?"
@@ -557,7 +568,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     }
 
     private val isLiveRuntimeClassRcwCandidate: IrSimpleFunctionSymbol by lazy {
-        requiredCallSiteSymbol(
+        nativeInputHelpers?.live ?: requiredCallSiteSymbol(
             "isLiveRuntimeClassRcwCandidate",
             resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, "isLiveRuntimeClassRcwCandidate", listOf("io.github.composefluent.winrt.runtime.WinRTObjectBase<*>"), "kotlin.Boolean"),
         ) ?: abortCallSiteLowering()
@@ -854,6 +865,24 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         builder: DeclarationIrBuilder, recipe: WinRTProjectionCallSiteRecipe, value: IrExpression,
     ): IrExpression? = primitiveSymbols.toAbi(builder, recipe, value)
 
+    // Custom codecs and opaque dependency bodies must keep their own factory.
+    private fun WinRTProjectionCallSiteRecipe.isStandardInspectableInput(): Boolean {
+        val codec = callables ?: return false
+        if (!nullable || !codec.scopedNativeInspectable || codec.copyFromAbi.isNotEmpty() ||
+            codec.carrierProperty != "abi" || codec.closeMarshaler != "close" ||
+            children.singleOrNull()?.referenceAccess != WinRTProjectionCallSiteReferenceAccess.MANAGED_INSPECTABLE
+        ) return false
+        val factory = codec.createMarshalerSymbol?.owner ?: return false
+        val expression = when (val body = factory.body) {
+            is IrExpressionBody -> body.expression
+            is IrBlockBody -> (body.statements.singleOrNull() as? IrReturn)?.value
+            else -> null
+        }
+        val call = expression as? IrCall ?: return false
+        return call.symbol.owner.fqNameWhenAvailable?.asString() == "$WINRT_RUNTIME_PACKAGE_FQ_NAME.WinRTObjectMarshaller.createInputMarshaler" &&
+            (call.arguments.lastOrNull() as? IrGetValue)?.symbol == factory.regularParameters().singleOrNull()?.symbol
+    }
+
     private fun emitFusedScalarOrVoidCall(
         builder: DeclarationIrBuilder,
         function: IrSimpleFunction,
@@ -868,6 +897,17 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             WINRT_OBJECT_BASE_RECEIVER -> "$WINRT_OBJECT_BASE_RECEIVER<*>"
             WINRT_COM_OBJECT_REFERENCE_FQ_NAME -> WINRT_COM_OBJECT_REFERENCE_FQ_NAME.asString()
             else -> return null
+        }
+        if (slots.size == 2 && parameters.size == 4 && function.returnType == pluginContext.irBuiltIns.unitType &&
+            parameters[0].type.classFqName == WINRT_COM_OBJECT_REFERENCE_FQ_NAME &&
+            parameters[2].type == pluginContext.irBuiltIns.anyNType && parameters[3].type == pluginContext.irBuiltIns.intType &&
+            slots.all { it.slot.direction == WinRTProjectionCallSiteSlotDirection.IN && it.slot.functionParameterCount == 1 } &&
+            slots[1].slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.VALUE &&
+            slots[1].slot.recipe.abiCarriers.singleOrNull() == WinRTProjectionCallSiteAbiCarrier.INT32
+        ) {
+            val invoke = nativeInputHelpers?.invokeInspectableI32 ?: return null
+            if (!slots[0].slot.recipe.isStandardInspectableInput()) return null
+            return resolver.topLevelCall(builder, invoke, parameters.map { builder.irGet(it) })
         }
         if (slots.isEmpty() && parameters.size == 2 && function.returnType == pluginContext.irBuiltIns.unitType) {
             val invoke = resolver.topLevelFunction(
@@ -1219,8 +1259,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             builder.irBlock(resultType = function.returnType) {
                 val owners = listOf(builder.irGet(parameters[0])) + inputKeepAliveOwners
                 if (referenceValueDecoder != null) {
+                    val checked = if (inputDirectInputs.isEmpty()) nativeInputHelpers?.checkedReference else null
                     val wideResult = irTemporary(
-                        directCallBackend.emitWideScalarResultDirect(
+                        if (checked != null) resolver.topLevelCall(builder, checked, listOf(instance, builder.irGet(parameters[1])))
+                        else directCallBackend.emitWideScalarResultDirect(
                             builder, pluginContext, function, instance, builder.irGet(parameters[1]),
                             inputDirectInputs, consumeReference = true,
                         ) ?: abortCallSiteLowering("scalar reference result cannot use the Native direct backend"),
@@ -1234,20 +1276,22 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                             ?: abortCallSiteLowering("scalar reference bits are unavailable"),
                         nameHint = "referenceScalarBits",
                     )
-                    val hr = irTemporary(
-                        directCallBackend.emitWideScalarResultHResult(builder, builder.irGet(wideResult))
-                            ?: abortCallSiteLowering("scalar reference HRESULT is unavailable"),
-                        nameHint = "referenceScalarHResult",
-                    )
-                    +builder.irIfThen(
-                        pluginContext.irBuiltIns.unitType,
-                        resolver.memberCall(builder, hResultIsFailureGetter,
-                            builder.irCall(hResultConstructor).apply { arguments[0] = builder.irGet(hr) }, emptyList()),
-                        builder.irCall(winRTCheckReferenceScalarResultFailure).apply {
-                            arguments[0] = builder.irGet(bits)
-                            arguments[1] = builder.irGet(hr)
-                        },
-                    )
+                    if (checked == null) {
+                        val hr = irTemporary(
+                            directCallBackend.emitWideScalarResultHResult(builder, builder.irGet(wideResult))
+                                ?: abortCallSiteLowering("scalar reference HRESULT is unavailable"),
+                            nameHint = "referenceScalarHResult",
+                        )
+                        +builder.irIfThen(
+                            pluginContext.irBuiltIns.unitType,
+                            resolver.memberCall(builder, hResultIsFailureGetter,
+                                builder.irCall(hResultConstructor).apply { arguments[0] = builder.irGet(hr) }, emptyList()),
+                            builder.irCall(winRTCheckReferenceScalarResultFailure).apply {
+                                arguments[0] = builder.irGet(bits)
+                                arguments[1] = builder.irGet(hr)
+                            },
+                        )
+                    }
                     val present = directCallBackend.emitReferenceScalarResultPresence(builder, builder.irGet(wideResult))
                         ?: abortCallSiteLowering("scalar reference presence is unavailable")
                     val decoded = resolver.call(builder, referenceValueDecoder, listOf(builder.irGet(bits)))
@@ -2592,7 +2636,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 thenPart = zeroValue(builder, carrier.type) ?: abortCallSiteLowering(), elsePart = carrier,
             ) else carrier
             val preparation = builder.irBlock(resultType = pluginContext.irBuiltIns.unitType) {
-                val borrow = resolver.topLevelCall(builder, tryBorrowWinRTManagedInspectableAbi,
+                val borrow = resolver.topLevelCall(builder, nativeInputHelpers?.borrow ?: tryBorrowWinRTManagedInspectableAbi,
                     listOf(builder.irGet(stableValue)))
                 if (native != null && lease != null) {
                     +builder.irSet(lease.symbol, resolver.topLevelCall(builder, native.begin,
@@ -3791,10 +3835,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                         it.returnType.classOrNull == returnType.classOrNull
                 }
                 val wrapOwned = ownedMethod("wrapOwned")
-                val wrapped = if (wrapOwned != null) {
+                fun wrapResult(metadata: IrVariable? = null): IrExpression = if (wrapOwned != null) {
                     resolver.memberCall(
                         builder, wrapOwned.symbol,
-                        builder.irGetObject((wrapOwned.parent as IrClass).symbol),
+                        metadata?.let { builder.irGet(it) } ?: builder.irGetObject((wrapOwned.parent as IrClass).symbol),
                         listOf(builder.irGet(address)),
                     )
                 } else {
@@ -3813,18 +3857,29 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     if (expression.type == returnType) expression else builder.irAs(expression, returnType)
                 }
                 if (fastCached == null) {
-                    +wrapped
+                    +wrapResult()
                 } else if (generatedLiveness) {
                     val afterMiss = ownedMethod("wrapOwnedAfterCandidateMiss")
-                    val miss = if (afterMiss == null) wrapped else builder.irIfNull(
-                        type = returnType,
-                        subject = builder.irGet(fastCached),
-                        thenPart = resolver.memberCall(
-                            builder, afterMiss.symbol, builder.irGetObject((afterMiss.parent as IrClass).symbol),
-                            listOf(builder.irGet(address)),
-                        ),
-                        elsePart = wrapped,
-                    )
+                    fun miss(): IrExpression {
+                        if (afterMiss == null) return wrapResult()
+                        return builder.irBlock(resultType = returnType) {
+                            // Both miss variants use the same companion. Keep its initialization
+                            // below the hit test, even when both factory bodies are inlined.
+                            val factory = (afterMiss.parent as IrClass).symbol
+                            val metadata = if (directCallBackend.supportsNativeRecipeThunks) {
+                                irTemporary(builder.irGetObject(factory), nameHint = "missMetadata")
+                            } else null
+                            +builder.irIfNull(
+                                type = returnType,
+                                subject = builder.irGet(fastCached),
+                                thenPart = resolver.memberCall(
+                                    builder, afterMiss.symbol, metadata?.let { builder.irGet(it) } ?: builder.irGetObject(factory),
+                                    listOf(builder.irGet(address)),
+                                ),
+                                elsePart = wrapResult(metadata),
+                            )
+                        }
+                    }
                     val live = builder.irIfThenElse(
                         type = pluginContext.irBuiltIns.booleanType,
                         condition = builder.irIs(builder.irGet(fastCached), returnType.makeNotNull()),
@@ -3838,17 +3893,19 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     +builder.irIfThenElse(
                         type = returnType, condition = live,
                         thenPart = builder.irBlock(resultType = returnType) {
-                            +resolver.memberCall(builder, winRTPlatformApiReleaseRaw,
+                            val release = nativeInputHelpers?.release
+                            +if (release != null) resolver.topLevelCall(builder, release, listOf(builder.irGet(address)))
+                            else resolver.memberCall(builder, winRTPlatformApiReleaseRaw,
                                 builder.irGetObject(requireNotNull(winRTPlatformApi)), listOf(builder.irGet(address)))
                             +builder.irImplicitCast(builder.irGet(fastCached), returnType)
                         },
-                        elsePart = miss,
+                        elsePart = miss(),
                     )
                 } else {
                     +builder.irIfNull(
                         type = returnType,
                         subject = builder.irGet(fastCached),
-                        thenPart = wrapped,
+                        thenPart = wrapResult(),
                         elsePart = builder.irAs(builder.irGet(fastCached), returnType),
                     )
                 }
@@ -4089,8 +4146,9 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     origin = IrDeclarationOrigin.IR_TEMPORARY_VARIABLE,
                 )
 
+                val hooks = nativeInputHelpers?.projected
                 val leasedReference = irTemporary(
-                    builder.irNull(reference.owner.defaultType.makeNullable()),
+                    builder.irNull(if (hooks == null) reference.owner.defaultType.makeNullable() else pluginContext.irBuiltIns.anyNType),
                     nameHint = "leasedProjectedReference",
                     isMutable = true,
                 )
@@ -4142,6 +4200,13 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                         prepareManagedInput()
                     }
                     +builder.irIfThen(pluginContext.irBuiltIns.unitType, needsReference, builder.irBlock {
+                        if (hooks != null) {
+                            +builder.irSet(leasedReference.symbol, resolver.topLevelCall(builder, hooks.begin,
+                                listOf(nonNullManagedValue(), builder.irGet(typeHandle))))
+                            +builder.irSet(address.symbol, resolver.topLevelCall(builder, hooks.pointer,
+                                listOf(builder.irGet(leasedReference))))
+                            return@irBlock
+                        }
                         val source = irTemporary(
                             resolver.topLevelCall(builder, projectedInterfaceReference,
                                 listOf(nonNullManagedValue(), builder.irGet(typeHandle))),
@@ -4192,7 +4257,11 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                         keepAliveOwners = listOf(builder.irGet(stableValue)),
                     ),
                 ) ?: abortCallSiteLowering()
-                val cleanup = endProjectedInterfaceCallJvm?.let { release ->
+                val cleanup = hooks?.let {
+                    resolver.topLevelCall(builder, it.end, listOf(
+                        builder.irGet(stableValue), builder.irGet(callLease), builder.irGet(leasedReference),
+                    ))
+                } ?: endProjectedInterfaceCallJvm?.let { release ->
                     resolver.topLevelCall(
                         builder, release,
                         listOf(builder.irGet(stableValue), builder.irGet(callLease),
@@ -4901,6 +4970,33 @@ private fun IrClassSymbol.rawComPtrConstructor(): IrConstructorSymbol? =
         parameters.firstOrNull()?.type?.classFqName == WINRT_RAW_COM_PTR_FQ_NAME &&
             parameters.drop(1).all { parameter -> parameter.defaultValue != null }
     }?.symbol
+
+internal class NativeInputHelpers<S>(
+    val release: S?, val live: S?, val borrow: S?, val invokeInspectableI32: S?,
+    val checkedReference: S?, val projected: ProjectedInputHelpers<S>?,
+)
+internal class ProjectedInputHelpers<S>(val begin: S, val pointer: S, val end: S)
+
+// Resolve the resource protocol atomically. Never mix two runtime versions' cleanup rules.
+internal fun <S : Any> resolveNativeInputHelpers(resolve: (String, List<String>, String) -> S?): NativeInputHelpers<S> {
+    val address = WINRT_RAW_ADDRESS_FQ_NAME.asString()
+    val release = resolve("winRTReleaseRawPointer", listOf(address), "kotlin.Unit")
+    fun projected(): ProjectedInputHelpers<S>? {
+        val begin = resolve("beginProjectedReferenceNative",
+            listOf("kotlin.Any", "io.github.composefluent.winrt.runtime.WinRTTypeHandle"), "kotlin.Any") ?: return null
+        val pointer = resolve("projectedReferencePointerNative", listOf("kotlin.Any?"), address) ?: return null
+        val end = resolve("endProjectedInterfaceCallNative",
+            listOf("kotlin.Any?", "$MANAGED_CALL?", "kotlin.Any?"), "kotlin.Unit") ?: return null
+        return ProjectedInputHelpers(begin, pointer, end)
+    }
+    val borrow = resolve("borrowManagedInspectableNative", listOf("kotlin.Any?"), address)
+    val live = resolve("isLiveRuntimeClassRcwCandidateNative", listOf("$WINRT_OBJECT_BASE_RECEIVER<*>"), "kotlin.Boolean")
+    val invoke = resolve("winRTNativeInvokeInspectableI32",
+        listOf(WINRT_COM_OBJECT_REFERENCE_FQ_NAME.asString(), "kotlin.Int", "kotlin.Any?", "kotlin.Int"), "kotlin.Unit")
+    val checkedReference = resolve("winRTCheckedReferenceResultNoArgs",
+        listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int"), "kotlinx.cinterop.Vector128")
+    return NativeInputHelpers(release, live, borrow, invoke, checkedReference, projected())
+}
 
 private val WINRT_RUNTIME_PACKAGE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime")
 private val WINRT_COM_OBJECT_REFERENCE_FQ_NAME = FqName("io.github.composefluent.winrt.runtime.ComObjectReference")
