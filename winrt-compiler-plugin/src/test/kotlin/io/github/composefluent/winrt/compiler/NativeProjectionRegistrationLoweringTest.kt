@@ -77,6 +77,18 @@ class NativeProjectionRegistrationLoweringTest {
                 class ConcurrentOnly
                 class GetterOnly { object Metadata }
                 interface ReceiverContract
+                interface GeneratedContract : ReceiverContract { object Metadata }
+                open class PreparedBase(token: Unit) : ReceiverBase(Metadata.token), GeneratedContract {
+                    var primaryTypeHandle = 0
+                    object Metadata { val token = 1 }
+                }
+                class PreparedDerived : PreparedBase(Unit), ParameterContract {
+                    init { primaryTypeHandle = Metadata.TYPE_HANDLE }
+                    override fun observe() { check("ParameterContract" in registrations) }
+                    fun read() = this.hashCode()
+                    fun capture(): () -> Int = { this.hashCode() }
+                    object Metadata { val TYPE_HANDLE = 2 }
+                }
                 interface ParameterContract
                 interface RootContract
                 interface ChildContract : RootContract
@@ -484,6 +496,9 @@ class NativeProjectionRegistrationLoweringTest {
                 val names = loader.loadClass("demand.CallsKt").getMethod("run").invoke(null) as Set<*>
                 // Enter directly from outside lowered Kotlin code. The base constructor
                 // calls a virtual method during both initial and reentrant construction.
+                isolated().use { derived ->
+                    derived.loadClass("demand.PreparedDerived").getConstructor().newInstance()
+                }
                 val prepared = loader.loadClass("demand.PreparedReceiver").getConstructor().newInstance()
                 assertNotNull(prepared)
                 assertTrue(names.toString(), names.containsAll(listOf("Used", "Base", "GenericOnly", "NamedOnly", "Choice", "XamlOnly")))
@@ -539,9 +554,11 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 val entries = listOf("Base", "Used", "GenericOnly", "NamedOnly", "Unused", "Choice", "SignatureOnly", "StaticOnly", "Instance", "InstanceBase", "XamlOnly", "MetadataOnly", "ConcurrentOnly", "Late", "NameReader", "GetterOnly").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", if (it == "Choice") "Enum" else "RuntimeClass", "",
                         if (it in listOf("Used", "Choice", "XamlOnly", "Late", "GetterOnly")) "demand.$it.Metadata" else "", "")
-                } + listOf("PreparedReceiver", "UnprovenReceiver", "ConstantReceiver", "Descriptor", "Legacy", "Constructed").map {
+                } + listOf("PreparedBase", "PreparedDerived", "PreparedReceiver", "UnprovenReceiver", "ConstantReceiver", "Descriptor", "Legacy", "Constructed").map {
                     KotlinWinRTProjectionRegistrarEntry("demand.$it", "Demand.$it", "RuntimeClass", "", "demand.$it.Metadata", "")
-                } + KotlinWinRTProjectionRegistrarEntry("demand.LayeredReceiver", "Demand.LayeredReceiver", "RuntimeClass", "", "", "") +
+                } + KotlinWinRTProjectionRegistrarEntry("demand.GeneratedContract", "Demand.GeneratedContract", "Interface", "",
+                    "demand.GeneratedContract.Metadata", "") +
+                    KotlinWinRTProjectionRegistrarEntry("demand.LayeredReceiver", "Demand.LayeredReceiver", "RuntimeClass", "", "", "") +
                     KotlinWinRTProjectionRegistrarEntry("demand.Generated", "Demand.Generated", "Interface", "", "demand.Generated.Metadata",
                         "00000001-0000-0000-0000-000000000000") +
                     KotlinWinRTProjectionRegistrarEntry("demand.Sibling", "Demand.Sibling", "Interface", "", "demand.Sibling.Metadata",
@@ -681,6 +698,12 @@ class NativeRegistrationTestRegistrar : CompilerPluginRegistrar() {
                 val inherited = roots("ConstantReceiver", "read").single()
                 check(roots("UnprovenReceiver", "read").single() == inherited)
                 check(roots("PreparedReceiver", "read").isEmpty())
+                check(roots("PreparedDerived", "read").isEmpty())
+                check(roots("PreparedDerived", "observe").isEmpty())
+                val capture = classes.getValue("PreparedDerived").declarations.filterIsInstance<IrSimpleFunction>()
+                    .single { it.name.asString() == "capture" }.body as IrBlockBody
+                val lambda = (capture.statements.single() as IrReturn).value as IrFunctionExpression
+                check((lambda.function.body as IrBlockBody).statements.single() is IrReturn)
                 check(roots("Constructed", "read").isEmpty()) { "The identity constructor must cover the receiver interface" }
                 val layered = classes.getValue("LayeredReceiver").declarations.filterIsInstance<IrSimpleFunction>()
                 fun shared(method: String) = ((layered.single { it.name.asString() == method }.body as IrBlockBody)

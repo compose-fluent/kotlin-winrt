@@ -308,31 +308,68 @@ internal fun lowerNativeProjectionRegistrations(
     val receiverInterfaces = mutableMapOf<IrClass, Set<KotlinWinRTProjectionRegistrarEntry>>()
     val metadataInterfaces = mutableMapOf<KotlinWinRTProjectionRegistrarEntry, Set<KotlinWinRTProjectionRegistrarEntry>>()
     val initializeReceiverInterfaces = mutableListOf<() -> Unit>()
-    for (file in module.files) for (owner in file.declarations.filterIsInstance<IrClass>()) {
-        val entry = byClass[owner.fqNameWhenAvailable?.asString()]?.singleOrNull() ?: continue
-        if (entry.kind != "RuntimeClass" || entry.metadataClassName.isEmpty()) continue
-        val interfaces = owner.superTypes.flatMap { byClass[it.classOrNull?.owner?.fqNameWhenAvailable?.asString()].orEmpty() }
-            .filterTo(linkedSetOf()) { it.kind == "Interface" && it.metadataClassName.isEmpty() }
-        if (interfaces.isEmpty()) continue
+    val localClasses = module.files.flatMap { it.declarations.filterIsInstance<IrClass>() }.toSet()
+    val visited = mutableSetOf<IrClass>()
+    fun prepareReceiver(owner: IrClass) {
+        if (owner !in localClasses || !visited.add(owner)) return
+        val entry = byClass[owner.fqNameWhenAvailable?.asString()]?.singleOrNull() ?: return
+        if (entry.kind != "RuntimeClass" || entry.metadataClassName.isEmpty()) return
+        val inherited = linkedSetOf<KotlinWinRTProjectionRegistrarEntry>()
+        val seen = mutableSetOf<IrClass>()
+        fun collect(type: IrClass) {
+            if (type !in localClasses || !seen.add(type)) return
+            val parent = byClass[type.fqNameWhenAvailable?.asString()]?.singleOrNull()
+            if (parent?.kind == "Interface" || parent?.kind == "RuntimeClass") inherited += parent
+            type.superTypes.forEach { it.classOrNull?.owner?.let(::collect) }
+        }
+        owner.superTypes.forEach { it.classOrNull?.owner?.let(::collect) }
+        if (inherited.isEmpty()) return
         val metadata = owner.declarations.filterIsInstance<IrClass>().singleOrNull {
             it.kind == ClassKind.OBJECT && it.fqNameWhenAvailable?.asString() == entry.metadataClassName
-        } ?: continue
+        } ?: return
         val identity = identities[entry]
-        val constructor = (identity ?: metadata).constructors.singleOrNull() ?: continue
-        val body = constructor.body as? IrBlockBody ?: continue
-        val delegation = body.statements.firstOrNull() as? IrDelegatingConstructorCall ?: continue
+        val constructor = (identity ?: metadata).constructors.singleOrNull() ?: return
+        val body = constructor.body as? IrBlockBody ?: return
+        val delegation = body.statements.firstOrNull() as? IrDelegatingConstructorCall ?: return
         // Extracted identities delegate to compiler-owned storage that only assigns
         // its arguments. An arbitrary superclass could reenter the projection.
-        if (identity == null && delegation.symbol.owner.parent != context.irBuiltIns.anyClass.owner) continue
-        if (!constructorsReadMetadata(owner, metadata)) continue
-        receiverInterfaces[owner] = interfaces
-        metadataInterfaces[entry] = interfaces
+        if (identity == null && delegation.symbol.owner.parent != context.irBuiltIns.anyClass.owner) return
+        val base = owner.superTypes.mapNotNull { it.classOrNull?.owner }.singleOrNull { it.kind == ClassKind.CLASS }
+        if (base != null) prepareReceiver(base)
+        if (!constructorsReadMetadata(owner, metadata)) {
+            // Derived projections assign primaryTypeHandle in init, too late for a virtual
+            // call from super. Root the identity while evaluating the super arguments.
+            if (base !in receiverInterfaces || !assignsPrimaryTypeHandle(owner, metadata)) return
+            val calls = owner.constructors.toList().mapNotNull { ctor ->
+                val call = (ctor.body as? IrBlockBody)?.statements?.firstOrNull() as? IrDelegatingConstructorCall
+                    ?: return
+                if (call.symbol.owner.parent == owner) return@mapNotNull null
+                if (call.symbol.owner.parent != base) return
+                val index = call.arguments.indexOfLast { it != null }
+                if (index < 0) return
+                Triple(ctor, call, index)
+            }.toList()
+            if (calls.isEmpty()) return
+            initializeReceiverInterfaces += {
+                for ((ctor, call, index) in calls) {
+                    val argument = requireNotNull(call.arguments[index])
+                    val builder = DeclarationIrBuilder(context, ctor.symbol)
+                    call.arguments[index] = builder.irBlock(resultType = argument.type) {
+                        +registration(entry, builder)
+                        +argument
+                    }
+                }
+            }
+        }
+        receiverInterfaces[owner] = inherited
+        metadataInterfaces[entry] = inherited
+        val roots = inherited - receiverInterfaces[base].orEmpty()
         initializeReceiverInterfaces += {
             val builder = DeclarationIrBuilder(context, constructor.symbol)
-            // Publish the inherited interfaces before the factory or authored code runs.
-            body.statements.addAll(1, interfaces.map { registration(it, builder) })
+            body.statements.addAll(1, roots.map { registration(it, builder) })
         }
     }
+    localClasses.forEach(::prepareReceiver)
 
     module.transformChildrenVoid(object : IrElementTransformerVoidWithContext() {
         override fun visitBody(body: IrBody): IrBody {
@@ -349,9 +386,15 @@ internal fun lowerNativeProjectionRegistrations(
             // Metadata constructor performs registration; callers root that existing object.
             val enclosingEntries = mutableSetOf<KotlinWinRTProjectionRegistrarEntry>()
             var inlineScope = function?.isInline == true
+            // Generated kotlin.run bodies are local functions. They cannot execute
+            // until the enclosing instance method has been entered.
+            var receiver = function?.takeIf { it.dispatchReceiverParameter != null }?.parent as? IrClass
             var enclosing = (scope.owner as? IrDeclaration)?.parent
             while (enclosing is IrDeclaration) {
                 if (enclosing is IrFunction && enclosing.isInline) inlineScope = true
+                if (receiver == null && enclosing is IrSimpleFunction && enclosing.dispatchReceiverParameter != null) {
+                    receiver = enclosing.parent as? IrClass
+                }
                 if (enclosing is IrClass) {
                     byIdentity[enclosing]?.let(enclosingEntries::add)
                     val name = enclosing.fqNameWhenAvailable?.asString()
@@ -360,14 +403,21 @@ internal fun lowerNativeProjectionRegistrations(
                 }
                 enclosing = enclosing.parent
             }
-            val receiver = function?.takeIf { it.dispatchReceiverParameter != null }?.parent as? IrClass
             val bodyUses = uses.registrations(result)
             val dependencies = bodyUses.entries.filterNot { it in enclosingEntries }
             val covered = buildSet<KotlinWinRTProjectionRegistrarEntry> {
                 receiverInterfaces[receiver]?.let(::addAll)
+                // The constructor prefix precedes initializers and registration callbacks.
+                // Cover nested factory bodies as well as the identity constructor itself.
+                enclosingEntries.forEach { entry ->
+                    val identity = identities[entry]
+                    if (identity != null && (receiver == identity || receiver?.fqNameWhenAvailable?.asString() == entry.metadataClassName ||
+                            (scope.owner as? IrConstructor)?.parent == identity)
+                    ) metadataInterfaces[entry]?.let(::addAll)
+                }
                 dependencies.forEach { metadataInterfaces[it]?.let(::addAll) }
             }
-            val selected = dependencies.filterNot { it in covered }
+            val selected = dependencies.filterNot { it in covered }.distinct()
             val initializeTypeNames = bodyUses.needsTypeNameIndex && indexEntries.isNotEmpty()
             if (onTypeNameLookup != null && bodyUses.needsTypeNameIndex) {
                 // Never evaluate the lazy declaration scan for a diagnostic alone.
@@ -444,6 +494,17 @@ internal fun lowerNativeProjectionRegistrations(
     initializeReceiverInterfaces.forEach { it() }
     split.redirectReads(module, context)
     initializeNativeProjectionMetadata(module, context, entries, split)
+}
+
+@OptIn(UnsafeDuringIrConstructionAPI::class)
+private fun assignsPrimaryTypeHandle(owner: IrClass, metadata: IrClass): Boolean {
+    val init = owner.declarations.filterIsInstance<IrAnonymousInitializer>().firstOrNull() ?: return false
+    val setter = init.body.statements.firstOrNull() as? IrCall ?: return false
+    val property = setter.symbol.owner.correspondingPropertySymbol?.owner ?: return false
+    if (property.name.asString() != "primaryTypeHandle" || property.setter?.symbol != setter.symbol) return false
+    val getter = setter.arguments.lastOrNull() as? IrCall ?: return false
+    return getter.symbol.owner.correspondingPropertySymbol?.owner?.name?.asString() == "TYPE_HANDLE" &&
+        (getter.dispatchReceiver as? IrGetObjectValue)?.symbol == metadata.symbol
 }
 
 /** Every super-constructor must receive a value read directly from Metadata.

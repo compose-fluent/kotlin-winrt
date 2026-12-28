@@ -171,12 +171,26 @@ class CallSiteCompilationBoundaryTest {
             import io.github.composefluent.winrt.runtime.*
             @WinRTProjectionCallSite
             fun read(receiver: WinRTObjectBase<*>, slot: Int): Int = TODO()
+            @WinRTProjectionCallSite
+            fun write(receiver: WinRTObjectBase<*>, slot: Int, value: Int): Unit = TODO()
+            @WinRTProjectionCallSite
+            fun writeLong(receiver: WinRTObjectBase<*>, slot: Int, value: Long): Unit = TODO()
+            @WinRTProjectionCallSite
+            fun invokeVoid(receiver: WinRTObjectBase<*>, slot: Int): Unit = TODO()
         """.trimIndent(), fullPlugin = true)
         val node = ClassNode().apply {
             ClassReader(File(consumer, "boundary/fused/FusedKt.class").readBytes()).accept(this, 0)
         }
-        val calls = node.methods.single { it.name == "read" }.instructions.toArray()
-            .filterIsInstance<MethodInsnNode>().map { it.name }
+        fun callsIn(name: String) = node.methods.single { it.name == name }.instructions.toArray()
+            .filterIsInstance<MethodInsnNode>().map { it.name.substringBefore('-') }
+        for ((name, helper) in mapOf("read" to "winRTJvmReadPacked32", "write" to "winRTJvmWriteI32")) {
+            val fused = callsIn(name)
+            assertTrue(fused.toString(), fused.count { it == helper } == 1)
+            assertTrue(fused.toString(), fused.none { it == "beginObjectCallJvm" || it == "endObjectCallJvm" })
+        }
+        assertTrue("winRTJvmInvokeVoid" in callsIn("invokeVoid"))
+        val calls = callsIn("writeLong")
+        assertTrue(calls.toString(), "winRTJvmInvokeI64" in calls)
         assertTrue(calls.toString(), "beginObjectCallJvm" in calls)
         assertTrue(calls.toString(), "pointerForActiveObjectCallJvm" in calls)
         assertTrue(calls.toString(), "endObjectCallJvm" in calls)

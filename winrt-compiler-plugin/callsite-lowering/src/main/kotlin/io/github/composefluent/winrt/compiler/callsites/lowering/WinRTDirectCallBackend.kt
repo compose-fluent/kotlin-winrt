@@ -108,6 +108,8 @@ internal class WinRTDirectCallBackend private constructor(
             ownerFunction = ownerFunction,
             instance = instance,
             slot = slot,
+            // Fixed ABI stubs implement ComVtableInvoker itself, the bridge-off fallback.
+            allowBridge = false,
             inputs = carriers.zip(values) { carrier, value ->
                 WinRTDirectCallInput(
                     carrier = carrier,
@@ -125,6 +127,7 @@ internal class WinRTDirectCallBackend private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
+        allowBridge: Boolean = true,
     ): IrExpression? {
         val canonicalInputs = inputs.map { input ->
             canonicalInput(builder, input) ?: return null
@@ -138,6 +141,7 @@ internal class WinRTDirectCallBackend private constructor(
                 instance,
                 slot,
                 canonicalInputs,
+                allowBridge,
             )
         }
         native?.let { symbols ->
@@ -334,6 +338,7 @@ internal class WinRTDirectCallBackend private constructor(
 }
 
 private class JvmFfmSymbols private constructor(
+    private val bridgeCalls: Map<WinRTProjectionCallSiteAbiCarrier?, IrSimpleFunctionSymbol?>,
     private val memoryLayoutType: IrType,
     private val memorySegmentOfAddress: IrSimpleFunctionSymbol,
     private val allMemory: IrField?,
@@ -362,7 +367,18 @@ private class JvmFfmSymbols private constructor(
         instance: IrExpression,
         slot: IrExpression,
         inputs: List<WinRTDirectCallInput>,
+        allowBridge: Boolean,
     ): IrExpression {
+        if (allowBridge && inputs.size <= 1) {
+            val input = inputs.singleOrNull()
+            bridgeCalls[input?.carrier]?.let { symbol ->
+                return builder.irCall(symbol).apply {
+                    arguments[0] = instance
+                    arguments[1] = slot
+                    if (input != null) arguments[2] = carrier(builder, input.carrier, input.words.single())
+                }
+            }
+        }
         // Published calls must retain the historical Kotlin parameter types and mangled names.
         // RawAddress and Long both use JAVA_LONG. Ordinary callers and their synthetic
         // owners are regenerated together on a compiler plugin upgrade.
@@ -615,7 +631,21 @@ private class JvmFfmSymbols private constructor(
                     (staticLayoutValue(JAVA_VALUE_LAYOUT_CLASS_ID, valueLayout, "JAVA_DOUBLE") ?: return null),
             )
             val intToLong = pluginContext.irBuiltIns.intClass.directFunction("toLong", emptyList(), "kotlin.Long") ?: return null
+            fun bridge(name: String, vararg arguments: String): IrSimpleFunctionSymbol? =
+                pluginContext.findDirectFunctions(
+                    CallableId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier(name)), fromFile,
+                ).singleOrNull {
+                    it.owner.matchesCallSiteSignature(
+                        listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int", *arguments), "kotlin.Int",
+                    )
+                }
             return JvmFfmSymbols(
+                bridgeCalls = mapOf(
+                    null to bridge("winRTJvmInvokeVoid"),
+                    WinRTProjectionCallSiteAbiCarrier.INT32 to bridge("winRTJvmInvokeI32", "kotlin.Int"),
+                    WinRTProjectionCallSiteAbiCarrier.INT64 to bridge("winRTJvmInvokeI64", "kotlin.Long"),
+                    WinRTProjectionCallSiteAbiCarrier.ADDRESS to bridge("winRTJvmInvokePtr", "kotlin.Long"),
+                ),
                 memoryLayoutType = memoryLayout.owner.defaultType,
                 // Java platform types use nullable upper bounds in Kotlin IR.
                 memorySegmentOfAddress = memorySegment.directFunction("ofAddress", listOf("kotlin.Long"), "java.lang.foreign.MemorySegment?") ?: return null,

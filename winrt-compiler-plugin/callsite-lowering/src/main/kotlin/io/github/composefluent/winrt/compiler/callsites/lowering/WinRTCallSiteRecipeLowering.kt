@@ -785,6 +785,10 @@ internal class WinRTCallSiteRecipeLowering private constructor(
         lastFailureDetail = null
         function.body = builder.irBlockBody {
             val objectReceiver = parameters[0].type.classFqName == WINRT_OBJECT_BASE_RECEIVER
+            emitJvmScalarCall(builder, function, descriptor, foldedSlots, parameters, pluginContext)?.let { result ->
+                +builder.irReturn(result)
+                return@irBlockBody
+            }
             emitOwnedInterfaceGetter(builder, function, descriptor, parameters, pluginContext)?.let { result ->
                 +builder.irReturn(result)
                 return@irBlockBody
@@ -841,6 +845,63 @@ internal class WinRTCallSiteRecipeLowering private constructor(
     internal fun encodeNativeCaptureValue(
         builder: DeclarationIrBuilder, recipe: WinRTProjectionCallSiteRecipe, value: IrExpression,
     ): IrExpression? = primitiveSymbols.toAbi(builder, recipe, value)
+
+    private fun emitJvmScalarCall(
+        builder: DeclarationIrBuilder,
+        function: IrSimpleFunction,
+        descriptor: WinRTProjectionCallSiteDescriptor,
+        slots: List<FoldedSlot>,
+        parameters: List<IrValueParameter>,
+        pluginContext: IrPluginContext,
+    ): IrExpression? {
+        if (directCallBackend.supportsNativeRecipeThunks ||
+            descriptor.hResultPolicy != WinRTProjectionCallSiteHResultPolicy.CHECK
+        ) return null
+        val slot = slots.singleOrNull()?.slot ?: return null
+        val carrier = slot.recipe.abiCarriers.singleOrNull() ?: return null
+        if (!isScalarValueRecipe(slot.recipe) || slot.recipe.kind == WinRTProjectionCallSiteRecipeKind.PROJECTION) return null
+        val receiver = when (parameters.first().type.classFqName) {
+            WINRT_OBJECT_BASE_RECEIVER -> "$WINRT_OBJECT_BASE_RECEIVER<*>"
+            WINRT_COM_OBJECT_REFERENCE_FQ_NAME -> WINRT_COM_OBJECT_REFERENCE_FQ_NAME.asString()
+            else -> return null
+        }
+        if (slot.direction == WinRTProjectionCallSiteSlotDirection.IN) {
+            if (carrier != WinRTProjectionCallSiteAbiCarrier.INT32 || slot.functionParameterCount != 1 ||
+                function.returnType != pluginContext.irBuiltIns.unitType || slot.recipe.hasInputPostCall()
+            ) return null
+            val write = resolver.topLevelFunction(
+                WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTJvmWriteI32", listOf(receiver, "kotlin.Int", "kotlin.Int"), "kotlin.Unit",
+            ) ?: return null
+            return emitScalarInputSlots(builder, function, slots, 0, parameters, pluginContext, emptyList(), emptyList()) { inputs, owners ->
+                if (owners.isNotEmpty()) return@emitScalarInputSlots null
+                val word = inputs.singleOrNull()?.words?.singleOrNull() ?: return@emitScalarInputSlots null
+                val value = primitiveSymbols.normalizeCarrier(builder, carrier, word) ?: return@emitScalarInputSlots null
+                builder.irCall(write).apply {
+                    arguments[0] = builder.irGet(parameters[0])
+                    arguments[1] = builder.irGet(parameters[1])
+                    arguments[2] = value
+                }
+            }
+        }
+        if (slot.direction != WinRTProjectionCallSiteSlotDirection.RETURN || parameters.size != 2 ||
+            slot.ownership != WinRTProjectionCallSiteOwnership.NONE
+        ) return null
+        val read = resolver.topLevelFunction(
+            WINRT_RUNTIME_PACKAGE_FQ_NAME, "winRTJvmReadPacked32", listOf(receiver, "kotlin.Int"), "kotlin.Int",
+        ) ?: return null
+        val raw = builder.irCall(read).apply {
+            arguments[0] = builder.irGet(parameters[0])
+            arguments[1] = builder.irGet(parameters[1])
+        }
+        val value = when (carrier) {
+            WinRTProjectionCallSiteAbiCarrier.INT8 -> builder.irCall(primitiveSymbols.intToByte).apply { arguments[0] = raw }
+            WinRTProjectionCallSiteAbiCarrier.INT16 -> builder.irCall(primitiveSymbols.intToShort).apply { arguments[0] = raw }
+            WinRTProjectionCallSiteAbiCarrier.INT32 -> raw
+            else -> return null
+        }
+        val storage = OutputStorage(emptyList(), emptyList(), null, directScalarValue = { value })
+        return decodeDirectResult(builder, function.returnType, slot.recipe, storage, slot, pluginContext)
+    }
 
     private fun emitOwnedInterfaceGetter(
         builder: DeclarationIrBuilder,
@@ -3696,14 +3757,15 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                     // still identifies the projection's Metadata companion.
                     fromAbi.owner.parent as? IrClass
                 } else null
-                val wrapOwned = ownedFactory?.declarations?.filterIsInstance<IrSimpleFunction>()?.singleOrNull {
-                    it.name.asString() == "wrapOwned" &&
+                fun ownedMethod(name: String) = ownedFactory?.declarations?.filterIsInstance<IrSimpleFunction>()?.singleOrNull {
+                    it.name.asString() == name &&
                         (it.visibility == DescriptorVisibilities.PUBLIC ||
                             it.visibility == DescriptorVisibilities.INTERNAL &&
                             it.origin != IrDeclarationOrigin.IR_EXTERNAL_DECLARATION_STUB) &&
                         it.regularParameters().singleOrNull()?.type?.classFqName == WINRT_RAW_ADDRESS_FQ_NAME &&
                         it.returnType.classOrNull == returnType.classOrNull
                 }
+                val wrapOwned = ownedMethod("wrapOwned")
                 val wrapped = if (wrapOwned != null) {
                     resolver.memberCall(
                         builder, wrapOwned.symbol,
@@ -3728,6 +3790,16 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                 if (fastCached == null) {
                     +wrapped
                 } else if (generatedLiveness) {
+                    val afterMiss = ownedMethod("wrapOwnedAfterCandidateMiss")
+                    val miss = if (afterMiss == null) wrapped else builder.irIfNull(
+                        type = returnType,
+                        subject = builder.irGet(fastCached),
+                        thenPart = resolver.memberCall(
+                            builder, afterMiss.symbol, builder.irGetObject((afterMiss.parent as IrClass).symbol),
+                            listOf(builder.irGet(address)),
+                        ),
+                        elsePart = wrapped,
+                    )
                     val live = builder.irIfThenElse(
                         type = pluginContext.irBuiltIns.booleanType,
                         condition = builder.irIs(builder.irGet(fastCached), returnType.makeNotNull()),
@@ -3745,7 +3817,7 @@ internal class WinRTCallSiteRecipeLowering private constructor(
                                 builder.irGetObject(requireNotNull(winRTPlatformApi)), listOf(builder.irGet(address)))
                             +builder.irImplicitCast(builder.irGet(fastCached), returnType)
                         },
-                        elsePart = wrapped,
+                        elsePart = miss,
                     )
                 } else {
                     +builder.irIfNull(
@@ -4397,6 +4469,7 @@ private class PrimitiveCallSiteSymbols private constructor(
     private val ushortToShort: IrSimpleFunctionSymbol,
     private val uintToInt: IrSimpleFunctionSymbol,
     private val ulongToLong: IrSimpleFunctionSymbol,
+    val intToByte: IrSimpleFunctionSymbol,
     val intToShort: IrSimpleFunctionSymbol,
     val intToLong: IrSimpleFunctionSymbol,
     val longTimes: IrSimpleFunctionSymbol,
@@ -4498,6 +4571,7 @@ private class PrimitiveCallSiteSymbols private constructor(
                 ushortToShort = requiredCallSiteSymbol("UShort.toShort", ushort.functionNamedWithRegularParameterCount("toShort", 0)) ?: return null,
                 uintToInt = requiredCallSiteSymbol("UInt.toInt", uint.functionNamedWithRegularParameterCount("toInt", 0)) ?: return null,
                 ulongToLong = requiredCallSiteSymbol("ULong.toLong", ulong.functionNamedWithRegularParameterCount("toLong", 0)) ?: return null,
+                intToByte = requiredCallSiteSymbol("Int.toByte", int.functionNamedWithRegularParameterCount("toByte", 0)) ?: return null,
                 intToShort = requiredCallSiteSymbol("Int.toShort", int.functionNamedWithRegularParameterCount("toShort", 0)) ?: return null,
                 intToLong = requiredCallSiteSymbol("Int.toLong", int.functionNamedWithRegularParameterCount("toLong", 0)) ?: return null,
                 longTimes = requiredCallSiteSymbol(
