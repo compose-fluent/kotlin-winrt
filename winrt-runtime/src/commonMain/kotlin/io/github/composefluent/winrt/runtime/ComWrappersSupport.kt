@@ -1721,6 +1721,44 @@ object ComWrappersSupport {
         factory: (IInspectableReference) -> T,
     ): T = wrapRuntimeClassReference(instance, staticallyDeterminedType, publishIdentity = true, factory = factory)
 
+    /**
+     * Shared by normal wrapping and generated agile sealed results. A hot miss
+     * can skip the direct RCW lookup only when publication elects the winner
+     * under that same key. Managed values and tear-offs still need lookup.
+     */
+    @InternalWinRTApi
+    @Suppress("UNCHECKED_CAST")
+    fun <T : IWinRTObject> wrapOwnedFusedRuntimeClass(
+        pointer: RawAddress,
+        projectedClass: KClass<T>,
+        candidateMiss: Boolean,
+        fused: FusedRuntimeClassConstructor,
+    ): T {
+        require(!PlatformAbi.isNull(pointer)) { "Cannot wrap a null default interface." }
+        val direct = PlatformAbi.pointerKey(pointer)
+        var key = direct
+        val existing = withProjectionFailureCleanup(pointer) {
+            if (!candidateMiss) {
+                findObjectWithIdentity(pointer, projectedClass) { identity, _ ->
+                    key = identity
+                    null
+                }
+            } else {
+                val managed = WinRTInspectableComObject.findManagedValue(pointer)
+                if (projectedClass.isInstance(managed)) managed as T else {
+                    key = rcwCacheKey(pointer)
+                    if (key == direct) null else findObjectAt(direct, pointer, projectedClass)
+                        ?: findObjectAt(key, RawAddress(key), projectedClass, direct)
+                }
+            }
+        }
+        if (existing != null) {
+            disposeComAbi(pointer)
+            return existing
+        }
+        return publishFusedResult(pointer, key, direct, fused, true, null, projectedClass) as T
+    }
+
     /** The ABI has already supplied an owned default interface of this sealed class. */
     fun <T : IWinRTObject> wrapOwnedSealedRuntimeClass(
         pointer: RawAddress,
@@ -1741,6 +1779,9 @@ object ComWrappersSupport {
         fused: FusedRuntimeClassConstructor?,
         construct: (IInspectableReference) -> T,
     ): T {
+        if (fused != null && marshalingType === WinRTObjectReferenceMarshalingType.Agile) {
+            return wrapOwnedFusedRuntimeClass(pointer, projectedClass, candidateMiss = false, fused)
+        }
         require(!PlatformAbi.isNull(pointer)) { "Cannot wrap a null default interface." }
         val directKey = PlatformAbi.pointerKey(pointer)
         var canonicalKey = directKey
@@ -1753,10 +1794,6 @@ object ComWrappersSupport {
         if (existing != null) {
             disposeComAbi(pointer)
             return existing
-        }
-        if (fused != null && marshalingType === WinRTObjectReferenceMarshalingType.Agile) {
-            @Suppress("UNCHECKED_CAST")
-            return publishFusedResult(pointer, canonicalKey, directKey, fused, true, null, projectedClass) as T
         }
         return withOwnedDefaultInterface(pointer, type.interfaceId, marshalingType) { reference ->
             val candidate = construct(reference)

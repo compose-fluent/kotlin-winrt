@@ -53,7 +53,9 @@ class FusedProjectionTest {
                 Wrapper::class, construct,
             ) { error("Unexpected eager owner") }
             lateinit var loser: Wrapper
-            val winner = project { bits, canonical ->
+            val winner = ComWrappersSupport.wrapOwnedFusedRuntimeClass(
+                checkNotNull(host.tryCreateDetachedReference(iid)), Wrapper::class, candidateMiss = true,
+            ) { bits, canonical ->
                 loser = Wrapper(bits, canonical, type)
                 project { nested, verified -> Wrapper(nested, verified, type) }
                 loser

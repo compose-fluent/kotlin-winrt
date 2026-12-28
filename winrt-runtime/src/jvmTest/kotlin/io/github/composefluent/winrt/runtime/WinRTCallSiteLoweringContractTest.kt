@@ -101,6 +101,10 @@ private object Task3CallSiteLoweringFixture {
         TODO("Task 3 ordinary return fixture")
 
     @WinRTProjectionCallSite
+    fun writeInt(reference: ComObjectReference, slot: Int, value: Int): Unit =
+        TODO("Task 3 scalar setter fixture")
+
+    @WinRTProjectionCallSite
     fun receiveArray(reference: ComObjectReference, slot: Int): Array<Int> =
         TODO("Task 3 receive array fixture")
 }
@@ -677,7 +681,7 @@ class WinRTCallSiteLoweringContractTest {
         val nullableInterface = bytecode.methodBytecode("consumeNullableInterface")
         assertTrue(nullableInterface.contains("Metadata.getTYPE_HANDLE"), nullableInterface)
         assertTrue(nullableInterface.contains("ifnonnull") || nullableInterface.contains("ifnull"), nullableInterface)
-        assertEquals(1, nullableInterface.countOccurrences("kotlinWinRTAbiInvoke_"), nullableInterface)
+        assertEquals(1, nullableInterface.countOccurrences("winRTJvmInvokePtr"), nullableInterface)
         assertFalse(nullableInterface.contains("codec_toAbi_"), nullableInterface)
     }
 
@@ -698,7 +702,7 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(bytecode.contains("managed inspectable object input fixture"), bytecode)
 
         val consume = bytecode.methodBytecode("consume")
-        assertEquals(1, consume.countOccurrences("kotlinWinRTAbiInvoke_"), consume)
+        assertEquals(1, consume.countOccurrences("winRTJvmInvokePtr"), consume)
         val three = bytecode.methodBytecode("consumeThree")
         assertEquals(1, three.countOccurrences("kotlinWinRTAbiInvoke_"), three)
         assertEquals(3, three.countOccurrences("BorrowedObjectCodec.createMarshaler"), three)
@@ -767,10 +771,19 @@ class WinRTCallSiteLoweringContractTest {
         assertFalse(bytecode.contains("Task 3 receive array fixture"))
 
         val ordinaryReturn = bytecode.methodBytecode("ordinaryReturn")
-        assertEquals(1, ordinaryReturn.countOccurrences("winRTJvmPackedGetter"), ordinaryReturn)
+        assertEquals(1, ordinaryReturn.countOccurrences("winRTJvmReadPacked32"), ordinaryReturn)
         assertFalse(ordinaryReturn.contains("acquireNativeScalarScratchFrame"))
         assertFalse(ordinaryReturn.contains("JvmNativeBridge.INSTANCE"))
-        assertTrue(ordinaryReturn.contains("ExceptionHelpers.throwExceptionForHR"))
+        assertFalse(ordinaryReturn.contains("beginComCall"))
+        assertFalse(ordinaryReturn.contains("endComCallJvm"))
+        val leases = javap("io.github.composefluent.winrt.runtime.ComCallLifetime_jvmKt")
+        leases.methodBytecode("checkedPacked32").substringBefore("  private static final ")
+            .assertOrderedAfter("winRTJvmPackedGetter", "ExceptionHelpers.throwExceptionForHR")
+        val write = bytecode.methodBytecode("writeInt")
+        assertEquals(1, write.countOccurrences("winRTJvmWriteI32"), write)
+        assertFalse(write.contains("beginComCall"))
+        leases.methodBytecode("checkedWriteI32").substringBefore("  private static final ")
+            .assertOrderedAfter("winRTJvmInvokeI32", "ExceptionHelpers.throwExceptionForHR")
 
         val receiveArray = bytecode.methodBytecode("receiveArray")
         assertTrue(receiveArray.countOccurrences("acquireNativeScalarScratchFrame") >= 2)

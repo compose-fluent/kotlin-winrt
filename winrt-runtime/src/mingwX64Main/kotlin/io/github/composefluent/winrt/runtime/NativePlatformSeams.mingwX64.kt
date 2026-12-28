@@ -1,5 +1,6 @@
 @file:OptIn(
     kotlin.experimental.ExperimentalNativeApi::class,
+    kotlin.concurrent.atomics.ExperimentalAtomicApi::class,
     kotlinx.cinterop.ExperimentalForeignApi::class,
     kotlin.native.internal.InternalForKotlinNative::class,
 )
@@ -227,62 +228,31 @@ private class SingleValueList<T>(private val value: T) : AbstractList<T>(), Rand
     }
 }
 
-// Reuse immutable boxes without retaining the array or a COM address. Keep
-// changing values local to this decode instead of updating thread-local state per element.
+private val smallArrayInts = Array<Any>(256) { it + Byte.MIN_VALUE }
+private class CachedInt32Box(val value: Int, val boxed: Any)
+private val lastInt32Box = kotlin.concurrent.atomics.AtomicReference(boxUncachedInt32(0))
+
+@kotlin.native.NoInline
+private fun boxUncachedInt32(value: Int): CachedInt32Box = CachedInt32Box(value, value)
+
+// Read one immutable snapshot per array. Concurrent replacement affects only hit rate.
 internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
     val result = arrayOfNulls<Any?>(length)
     if (length == 0) return result
-    val small = SmallArrayInts.values
-    val saved = ArrayInt32Box.last
-    val savedValue = saved as Int
-    var recent: Any = saved
-    readInt32Pairs(data, result) { value ->
-        val index = value - Byte.MIN_VALUE
-        if (index in small.indices) {
-            small[index]
-        } else {
-            if (value == savedValue) recent = saved
-            else if (value != (recent as Int)) recent = value
-            recent
+    val source = data.asCPointer<IntVar>()
+    val small = smallArrayInts
+    val saved = lastInt32Box.load()
+    var recent = saved
+    for (index in result.indices) {
+        val value = source[index]
+        val offset = value - Byte.MIN_VALUE
+        result[index] = if (offset in small.indices) small[offset] else {
+            if (value != recent.value) recent = if (value == saved.value) saved else boxUncachedInt32(value)
+            recent.boxed
         }
     }
-    if (recent !== saved) ArrayInt32Box.last = recent
+    if (recent !== saved) lastInt32Box.store(recent)
     return result
-}
-
-// Win64 stores the first Int32 in the low half of an unaligned word.
-// Only fetch complete pairs. A final scalar occupies exactly four bytes.
-private inline fun readInt32Pairs(data: RawAddress, result: Array<Any?>, box: (Int) -> Any) {
-    val length = result.size
-    var previous = 0L
-    var index = 0
-    var address = data.value
-    while (index < length - 1) {
-        val pair = readNativeWord(address)
-        // The first word can be zero. It has no preceding pair to reuse.
-        if (index != 0 && pair == previous) {
-            result[index] = result[index - 2]
-            result[index + 1] = result[index - 1]
-        } else {
-            result[index] = box(pair.toInt())
-            result[index + 1] = box((pair shr 32).toInt())
-            previous = pair
-        }
-        index += 2
-        address += Long.SIZE_BYTES
-    }
-    if (index < length) result[index] = box(PlatformAbi.readInt32(RawAddress(address)))
-}
-
-// Keep the already interned Native boxes erased when they are stored in
-// a reference array. Re-boxing an Int installs a GC frame even on a hit.
-private object SmallArrayInts {
-    val values = Array<Any>(Byte.MAX_VALUE - Byte.MIN_VALUE + 1) { it + Byte.MIN_VALUE }
-}
-
-@ThreadLocal
-private object ArrayInt32Box {
-    var last: Any = 0
 }
 
 private fun queriedScalarArrayResult(pointer: RawAddress, interfaceId: Guid): Vector128 {

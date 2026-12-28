@@ -22,6 +22,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class TemporaryAsyncActionTest {
+    @OptIn(InternalWinRTApi::class)
     @Test
     fun temporary_operation_preserves_signed_argument_and_consumes_get_results_once() = runBlocking {
         val operationId = WinRTAsyncOperationReference.interfaceId(WinRTTypeSignature.Int32Type)
@@ -52,6 +53,17 @@ class TemporaryAsyncActionTest {
                     val receiver = object : IWinRTObject { override val nativeObject = reference }
                     assertEquals(-6, awaitTemporaryAsyncOperation(receiver, 6, -7, TemporaryOperationReaders.int32))
                     assertEquals(1, calls)
+                }
+                val bits = checkNotNull(source.tryCreateDetachedReference(iid)).value
+                val fused = object : WinRTObjectBase<IInspectableReference>(
+                    null, WinRTTypeHandle("Test.AsyncSource", iid), bits, false, null,
+                ) {}
+                try {
+                    assertEquals(42, awaitTemporaryAsyncOperation(fused, 6, 41, TemporaryOperationReaders.int32))
+                    assertFalse(fused.hasMaterializedNativeObject)
+                    assertEquals(2, calls)
+                } finally {
+                    fused.closeFusedEmbeddedIfUnpublished()
                 }
             }
         }

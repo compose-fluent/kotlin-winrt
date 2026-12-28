@@ -263,6 +263,12 @@ open class ComObjectReference internal constructor(
             beginEmbeddedCall()
             return null
         }
+        return beginExternalReferenceCall()
+    }
+
+    @PublishedApi
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun beginExternalReferenceCall(): RawComObjectReferenceSupport? {
         val owner = callOwner
         if (owner == null) {
             (this as WinRTGeneratedDelegateReference).beginDelegateCall()
@@ -279,6 +285,13 @@ open class ComObjectReference internal constructor(
         if (state != null) return state.pointerForCurrentContext()
         val raw = embeddedCallPointer
         if (raw.value != 0L) return raw
+        return externalCallPointer(null)
+    }
+
+    @PublishedApi
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun externalCallPointer(state: RawComObjectReferenceSupport?): RawComPtr {
+        if (state != null) return state.pointerForCurrentContext()
         val owner = callOwner
         return if (owner != null) (owner as ComPtr.AgilePointerOwner).ownedPointer
         else (this as WinRTGeneratedDelegateReference).leasedPointer
@@ -303,13 +316,18 @@ open class ComObjectReference internal constructor(
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun pointerForActiveCall(): RawComPtr = pointerForActiveComCall(this)
 
-    internal fun activePointer(): RawComPtr = pointerForCallState(initialOwner?.eagerSupport)
     internal val eagerCallSupport: RawComObjectReferenceSupport? get() = initialOwner?.eagerSupport
 
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun finishCompactCall() {
         if (embeddedCallPointer.value != 0L) return endEmbeddedCall()
+        return finishExternalReferenceCall()
+    }
+
+    @PublishedApi
+    @Suppress("NOTHING_TO_INLINE")
+    internal inline fun finishExternalReferenceCall() {
         val owner = callOwner
         if (owner != null) owner.endCompactCall()
         else (this as WinRTGeneratedDelegateReference).endDelegateCall()

@@ -2,6 +2,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_co_task_mem_free
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_property_read
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_property_read_wide
 
@@ -13,10 +14,7 @@ private fun discardWideProperty(code: Int, payload: RawAddress, count: Int, fail
     when {
         code == 0 && payload != RawAddress.Null -> ComWrappersSupport.failOwnedProjection(payload, failure)
         code == 12 -> failure.attemptRelease { NativeStringMarshaller.disposeAbi(payload) }
-        code > 1024 -> failure.attemptRelease {
-            checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(PropertyType.fromCode(code)))
-                .disposeOwnedArray(count, payload)
-        }
+        code > 1024 -> failure.attemptRelease { decodeWidePropertySlow(code, payload, count, discard = true) }
     }
     throw failure
 }
@@ -29,10 +27,25 @@ private fun decodeWideProperty(code: Int, payload: RawAddress, count: Int): Any?
     } finally {
         NativeStringMarshaller.disposeAbi(payload)
     }
-    if (code == 1028) return consumeOwnedInt32Array(payload, count)
+    if (code == 1028) {
+        if (payload == RawAddress.Null) return null
+        return try {
+            readBoxedInt32Array(payload, count)
+        } finally {
+            kotlin_winrt_co_task_mem_free(payload.value.toULong())
+        }
+    }
+    return decodeWidePropertySlow(code, payload, count, discard = false)
+}
+
+@kotlin.native.NoInline
+private fun decodeWidePropertySlow(code: Int, payload: RawAddress, count: Int, discard: Boolean): Any? {
     val type = PropertyType.fromCode(code)
-    if (code > 1024) return checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(type))
-        .consumeOwnedArray(count, payload)
+    if (code > 1024) {
+        val adapter = checkNotNull(ValueBoxingInterop.adapterForPropertyTypeArray(type))
+        if (discard) return adapter.disposeOwnedArray(count, payload)
+        return adapter.consumeOwnedArray(count, payload)
+    }
     return checkNotNull(ValueBoxingInterop.adapterForPropertyType(type)?.queriedScalarReader).fromBits(payload.value)
 }
 

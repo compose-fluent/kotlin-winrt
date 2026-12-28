@@ -239,7 +239,7 @@ internal actual class NativeStructScratchFrame internal constructor(
             capacityBytes = sizeBytes
             this.alignmentBytes = alignmentBytes
         } else if (clear) {
-            segment.asSlice(0L, sizeBytes).fill(0)
+            PlatformAbi.zeroBytes(segment.asRawAddress(), sizeBytes)
         }
         active = true
         return this
@@ -274,6 +274,9 @@ internal actual class NativeStructScratchFrame internal constructor(
 }
 
 private class JvmNativeStructScratchFramePool : NativeScratchFrameStack<NativeStructScratchFrame>("struct scratch") {
+    var lastArrayIntValue = 0
+    var lastArrayIntBox: Any? = null
+
     fun acquire(sizeBytes: Long, alignmentBytes: Long, clear: Boolean): NativeStructScratchFrame =
         acquireFrame { it.acquire(sizeBytes, alignmentBytes, clear) }
 
@@ -552,8 +555,21 @@ private class DecodedValueList(private val values: Array<Any?>) : AbstractList<A
     }
 }
 
-internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> =
-    readPackedInt32Array(data, length) { it }
+internal actual fun readBoxedInt32Array(data: RawAddress, length: Int): Array<Any?> {
+    val pool = nativeStructScratchFrames.get()
+    return readPackedInt32Array(data, length) { value ->
+        when {
+            value in -128..127 -> Integer.valueOf(value)
+            pool.lastArrayIntValue == value -> pool.lastArrayIntBox
+            else -> {
+                val boxed: Any = value
+                pool.lastArrayIntBox = boxed
+                pool.lastArrayIntValue = value
+                boxed
+            }
+        }
+    }
+}
 
 internal actual inline fun readPackedInt32Array(
     data: RawAddress, length: Int, project: (Int) -> Any?,

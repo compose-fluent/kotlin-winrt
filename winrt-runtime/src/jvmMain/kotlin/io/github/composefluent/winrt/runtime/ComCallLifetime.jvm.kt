@@ -9,12 +9,13 @@ internal actual const val inlineManagedProjectionCalls: Boolean = false
 // calls instead of expanding every ownership branch into each generated ABI method.
 @PublishedApi
 internal actual fun beginComCall(reference: ComObjectReference) {
-    reference.beginCallWithState()
+    if (reference.embeddedCallPointer.value != 0L) reference.beginEmbeddedCall()
+    else reference.beginExternalReferenceCall()
 }
 
 @PublishedApi
 internal actual fun pointerForActiveComCall(reference: ComObjectReference): RawComPtr =
-    reference.activePointer()
+    reference.embeddedCallPointer.let { if (it.value != 0L) it else reference.externalCallPointer(reference.eagerCallSupport) }
 
 @PublishedApi
 internal actual inline fun beginComCall(support: RawComObjectReferenceSupport) = beginComCallJvm(support)
@@ -27,11 +28,15 @@ internal fun beginComCallJvm(support: RawComObjectReferenceSupport) = support.be
 
 @PublishedApi
 internal fun endComCallJvm(reference: ComObjectReference) {
+    if (reference.embeddedCallPointer.value != 0L) reference.finishEmbeddedJvm()
+    else reference.endExternalReferenceCall(reference.eagerCallSupport)
+}
+
+private fun ComObjectReference.endExternalReferenceCall(state: RawComObjectReferenceSupport?) {
     try {
-        val state = reference.eagerCallSupport
-        if (state != null) state.endCall() else reference.finishCompactCall()
+        if (state != null) state.endCall() else finishExternalReferenceCall()
     } finally {
-        winRTKeepAlive(reference)
+        winRTKeepAlive(this)
     }
 }
 
@@ -49,15 +54,8 @@ internal fun pointerForActiveObjectCallJvm(target: WinRTObjectBase<*>): RawComPt
 
 @PublishedApi
 internal fun endObjectCallJvm(target: WinRTObjectBase<*>) {
-    if (target.embeddedPointerBits != 0L) {
-        try {
-            target.endFusedEmbeddedCall()
-        } finally {
-            winRTKeepAlive(target)
-        }
-    } else {
-        endComCallJvm(target.nativeObject)
-    }
+    if (target.embeddedPointerBits != 0L) target.finishEmbeddedJvm()
+    else endComCallJvm(target.nativeObject)
 }
 
 // K2 copies the finally block to every exit. Keep the argument cleanup here once.
@@ -73,5 +71,97 @@ internal fun endProjectedInterfaceCallJvm(
         lease != null -> endManagedProjectionCall(lease, value as Any)
         owned != null -> releaseWinRTProjectionCallMarshaler(owned, value)
         borrowed != null -> borrowed.endCall()
+    }
+}
+
+private fun checkedPacked32(instance: RawComPtr, slot: Int): Int {
+    val packed = winRTJvmPackedGetter(instance, slot)
+    val hr = winRTPackedScalarResultHResult(packed)
+    if (hr < 0) ExceptionHelpers.throwExceptionForHR(hr, "WinRT call")
+    return packed.toInt()
+}
+
+private fun checkedWriteI32(instance: RawComPtr, slot: Int, value: Int) {
+    val hr = winRTJvmInvokeI32(instance, slot, value)
+    if (hr < 0) ExceptionHelpers.throwExceptionForHR(hr, "WinRT call")
+}
+
+// Capture error info while the receiver is still leased, even on the slow path.
+private inline fun <T> ComObjectReference.externalCall(call: (RawComPtr) -> T): T {
+    val state = beginExternalReferenceCall()
+    try {
+        return call(externalCallPointer(state))
+    } finally {
+        endExternalReferenceCall(state)
+    }
+}
+
+@PublishedApi
+internal fun winRTJvmReadPacked32(target: WinRTObjectBase<*>, slot: Int): Int {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return winRTJvmReadPacked32(target.nativeObject, slot)
+    target.beginFusedEmbeddedCall()
+    try {
+        return checkedPacked32(RawComPtr(bits), slot)
+    } finally {
+        target.finishEmbeddedJvm()
+    }
+}
+
+@PublishedApi
+internal fun winRTJvmReadPacked32(reference: ComObjectReference, slot: Int): Int {
+    val raw = reference.embeddedCallPointer
+    if (raw.value == 0L) return readPacked32Slow(reference, slot)
+    reference.beginEmbeddedCall()
+    try {
+        return checkedPacked32(raw, slot)
+    } finally {
+        reference.finishEmbeddedJvm()
+    }
+}
+
+private fun readPacked32Slow(reference: ComObjectReference, slot: Int) =
+    reference.externalCall { checkedPacked32(it, slot) }
+
+@PublishedApi
+internal fun winRTJvmWriteI32(target: WinRTObjectBase<*>, slot: Int, value: Int): Unit {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return winRTJvmWriteI32(target.nativeObject, slot, value)
+    target.beginFusedEmbeddedCall()
+    try {
+        return checkedWriteI32(RawComPtr(bits), slot, value)
+    } finally {
+        target.finishEmbeddedJvm()
+    }
+}
+
+@PublishedApi
+internal fun winRTJvmWriteI32(reference: ComObjectReference, slot: Int, value: Int): Unit {
+    val raw = reference.embeddedCallPointer
+    if (raw.value == 0L) return writeI32Slow(reference, slot, value)
+    reference.beginEmbeddedCall()
+    try {
+        return checkedWriteI32(raw, slot, value)
+    } finally {
+        reference.finishEmbeddedJvm()
+    }
+}
+
+private fun writeI32Slow(reference: ComObjectReference, slot: Int, value: Int) =
+    reference.externalCall { checkedWriteI32(it, slot, value) }
+
+private fun WinRTObjectBase<*>.finishEmbeddedJvm() {
+    try {
+        endFusedEmbeddedCall()
+    } finally {
+        winRTKeepAlive(this)
+    }
+}
+
+private fun ComObjectReference.finishEmbeddedJvm() {
+    try {
+        endEmbeddedCall()
+    } finally {
+        winRTKeepAlive(this)
     }
 }

@@ -451,3 +451,23 @@ internal actual object PlatformValueBox {
     actual fun payload(candidate: Long, type: Long): Long = JvmNativeBridge.boxPayload.invokeExact(candidate, type) as Long
     actual fun probe(type: Long, candidate: Long): Int = JvmNativeBridge.boxProbe.invokeExact(type, candidate) as Int
 }
+
+@PublishedApi
+internal fun winRTJvmInvokeVoid(instance: RawComPtr, slot: Int): Int =
+    if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeVoid(instance.value, slot)
+    else ComVtableInvoker.invoke(instance, slot)
+
+@PublishedApi
+internal fun winRTJvmInvokeI32(instance: RawComPtr, slot: Int, arg: Int): Int =
+    if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI32(instance.value, slot, arg)
+    else ComVtableInvoker.invokeArgs(instance, slot, arg)
+
+@PublishedApi
+internal fun winRTJvmInvokeI64(instance: RawComPtr, slot: Int, arg: Long): Int =
+    if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokeI64(instance.value, slot, arg)
+    else ComVtableInvoker.invokeArgs(instance, slot, arg)
+
+@PublishedApi
+internal fun winRTJvmInvokePtr(instance: RawComPtr, slot: Int, arg: Long): Int =
+    if (JvmNativeBridge.isAvailable) JvmNativeBridge.invokePtr(instance.value, slot, arg)
+    else ComVtableInvoker.invokeArgs(instance, slot, RawAddress(arg))

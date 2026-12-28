@@ -4,9 +4,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+private inline fun IWinRTObject.readAsyncAddress(crossinline read: (RawComPtr) -> RawAddress): RawAddress {
+    val target = if (this is WinRTObjectBase<*>) this else nativeObject
+    return target.readPropertyAddress({ owned, failure ->
+        if (owned != RawAddress.Null) ComWrappersSupport.failOwnedProjection(owned, failure)
+        throw failure
+    }, read)
+}
+
+private fun readOwnedAsyncResult(receiver: IWinRTObject, slot: Int): RawAddress =
+    if (receiver is WinRTObjectBase<*>) winRTReadOwnedInterfaceGetter(receiver, slot)
+    else winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot)
+
 /** Only the vtable call borrows the receiver. A successful call transfers its own reference. */
 private fun readOwnedAsyncResult(receiver: IWinRTObject, slot: Int, argument: UInt): RawAddress =
-    receiver.nativeObject.readOwnedAbiResult { instance ->
+    receiver.readAsyncAddress { instance ->
         withVtablePointerResult(instance, slot, argument) { hr, pointer ->
             if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
             pointer
@@ -108,7 +120,7 @@ private suspend fun <T : Any> awaitDirectOperation(
     var bits = 0L
     // Only owned pointers cross the lease boundary. A receiver finalizer that
     // throws must never attempt to Release the scalar returned by GetResults.
-    val pointer = receiver.nativeObject.readOwnedAbiResult { instance ->
+    val pointer = receiver.readAsyncAddress { instance ->
         callTemporaryAsync(instance, slot, arg, hasArg, reader != null,
             active && !ReferenceTrackerManager.isCollecting) { payload, hr, tag ->
             status = tag
@@ -170,7 +182,7 @@ internal expect inline fun <T : Any> consumeAgileAsyncIfCompleted(
 @PublishedApi
 internal suspend fun awaitTemporaryProgressAction(
     receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>,
-) = awaitOwnedProgressAction(winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot), progress.signature)
+) = awaitOwnedProgressAction(readOwnedAsyncResult(receiver, slot), progress.signature)
 
 @PublishedApi
 internal suspend fun awaitTemporaryProgressAction(
@@ -185,7 +197,7 @@ internal suspend fun awaitTemporaryProgressAction(
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryProgressOperation(
     receiver: IWinRTObject, slot: Int, progress: TemporaryOperationReader<*>, reader: TemporaryOperationReader<T>,
-) = awaitOwnedProgressOperation(winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot), progress.signature, reader)
+) = awaitOwnedProgressOperation(readOwnedAsyncResult(receiver, slot), progress.signature, reader)
 
 @PublishedApi
 internal suspend fun <T : Any> awaitTemporaryProgressOperation(

@@ -214,7 +214,7 @@ actual object WinRTPlatformApi {
             "CoGetContextToken",
             FunctionDescriptor.of(
                 ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG,
             ),
         )
     }
@@ -226,8 +226,8 @@ actual object WinRTPlatformApi {
             "CoGetObjectContext",
             FunctionDescriptor.of(
                 ValueLayout.JAVA_INT,
-                ValueLayout.ADDRESS,
-                ValueLayout.ADDRESS,
+                ValueLayout.JAVA_LONG,
+                ValueLayout.JAVA_LONG,
             ),
         )
     }
@@ -543,12 +543,12 @@ actual object WinRTPlatformApi {
 
     internal actual inline fun <T> withContextTokenResult(consume: (Int, RawAddress) -> T): T {
         ensureWindows()
-        val out = acquireNativeScalarScratchFrame()
+        val out = acquireNativeScalarScratchFrame(clear = false)
         val hr: Int
         val token: RawAddress
         try {
-            hr = coGetContextTokenHandle.invokeExact(out.segment) as Int
-            token = RawAddress(out.readInt64())
+            hr = coGetContextTokenHandle.invokeExact(out.pointer.value) as Int
+            token = if (hr < 0) RawAddress.Null else RawAddress(out.readInt64())
         } finally {
             out.close()
         }
@@ -561,7 +561,7 @@ actual object WinRTPlatformApi {
     internal actual inline fun <T> withObjectContextResult(interfaceId: Guid, consume: (Int, RawAddress) -> T): T {
         ensureWindows()
         return withIidResultScratch(interfaceId, { iid, out ->
-            coGetObjectContextHandle.invokeExact(iid.asMemorySegment(), out.asMemorySegment()) as Int
+            coGetObjectContextHandle.invokeExact(iid.value, out.value) as Int
         }, consume)
     }
 

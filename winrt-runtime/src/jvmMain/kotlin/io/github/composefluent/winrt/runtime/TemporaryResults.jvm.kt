@@ -12,7 +12,7 @@ internal actual inline fun callTemporaryAsync(
     consume: (Long, Int, Int) -> RawAddress,
 ): RawAddress {
     if (JvmNativeBridge.isAvailable) {
-        acquireNativeStructScratchFrame(16, 8).use { frame ->
+        acquireNativeStructScratchFrame(16, 8, clear = false).use { frame ->
             val tag = JvmNativeBridge.asyncCall(receiver.value, slot, arg.toInt(), if (hasArg) 1 else 0,
                 if (scalar) 1 else 0, if (allow) 1 else 0, frame.pointer.value)
             return consume(frame.readInt64Carrier(), frame.readPointerAt(8).value.toInt(), tag)
@@ -73,6 +73,7 @@ internal actual inline fun <T : Any> consumeAgileAsyncIfCompleted(
     incomplete: (WinRTAsyncStatus?) -> Unit,
 ): T? {
     if (JvmNativeBridge.isAvailable) {
+        // A failed IAsyncInfo query can leave both output words untouched.
         acquireNativeStructScratchFrame(16, 8).use { frame ->
             val hr = JvmNativeBridge.tryCompleted(active.value, resultsSlot, if (scalar) 1 else 0, frame.pointer.value)
             val status = WinRTAsyncStatus.fromAbi(frame.readPointerAt(8).value.toInt())
