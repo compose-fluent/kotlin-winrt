@@ -114,7 +114,10 @@ abstract class EventSourceState<T : Any> private constructor(
     // The cache and the delegate's final Release identify the same registration.
     // Neither holds the state alive after the last handler is released.
     private val cacheEntry = CacheReference(PlatformAbi.pointerKey(thisPtr), index, this)
-    private val lock = EventLock(stateEventLock(cacheEntry))
+    private val stateLockSlot = atomic<Any?>(null)
+    internal fun stateLock(): Any? = stateLockSlot.value
+    internal fun changeStateLock(expected: Any?, update: Any?) = stateLockSlot.compareAndSet(expected, update)
+    private inline fun <R> withLock(block: () -> R): R = withStateLock(this, cacheEntry, block)
     // A generated callback dispatches through itself and owns cache removal.
     // Only a separately marshaled delegate needs these managed objects.
     private class ManagedInvocation<T : Any>(val cleanup: AutoCloseable? = null) {
@@ -132,14 +135,14 @@ abstract class EventSourceState<T : Any> private constructor(
     internal val retiring: Boolean get() = cacheEntry.phase != ACTIVE
 
     internal fun cancelRemoval() {
-        lock.withLock {
+        withLock {
             if (cacheEntry.phase == REMOVING) cacheEntry.phase = ACTIVE
         }
     }
 
     // Shutdown and last-handler removal must claim the same token before calling
     // native code. Either callback can reenter the other path through another wrapper.
-    internal fun beginShutdownRemoval(): Boolean = lock.withLock {
+    internal fun beginShutdownRemoval(): Boolean = withLock {
         if (retiring) return@withLock false
         cacheEntry.phase = REMOVING
         true
@@ -158,7 +161,7 @@ abstract class EventSourceState<T : Any> private constructor(
         get() {
             val current = handlerStorage ?: return null
             if (current is EventSourceHandlerSnapshot<*>) return current as EventSourceHandlerSnapshot<T>
-            return lock.withLock {
+            return withLock {
                 val latest = handlerStorage ?: return@withLock null
                 if (latest is EventSourceHandlerSnapshot<*>) latest as EventSourceHandlerSnapshot<T>
                 else EventSourceHandlerSnapshot(singleHandler = latest as T).also { handlerStorage = it }
@@ -229,7 +232,7 @@ abstract class EventSourceState<T : Any> private constructor(
 
     @Suppress("UNCHECKED_CAST")
     internal fun addHandler(handler: T, registration: EventSourceRegistration?): Boolean {
-        lock.withLock {
+        withLock {
             if (retiring) return false
             val current = handlerStorage
             handlerStorage = when (current) {
@@ -250,7 +253,7 @@ abstract class EventSourceState<T : Any> private constructor(
         }
     }
 
-    internal fun removeRegistration(sequence: EventSourceTokenSequence, token: EventRegistrationToken): Boolean = lock.withLock {
+    internal fun removeRegistration(sequence: EventSourceTokenSequence, token: EventRegistrationToken): Boolean = withLock {
         if (retiring) return@withLock false
         var entry = registrations
         while (entry != null) {
@@ -285,7 +288,7 @@ abstract class EventSourceState<T : Any> private constructor(
     private var nestedRemovals: List<Int>? = null
 
     @Suppress("UNCHECKED_CAST")
-    internal fun removeHandler(handler: T, retireLast: Boolean = false): Boolean = lock.withLock {
+    internal fun removeHandler(handler: T, retireLast: Boolean = false): Boolean = withLock {
         val current = handlerStorage ?: return@withLock false
         val snapshot = current as? EventSourceHandlerSnapshot<T>
         val outer = nestedRemovals
@@ -346,20 +349,20 @@ abstract class EventSourceState<T : Any> private constructor(
     }
 
     internal fun abortCompactPublication() {
-        lock.withLock {
+        withLock {
             publishingPointer = RawAddress.Null
             compactEvent = false
         }
     }
 
     internal fun adoptEventHost(host: ManagedComHostState) {
-        lock.withLock {
+        withLock {
             if (!cacheEntry.disposed) eventInvokeHost = host
         }
     }
 
     internal fun initializeReferenceTracking(pointer: RawAddress, host: ManagedComHostState? = null) {
-        lock.withLock {
+        withLock {
             eventInvokeHost = host ?: eventInvokeHandle?.observedCompactHost
                 ?: WinRTInspectableComObject.findRegisteredInboundBinding(pointer)?.host
         }
@@ -367,7 +370,7 @@ abstract class EventSourceState<T : Any> private constructor(
 
     internal fun transferDelegateToNativeOwnership() {
         val handle =
-            lock.withLock {
+            withLock {
                 publishingPointer = RawAddress.Null
                 ownsRegistrationReference = false
                 eventInvokeHandle
@@ -386,7 +389,7 @@ abstract class EventSourceState<T : Any> private constructor(
     }
 
     internal fun installShutdownRegistration(registration: AutoCloseable) {
-        val toClose = lock.withLock {
+        val toClose = withLock {
             // The publisher can reenter close() before its add method returns a token.
             if (cacheEntry.disposed) registration
             else shutdownRegistration.also { shutdownRegistration = registration }
@@ -394,7 +397,7 @@ abstract class EventSourceState<T : Any> private constructor(
         toClose?.close()
     }
 
-    internal fun hasComReferences(): Boolean = lock.withLock {
+    internal fun hasComReferences(): Boolean = withLock {
         val host = eventInvokeHost ?: run {
             if (publishingPointer == RawAddress.Null) return@withLock compactEvent
             return@withLock compactEventHasOtherReferences(publishingPointer)
@@ -406,7 +409,7 @@ abstract class EventSourceState<T : Any> private constructor(
 
     override fun close() {
         var handle: WinRTDelegateHandle? = null
-        val registration = lock.withLock {
+        val registration = withLock {
             if (cacheEntry.disposed) return
             cacheEntry.phase = CLOSED
             registrations = null

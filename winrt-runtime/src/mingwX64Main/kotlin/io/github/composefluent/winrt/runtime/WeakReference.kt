@@ -7,6 +7,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_get_weak_reference_cached
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.LongVar
 import kotlinx.cinterop.rawValue
@@ -52,7 +53,6 @@ internal actual class PlatformLock actual constructor() {
     }
 }
 
-internal actual fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage = createEventLock()
 internal actual typealias EventLockStorage = LongArray
 internal actual fun createEventLock(): EventLockStorage = LongArray(2).toNativePinnable()
 
@@ -139,4 +139,83 @@ internal actual inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>,
             }
         }
     }
+}
+
+// A source lock can already be held while entering the callback state.
+@kotlin.native.concurrent.ThreadLocal
+private var idleStateLock: EventLockStorage? = null
+
+internal actual inline fun <R> withStateLock(
+    state: EventSourceState<*>, record: EventSourceState.CacheReference, block: () -> R,
+): R {
+    while (true) {
+        when (val current = state.stateLock()) {
+            null -> {
+                val storage = idleStateLock ?: createEventLock()
+                if (!state.changeStateLock(null, storage)) continue
+                idleStateLock = null
+                try {
+                    return withEventLock(storage, block)
+                } finally {
+                    if (state.changeStateLock(storage, null)) idleStateLock = storage
+                }
+            }
+            is SharedSourceLock -> return withEventLock(current.storage, block)
+            else -> {
+                val shared = SharedSourceLock(current as EventLockStorage)
+                if (state.changeStateLock(current, shared)) return withEventLock(shared.storage, block)
+            }
+        }
+    }
+}
+
+@kotlin.native.concurrent.ThreadLocal
+private object WeakHint {
+    var epoch: Any? = null
+    var targetBits = 0L
+    var weakBits = 0L
+    var wrapper: WeakReferenceImpl? = null
+}
+
+internal actual fun projectEmbeddedWeakReference(target: WinRTObjectBase<*>): IWinRTObject? {
+    val bits = target.embeddedPointerBits
+    val epoch = ComWrappersSupport.weakHintEpoch
+    val hinted = if (WeakHint.targetBits == bits && WeakHint.epoch === epoch) {
+        WeakHint.wrapper?.get() as? SingleInterfaceOptimizedObject
+    } else null
+    val expected = if (hinted != null && hinted.primaryTypeHandle === projectedWeakReferenceType &&
+        !hinted.isObjectDisposed
+    ) WeakHint.weakBits else 0L
+    val result = target.withLeasedObjectPointer {
+        kotlin_winrt_get_weak_reference_cached(it.value.toULong(), expected.toULong())
+    }
+    winRTKeepAlive(hinted)
+    if (result.getIntAt(3) == 1) {
+        // QI, GetWeakReference and Release may all reenter and retire the hint.
+        if (epoch === ComWrappersSupport.weakHintEpoch && !hinted!!.isObjectDisposed) return hinted
+        return projectAfterWeakHintRetirement(target)
+    }
+    val weak = RawAddress(result.getLongAt(0))
+    val hr = result.getIntAt(2)
+    if (hr < 0) throwOwnedInterfaceResultFailure(hr, weak, "IWeakReferenceSource.GetWeakReference")
+    return rememberWeakProjection(bits, weak, epoch)
+}
+
+@NoNativeInline
+private fun projectAfterWeakHintRetirement(target: WinRTObjectBase<*>): IWinRTObject? {
+    val weak = target.withLeasedObjectPointer { readAgileEventWeakReference(it) }
+    return ComWrappersSupport.projectOwnedWeakReference(weak, projectedWeakReferenceType)
+}
+
+@NoNativeInline
+private fun rememberWeakProjection(bits: Long, weak: RawAddress, epoch: Any): IWinRTObject? {
+    val projected = ComWrappersSupport.projectOwnedWeakReference(weak, projectedWeakReferenceType)
+    if (projected is SingleInterfaceOptimizedObject && projected.primaryTypeHandle === projectedWeakReferenceType) {
+        val wrapper = getWeakReferenceImpl(projected)
+        WeakHint.wrapper = wrapper
+        WeakHint.weakBits = weak.value
+        WeakHint.targetBits = bits
+        WeakHint.epoch = epoch
+    }
+    return projected
 }

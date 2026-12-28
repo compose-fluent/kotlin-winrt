@@ -599,6 +599,13 @@ int32_t kotlin_winrt_managed_owner_is_event(int64_t address) {
     return (__atomic_load_n(managed_owner_state((uintptr_t *)(uintptr_t)address), __ATOMIC_RELAXED) & MANAGED_OWNER_EVENT) != 0;
 }
 
+/* Native-storage-only leaf: true when address is an unpromoted, non-event compact managed owner. */
+__attribute__((used)) int32_t kotlin_winrt_is_unwrappable_managed_owner(int64_t address) {
+    return kotlin_winrt_managed_owner_is_instance(address) &&
+        !kotlin_winrt_capture_binding(address) &&
+        !kotlin_winrt_managed_owner_is_event(address);
+}
+
 int32_t kotlin_winrt_managed_owner_baseline_released(int64_t address) {
     /* Called while holding the descriptor lock and a temporary native owner. */
     return (int32_t)(__atomic_load_n(managed_owner_state((uintptr_t *)(uintptr_t)address), __ATOMIC_RELAXED) & MANAGED_OWNER_RETIRED);
@@ -871,6 +878,14 @@ void kotlin_winrt_managed_owner_release_baseline(int64_t address) {
     }
 }
 
+/* Clearing REGISTERED also invalidates a racing first observer's publication
+ * CAS. Later observers get a plain weak handle and resolve the current CCW. */
+void kotlin_winrt_disconnect_managed_weak_source(int64_t address) {
+    uint64_t *slot = managed_owner_state((uintptr_t *)(uintptr_t)address);
+    uint64_t state = __atomic_fetch_and(slot, ~MANAGED_OWNER_REGISTERED, __ATOMIC_ACQ_REL);
+    disconnect_compact_weak_source(state);
+}
+
 /* The prepared host already roots the target. Atomically transfer the weak
  * access to it and retire the compact pin; the native block owns disposal. */
 void kotlin_winrt_managed_owner_publish(int64_t address, int64_t binding) {
@@ -883,8 +898,7 @@ void kotlin_winrt_managed_owner_publish(int64_t address, int64_t binding) {
                 __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) continue;
         uint64_t *slot = managed_owner_state(self);
         if (__atomic_load_n(slot, __ATOMIC_RELAXED) & MANAGED_OWNER_REGISTERED) {
-            uint64_t state = __atomic_fetch_and(slot, ~MANAGED_OWNER_REGISTERED, __ATOMIC_ACQ_REL);
-            disconnect_compact_weak_source(state);
+            kotlin_winrt_disconnect_managed_weak_source(address);
         }
         kotlin_winrt_capture_publish(address, binding);
         Kotlin_native_internal_ref_releaseExternalRCRef((void *)counter[1]);
@@ -916,6 +930,43 @@ static int64_t managed_owner_interface_offset(const kotlin_winrt_capture_type *t
     return managed_owner_table_offset(type, words);
 }
 
+static inline uintptr_t *compact_weak_target(uintptr_t source, const void *iid) {
+    uint64_t words[2];
+    memcpy(words, iid, sizeof(words));
+    if (!(source & 1) && !memcmp(words, managed_inspectable_iid, sizeof(words))) return (uintptr_t *)source;
+    kotlin_winrt_capture_instance *instance = capture_instance((const uintptr_t *)(source & ~(uintptr_t)1));
+    int64_t offset = managed_owner_interface_offset(instance->type, words);
+    return offset < 0 ? NULL : (uintptr_t *)((uintptr_t)instance->records + offset);
+}
+
+/* Ordinary cinterop. Kotlin holds the live referent across a possible zero-to-one
+ * root transition. The shared gate prevents disconnection while we pin it. */
+int32_t kotlin_winrt_compact_weak_resolve_live(int64_t receiver, int64_t iid_addr, int64_t out_addr) {
+    kotlin_winrt_weak_object *self = (kotlin_winrt_weak_object *)(uintptr_t)receiver;
+    if (!self || self->type != &compact_weak_type || !iid_addr || !out_addr) return 0;
+    compact_source_weak_reference *record = (compact_source_weak_reference *)self;
+    AcquireSRWLockShared(&record->gate);
+    uintptr_t source = record->source_interface;
+    uintptr_t *target = source ? compact_weak_target(source, (const void *)(uintptr_t)iid_addr) : NULL;
+    if (target) {
+        kotlin_winrt_capture_instance *instance = capture_instance(target);
+        uint64_t *counter = (uint64_t *)target[2];
+        while (!__atomic_load_n(&instance->records[1], __ATOMIC_ACQUIRE)) {
+            uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+            // Retirement and adoption can hold the counter while waiting for
+            // this gate exclusively. Drop the gate before taking the slow path.
+            if (current == UINT64_MAX || (current != 1 && !managed_owner_can_increment(current))) break;
+            if (managed_owner_try_strong(instance, counter, current)) {
+                ReleaseSRWLockShared(&record->gate);
+                *(void **)(uintptr_t)out_addr = target;
+                return 1;
+            }
+        }
+    }
+    ReleaseSRWLockShared(&record->gate);
+    return 0;
+}
+
 /* Like C++/WinRT weak_ref::Resolve, acquire a live strong count before
  * returning the requested interface. The baseline and immutable records are
  * protected by the shared gate. Only the rooted increment can run inside it. */
@@ -927,20 +978,12 @@ static int32_t __stdcall compact_weak_resolve(kotlin_winrt_weak_object *self, co
     if (TryAcquireSRWLockShared(&record->gate)) {
         uintptr_t source = record->source_interface;
         if (source) {
-            uint64_t words[2];
-            memcpy(words, iid, sizeof(words));
-            uintptr_t *target = NULL;
-            if (!(source & 1) && !memcmp(words, managed_inspectable_iid, sizeof(words))) {
-                target = (uintptr_t *)source;
-            } else {
-                kotlin_winrt_capture_instance *instance = capture_instance((const uintptr_t *)(source & ~(uintptr_t)1));
-                int64_t offset = managed_owner_interface_offset(instance->type, words);
-                if (offset >= 0) target = (uintptr_t *)((uintptr_t)instance->records + offset);
-            }
+            uintptr_t *target = compact_weak_target(source, iid);
             if (target) {
                 uint64_t *counter = (uint64_t *)target[2];
                 uint64_t current = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
-                if (managed_owner_has_native_root(current) && managed_owner_increment_native_root(counter, current))
+                // A borrow-only baseline has no outstanding caller to pin an escape.
+                if ((current & MANAGED_OWNER_COUNT_MASK) >= 2 && managed_owner_try_add(counter, current))
                     *out = target;
             }
         }

@@ -294,7 +294,9 @@ internal value class EventLock(private val storage: EventLockStorage = createEve
 
 internal expect class EventLockStorage
 internal expect fun createEventLock(): EventLockStorage
-internal expect fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage
+internal expect inline fun <R> withStateLock(
+    state: EventSourceState<*>, record: EventSourceState.CacheReference, block: () -> R,
+): R
 internal expect inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R
 
 internal expect inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>, block: () -> R): R

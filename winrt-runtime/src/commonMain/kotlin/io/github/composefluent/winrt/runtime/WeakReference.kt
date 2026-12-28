@@ -170,6 +170,8 @@ internal inline fun <R> PlatformLock.withLock(block: () -> R): R {
     }
 }
 
+internal expect fun projectEmbeddedWeakReference(target: WinRTObjectBase<*>): IWinRTObject?
+
 internal object WeakReferenceInterop {
     // The projected weak interface is shared. Keeping the RCW in the owner field
     // retains it until retargeting or collection; other owners keep their own reference.
@@ -179,8 +181,7 @@ internal object WeakReferenceInterop {
         if (winrtObject?.hasUnwrappableNativeObject == true) {
             return try {
                 if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
-                    val weak = target.withLeasedObjectPointer { readAgileEventWeakReference(it) }
-                    ComWrappersSupport.projectOwnedWeakReference(weak, projectedWeakReferenceType)
+                    projectEmbeddedWeakReference(target)
                 } else winrtObject.nativeObject.tryGetProjectedWeakReference()
             } finally {
                 winRTKeepAlive(target)

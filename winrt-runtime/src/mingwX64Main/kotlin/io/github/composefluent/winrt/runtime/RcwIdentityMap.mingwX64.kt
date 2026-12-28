@@ -595,6 +595,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     // An immediate invocation owns its target through the call. Publish only the active
     // key and its strong target here. A reader creates a persistent weak record on demand.
     // This keeps streams of unobserved calls out of the hash table and its GC sweeps.
+    @Volatile private var activeCallCount = 0
     private val callKeys = LongArray(RCW_READER_SLOT_COUNT).toNativePinnable()
     private val activeCalls = arrayOfNulls<IWinRTObject>(RCW_READER_SLOT_COUNT)
     // A scoped activation drops its identity at the end of the call, but its
@@ -602,6 +603,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     private var startupActivationsLeft = INITIAL_OWNERS_PER_SHARD
 
     private inline fun observeActive(key: Long, hash: Long) {
+        if (activeCallCount == 0) return
         val slot = rcwReaderIndex(hash)
         if (key != 0L && callKeys.atomicGet(slot) == key) publishObservedCall(key, hash, slot)
     }
@@ -622,6 +624,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         // An unlocked negative probe may use either representation during promotion.
         callKeys.publishWord(slot, 0L)
         activeCalls[slot] = null
+        activeCallCount--
     }
 
     private fun clearActiveCalls() {
@@ -630,6 +633,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             callKeys.publishWord(slot, 0L)
             activeCalls[slot] = null
         }
+        activeCallCount = 0
     }
 
     fun tryPublishScoped(key: Long, hash: Long, value: IWinRTObject): Boolean = withLock {
@@ -644,6 +648,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             }
         }
         activeCalls[slot] = value
+        activeCallCount++
         callKeys.publishWord(slot, key)
         true
     }
@@ -654,6 +659,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             if (callKeys.atomicGet(slot) != key || activeCalls[slot] !== value) return false
             callKeys.publishWord(slot, 0L)
             activeCalls[slot] = null
+            activeCallCount--
             // Temporary delegates release directly. Count only abandoned activations
             // and stop checking after this shard's initial budget has been spent.
             if (!activation || startupActivationsLeft == 0) return true
@@ -698,7 +704,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     // Check the active call and table fingerprint before loading a weak reader.
     // A pending GC sweep must still reach the locked path on a miss.
     private inline fun needsLookup(key: Long, hash: Long): Boolean =
-        callKeys.atomicGet(rcwReaderIndex(hash)) == key || lookupSlots.mayContain(hash) ||
+        (activeCallCount != 0 && callKeys.atomicGet(rcwReaderIndex(hash)) == key) || lookupSlots.mayContain(hash) ||
             cooperativeSweepRequest.value != NO_SWEEP_REQUEST
 
     fun reference(key: Long, hash: Long): RcwIdentityReference? =
@@ -858,13 +864,14 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
             assistGcCleanup()
             if (shape == null) observeActive(key, hash)
             val found = slots.locate(key, hash, inserting = true, shape = shape)
-            if (found >= 0 && slots.value(found) != null) return false
+            val replacing = found >= 0
+            if (replacing && slots.value(found) != null) return false
             val index = reserveInsertion(key, hash, found, shape)
             if (!cleanupArmed) {
                 scheduleCleanup()
                 cleanupArmed = true
             }
-            if (found >= 0) slots.prepareDead(index)
+            if (replacing) slots.prepareDead(index)
             val handle = createUnretainedExternalRCRef(target)
             if (target is WinRTGeneratedDelegateReference) {
                 target.transferBindingToIdentity()
@@ -875,7 +882,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
                 disposeExternalRCRef(handle)
                 return false
             }
-            storeEntry(index, key, hash, handle.toLong() or Long.MIN_VALUE, replacing = found >= 0)
+            storeEntry(index, key, hash, handle.toLong() or Long.MIN_VALUE, replacing = replacing)
             if (shape != null) {
                 slots.setShape(index, shape)
                 closedInterfaces!!.remember(key, shape)

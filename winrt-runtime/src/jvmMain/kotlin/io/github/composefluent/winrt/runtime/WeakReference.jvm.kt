@@ -29,7 +29,9 @@ internal actual class PlatformLock actual constructor() {
 // Event locks are private, recursive and always scoped to a block. Keep
 // the monitor off the published source and handler objects.
 internal actual typealias EventLockStorage = Any
-internal actual fun stateEventLock(record: EventSourceState.CacheReference): EventLockStorage = record
+internal actual inline fun <R> withStateLock(
+    state: EventSourceState<*>, record: EventSourceState.CacheReference, block: () -> R,
+): R = synchronized(record, block)
 internal actual fun createEventLock(): EventLockStorage = EventLockStorage()
 internal actual inline fun <R> withEventLock(lock: EventLockStorage, block: () -> R): R = synchronized(lock, block)
 
@@ -54,3 +56,8 @@ internal actual abstract class EventStateReference actual constructor(state: Eve
 
 internal actual inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>, block: () -> R): R =
     synchronized(event, block)
+
+internal actual fun projectEmbeddedWeakReference(target: WinRTObjectBase<*>): IWinRTObject? {
+    val weak = target.withLeasedObjectPointer { readAgileEventWeakReference(it) }
+    return ComWrappersSupport.projectOwnedWeakReference(weak, projectedWeakReferenceType)
+}

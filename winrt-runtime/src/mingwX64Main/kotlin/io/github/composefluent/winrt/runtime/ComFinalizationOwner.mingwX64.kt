@@ -218,7 +218,7 @@ internal actual abstract class ComPtrRegistrationOwner actual constructor(
     protected fun pointerRegistration(): Any? {
         val state = registrationOrTracker
         val registration = if (state is TrackedRegistration) state.registration else state
-        return registration.takeUnless { it === OwnedByEventCache }
+        return registration
     }
 
     // The walk can keep a source alive after its owner dies. The registration
@@ -302,16 +302,6 @@ internal actual fun createProjectedResultOwner(
         ComPtr.createForOwnedAbi(raw, interfaceId, WinRTObjectReferenceMarshalingType.Standard)
     })
 }
-
-// A cache entry remains strongly reachable until the table retires it. Its
-// existing call leases still defer close if Resolve is running or reenters.
-private object OwnedByEventCache
-
-internal actual fun createEventPublisherOwner(weak: RawComPtr): ComPtr =
-    ComWrappersSupport.withProjectionFailureCleanup(weak.asRawAddress()) {
-        if (ComThreadingSupport.isFreeThreaded(weak)) NativeAgilePointerOwner(IID.IWeakReference, weak, OwnedByEventCache)
-        else null
-    } ?: ComPtr.createForOwnedAbi(weak, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Standard)
 
 private inline fun <T> prepareNonNullProjectedResult(
     raw: RawComPtr,

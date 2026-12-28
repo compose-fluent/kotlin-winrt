@@ -34,9 +34,14 @@ internal fun winRTAdoptFusedAgile(
     pointerBits: Long, hr: Int, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
 ): Long {
     if (hr < 0) throwOwnedInterfaceResultFailure(hr, RawAddress(pointerBits), "WinRT call")
-    require(pointerBits != 0L) { "Null factory result for $interfaceId ($marshalingType)" }
+    if (pointerBits == 0L) throwNullFactoryResult(interfaceId, marshalingType)
     return pointerBits
 }
+
+@NoNativeInline
+private fun throwNullFactoryResult(
+    interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+): Nothing = throw IllegalArgumentException("Null factory result for $interfaceId ($marshalingType)")
 
 @PublishedApi
 internal fun winRTAdoptFusedAgile(

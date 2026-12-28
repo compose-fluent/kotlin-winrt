@@ -125,10 +125,18 @@ __attribute__((used)) int32_t kotlin_winrt_read_i32_at(uint64_t address, int32_t
     return ((const int32_t *)(uintptr_t)address)[index];
 }
 
+int32_t kotlin_winrt_managed_owner_is_instance(int64_t address);
+int32_t kotlin_winrt_managed_owner_is_event(int64_t address);
+int64_t kotlin_winrt_capture_binding(int64_t address);
+int32_t kotlin_winrt_is_unwrappable_managed_owner(int64_t address);
 static inline kotlin_winrt_query_result kotlin_winrt_property_read_wide(
         uint64_t receiver, int32_t slot, int32_t expected) {
     uint64_t out[2] = {0, 0};
     int32_t code = kw_property_read(receiver, slot, expected, (uint64_t)(uintptr_t)out);
+    // Only getters unwrap managed values. Negative slots consume existing pointers
+    // and may have been requested with managed unwrapping disabled.
+    if (slot >= 0 && !expected && !code && out[0] &&
+            kotlin_winrt_is_unwrappable_managed_owner(out[0])) code = 0x40000405;
     if (code == 1028 && out[0] && (uint32_t)out[1] <= 16) {
         void *owned = (void *)(uintptr_t)out[0];
         memcpy(kw_native_i32_inline, owned, (uint32_t)out[1] * sizeof(int32_t));
@@ -499,6 +507,20 @@ static inline kotlin_winrt_query_result kotlin_winrt_get_weak_reference(uint64_t
     return weak;
 }
 
+void kotlin_winrt_disconnect_managed_weak_source(int64_t address);
+int32_t kotlin_winrt_compact_weak_resolve_live(int64_t receiver, int64_t iid_addr, int64_t out_addr);
+
+static inline kotlin_winrt_query_result kotlin_winrt_get_weak_reference_cached(
+        uint64_t address, uint64_t expected_weak) {
+    kotlin_winrt_query_result weak = kotlin_winrt_get_weak_reference(address);
+    if ((int32_t)weak[1] >= 0 && weak[0] && weak[0] == expected_weak) {
+        IUnknown *matched = (IUnknown *)(uintptr_t)weak[0];
+        matched->lpVtbl->Release(matched);
+        return (kotlin_winrt_query_result){0, UINT64_C(1) << 32};
+    }
+    return weak;
+}
+
 /* A nullable result test consumes the successful getter reference in this same
  * reentrant COM transition. On failure leave its out intact for error capture. */
 static inline kotlin_winrt_query_result kotlin_winrt_consume_pointer_result(uint64_t address, int32_t slot) {
@@ -630,13 +652,25 @@ static inline uint32_t kotlin_winrt_type_name_hash(const WCHAR *text, uint32_t l
 
 /* On a match, consume the HSTRING and return the hint index. Otherwise return
  * the owned handle and its hash so Kotlin can probe the full name table. */
-static inline kotlin_winrt_query_result kotlin_winrt_matching_type_name_result(
+static inline kotlin_winrt_query_result kotlin_winrt_matching_type_name_fast(
         uint64_t address, uint32_t slot, uint64_t first, uint32_t first_length, uint64_t second, uint32_t second_length) {
     kotlin_winrt_query_result result = kotlin_winrt_type_name_result(address, slot);
     uint32_t status = (uint32_t)result[1];
     HSTRING name = (HSTRING)(uintptr_t)result[0];
-    uint32_t key = (int32_t)status >= 0 && name
-        ? kw_match_type_name(&name, first, first_length, second, second_length) : 0;
+    if ((int32_t)status < 0 || !name) return (kotlin_winrt_query_result){ result[0], status };
+    // Same Win64 HSTRING layout as withHStringChars, including reference strings.
+    uint32_t length;
+    const WCHAR *text;
+    memcpy(&length, (const uint8_t *)name + 4, sizeof(length));
+    memcpy(&text, (const uint8_t *)name + 16, sizeof(text));
+    if (!text) text = WindowsGetStringRawBuffer(name, &length);
+    size_t bytes = (size_t)length * sizeof(WCHAR);
+    uint32_t key;
+    if (first && length == first_length && !memcmp(text, (const void *)(uintptr_t)first, bytes)) key = 1;
+    else if (second && length == second_length && !memcmp(text, (const void *)(uintptr_t)second, bytes)) key = 2;
+    else return (kotlin_winrt_query_result){result[0], status | ((uint64_t)kw_type_name_hash(text, length) << 32)};
+    WindowsDeleteString(name);
+    name = NULL;
     return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)name, status | ((uint64_t)key << 32) };
 }
 
@@ -855,11 +889,9 @@ int64_t kotlin_winrt_capture_try_release_slot(int64_t address, int64_t slot_addr
 void kotlin_winrt_capture_destroy(int64_t base_address);
 int64_t kotlin_winrt_capture_base(int64_t address);
 int64_t kotlin_winrt_capture_descriptor(int64_t address);
-int64_t kotlin_winrt_capture_binding(int64_t address);
 void kotlin_winrt_capture_publish(int64_t address, int64_t binding);
 
 /* A static managed CCW initially needs one target handle, not a full host. */
-int32_t kotlin_winrt_managed_owner_is_instance(int64_t address);
 /* Native-storage-only leaf: 0 foreign, 1 scalar capture, 2 managed owner, 3 full host.
  * It never calls COM/Kotlin, allocates, changes roots, or reads private slots. */
 int32_t kotlin_winrt_native_owner_kind(int64_t address);
@@ -877,7 +909,6 @@ int64_t kotlin_winrt_managed_owner_create_with_reference(int64_t type_address, i
 int64_t kotlin_winrt_managed_owner_target(int64_t address);
 void kotlin_winrt_release_weak_cache_owner(int64_t address);
 int32_t kotlin_winrt_managed_owner_baseline_released(int64_t address);
-int32_t kotlin_winrt_managed_owner_is_event(int64_t address);
 int32_t kotlin_winrt_managed_owner_acquire(int64_t address);
 void kotlin_winrt_managed_owner_release(int64_t address);
 void kotlin_winrt_managed_owner_release_baseline(int64_t address);

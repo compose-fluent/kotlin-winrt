@@ -3,6 +3,7 @@
 
 package io.github.composefluent.winrt.runtime
 
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_compact_weak_resolve_live
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_managed_owner_is_event
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_release_weak_cache_owner
 import kotlinx.cinterop.rawValue
@@ -89,10 +90,16 @@ internal fun createCompactOwnerWeakReference(receiver: Long, out: Long): Int {
 
 private fun weakObjectResolve(receiver: Long, iid: Long, output: Long): Int {
     return try {
-        InteropRuntimeHooks.resolveWeakReferenceAtAbi(iid, output) {
-            if (receiver == 0L) return KnownHResults.E_POINTER.value
-            dereferenceExternalRCRefOrNull(nativeAddressBits(managedWeakObjectTarget(receiver)))
+        if (output == 0L) return KnownHResults.E_POINTER.value
+        PlatformAbi.writePointer(RawAddress(output), RawAddress.Null)
+        if (iid == 0L || receiver == 0L) return KnownHResults.E_POINTER.value
+        val live = dereferenceExternalRCRefOrNull(nativeAddressBits(managedWeakObjectTarget(receiver)))
+            ?: return KnownHResults.S_OK.value
+        if (kotlin_winrt_compact_weak_resolve_live(receiver, iid, output) != 0) {
+            winRTKeepAlive(live)
+            return KnownHResults.S_OK.value
         }
+        InteropRuntimeHooks.resolveWeakReferenceAtAbi(iid, output) { live }
     } catch (error: Throwable) {
         winRTProjectionInboundFailure(error)
     }

@@ -250,8 +250,10 @@ open class ComObjectReference internal constructor(
         if (!leases.compareAndSet(0, 1)) beginNested()
     }
 
+    internal fun tryEndEmbeddedCall(): Boolean = leases.compareAndSet(1, 0)
+
     @PublishedApi internal fun endEmbeddedCall() {
-        if (!leases.compareAndSet(1, 0)) endNested()
+        if (!tryEndEmbeddedCall()) endNested()
     }
 
     @PublishedApi internal val callOwner: ComPtr? get() = initialOwner
@@ -613,6 +615,9 @@ open class IUnknownReference : ComObjectReference {
         super(null, shape.interfaceId, RawComPtr(target.pointerBits), adoptedRegistration = registration)
 
     internal constructor(comPtr: ComPtr?) : super(comPtr)
+    // The event cache explicitly closes every candidate, including rejected entries.
+    internal constructor(cacheOwnedWeak: RawComPtr, cacheOwned: Boolean) :
+        super(null, IID.IWeakReference, cacheOwnedWeak, unpublished = cacheOwned)
     internal constructor(interfaceId: Guid, ownedAgilePointer: RawComPtr) :
         super(null, interfaceId, ownedAgilePointer, consumeOnFailure = true)
 

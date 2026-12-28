@@ -413,6 +413,8 @@ internal expect fun ccwImplementationType(value: Any): KClass<*>
 internal object CcwFactoryRegistry {
     private val ccwRegistrations = ConcurrentCacheMap<KClass<*>, CcwRegistrationSource>()
     private val resolvedRegistrations = MetadataResolutionCache<KClass<*>, CcwRegistrationResolution>()
+    private class LastRegistration(val type: KClass<*>? = null, val resolution: CcwRegistrationResolution? = null)
+    private val lastResolved = kotlinx.atomicfu.atomic(LastRegistration())
 
     init {
         registerBuiltInFactories()
@@ -438,16 +440,22 @@ internal object CcwFactoryRegistry {
         traceCcw { "register CCW type=${implementationType.qualifiedName} source=${source::class.simpleName}" }
         if (ccwRegistrations.putIfAbsent(implementationType, source) != null) return false
         resolvedRegistrations.invalidate()
+        // A distinct empty marker prevents an in-flight miss republishing across invalidation.
+        lastResolved.value = LastRegistration()
         return true
     }
 
     fun findRegistration(value: Any): CcwRegistrationResolution {
         val implementationType = ccwImplementationType(value)
+        val last = lastResolved.value
+        if (last.type === implementationType) return checkNotNull(last.resolution)
         // A late registration can change the implemented interface set. Retry an
         // in-flight miss that crossed that boundary; a hit already has its layout.
-        return resolvedRegistrations.getOrResolveCurrent(implementationType) {
+        val resolved = resolvedRegistrations.getOrResolveCurrent(implementationType) {
             resolveRegistrations(value, implementationType)
         }
+        lastResolved.compareAndSet(last, LastRegistration(implementationType, resolved))
+        return resolved
     }
 
     fun findFactories(value: Any): List<(Any) -> WinRTCcwDefinition> =
@@ -460,6 +468,8 @@ internal object CcwFactoryRegistry {
         ccwRegistrations.clear()
         registerBuiltInFactories()
         resolvedRegistrations.invalidate()
+        // A distinct empty marker prevents an in-flight miss republishing across invalidation.
+        lastResolved.value = LastRegistration()
     }
 
     private fun resolveRegistrations(value: Any, implementationType: KClass<*>): CcwRegistrationResolution {

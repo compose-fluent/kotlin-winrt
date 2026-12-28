@@ -33,6 +33,7 @@ internal abstract class CompactCallOwner(value: Any, final override val abi: Raw
 
     protected abstract fun pointerFor(interfaceId: Guid): RawAddress
     protected abstract fun dropBaseline()
+    protected open fun disconnectWeakSource() = Unit
     protected val baselineAlive: Boolean get() = readers.value >= 0
 
     private fun enter(): Boolean {
@@ -51,10 +52,20 @@ internal abstract class CompactCallOwner(value: Any, final override val abi: Raw
         while (true) {
             val old = readers.value
             if (old < 0) return
-            if (readers.compareAndSet(old, old or Int.MIN_VALUE)) {
-                if (old == 0) dropBaseline()
-                return
+            if (old == 0) {
+                if (!readers.compareAndSet(0, Int.MIN_VALUE)) continue
+                dropBaseline()
+            } else {
+                // An outstanding call can outlive registry replacement. Reserve one
+                // reader so the last caller cannot free storage during disconnection.
+                if (!readers.compareAndSet(old, (old + 1) or Int.MIN_VALUE)) continue
+                try {
+                    disconnectWeakSource()
+                } finally {
+                    leave()
+                }
             }
+            return
         }
     }
 

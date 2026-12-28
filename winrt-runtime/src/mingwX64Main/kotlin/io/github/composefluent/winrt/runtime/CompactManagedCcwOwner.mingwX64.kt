@@ -32,8 +32,10 @@ internal actual fun createCompactManagedCcwOwner(
 ): CompactCallOwner? {
     val template = compactOwnerTemplate(definition) ?: return null
     val shape = template.descriptor.shape
-    val firstIndex = if (firstInterfaceId == null || firstInterfaceId == shape.primaryInterfaceId) shape.primaryInterfaceIndex
-        else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
+    val primary = shape.primaryInterfaceId
+    val firstIndex = if (firstInterfaceId == null ||
+        firstInterfaceId.abiLowBits == primary.abiLowBits && firstInterfaceId.abiHighBits == primary.abiHighBits
+    ) shape.primaryInterfaceIndex else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
     val address = template.allocate(value, firstNativeOwner = false, borrowReady = true)
     return try {
         NativeCompactManagedOwner(value, address, template.descriptor, firstIndex)
@@ -310,16 +312,17 @@ private class NativeCompactManagedOwner(
     primary: Long,
     private val descriptor: CompactManagedOwnerDescriptor,
     private val firstIndex: Int,
+    firstLayout: CompactInterfaceLayout = descriptor.interfaces[firstIndex],
 ) : CompactCallOwner(value, RawAddress(primary + (firstIndex - descriptor.shape.primaryInterfaceIndex) * managedComInterfaceObjectSizeBytes)) {
     private val address get() = abi.value
     // Compare unboxed words without returning a managed Guid through a
     // Kotlin/Native reference result slot on every projected call.
-    private val firstLow = descriptor.interfaces[firstIndex].low
-    private val firstHigh = descriptor.interfaces[firstIndex].high
+    private val firstLow = firstLayout.low
+    private val firstHigh = firstLayout.high
     override fun matchesFirstIid(iid: Guid) = iid.abiLowBits == firstLow && iid.abiHighBits == firstHigh
 
     override val inspectableAbi: RawAddress = descriptor.shape.inspectableInterfaceIndex.let { index ->
-        if (index < 0) RawAddress.Null else RawAddress(address + descriptor.interfaces[firstIndex].inspectableOffset)
+        if (index < 0) RawAddress.Null else RawAddress(address + firstLayout.inspectableOffset)
     }
 
     private fun interfacePointer(index: Int) = RawAddress(address + (index - firstIndex) * managedComInterfaceObjectSizeBytes)
@@ -387,6 +390,8 @@ private class NativeCompactManagedOwner(
         if (!baselineAlive) return@withLock null
         compactHostOrNull(address, null)
     }
+
+    override fun disconnectWeakSource() = kotlin_winrt_disconnect_managed_weak_source(address)
 
     override fun dropBaseline() = descriptor.lock.withLock {
         releaseCompactBaseline(address)

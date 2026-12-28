@@ -18,8 +18,18 @@ internal inline fun beginManagedProjectionCall(value: Any, type: WinRTTypeHandle
         }
         return beginOtherOwnedCall(value, slot, type)
     }
-    return tryAcquireWinRTManagedProjectionCallLease(value, type)
+    return beginNonOwnerManagedProjectionCall(value, type)
 }
+
+@PublishedApi
+@NoNativeInline
+internal fun beginNonOwnerManagedProjectionCall(value: Any, type: WinRTTypeHandle): ManagedProjectionCall? =
+    tryAcquireWinRTManagedProjectionCallLease(value, type)
+
+@PublishedApi
+@NoNativeInline
+internal fun tryBorrowManagedProjectionAbiCold(value: Any, type: WinRTTypeHandle): RawAddress =
+    tryBorrowWinRTManagedProjectionAbi(value, type)
 
 @PublishedApi
 internal fun beginOtherOwnedCall(

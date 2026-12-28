@@ -10,7 +10,7 @@ internal expect fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, sto
 
 // JVM can use the ordinary owned getter until its first table publication.
 // Native checks the shared C table directly inside the getter.
-@kotlin.concurrent.Volatile internal var hasPropertyTable = false
+internal expect fun markPropertyTablePublished()
 
 // -6 pins the module of an exact primary reference before publishing its table.
 internal fun learnPropertyTable(pointer: RawAddress, identity: Long, referenceCode: Int = 0) {
@@ -25,7 +25,7 @@ internal fun learnPropertyTable(pointer: RawAddress, identity: Long, referenceCo
             WinRTValueBoxing.withQueriedInterface(pointer, iid) { reference ->
                 if (reference == pointer) {
                     propertyRead(pointer, -6, referenceCode, frame.pointer)
-                    hasPropertyTable = true
+                    markPropertyTablePublished()
                 }
             }
             return
@@ -36,7 +36,7 @@ internal fun learnPropertyTable(pointer: RawAddress, identity: Long, referenceCo
             val code = frame.readInt32Carrier()
             if (code !in 1..12 && code !in 1025..1036) return@withQueriedInterface
             propertyRead(property, -2, code, frame.pointer)
-            hasPropertyTable = true
+            markPropertyTablePublished()
             if (pointer == property) return@withQueriedInterface
             val iid = propertyReferenceIid(code) ?: return@withQueriedInterface
             WinRTValueBoxing.withQueriedInterface(pointer, iid) { reference ->
@@ -87,16 +87,46 @@ internal inline fun Any.readPropertyAddress(
 }
 
 @PublishedApi
-internal fun winRTReadOwnedInterfaceGetter(receiver: WinRTObjectBase<*>, slot: Int): RawAddress =
-    receiver.readPropertyAddress({ owned, failure ->
-        if (owned.value != 0L) ComWrappersSupport.failOwnedProjection(owned, failure)
-        throw failure
-    }) { active ->
-        withVtablePointerResult(active, slot) { hr, pointer ->
-            if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
-            pointer
-        }
+internal fun winRTReadOwnedInterfaceGetter(receiver: WinRTObjectBase<*>, slot: Int): RawAddress {
+    val bits = receiver.embeddedPointerBits
+    if (bits == 0L) return readOwnedInterfaceGetterSlow(receiver, slot)
+    receiver.beginFusedEmbeddedCall()
+    val pointer = readEmbeddedInterfacePointer(receiver, bits, slot)
+    if (!receiver.tryEndFusedEmbeddedCall()) finishNestedInterfaceGetter(receiver, pointer)
+    winRTKeepAlive(receiver)
+    return pointer
+}
+
+// The JVM downcall itself can throw. Native returns every COM failure as an HRESULT.
+internal expect inline fun readEmbeddedInterfacePointer(receiver: WinRTObjectBase<*>, bits: Long, slot: Int): RawAddress
+
+@NoNativeInline
+internal fun finishFailedGetter(receiver: WinRTObjectBase<*>, failure: Throwable): Nothing =
+    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) {
+        receiver.endFusedEmbeddedCall()
+        winRTKeepAlive(receiver)
     }
+
+@NoNativeInline
+private fun readOwnedInterfaceGetterSlow(receiver: WinRTObjectBase<*>, slot: Int): RawAddress =
+    winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot)
+
+@NoNativeInline
+private fun finishNestedInterfaceGetter(receiver: WinRTObjectBase<*>, pointer: RawAddress) {
+    try {
+        receiver.endFusedEmbeddedCall()
+    } catch (failure: Throwable) {
+        discardOwnedInterfaceGetter(pointer, failure)
+    } finally {
+        winRTKeepAlive(receiver)
+    }
+}
+
+@NoNativeInline
+private fun discardOwnedInterfaceGetter(pointer: RawAddress, failure: Throwable): Nothing {
+    if (pointer.value != 0L) ComWrappersSupport.failOwnedProjection(pointer, failure)
+    throw failure
+}
 
 @PublishedApi
 internal expect fun readOwnedInspectableAsInt32(receiver: IWinRTObject, slot: Int): Int

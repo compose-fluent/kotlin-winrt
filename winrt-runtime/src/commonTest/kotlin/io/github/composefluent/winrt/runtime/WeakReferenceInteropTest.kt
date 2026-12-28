@@ -245,6 +245,25 @@ class WeakReferenceInteropTest {
     }
 
     @Test
+    fun embedded_weak_reference_reuse_respects_cache_retirement() {
+        FakeWeakReferenceHost.create().use { host ->
+            val target = host.createEmbeddedTarget()
+            try {
+                val first = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                assertSame(first, WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                ComWrappersSupport.clearRuntimeCache()
+                val second = assertNotNull(WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                assertTrue(first !== second)
+                assertSame(second, WeakReferenceInterop.tryCreateNativeWeakReference(target))
+                first.nativeObject.close()
+                second.nativeObject.close()
+            } finally {
+                target.closeFusedEmbeddedIfUnpublished()
+            }
+        }
+    }
+
+    @Test
     fun repeated_constructors_share_the_weak_rcw_but_retarget_independently() {
         FakeWeakReferenceHost.create().use { host ->
             val target = host.createProjectedTarget()
@@ -665,6 +684,15 @@ class WeakReferenceInteropTest {
 
         val weakReferenceOwnedBalance: Int
             get() = weakReferenceReferenceCount.load() - 1
+
+        fun createEmbeddedTarget(): WinRTObjectBase<ComObjectReference> {
+            agileTarget = true
+            agileWeakReference = true
+            addRef(listOf(targetPointer))
+            return object : WinRTObjectBase<ComObjectReference>(null, null) {
+                init { initializeFusedOwner(targetPointer.value, canonical = true) }
+            }
+        }
 
         fun createProjectedTarget(): ProjectedWeakReferenceTarget {
             addRef(listOf(targetPointer))

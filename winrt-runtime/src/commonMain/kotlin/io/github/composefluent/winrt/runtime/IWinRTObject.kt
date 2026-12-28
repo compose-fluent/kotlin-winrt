@@ -297,8 +297,10 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         )
     }
 
+    internal fun tryEndFusedEmbeddedCall(): Boolean = embeddedLeases.compareAndSet(1, 0)
+
     @PublishedApi internal fun endFusedEmbeddedCall() {
-        if (!embeddedLeases.compareAndSet(1, 0)) endNested()
+        if (!tryEndFusedEmbeddedCall()) endNested()
     }
 
     private fun endNested() {

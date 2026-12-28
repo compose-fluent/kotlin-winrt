@@ -9,6 +9,20 @@ import java.lang.foreign.ValueLayout.JAVA_LONG
 import java.util.concurrent.atomic.AtomicLongArray
 import java.util.concurrent.atomic.AtomicReference
 
+@Volatile private var hasPropertyTable = false
+internal actual fun markPropertyTablePublished() { hasPropertyTable = true }
+
+@Suppress("NOTHING_TO_INLINE")
+internal actual inline fun readEmbeddedInterfacePointer(receiver: WinRTObjectBase<*>, bits: Long, slot: Int): RawAddress =
+    try {
+        withVtablePointerResult(RawComPtr(bits), slot) { hr, pointer ->
+            if (hr < 0) throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
+            pointer
+        }
+    } catch (failure: Throwable) {
+        finishFailedGetter(receiver, failure)
+    }
+
 internal actual fun pinExternalInspectableTable(table: Long): Boolean = PropertyTables.pinExternal(table)
 
 private object PropertyTables {

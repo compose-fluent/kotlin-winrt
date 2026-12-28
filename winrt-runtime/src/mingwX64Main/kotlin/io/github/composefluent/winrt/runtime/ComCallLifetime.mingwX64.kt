@@ -1,10 +1,19 @@
-@file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
-@file:Suppress("NOTHING_TO_INLINE")
+@file:OptIn(
+    kotlin.experimental.ExperimentalNativeApi::class,
+    kotlinx.cinterop.ExperimentalForeignApi::class,
+    kotlin.native.internal.InternalForKotlinNative::class,
+)
+@file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE", "NOTHING_TO_INLINE")
 
 package io.github.composefluent.winrt.runtime
 
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_i32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_no_args
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_managed_owner_release
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_pointer_result
+import kotlinx.cinterop.UShortVar
+import kotlin.native.internal.GCUnsafeCall
+import kotlin.reflect.KClass
 
 internal actual typealias NoNativeInline = kotlin.native.NoInline
 
@@ -150,3 +159,138 @@ internal fun winRTNativeInvokeNoArgs(reference: ComObjectReference, slot: Int): 
 @kotlin.native.NoInline
 private fun invokeNoArgsSlow(reference: ComObjectReference, slot: Int) =
     reference.externalCall { checkedNoArgs(it, slot) }
+
+@NoNativeInline
+private fun throwOwnedStringFailure(hr: Int, handle: Long): Nothing {
+    try {
+        throwNativeCallHResult(hr)
+    } finally {
+        if (handle != 0L) windowsDeleteStringDirect(handle)
+    }
+}
+
+@NoNativeInline
+private fun consumeNonEmptyOwnedHString(handle: Long): String {
+    try {
+        val length = (readNativeWord(handle) ushr 32).toInt()
+        require(length >= 0) { "HSTRING length exceeds the supported Kotlin String size." }
+        if (length == 0) return ""
+        val chars = readNativeWord(handle + 16).toNativeCPointer<UShortVar>()
+            ?: error("Non-empty HSTRING has a null UTF-16 buffer.")
+        return chars.toLengthAwareKString(length)
+    } finally {
+        windowsDeleteStringDirect(handle)
+    }
+}
+
+private inline fun finishStringLease(owner: Any, hr: Int, handle: Long, end: () -> Unit) {
+    try {
+        if (hr < 0) throwOwnedStringFailure(hr, handle)
+    } finally {
+        try {
+            end()
+        } catch (failure: Throwable) {
+            if (hr >= 0 && handle != 0L) windowsDeleteStringDirect(handle)
+            throw failure
+        } finally {
+            winRTKeepAlive(owner)
+        }
+    }
+}
+
+private inline fun readStringHandle(bits: Long, slot: Int): Long {
+    val result = kotlin_winrt_pointer_result(bits.toULong(), slot)
+    val handle = result.getLongAt(0)
+    val hr = result.getIntAt(2)
+    if (hr < 0) throwOwnedStringFailure(hr, handle)
+    return handle
+}
+
+@PublishedApi
+internal fun winRTNativeReadOwnedString(target: WinRTObjectBase<*>, slot: Int): String {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return readOwnedStringSlow(target, slot)
+    target.beginFusedEmbeddedCall()
+    val result = kotlin_winrt_pointer_result(bits.toULong(), slot)
+    val handle = result.getLongAt(0)
+    val hr = result.getIntAt(2)
+    if (hr < 0 || !target.tryEndFusedEmbeddedCall()) finishOwnedStringCall(target, hr, handle)
+    winRTKeepAlive(target)
+    return if (handle == 0L) "" else consumeNonEmptyOwnedHString(handle)
+}
+
+@NoNativeInline
+private fun finishOwnedStringCall(target: WinRTObjectBase<*>, hr: Int, handle: Long) =
+    finishStringLease(target, hr, handle) { target.endFusedEmbeddedCall() }
+
+@NoNativeInline
+private fun readOwnedStringSlow(target: WinRTObjectBase<*>, slot: Int): String =
+    winRTNativeReadOwnedString(target.nativeObject, slot)
+
+@PublishedApi
+internal fun winRTNativeReadOwnedString(reference: ComObjectReference, slot: Int): String {
+    val bits = reference.embeddedCallPointer.value
+    if (bits == 0L) return readOwnedStringSlow(reference, slot)
+    reference.beginEmbeddedCall()
+    val result = kotlin_winrt_pointer_result(bits.toULong(), slot)
+    val handle = result.getLongAt(0)
+    val hr = result.getIntAt(2)
+    if (hr < 0 || !reference.tryEndEmbeddedCall()) finishOwnedStringCall(reference, hr, handle)
+    winRTKeepAlive(reference)
+    return if (handle == 0L) "" else consumeNonEmptyOwnedHString(handle)
+}
+
+@NoNativeInline
+private fun finishOwnedStringCall(reference: ComObjectReference, hr: Int, handle: Long) =
+    finishStringLease(reference, hr, handle) { reference.endEmbeddedCall() }
+
+@NoNativeInline
+private fun readOwnedStringSlow(reference: ComObjectReference, slot: Int): String =
+    reference.externalCall { consumeOwnedHString(RawAddress(readStringHandle(it.value, slot))) }
+
+@PublishedApi
+internal fun winRTNativeReadOwnedTypeName(target: WinRTObjectBase<*>, slot: Int): KClass<*>? {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return readOwnedTypeNameSlow(target, slot)
+    target.beginFusedEmbeddedCall()
+    return try {
+        readOwnedTypeNameForActiveCall(RawComPtr(bits), slot)
+    } finally {
+        target.endFusedEmbeddedCall()
+        winRTKeepAlive(target)
+    }
+}
+
+@NoNativeInline
+private fun readOwnedTypeNameSlow(target: WinRTObjectBase<*>, slot: Int): KClass<*>? =
+    winRTNativeReadOwnedTypeName(target.nativeObject, slot)
+
+@PublishedApi
+internal fun winRTNativeReadOwnedTypeName(reference: ComObjectReference, slot: Int): KClass<*>? {
+    val bits = reference.embeddedCallPointer.value
+    if (bits == 0L) return readOwnedTypeNameSlow(reference, slot)
+    reference.beginEmbeddedCall()
+    return try {
+        readOwnedTypeNameForActiveCall(RawComPtr(bits), slot)
+    } finally {
+        reference.endEmbeddedCall()
+        winRTKeepAlive(reference)
+    }
+}
+
+@NoNativeInline
+private fun readOwnedTypeNameSlow(reference: ComObjectReference, slot: Int): KClass<*>? =
+    reference.externalCall { readOwnedTypeNameForActiveCall(it, slot) }
+
+internal actual fun mayBeManagedComObject(pointer: RawAddress): Boolean = nativeOwnerKind(pointer.value) != 0 || hasExternalAliases
+
+@GCUnsafeCall("kotlin_winrt_is_unwrappable_managed_owner")
+private external fun isUnwrappableManagedOwner(address: Long): Int
+
+internal actual fun tryUnwrapOwnedCompactManaged(pointer: RawAddress): Any? {
+    val address = pointer.value
+    if (isUnwrappableManagedOwner(address) == 0) return null
+    val live = knownCompactManagedOwnerValue(address) ?: return null
+    kotlin_winrt_managed_owner_release(address)
+    return live
+}

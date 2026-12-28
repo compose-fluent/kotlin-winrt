@@ -36,8 +36,10 @@ internal actual fun createCompactManagedCcwOwner(
     val template = compactOwnerTemplate(definition) ?: return null
     val descriptor = template.descriptor
     val shape = descriptor.shape
-    val firstIndex = if (firstInterfaceId == null || firstInterfaceId == shape.primaryInterfaceId) shape.primaryInterfaceIndex
-        else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
+    val primary = shape.primaryInterfaceId
+    val firstIndex = if (firstInterfaceId == null ||
+        firstInterfaceId.abiLowBits == primary.abiLowBits && firstInterfaceId.abiHighBits == primary.abiHighBits
+    ) shape.primaryInterfaceIndex else shape.interfaceIndex(firstInterfaceId).let { if (it < 0) shape.primaryInterfaceIndex else it }
     val id = CompactHandles.reserveManagedId()
     val base = try {
         JvmNativeBridge.compactAllocate(descriptor.type, -id.toLong(), managedComBorrowReadyBaseline)

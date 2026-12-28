@@ -49,9 +49,9 @@ internal inline fun <T> IWinRTObject.withResolvedProjectedWeakReference(
         winRTKeepAlive(this)
     }
 
-internal open class WeakReferenceReference internal constructor(
-    comPtr: ComPtr,
-) : IUnknownReference(comPtr) {
+internal open class WeakReferenceReference : IUnknownReference {
+    internal constructor(comPtr: ComPtr) : super(comPtr)
+    internal constructor(cacheOwnedWeak: RawComPtr) : super(cacheOwnedWeak, cacheOwned = true)
     constructor(
         pointer: RawAddress,
         interfaceId: Guid = IID.IWeakReference,

@@ -96,6 +96,13 @@ object ComWrappersSupport {
             cachedHosts.releaseCacheRoots()
         }.also { it.enableGcReclamation() }
     private val rcwCache = RcwIdentityCache()
+    @kotlin.concurrent.Volatile
+    internal var weakHintEpoch = Any()
+        private set
+    // Set before any potentially-managed pointer enters rcwCache so compact unwrapping
+    // can skip table probes in the common case where no CCW was explicitly wrapped.
+    @kotlin.concurrent.Volatile
+    private var hasWrappedManagedProjection = false
     // Explicit registrations can associate a plain managed object with a COM
     // identity. Match CsWinRT's reference-owning registration lifetime without
     // putting implicitly unboxed (possibly interned) scalar values in this table.
@@ -267,6 +274,8 @@ object ComWrappersSupport {
 
     internal fun clearRuntimeCache() {
         rcwCache.clear()
+        weakHintEpoch = Any()
+        hasWrappedManagedProjection = false
         closedInterfaceRcwCache.clear()
     }
 
@@ -420,6 +429,11 @@ object ComWrappersSupport {
     internal fun projectOwnedInspectable(pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean): Any? =
         projectOwnedInspectable(pointer, tryUseCache, unwrapManaged, probe = true)
 
+    // A caller can explicitly wrap a CCW with unwrapManaged=false. Respect that
+    // identity before returning the compact target, even on a later getter.
+    internal fun hasPublishedProjection(pointer: RawAddress): Boolean =
+        hasWrappedManagedProjection && withProjectionFailureCleanup(pointer) { rcwCache.readEntry(pointer.value) != null }
+
     internal fun projectOwnedInspectableAfterPicMiss(pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean): Any? =
         projectOwnedInspectable(pointer, tryUseCache, unwrapManaged, probe = false)
 
@@ -427,6 +441,9 @@ object ComWrappersSupport {
         pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean, probe: Boolean,
     ): Any? {
         if (PlatformAbi.isNull(pointer)) return null
+        if (unwrapManaged && !hasWrappedManagedProjection) {
+            tryUnwrapOwnedCompactManaged(pointer)?.let { return it }
+        }
         val directPointerKey = PlatformAbi.pointerKey(pointer)
         // JVM benefits from the smaller shared lookup on alternating reads.
         val existing = if (inlineManagedProjectionCalls && tryUseCache) {
@@ -727,6 +744,7 @@ object ComWrappersSupport {
             constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy = policy, factory = factory)
         } else constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy, factory)
         withProjectionFailureCleanup(candidate) {
+            notePublishedIdentity(key, directKey)
             if (canonical && rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
             else {
                 if (canonical) {
@@ -804,6 +822,7 @@ object ComWrappersSupport {
         key: Long, directKey: Long, type: WinRTTypeHandle, candidate: WinRTGeneratedDelegateReference,
     ): Any? = withProjectionFailureCleanup(candidate) {
         if (supportsConditionalRcwPublication && key == directKey) {
+            notePublishedIdentity(key, directKey)
             var scoped = false
             try {
                 scoped = rcwCache.tryPublishScoped(key, candidate)
@@ -1315,6 +1334,12 @@ object ComWrappersSupport {
         publishCacheableRcw(candidate, pointerKey, directPointerKey, staticallyDeterminedType, expectedRuntimeClass)
     } else candidate
 
+    private fun notePublishedIdentity(key: Long, direct: Long) {
+        if (inlineManagedProjectionCalls && !hasWrappedManagedProjection && (mayBeManagedComObject(RawAddress(key)) ||
+            (direct != key && mayBeManagedComObject(RawAddress(direct))))
+        ) hasWrappedManagedProjection = true
+    }
+
     // Generated delegates, sealed-class results and an owned inspectable all
     // carry their COM identity. Only an arbitrary projection factory needs classification.
     private fun publishCacheableRcw(
@@ -1326,6 +1351,7 @@ object ComWrappersSupport {
         incoming: ComObjectReference? = null,
         discardLoser: Boolean = false,
     ): Any {
+        notePublishedIdentity(pointerKey, directPointerKey)
         val fused = (candidate as? WinRTObjectBase<*>)?.takeIf { incoming == null && it.isFusedUnpublished }
         if (fused != null || incoming?.isUnpublishedEmbeddedAgile == true) {
             val canOwn = candidate is IWinRTObject && (fused != null ||
@@ -1634,9 +1660,10 @@ object ComWrappersSupport {
             if (value is WinRTObjectBase<*> && value.embeddedPointerBits != 0L) value.persistFusedForActivation()
             else value.nativeObject.persistUnpublishedEmbeddedRegistration()
         }
-        if (canScope && supportsConditionalRcwPublication && key == directKey && key != 0L &&
-            rcwCache.tryPublishScoped(key, value)
-        ) return key
+        if (canScope && supportsConditionalRcwPublication && key == directKey && key != 0L) {
+            notePublishedIdentity(key, directKey)
+            if (rcwCache.tryPublishScoped(key, value)) return key
+        }
         publishCacheableRcw(value, key, directKey)
         return 0L
     }
@@ -1749,8 +1776,8 @@ object ComWrappersSupport {
                     null
                 }
             } else {
-                val managed = WinRTInspectableComObject.findManagedValue(pointer)
-                if (projectedClass.isInstance(managed)) managed as T else {
+                val managed = if (mayBeManagedComObject(pointer)) findFusedManagedValue(pointer, projectedClass) else null
+                if (managed != null) managed else {
                     key = rcwCacheKey(pointer)
                     if (key == direct) null else findObjectAt(direct, pointer, projectedClass)
                         ?: findObjectAt(key, RawAddress(key), projectedClass, direct)
@@ -2726,6 +2753,8 @@ object ComWrappersSupport {
         registeredRcwReferences.clear()
         registeredComposableReferences.clear()
         rcwCache.clear()
+        weakHintEpoch = Any()
+        hasWrappedManagedProjection = false
         closedInterfaceRcwCache.clear()
         RuntimeRegistryResetSupport.clearForTests()
     }
@@ -2759,18 +2788,34 @@ object ComWrappersSupport {
         return constructSealedRcw(factory, defaultPointer, identityKey, directKey, tryUseCache, staticType)
     }
 
+    @NoNativeInline
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : IWinRTObject> findFusedManagedValue(pointer: RawAddress, expected: KClass<T>): T? =
+        WinRTInspectableComObject.findManagedValue(pointer)?.takeIf { expected.isInstance(it) } as T?
+
     private fun publishFusedResult(
         pointer: RawAddress, key: Long, direct: Long, construct: FusedRuntimeClassConstructor,
         cache: Boolean, type: WinRTTypeHandle?, expected: KClass<*>? = null,
     ): Any {
         val candidate = withProjectionFailureCleanup(pointer) { construct.construct(pointer.value, false) }
         try {
-            val winner = publishCacheableRcw(candidate, key, direct, type, expected, discardLoser = cache)
-            if (cache && winner !== candidate && !candidate.isObjectDisposed) candidate.closeFusedEmbeddedIfUnpublished()
-            return if (cache) winner else candidate
+            if (cache && key == direct) {
+                notePublishedIdentity(key, direct)
+                if (rcwCache.tryPublishOwnedAgileObject(key, candidate)) return candidate
+            }
+            return publishFusedResultFallback(candidate, key, direct, cache, type, expected)
         } catch (failure: Throwable) {
             rethrowAfterProjectionCleanup(failure) { candidate.closeFusedEmbeddedIfUnpublished() }
         }
+    }
+
+    @NoNativeInline
+    private fun publishFusedResultFallback(
+        candidate: WinRTObjectBase<*>, key: Long, direct: Long, cache: Boolean, type: WinRTTypeHandle?, expected: KClass<*>?,
+    ): Any {
+        val winner = publishCacheableRcw(candidate, key, direct, type, expected, discardLoser = cache)
+        if (cache && winner !== candidate && !candidate.isObjectDisposed) candidate.closeFusedEmbeddedIfUnpublished()
+        return if (cache) winner else candidate
     }
 
     private fun constructSealedRcw(
@@ -3261,3 +3306,10 @@ internal inline fun traceCcw(message: () -> String) {
         println("winrt-ccw: ${message()}")
     }
 }
+
+internal expect fun mayBeManagedComObject(pointer: RawAddress): Boolean
+internal expect fun tryUnwrapOwnedCompactManaged(pointer: RawAddress): Any?
+
+// External pointers can alias an authored object without carrying a Kotlin vtable.
+@kotlin.concurrent.Volatile
+internal var hasExternalAliases = false

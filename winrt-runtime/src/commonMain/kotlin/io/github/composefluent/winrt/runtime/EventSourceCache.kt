@@ -32,8 +32,13 @@ internal object EventSourceCache {
         }
         val weak = EventPublisher(obj).readWeakReference()
         if (PlatformAbi.isNull(weak)) return
-        val owner = createEventPublisherOwner(weak.asRawComPtr())
-        val candidate = ComWrappersSupport.withProjectionFailureCleanup(owner) { CacheEntry(owner) }
+        val raw = weak.asRawComPtr()
+        val candidate = ComWrappersSupport.withProjectionFailureCleanup(weak) {
+            if (ComThreadingSupport.isFreeThreaded(raw)) CacheEntry(raw) else null
+        } ?: run {
+            val owner = ComPtr.createForOwnedAbi(raw, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Standard)
+            ComWrappersSupport.withProjectionFailureCleanup(owner) { CacheEntry(owner) }
+        }
         val retired = ComWrappersSupport.withProjectionFailureCleanup<CacheEntry?>(candidate) {
             val key = PlatformAbi.pointerKey(EventPublisher(obj).pointer)
             withPublisher(key) { entry, alive ->
@@ -149,7 +154,10 @@ internal object EventSourceCache {
 
     // One weak interface per publisher. The entry itself owns the reference
     // and uses the same resolve lease and apartment checks as a standalone weak reference.
-    internal class CacheEntry(owner: ComPtr) : WeakReferenceReference(owner) {
+    internal class CacheEntry : WeakReferenceReference {
+        constructor(owner: ComPtr) : super(owner)
+        constructor(agileWeak: RawComPtr) : super(agileWeak)
+
         // The first admission supplies a detached marker. Keep it across all
         // state replacements, even after that original registration is gone.
         var identity: Any? = null
