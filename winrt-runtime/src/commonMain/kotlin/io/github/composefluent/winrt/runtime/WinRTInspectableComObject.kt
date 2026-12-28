@@ -843,32 +843,39 @@ internal class WinRTInspectableComObject private constructor(
         methodIndex: Int,
         method: WinRTInspectableMethodDefinition,
         rawArguments: List<Any?>,
-    ): Int = runCatching {
-        trace { "Invoke interface=$interfaceId methodIndex=$methodIndex runtimeClassName=$runtimeClassName" }
-        if (interfaceId == IID.IReferenceTrackerTarget) {
-            when (methodIndex) {
-                // The reference-tracker target ABI returns the current tracker
-                // reference count for AddRefFromReferenceTracker and
-                // ReleaseFromReferenceTracker.  CsWinRT uses the count to keep
-                // event sources alive while a tracker reference is held.
-                0 -> return@runCatching addTrackerReference()
-                1 -> return@runCatching releaseTrackerReference()
-                2 -> {
-                    state.setTrackerPeg(true)
-                    return@runCatching KnownHResults.S_OK.value
-                }
-                3 -> {
-                    state.setTrackerPeg(false)
-                    return@runCatching KnownHResults.S_OK.value
-                }
-            }
+    ): Int = try {
+        if (FeatureSwitches.traceCcw) traceInvocation(interfaceId, methodIndex)
+        if (interfaceId == IID.IReferenceTrackerTarget && methodIndex in 0..3) {
+            invokeReferenceTrackerMethod(methodIndex)
+        } else {
+            method.hostHandler?.invoke(this, managedValue, rawArguments)
+                ?: method.handler(managedValue, rawArguments)
         }
-        method.hostHandler?.invoke(this, managedValue, rawArguments)
-            ?: method.handler(managedValue, rawArguments)
-    }.getOrElse { error ->
+    } catch (error: Throwable) {
+        handleInvokeFailure(interfaceId, methodIndex, error)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun traceInvocation(interfaceId: Guid, methodIndex: Int) {
+        println("winrt-ccw: Invoke interface=$interfaceId methodIndex=$methodIndex runtimeClassName=$runtimeClassName")
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun invokeReferenceTrackerMethod(methodIndex: Int): Int = when (methodIndex) {
+        // The tracker ABI returns the current reference count for AddRef and Release.
+        0 -> addTrackerReference()
+        1 -> releaseTrackerReference()
+        else -> {
+            state.setTrackerPeg(methodIndex == 2)
+            KnownHResults.S_OK.value
+        }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun handleInvokeFailure(interfaceId: Guid, methodIndex: Int, error: Throwable): Int {
         trace { "Invoke failed interface=$interfaceId methodIndex=$methodIndex runtimeClassName=$runtimeClassName\n${error.stackTraceToString()}" }
         platformSetErrorInfo(error)
-        platformHResultFromThrowable(error).value
+        return platformHResultFromThrowable(error).value
     }
 
     private fun interfaceDefinition(interfaceOffset: Long): WinRTInspectableInterfaceDefinition {

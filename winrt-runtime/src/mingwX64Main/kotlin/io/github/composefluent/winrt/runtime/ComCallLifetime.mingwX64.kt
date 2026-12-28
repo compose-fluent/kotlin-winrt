@@ -12,6 +12,9 @@ import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_ptr_i
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_managed_owner_release
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_pointer_result
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_ptr
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_wide_result_word
+import kotlinx.cinterop.Vector128
 import kotlinx.cinterop.UShortVar
 import kotlin.native.internal.GCUnsafeCall
 import kotlin.reflect.KClass
@@ -42,7 +45,7 @@ internal actual inline fun endComCall(reference: ComObjectReference) =
 internal inline fun winRTNativeHResultNoArgs(instance: RawComPtr, slot: Int): Int =
     kotlin_winrt_invoke_no_args(instance.value.toULong(), slot)
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun throwNativeCallHResult(hr: Int): Nothing = throw ExceptionHelpers.exceptionFor(HResult(hr), "WinRT call")
 
 private inline fun checkedNoArgs(instance: RawComPtr, slot: Int) {
@@ -73,16 +76,59 @@ private inline fun <T> ComObjectReference.externalCall(call: (RawComPtr) -> T): 
 }
 
 @PublishedApi
+internal inline fun winRTNativeHResultWord(instance: RawComPtr, slot: Int, arg: Long): Int =
+    kotlin_winrt_invoke_ptr(instance.value.toULong(), slot, arg.toULong())
+
+@PublishedApi
+internal inline fun winRTNativeWideResultWord(instance: RawComPtr, slot: Int, arg: Long): Vector128 =
+    kotlin_winrt_wide_result_word(instance.value.toULong(), slot, arg.toULong())
+
+// A final Release can replace the thread's error info. Translate before ending the lease.
+private inline fun finishLease(owner: Any, hr: Int, end: () -> Unit) {
+    try {
+        if (hr < 0) throwNativeCallHResult(hr)
+    } finally {
+        try {
+            end()
+        } finally {
+            winRTKeepAlive(owner)
+        }
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun finishEmbeddedCallSlow(target: WinRTObjectBase<*>, hr: Int) =
+    finishLease(target, hr) { target.endFusedEmbeddedCall() }
+
+@RetainNativeEntry @NoNativeInline
+private fun finishEmbeddedCallSlow(reference: ComObjectReference, hr: Int) =
+    finishLease(reference, hr) { reference.endEmbeddedCall() }
+
+// The target has already lost the fused fast path. Lease the materialized
+// reference directly rather than entering another generated receiver dispatch.
+private inline fun <T> ComObjectReference.withFallbackPointer(call: (RawComPtr) -> T): T {
+    val state = beginCallWithState()
+    try {
+        return call(pointerForCallState(state))
+    } finally {
+        endCallWithState(state)
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun readPacked32Fallback(target: WinRTObjectBase<*>, slot: Int) =
+    target.nativeObject.withFallbackPointer { checkedPacked32(it, slot) }
+
+@PublishedApi
 internal fun winRTNativeReadPacked32(target: WinRTObjectBase<*>, slot: Int): Int {
     val bits = target.embeddedPointerBits
-    if (bits == 0L) return winRTNativeReadPacked32(target.nativeObject, slot)
+    if (bits == 0L) return readPacked32Fallback(target, slot)
     target.beginFusedEmbeddedCall()
-    try {
-        return checkedPacked32(RawComPtr(bits), slot)
-    } finally {
-        target.endFusedEmbeddedCall()
-        winRTKeepAlive(target)
-    }
+    val packed = winRTPackedResultNoArgs(RawComPtr(bits), slot)
+    val hr = winRTPackedScalarResultHResult(packed)
+    if (hr < 0 || !target.tryEndFusedEmbeddedCall()) finishEmbeddedCallSlow(target, hr)
+    winRTKeepAlive(target)
+    return packed.toInt()
 }
 
 @PublishedApi
@@ -90,29 +136,29 @@ internal fun winRTNativeReadPacked32(reference: ComObjectReference, slot: Int): 
     val raw = reference.embeddedCallPointer
     if (raw.value == 0L) return readPacked32Slow(reference, slot)
     reference.beginEmbeddedCall()
-    try {
-        return checkedPacked32(raw, slot)
-    } finally {
-        reference.endEmbeddedCall()
-        winRTKeepAlive(reference)
-    }
+    val packed = winRTPackedResultNoArgs(raw, slot)
+    val hr = winRTPackedScalarResultHResult(packed)
+    if (hr < 0 || !reference.tryEndEmbeddedCall()) finishEmbeddedCallSlow(reference, hr)
+    winRTKeepAlive(reference)
+    return packed.toInt()
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun readPacked32Slow(reference: ComObjectReference, slot: Int) =
     reference.externalCall { checkedPacked32(it, slot) }
+
+@RetainNativeEntry @NoNativeInline
+private fun writeI32Fallback(target: WinRTObjectBase<*>, slot: Int, value: Int) =
+    target.nativeObject.withFallbackPointer { checkedWriteI32(it, slot, value) }
 
 @PublishedApi
 internal fun winRTNativeWriteI32(target: WinRTObjectBase<*>, slot: Int, value: Int): Unit {
     val bits = target.embeddedPointerBits
-    if (bits == 0L) return winRTNativeWriteI32(target.nativeObject, slot, value)
+    if (bits == 0L) return writeI32Fallback(target, slot, value)
     target.beginFusedEmbeddedCall()
-    try {
-        return checkedWriteI32(RawComPtr(bits), slot, value)
-    } finally {
-        target.endFusedEmbeddedCall()
-        winRTKeepAlive(target)
-    }
+    val hr = kotlin_winrt_invoke_i32(bits.toULong(), slot, value)
+    if (hr < 0 || !target.tryEndFusedEmbeddedCall()) finishEmbeddedCallSlow(target, hr)
+    winRTKeepAlive(target)
 }
 
 @PublishedApi
@@ -120,29 +166,27 @@ internal fun winRTNativeWriteI32(reference: ComObjectReference, slot: Int, value
     val raw = reference.embeddedCallPointer
     if (raw.value == 0L) return writeI32Slow(reference, slot, value)
     reference.beginEmbeddedCall()
-    try {
-        return checkedWriteI32(raw, slot, value)
-    } finally {
-        reference.endEmbeddedCall()
-        winRTKeepAlive(reference)
-    }
+    val hr = kotlin_winrt_invoke_i32(raw.value.toULong(), slot, value)
+    if (hr < 0 || !reference.tryEndEmbeddedCall()) finishEmbeddedCallSlow(reference, hr)
+    winRTKeepAlive(reference)
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun writeI32Slow(reference: ComObjectReference, slot: Int, value: Int) =
     reference.externalCall { checkedWriteI32(it, slot, value) }
+
+@RetainNativeEntry @NoNativeInline
+private fun invokeNoArgsFallback(target: WinRTObjectBase<*>, slot: Int) =
+    target.nativeObject.withFallbackPointer { checkedNoArgs(it, slot) }
 
 @PublishedApi
 internal fun winRTNativeInvokeNoArgs(target: WinRTObjectBase<*>, slot: Int): Unit {
     val bits = target.embeddedPointerBits
-    if (bits == 0L) return winRTNativeInvokeNoArgs(target.nativeObject, slot)
+    if (bits == 0L) return invokeNoArgsFallback(target, slot)
     target.beginFusedEmbeddedCall()
-    try {
-        return checkedNoArgs(RawComPtr(bits), slot)
-    } finally {
-        target.endFusedEmbeddedCall()
-        winRTKeepAlive(target)
-    }
+    val hr = winRTNativeHResultNoArgs(RawComPtr(bits), slot)
+    if (hr < 0 || !target.tryEndFusedEmbeddedCall()) finishEmbeddedCallSlow(target, hr)
+    winRTKeepAlive(target)
 }
 
 @PublishedApi
@@ -150,19 +194,16 @@ internal fun winRTNativeInvokeNoArgs(reference: ComObjectReference, slot: Int): 
     val raw = reference.embeddedCallPointer
     if (raw.value == 0L) return invokeNoArgsSlow(reference, slot)
     reference.beginEmbeddedCall()
-    try {
-        return checkedNoArgs(raw, slot)
-    } finally {
-        reference.endEmbeddedCall()
-        winRTKeepAlive(reference)
-    }
+    val hr = winRTNativeHResultNoArgs(raw, slot)
+    if (hr < 0 || !reference.tryEndEmbeddedCall()) finishEmbeddedCallSlow(reference, hr)
+    winRTKeepAlive(reference)
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun invokeNoArgsSlow(reference: ComObjectReference, slot: Int) =
     reference.externalCall { checkedNoArgs(it, slot) }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun throwOwnedStringFailure(hr: Int, handle: Long): Nothing {
     try {
         throwNativeCallHResult(hr)
@@ -171,7 +212,7 @@ private fun throwOwnedStringFailure(hr: Int, handle: Long): Nothing {
     }
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun consumeNonEmptyOwnedHString(handle: Long): String {
     try {
         val length = (readNativeWord(handle) ushr 32).toInt()
@@ -221,11 +262,11 @@ internal fun winRTNativeReadOwnedString(target: WinRTObjectBase<*>, slot: Int): 
     return if (handle == 0L) "" else consumeNonEmptyOwnedHString(handle)
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun finishOwnedStringCall(target: WinRTObjectBase<*>, hr: Int, handle: Long) =
     finishStringLease(target, hr, handle) { target.endFusedEmbeddedCall() }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun readOwnedStringSlow(target: WinRTObjectBase<*>, slot: Int): String =
     winRTNativeReadOwnedString(target.nativeObject, slot)
 
@@ -242,11 +283,11 @@ internal fun winRTNativeReadOwnedString(reference: ComObjectReference, slot: Int
     return if (handle == 0L) "" else consumeNonEmptyOwnedHString(handle)
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun finishOwnedStringCall(reference: ComObjectReference, hr: Int, handle: Long) =
     finishStringLease(reference, hr, handle) { reference.endEmbeddedCall() }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun readOwnedStringSlow(reference: ComObjectReference, slot: Int): String =
     reference.externalCall { consumeOwnedHString(RawAddress(readStringHandle(it.value, slot))) }
 
@@ -258,12 +299,12 @@ internal fun winRTNativeReadOwnedTypeName(target: WinRTObjectBase<*>, slot: Int)
     return try {
         readOwnedTypeNameForActiveCall(RawComPtr(bits), slot)
     } finally {
-        target.endFusedEmbeddedCall()
+        if (!target.tryEndFusedEmbeddedCall()) finishEmbeddedCallSlow(target, 0)
         winRTKeepAlive(target)
     }
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun readOwnedTypeNameSlow(target: WinRTObjectBase<*>, slot: Int): KClass<*>? =
     winRTNativeReadOwnedTypeName(target.nativeObject, slot)
 
@@ -275,12 +316,12 @@ internal fun winRTNativeReadOwnedTypeName(reference: ComObjectReference, slot: I
     return try {
         readOwnedTypeNameForActiveCall(RawComPtr(bits), slot)
     } finally {
-        reference.endEmbeddedCall()
+        if (!reference.tryEndEmbeddedCall()) finishEmbeddedCallSlow(reference, 0)
         winRTKeepAlive(reference)
     }
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun readOwnedTypeNameSlow(reference: ComObjectReference, slot: Int): KClass<*>? =
     reference.externalCall { readOwnedTypeNameForActiveCall(it, slot) }
 
@@ -300,7 +341,6 @@ internal actual fun tryUnwrapOwnedCompactManaged(pointer: RawAddress): Any? {
 // The receiver outlives argument preparation and cleanup. Resolve its current
 // apartment only after the argument is ready, as in the expanded recipe.
 @PublishedApi
-@RetainNativeEntry @NoNativeInline
 internal fun winRTNativeInvokeInspectableI32(receiver: ComObjectReference, slot: Int, value: Any?, arg: Int) {
     val state = receiver.beginCallWithState()
     try {
@@ -313,7 +353,7 @@ internal fun winRTNativeInvokeInspectableI32(receiver: ComObjectReference, slot:
                 else -> borrowManagedInspectableNative(value)
             }
             if (lease == null && value != null && address.value == 0L) {
-                owned = WinRTObjectMarshaller.createInputMarshaler(value)
+                owned = createInspectableInputSlow(value)
                 address = owned.abi
             }
             val active = receiver.pointerForCallState(state)
@@ -326,4 +366,94 @@ internal fun winRTNativeInvokeInspectableI32(receiver: ComObjectReference, slot:
     } finally {
         receiver.endCallWithState(state)
     }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun createInspectableInputSlow(value: Any) = WinRTObjectMarshaller.createInputMarshaler(value)
+
+@PublishedApi
+internal fun winRTNativeInvokeInspectable(target: WinRTObjectBase<*>, slot: Int, value: Any?) {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return invokeInspectableFallback(target, slot, value)
+    target.beginFusedEmbeddedCall()
+    try {
+        invokeInspectableInput(slot, value, { bits }) { invokeBoxedInspectable(bits, slot, it) }
+    } finally {
+        if (!target.tryEndFusedEmbeddedCall()) finishEmbeddedCallSlow(target, 0)
+        winRTKeepAlive(target)
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun invokeInspectableFallback(target: WinRTObjectBase<*>, slot: Int, value: Any?) =
+    winRTNativeInvokeInspectable(target.nativeObject, slot, value)
+
+@PublishedApi
+internal fun winRTNativeInvokeInspectable(reference: ComObjectReference, slot: Int, value: Any?) {
+    val bits = reference.embeddedCallPointer.value
+    if (bits == 0L) return invokeInspectableExternal(reference, slot, value)
+    reference.beginEmbeddedCall()
+    try {
+        invokeInspectableInput(slot, value, { bits }) { invokeBoxedInspectable(bits, slot, it) }
+    } finally {
+        if (!reference.tryEndEmbeddedCall()) finishEmbeddedCallSlow(reference, 0)
+        winRTKeepAlive(reference)
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun invokeInspectableExternal(reference: ComObjectReference, slot: Int, value: Any?) {
+    val state = reference.beginExternalReferenceCall()
+    try {
+        invokeInspectableInput(slot, value, { reference.externalCallPointer(state).value }) {
+            invokeMarshaledInspectable(slot, it) { reference.externalCallPointer(state).value }
+        }
+    } finally {
+        reference.endCallWithState(state)
+    }
+}
+
+private inline fun invokeInspectableInput(
+    slot: Int, value: Any?, receiver: () -> Long, boxed: (Any) -> Unit,
+) {
+    if (value == null) return checkedInspectable(receiver(), slot, 0L)
+    val input = tryBeginInspectableInput(value)
+    if (input != null) {
+        try {
+            val address = if (input is WinRTObjectBase<*>) input.embeddedPointerBits else inspectableInputPointer(input).value
+            checkedInspectable(receiver(), slot, address)
+        } finally {
+            if (input is WinRTObjectBase<*> && input.tryEndFusedEmbeddedCall()) winRTKeepAlive(input)
+            else endInspectableInput(input)
+        }
+        return
+    }
+    val borrowed = borrowManagedInspectableNative(value)
+    if (borrowed.value != 0L) {
+        try {
+            checkedInspectable(receiver(), slot, borrowed.value)
+        } finally {
+            winRTKeepAlive(value)
+        }
+    } else {
+        boxed(value)
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun invokeBoxedInspectable(bits: Long, slot: Int, value: Any) =
+    invokeMarshaledInspectable(slot, value) { bits }
+
+private inline fun invokeMarshaledInspectable(slot: Int, value: Any, receiver: () -> Long) {
+    val owned = createInspectableInputSlow(value)
+    try {
+        checkedInspectable(receiver(), slot, owned.abi.value)
+    } finally {
+        owned.close()
+    }
+}
+
+private inline fun checkedInspectable(bits: Long, slot: Int, input: Long) {
+    val hr = kotlin_winrt_invoke_ptr(bits.toULong(), slot, input.toULong())
+    if (hr < 0) throwNativeCallHResult(hr)
 }

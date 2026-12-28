@@ -173,6 +173,18 @@ static inline kotlin_winrt_query_result kotlin_winrt_pointer_result(uint64_t add
     return (kotlin_winrt_query_result){ (uint64_t)(uintptr_t)value, (uint32_t)hr };
 }
 
+/* Win64 integer/address arguments use RDX. A narrow result writes only
+ * the low bytes of the zeroed word addressed by R8. */
+static inline kotlin_winrt_query_result kotlin_winrt_wide_result_word(
+    uint64_t address, int32_t slot, uint64_t arg) {
+    typedef int32_t (__stdcall *wide_word_fn)(void*, uint64_t, uint64_t*);
+    void* object = (void*)(uintptr_t)address;
+    void** vtable = *(void***)object;
+    uint64_t value = 0;
+    int32_t hr = ((wide_word_fn)vtable[slot])(object, arg, &value);
+    return (kotlin_winrt_query_result){ value, (uint32_t)hr };
+}
+
 /* GetAt writes a pointer or a closed scalar of at most eight bytes on Win64. */
 static inline kotlin_winrt_query_result kotlin_winrt_indexed_word_result(
     uint64_t address, int32_t slot, uint32_t index) {

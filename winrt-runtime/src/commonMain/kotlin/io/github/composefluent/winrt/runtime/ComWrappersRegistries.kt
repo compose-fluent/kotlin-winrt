@@ -67,23 +67,29 @@ internal object RcwProjectionFactoryRegistry {
     fun resolveDynamicProjectionPlan(runtimeClassName: String?): DynamicRcwProjectionPlan? {
         if (runtimeClassName.isNullOrEmpty()) return null
         return dynamicProjectionPlans.getOrResolve(runtimeClassName) {
-            if (runtimeClassName.isBlank()) return@getOrResolve null
-            projectionTypeDirectory?.ensureName(runtimeClassName)
-            val factory = runtimeClassFactories[runtimeClassName]
-            val valuePlan = if (factory == null) WinRTValueBoxing.resolveRuntimeClassProjectionPlan(runtimeClassName) else null
-            if (factory == null && valuePlan == null) {
-                // Erased pairs have no registered factory. Preserve their ordinary raw RCW
-                // projection, including loser disposal, only for an exact closed signature.
-                val iid = closedPairIid(runtimeClassName) ?: return@getOrResolve null
-                return@getOrResolve DynamicRcwProjectionPlan(ClosedPairFactory(iid), null)
-            }
-            DynamicRcwProjectionPlan(
-                factory = factory,
-                valuePlan = valuePlan,
-            )
+            resolveDynamicProjectionPlanSlow(runtimeClassName)
         }
     }
 
+    @RetainNativeEntry @NoNativeInline
+    private fun resolveDynamicProjectionPlanSlow(runtimeClassName: String): DynamicRcwProjectionPlan? {
+        if (runtimeClassName.isBlank()) return null
+        projectionTypeDirectory?.ensureName(runtimeClassName)
+        val factory = runtimeClassFactories[runtimeClassName]
+        val valuePlan = if (factory == null) WinRTValueBoxing.resolveRuntimeClassProjectionPlan(runtimeClassName) else null
+        if (factory == null && valuePlan == null) {
+            // Erased pairs have no registered factory. Preserve their ordinary raw RCW
+            // projection, including loser disposal, only for an exact closed signature.
+            val iid = closedPairIid(runtimeClassName) ?: return null
+            return DynamicRcwProjectionPlan(ClosedPairFactory(iid), null)
+        }
+        return DynamicRcwProjectionPlan(
+            factory = factory,
+            valuePlan = valuePlan,
+        )
+    }
+
+    @RetainNativeEntry @NoNativeInline
     private fun closedPairIid(name: String): Guid? {
         val prefix = "Windows.Foundation.Collections.IKeyValuePair`2<"
         if (!name.startsWith(prefix) || !name.endsWith('>')) return null
@@ -408,7 +414,8 @@ internal class CcwRegistrationResolution internal constructor(
 private val defaultInspectableInterfaces =
     listOf(WinRTInspectableInterfaceDefinition(IID.IInspectable, methods = emptyList()))
 
-internal expect fun ccwImplementationType(value: Any): KClass<*>
+// Null means that obtaining the dynamic class itself requires a slow lookup.
+internal expect fun ccwImplementationType(value: Any): KClass<*>?
 
 internal object CcwFactoryRegistry {
     private val ccwRegistrations = ConcurrentCacheMap<KClass<*>, CcwRegistrationSource>()
@@ -448,7 +455,15 @@ internal object CcwFactoryRegistry {
     fun findRegistration(value: Any): CcwRegistrationResolution {
         val implementationType = ccwImplementationType(value)
         val last = lastResolved.value
-        if (last.type === implementationType) return checkNotNull(last.resolution)
+        if (implementationType != null && last.type === implementationType) last.resolution?.let { return it }
+        return findRegistrationSlow(value, implementationType, last)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun findRegistrationSlow(
+        value: Any, cachedType: KClass<*>?, last: LastRegistration,
+    ): CcwRegistrationResolution {
+        val implementationType = cachedType ?: value::class
         // A late registration can change the implemented interface set. Retry an
         // in-flight miss that crossed that boundary; a hit already has its layout.
         val resolved = resolvedRegistrations.getOrResolveCurrent(implementationType) {

@@ -461,6 +461,7 @@ open class WinRTEvent<T : Any> private constructor(
             update(map) { lock.outsideEventBookkeeping { map.insert(handler, token) } }
         }
 
+        @RetainNativeEntry @NoNativeInline
         fun tokenForRemoval(handler: T): EventRegistrationToken? {
             val entries = smallPending
             if (entries != null && hasIdentityEventHandlerEquality(handler)) {

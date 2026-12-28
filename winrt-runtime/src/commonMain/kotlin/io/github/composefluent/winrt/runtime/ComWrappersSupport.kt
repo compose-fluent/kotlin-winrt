@@ -364,6 +364,13 @@ object ComWrappersSupport {
             }
         }
 
+        return createUncachedRcw(pointer, staticallyDeterminedType, tryUseCache, directPointerKey)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun createUncachedRcw(
+        pointer: RawAddress, staticallyDeterminedType: WinRTTypeHandle?, tryUseCache: Boolean, directPointerKey: Long,
+    ): Any? {
         val pointerKey = rcwCacheKey(pointer)
         // If QI returned the same address, the direct lookup already checked this key.
         // publishRcw still resolves a competing publication after construction.
@@ -560,13 +567,21 @@ object ComWrappersSupport {
         }
         // The plan selects either a factory or a value reader. Only a miss returns ownership.
         if (plan?.valuePlan != null) {
-            withProjectionFailureCleanup(pointer) { learnPropertyTable(pointer, pointerKey, plan.valuePlan.referenceCode) }
+            projectDynamicValue(pointer, pointerKey, plan.valuePlan)?.let { return it }
         }
-        plan?.valuePlan?.projectOwnedOrReturnOnMiss(pointer)?.let { return it }
         return createOwnedInspectableWrapper(
             pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache,
             staticType = null, typeId = null, dynamicFactory = plan?.factory,
         )
+    }
+
+    // Boxed values reaching this point missed the primary interface cache.
+    @RetainNativeEntry @NoNativeInline
+    private fun projectDynamicValue(
+        pointer: RawAddress, pointerKey: Long, plan: WinRTValueBoxing.RuntimeClassProjectionPlan,
+    ): Any? {
+        withProjectionFailureCleanup(pointer) { learnPropertyTable(pointer, pointerKey, plan.referenceCode) }
+        return plan.projectOwnedOrReturnOnMiss(pointer)
     }
 
     // Keep the original input's direct and canonical keys across interface tear-offs.
@@ -1420,22 +1435,41 @@ object ComWrappersSupport {
                 if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
                 return candidate
             }
-            if (discardLoser || canOwn) {
-                val winner = findCachedRcw(pointerKey, staticallyDeterminedType)
-                if (discardLoser && winner != null && winner !== candidate &&
-                    (expectedRuntimeClass == null || expectedRuntimeClass.isInstance(winner))
-                ) {
-                    if (fused != null) fused.closeFusedEmbeddedIfUnpublished() else incoming!!.close()
-                    if (directPointerKey != pointerKey) rcwCache[directPointerKey] = winner
-                    return winner
-                }
-                if (winner == null && canOwn && rcwCache.tryPublishOwnedAgileObject(pointerKey, candidate)) {
-                    if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
-                    return candidate
-                }
-            }
-            if (fused != null) fused.persistFusedIfUnpublished() else incoming!!.persistUnpublishedEmbeddedRegistration()
+            return publishContendedRcw(candidate, pointerKey, directPointerKey, staticallyDeterminedType,
+                expectedRuntimeClass, incoming, discardLoser, fused, canOwn)
         }
+        return publishOtherRcw(candidate, pointerKey, directPointerKey, staticallyDeterminedType, expectedRuntimeClass)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun publishContendedRcw(
+        candidate: Any, pointerKey: Long, directPointerKey: Long, staticallyDeterminedType: WinRTTypeHandle?,
+        expectedRuntimeClass: KClass<*>?, incoming: ComObjectReference?, discardLoser: Boolean,
+        fused: WinRTObjectBase<*>?, canOwn: Boolean,
+    ): Any {
+        if (discardLoser || canOwn) {
+            val winner = findCachedRcw(pointerKey, staticallyDeterminedType)
+            if (discardLoser && winner != null && winner !== candidate &&
+                (expectedRuntimeClass == null || expectedRuntimeClass.isInstance(winner))
+            ) {
+                if (fused != null) fused.closeFusedEmbeddedIfUnpublished() else incoming!!.close()
+                if (directPointerKey != pointerKey) rcwCache[directPointerKey] = winner
+                return winner
+            }
+            if (winner == null && canOwn && rcwCache.tryPublishOwnedAgileObject(pointerKey, candidate as IWinRTObject)) {
+                if (directPointerKey != pointerKey) rcwCache[directPointerKey] = candidate
+                return candidate
+            }
+        }
+        if (fused != null) fused.persistFusedIfUnpublished() else incoming!!.persistUnpublishedEmbeddedRegistration()
+        return publishOtherRcw(candidate, pointerKey, directPointerKey, staticallyDeterminedType, expectedRuntimeClass)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun publishOtherRcw(
+        candidate: Any, pointerKey: Long, directPointerKey: Long, staticallyDeterminedType: WinRTTypeHandle?,
+        expectedRuntimeClass: KClass<*>?,
+    ): Any {
         if (supportsConditionalRcwPublication) {
             return publishRcwConditionally(candidate, pointerKey, directPointerKey, staticallyDeterminedType, expectedRuntimeClass)
         }
@@ -2097,6 +2131,7 @@ object ComWrappersSupport {
         return acquireOtherOwnedCcw(value, iidLow, iidHigh)
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun acquireOtherOwnedCcw(value: Any, iidLow: Long, iidHigh: Long): RawAddress =
         withMarshalingTarget(value, { Guid.fromAbiWords(iidLow, iidHigh) }, declaredReferenceArrayElementType = null,
             fromMarshaler = { it.acquireOwnedAbiAndClose() },
@@ -2296,11 +2331,16 @@ object ComWrappersSupport {
                 return fresh
             }
         } catch (failure: Throwable) {
-            if (linked) ManagedProjectionCcwRegistry.release(fresh) else fresh.releaseCacheRoots()
+            rollbackCompactOwner(fresh, linked)
             throw failure
         }
-        ManagedProjectionCcwRegistry.release(fresh)
+        rollbackCompactOwner(fresh, true)
         return null
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun rollbackCompactOwner(fresh: CompactCallOwner, linked: Boolean) {
+        if (linked) ManagedProjectionCcwRegistry.release(fresh) else fresh.releaseCacheRoots()
     }
 
     @OptIn(ExperimentalAtomicApi::class)

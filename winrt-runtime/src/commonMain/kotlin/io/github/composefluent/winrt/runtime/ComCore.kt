@@ -269,37 +269,49 @@ internal sealed class ComPtr private constructor(
      * Non-agile, tracked, aggregated, or context-unclassified references keep their ComPtr path.
      */
     internal fun tryAcquireScopedQueryInterfaceLease(interfaceId: Guid): AbiReferenceLease<AutoCloseable>? {
-        return withCallPointer { activePointer ->
-            if (!canUseScopedQueryInterfaceLease) return null
+        if (eagerSupport != null) return acquireExternalScopedLease(interfaceId)
+        try {
+            beginCompactCall()
             try {
-                val scopedPointer = queryScopedInterfaceAbi(activePointer, interfaceId)
-                var cleanup: ScopedComReferenceCleanup? = null
-                var transferred = false
-                try {
-                    val releaseState = ScopedComReferenceCleanup(scopedPointer)
-                    cleanup = releaseState
-                    var registration: AutoCloseable? = null
-                    val lease = AbiReferenceLeaseSupport.create<AutoCloseable>(
-                        abi = scopedPointer,
-                        cleanup = {
-                            try {
-                                registration?.close() ?: releaseState.close()
-                            } finally {
-                                winRTKeepAlive(this)
-                            }
-                        },
-                    )
-                    // The Cleaner action owns only releaseState, never its lease target/registration.
-                    registration = scopedReferenceFinalizationHook.create(releaseState::close)
-                    transferred = true
-                    return lease
-                } finally {
-                    if (!transferred) {
-                        cleanup?.close() ?: WinRTPlatformApi.releaseRaw(scopedPointer)
-                    }
-                }
+                return acquireActiveScopedLease(pointerForActiveCall(), interfaceId)
             } finally {
-                winRTKeepAlive(this)
+                endCompactCall()
+            }
+        } finally {
+            winRTKeepAlive(this)
+        }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun acquireExternalScopedLease(interfaceId: Guid): AbiReferenceLease<AutoCloseable>? =
+        withCallPointer { acquireActiveScopedLease(it, interfaceId) }
+
+    private fun acquireActiveScopedLease(activePointer: RawComPtr, interfaceId: Guid): AbiReferenceLease<AutoCloseable>? {
+        if (!canUseScopedQueryInterfaceLease) return null
+        val scopedPointer = queryScopedInterfaceAbi(activePointer, interfaceId)
+        var cleanup: ScopedComReferenceCleanup? = null
+        var transferred = false
+        try {
+            val releaseState = ScopedComReferenceCleanup(scopedPointer)
+            cleanup = releaseState
+            var registration: AutoCloseable? = null
+            val lease = AbiReferenceLeaseSupport.create<AutoCloseable>(
+                abi = scopedPointer,
+                cleanup = {
+                    try {
+                        registration?.close() ?: releaseState.close()
+                    } finally {
+                        winRTKeepAlive(this)
+                    }
+                },
+            )
+            // The Cleaner action owns only releaseState, never its lease target/registration.
+            registration = scopedReferenceFinalizationHook.create(releaseState::close)
+            transferred = true
+            return lease
+        } finally {
+            if (!transferred) {
+                cleanup?.close() ?: WinRTPlatformApi.releaseRaw(scopedPointer)
             }
         }
     }

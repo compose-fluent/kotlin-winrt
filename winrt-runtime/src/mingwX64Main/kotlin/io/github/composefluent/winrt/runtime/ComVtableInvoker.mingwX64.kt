@@ -921,7 +921,6 @@ internal inline fun winRTWideResultNoArgs(instance: RawComPtr, slot: Int): Vecto
 // Keep both COM calls and error translation in one shared frame. The caller
 // still leases its receiver through the metadata-selected scalar decoder.
 @PublishedApi
-@RetainNativeEntry @NoNativeInline
 internal fun winRTCheckedReferenceResultNoArgs(instance: RawComPtr, slot: Int): Vector128 {
     val result = kotlin_winrt_reference_result_no_args(instance.value.toULong(), slot)
     val hr = result.getIntAt(2)

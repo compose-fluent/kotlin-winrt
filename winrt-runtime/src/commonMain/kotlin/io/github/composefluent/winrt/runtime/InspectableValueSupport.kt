@@ -142,6 +142,11 @@ internal fun tryProjectInspectableValue(
         }
     }
 
+    return projectUnknownInspectableValue(inspectable)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun projectUnknownInspectableValue(inspectable: IInspectableReference): Any? {
     WinRTPropertyValueProjection.tryFromBorrowedAbi(inspectable.pointer.asRawAddress())?.let { return it }
     WinRTValueBoxing.tryProjectInspectableReference(inspectable)?.let { return it }
     WinRTValueBoxing.tryProjectInspectableReferenceArray(inspectable)?.let { return it }

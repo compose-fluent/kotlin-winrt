@@ -356,6 +356,7 @@ internal expect fun winRTCreateReferenceScalarResultRecipeThunk(
 
 /** Capture the failing call's error information before a reentrant Release can replace it. */
 @PublishedApi
+@RetainNativeEntry @NoNativeInline
 internal fun winRTCheckReferenceScalarResultFailure(pointerBits: Long, hResult: Int) {
     if (hResult >= 0) return
     try {

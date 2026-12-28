@@ -78,6 +78,39 @@ private var reentrantWideInstance: Long = 0L
 
 class Win64ComRecipeThunkTest {
     @Test
+    fun directWordsPreservePointerBitsShortWritesAndFailureStatus() {
+        withFakeComObject(
+            staticCFunction(::registerStructWordTarget).reinterpret<COpaque>(),
+            staticCFunction(::narrowWordTarget).reinterpret<COpaque>(),
+            staticCFunction(::pointerWordTarget).reinterpret<COpaque>(),
+        ) { instance ->
+            assertEquals((outerValue xor (outerValue ushr 32)).toInt(),
+                winRTNativeHResultWord(instance, 0, outerValue))
+            val narrow = winRTNativeWideResultWord(instance, 1, -1)
+            assertEquals(255L, narrow.getLongAt(0))
+            assertEquals(packedHResult, narrow.getIntAt(2))
+            val pointer = winRTNativeWideResultWord(instance, 2, instance.value)
+            assertEquals(instance.value, pointer.getLongAt(0))
+            assertEquals(KnownHResults.E_FAIL.value, pointer.getIntAt(2))
+        }
+    }
+
+    @Test
+    fun scopedStringFramesReuseDistinctOverflowSlotsInStackOrder() {
+        fun acquire(): List<RawAddress> {
+            val frames = mutableListOf<RawAddress>()
+            try {
+                repeat(19) { frames += acquireScopedNativeHStringFrame() }
+                assertEquals(frames.size, frames.toSet().size)
+                return frames
+            } finally {
+                frames.asReversed().forEach { releaseScopedNativeHStringFrame(it) }
+            }
+        }
+        assertEquals(acquire(), acquire())
+    }
+
+    @Test
     fun inspectableInt32CallKeepsReceiverLeasedDuringFailedCallback() {
         val iid = Guid("dc4e04f9-466c-45bb-abd2-43f92c29f776")
         lateinit var receiver: ComObjectReference
@@ -497,6 +530,18 @@ class Win64ComRecipeThunkTest {
             assertEquals(1, winRTPackedScalarResultInt8(packed).toInt())
         }
     }
+}
+
+private fun narrowWordTarget(instance: COpaquePointer?, word: Byte, out: CPointer<ByteVar>?): Int {
+    if (instance == null || out == null) return -1
+    out.pointed.value = word
+    return packedHResult
+}
+
+private fun pointerWordTarget(instance: COpaquePointer?, word: COpaquePointer?, out: CPointer<COpaquePointerVar>?): Int {
+    if (instance == null || out == null) return -1
+    out.pointed.value = word
+    return KnownHResults.E_FAIL.value
 }
 
 private fun registerStructWordTarget(instance: COpaquePointer?, word: Long): Int =

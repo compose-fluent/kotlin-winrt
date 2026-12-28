@@ -68,6 +68,14 @@ internal object ActivationFactoryReferenceSupport {
     ): IInspectableReference? {
         tryActivateDefaultInstance(factory, interfaceId, marshalingType, unpublished, target)?.let { return it }
         if (target?.hasInitializedNativeObject == true) return null
+        return activateOtherInstance(factory, interfaceId, marshalingType, target, unpublished)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun activateOtherInstance(
+        factory: ActivationFactoryReference, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+        target: WinRTObjectBase<*>?, unpublished: Boolean,
+    ): IInspectableReference? {
         val activated = activateOwnedInspectable(factory)
         try {
             return withQueryInterfaceResult(activated, interfaceId) { hr, pointer ->

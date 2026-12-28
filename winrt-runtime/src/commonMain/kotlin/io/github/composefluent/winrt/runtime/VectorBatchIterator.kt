@@ -39,6 +39,7 @@ internal class VectorBatchIterator<T>(
         offset = 0
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun readBatch(): List<T> {
         val layout = adapter.elementAbiLayout
         val bytes = layout.byteSize * CAPACITY

@@ -235,3 +235,119 @@ internal actual fun invokeLiteralHString(bits: Long, slot: Int, input: Long) {
     val hr = winRTJvmInvokePtr(RawComPtr(bits), slot, input)
     if (hr < 0) throwCallFailure(hr)
 }
+
+@PublishedApi
+internal fun winRTJvmInvokeInspectable(target: WinRTObjectBase<*>, slot: Int, value: Any?) {
+    val bits = target.embeddedPointerBits
+    if (bits == 0L) return invokeInspectableFallback(target, slot, value)
+    invokeEmbeddedInspectable(target, bits, slot, value)
+}
+
+private fun invokeInspectableFallback(target: WinRTObjectBase<*>, slot: Int, value: Any?) =
+    winRTJvmInvokeInspectable(target.nativeObject, slot, value)
+
+private fun invokeEmbeddedInspectable(target: WinRTObjectBase<*>, bits: Long, slot: Int, value: Any?) {
+    target.beginFusedEmbeddedCall()
+    try {
+        invokeInspectableInput(bits, slot, value)
+    } finally {
+        target.finishEmbeddedJvm()
+    }
+}
+
+@PublishedApi
+internal fun winRTJvmInvokeInspectable(reference: ComObjectReference, slot: Int, value: Any?) {
+    val bits = reference.embeddedCallPointer.value
+    if (bits == 0L) return invokeInspectableExternal(reference, slot, value)
+    invokeEmbeddedInspectable(reference, bits, slot, value)
+}
+
+private fun invokeEmbeddedInspectable(reference: ComObjectReference, bits: Long, slot: Int, value: Any?) {
+    reference.beginEmbeddedCall()
+    try {
+        invokeInspectableInput(bits, slot, value)
+    } finally {
+        reference.finishEmbeddedJvm()
+    }
+}
+
+private fun invokeInspectableExternal(reference: ComObjectReference, slot: Int, value: Any?) {
+    val state = reference.beginExternalReferenceCall()
+    try {
+        withInspectableInput(value) { checkedInspectable(reference.externalCallPointer(state).value, slot, it) }
+    } finally {
+        reference.endExternalReferenceCall(state)
+    }
+}
+
+private fun invokeInspectableInput(bits: Long, slot: Int, value: Any?) {
+    if (value == null) return checkedInspectable(bits, slot, 0L)
+    invokeNonNullInspectable(bits, slot, value)
+}
+
+private fun invokeNonNullInspectable(bits: Long, slot: Int, value: Any) {
+    val lease = tryBeginInspectableInput(value) ?: return invokeManagedInspectable(bits, slot, value)
+    invokeLeasedInspectable(bits, slot, lease)
+}
+
+private fun invokeLeasedInspectable(bits: Long, slot: Int, lease: Any) {
+    try {
+        checkedInspectable(bits, slot, inspectableInputPointer(lease).value)
+    } finally {
+        endInspectableInput(lease)
+    }
+}
+
+private fun invokeManagedInspectable(bits: Long, slot: Int, value: Any) {
+    val borrowed = borrowInspectable(value)
+    if (borrowed == 0L) return invokeMarshaledInspectable(bits, slot, value)
+    invokeBorrowedInspectable(bits, slot, borrowed, value)
+}
+
+private fun invokeBorrowedInspectable(bits: Long, slot: Int, borrowed: Long, value: Any) {
+    try {
+        checkedInspectable(bits, slot, borrowed)
+    } finally {
+        java.lang.ref.Reference.reachabilityFence(value)
+    }
+}
+
+private fun borrowInspectable(value: Any): Long =
+    if (value is WinRTManagedProjectionLifetimeOwner) borrowLifetimeOwner(value)
+    else borrowOtherInspectable(value)
+
+@OptIn(InternalWinRTApi::class)
+private fun borrowLifetimeOwner(value: WinRTManagedProjectionLifetimeOwner): Long {
+    val slot = value.winRTReadManagedProjectionBinding()
+    return if (slot is CompactCallOwner) slot.borrowInspectable().value else borrowOtherInspectable(value, slot).value
+}
+
+private fun borrowOtherInspectable(value: Any): Long = tryBorrowWinRTManagedInspectableAbi(value).value
+
+private fun invokeMarshaledInspectable(bits: Long, slot: Int, value: Any) {
+    val owned = WinRTObjectMarshaller.createInputMarshaler(value)
+    try {
+        checkedInspectable(bits, slot, owned.abi.value)
+    } finally {
+        owned.close()
+    }
+}
+
+private fun checkedInspectable(bits: Long, slot: Int, input: Long) {
+    val hr = winRTJvmInvokePtr(RawComPtr(bits), slot, input)
+    if (hr < 0) throwCallFailure(hr)
+}
+
+private inline fun withInspectableInput(value: Any?, call: (Long) -> Unit) {
+    if (value == null) return call(0L)
+    val lease = tryBeginInspectableInput(value)
+    var owned: WinRTObjectMarshaler? = null
+    try {
+        val address = if (lease != null) inspectableInputPointer(lease).value else borrowInspectable(value)
+        if (lease == null && address == 0L) owned = WinRTObjectMarshaller.createInputMarshaler(value)
+        call(owned?.abi?.value ?: address)
+    } finally {
+        if (lease != null) endInspectableInput(lease) else owned?.close()
+        winRTKeepAlive(value)
+    }
+}

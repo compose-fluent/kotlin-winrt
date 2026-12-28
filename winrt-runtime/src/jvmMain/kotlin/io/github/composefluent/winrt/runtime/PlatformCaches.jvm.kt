@@ -676,4 +676,4 @@ private object CcwImplementationTypes : ClassValue<KClass<*>>() {
     override fun computeValue(type: Class<*>): KClass<*> = type.kotlin
 }
 
-internal actual fun ccwImplementationType(value: Any): KClass<*> = CcwImplementationTypes.get(value.javaClass)
+internal actual fun ccwImplementationType(value: Any): KClass<*>? = CcwImplementationTypes.get(value.javaClass)

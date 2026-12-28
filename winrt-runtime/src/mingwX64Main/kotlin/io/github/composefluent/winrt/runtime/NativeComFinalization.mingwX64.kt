@@ -40,6 +40,7 @@ internal fun createNativeComCleanupRegistration(action: () -> Unit): Any =
 // Each GC notification needs its own Cleaner, but successive notifications can
 // retain the same action. Keep the exception boundary used by stdlib createCleaner.
 internal abstract class NativePostGcAction : () -> Unit {
+    @RetainNativeEntry @NoNativeInline
     fun schedule() {
         createNativeComCleanupRegistration(this)
     }
@@ -65,6 +66,7 @@ internal fun createNativeComPtrCleaner(support: RawComObjectReferenceSupport): A
         createNativeComCleanupRegistration(support)
     }
 
+@RetainNativeEntry @NoNativeInline
 internal actual fun marshalBorrowedProjectionReference(reference: ComObjectReference): WinRTProjectionMarshaler {
     if (!reference.comPtr.canFinalizeOwnedPointer) return WinRTProjectionMarshaler.borrowed(reference)
 

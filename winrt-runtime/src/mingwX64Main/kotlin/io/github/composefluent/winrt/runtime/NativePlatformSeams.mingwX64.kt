@@ -958,9 +958,7 @@ internal actual inline fun releaseScopedNativeHStringReferenceFrame(frame: RawAd
 @PublishedApi
 internal fun acquireScopedNativeHStringFrame(): RawAddress {
     val index = ScopedNativeHStringFrames.index
-    val pool = scopedNativeHStringFlsGetValue(index).let { current ->
-        if (current != 0L) current.toCPointer<LongVar>() else createScopedNativeHStringPool(index)
-    } ?: error("Native HSTRING scope has no frame pool.")
+    val pool = scopedNativeHStringFlsGetValue(index).toCPointer<LongVar>() ?: createScopedNativeHStringPool(index)
     val depth = pool[scopedNativeHStringPoolDepthWord].toInt()
     val frame = if (depth < scopedNativeHStringEmbeddedFrameCount) {
         RawAddress(
@@ -969,18 +967,23 @@ internal fun acquireScopedNativeHStringFrame(): RawAddress {
                 Long.SIZE_BYTES,
         )
     } else {
-        val overflowIndex = depth - scopedNativeHStringEmbeddedFrameCount
-        val frames = ensureScopedNativeHStringOverflowCapacity(pool, overflowIndex)
-        val overflowFrame = frames[overflowIndex]
-            ?: nativeHeap.allocArray<LongVar>(scopedNativeHStringFrameWordCount).also { created ->
+        acquireScopedNativeHStringOverflowFrame(pool, depth)
+    }
+    pool[scopedNativeHStringPoolDepthWord] = (depth + 1).toLong()
+    return frame
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun acquireScopedNativeHStringOverflowFrame(pool: CPointer<LongVar>, depth: Int): RawAddress {
+    val overflowIndex = depth - scopedNativeHStringEmbeddedFrameCount
+    val frames = ensureScopedNativeHStringOverflowCapacity(pool, overflowIndex)
+    val overflowFrame = frames[overflowIndex]
+        ?: nativeHeap.allocArray<LongVar>(scopedNativeHStringFrameWordCount).also { created ->
             memset(created, 0, scopedNativeHStringFrameSizeBytes.toULong())
             created[scopedNativeHStringFrameOwnerWord] = pool.rawValue.toLong()
             frames[overflowIndex] = created.reinterpret<COpaque>()
         }.reinterpret<COpaque>()
-        RawAddress(overflowFrame.rawValue.toLong())
-    }
-    pool[scopedNativeHStringPoolDepthWord] = (depth + 1).toLong()
-    return frame
+    return RawAddress(overflowFrame.rawValue.toLong())
 }
 
 @PublishedApi
@@ -1029,6 +1032,7 @@ internal fun releaseScopedNativeHStringFrame(frame: RawAddress) {
 @GCUnsafeCall("FlsGetValue")
 private external fun scopedNativeHStringFlsGetValue(index: UInt): Long
 
+@RetainNativeEntry @NoNativeInline
 private fun createScopedNativeHStringPool(index: UInt): CPointer<LongVar> {
     val pool = nativeHeap.allocArray<LongVar>(scopedNativeHStringPoolWordCount)
     memset(pool, 0, scopedNativeHStringPoolSizeBytes.toULong())
@@ -2229,13 +2233,8 @@ internal actual fun tryActivateDefaultInstance(
             status = pair.getLongAt(1)
             if (status != 0L) {
                 if (status and 1L != 0L) {
-                    val hr = (status shr 32).toInt()
-                    if (status and 2L == 0L) throwOwnedInterfaceResultFailure(hr, output, "IActivationFactory.ActivateInstance")
-                    unclaimed = output
-                    val distinct = if (status and 4L == 0L) RawAddress.Null else {
-                        RawAddress(failedActivationOutput).also { failedActivationOutput = 0L }
-                    }
-                    throwOwnedInterfaceResultFailure(hr, distinct, "IUnknown.QueryInterface")
+                    if (status and 2L != 0L) unclaimed = output
+                    throwActivationFailure(status, output)
                 }
                 if (status and 2L != 0L) unclaimed = RawAddress(status and 2L.inv())
             }
@@ -2245,8 +2244,40 @@ internal actual fun tryActivateDefaultInstance(
             target.initializeFusedOwner(result.value, status == 0L)
             return null
         }
+        val pendingTracker = unclaimed
+        unclaimed = RawAddress.Null
+        return materializeActivation(result, interfaceId, marshalingType, unpublished,
+            status == 0L && agile && unpublished, pendingTracker)
+    } finally {
+        if (unclaimed.value != 0L) releaseUnclaimedActivation(unclaimed)
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun throwActivationFailure(status: Long, output: RawAddress): Nothing {
+    val hr = (status shr 32).toInt()
+    if (status and 2L == 0L) throwOwnedInterfaceResultFailure(hr, output, "IActivationFactory.ActivateInstance")
+    val distinct = if (status and 4L == 0L) RawAddress.Null else {
+        RawAddress(failedActivationOutput).also { failedActivationOutput = 0L }
+    }
+    throwOwnedInterfaceResultFailure(hr, distinct, "IUnknown.QueryInterface")
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun releaseUnclaimedActivation(pointer: RawAddress) {
+    WinRTPlatformApi.releaseRaw(pointer)
+}
+
+// The ordinary fused result has neither an independent wrapper nor a tracker.
+@RetainNativeEntry @NoNativeInline
+private fun materializeActivation(
+    result: RawAddress, interfaceId: Guid, marshalingType: WinRTObjectReferenceMarshalingType,
+    unpublished: Boolean, canonical: Boolean, tracker: RawAddress,
+): IInspectableReference {
+    var unclaimed = tracker
+    try {
         val reference = InspectableReference(result.asRawComPtr(), interfaceId, marshalingType, unpublished,
-            canonicalIdentity = status == 0L && agile && unpublished)
+            canonicalIdentity = canonical)
         if (unclaimed.value == 0L) return reference
         return ComWrappersSupport.withProjectionFailureCleanup(reference) {
             val owner = reference.comPtr
@@ -2311,7 +2342,15 @@ private fun throwInvalidReleaseFast(count: Long): Nothing {
 @NoNativeInline
 internal fun beginProjectedReferenceNative(value: Any, type: WinRTTypeHandle): Any {
     val reference = projectedInterfaceReference(value, type)
-    return prepareProjectedInterfaceCall(value, type, reference) ?: checkNotNull(reference)
+    if (reference == null) return prepareManagedReference(value, type)
+    if (!reference.canFinalizeOwnedPointer) return marshalBorrowedProjectionReference(reference)
+    reference.beginCall()
+    return reference
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun prepareManagedReference(value: Any, type: WinRTTypeHandle): WinRTProjectionMarshaler {
+    return checkNotNull(prepareProjectedInterfaceCall(value, type, null))
 }
 
 // The caller saves the resource before resolving a possibly apartment-specific pointer.

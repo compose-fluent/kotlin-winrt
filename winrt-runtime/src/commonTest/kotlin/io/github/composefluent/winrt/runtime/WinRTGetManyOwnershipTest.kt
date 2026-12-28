@@ -10,11 +10,12 @@ class WinRTGetManyOwnershipTest {
     @Test
     fun projected_vectors_and_views_cross_batch_boundaries() {
         fun <T> exercise(adapter: WinRTReferenceValueAdapter<T>, element: (Int) -> T) {
-            for (size in listOf(0, 1, 3, 32, 33, 100)) {
+            for (size in listOf(0, 1, 3, 32, 33, 64, 65, 100)) {
                 val source = MutableList(size, element)
                 fun verify(iterator: Iterator<T>) {
                     for (expected in source) {
                         assertEquals(true, iterator.hasNext())
+                        assertEquals(true, iterator.hasNext()) // A second probe must not advance or refill.
                         assertEquals(expected, iterator.next())
                     }
                     assertEquals(false, iterator.hasNext())

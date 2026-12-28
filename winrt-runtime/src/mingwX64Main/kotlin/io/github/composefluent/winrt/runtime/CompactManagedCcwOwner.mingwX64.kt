@@ -40,9 +40,14 @@ internal actual fun createCompactManagedCcwOwner(
     return try {
         NativeCompactManagedOwner(value, address, template.descriptor, firstIndex)
     } catch (failure: Throwable) {
-        kotlin_winrt_managed_owner_release_baseline(address)
-        throw failure
+        releaseFailedOwner(address, failure)
     }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun releaseFailedOwner(address: Long, failure: Throwable): Nothing {
+    kotlin_winrt_managed_owner_release_baseline(address)
+    throw failure
 }
 
 internal actual fun preparedCompactDelegateLayout(definition: WinRTCcwDefinition): PreparedCompactDelegateLayout? =
@@ -137,12 +142,15 @@ private class CompactManagedOwnerTemplate(val address: Long, val descriptor: Com
 
     private fun finishAllocation(primary: Long, target: kotlin.native.internal.NativePtr, retained: Boolean): Long {
         winRTKeepAlive(this)
-        if (primary == 0L) {
-            if (retained) releaseExternalRCRef(target)
-            disposeExternalRCRef(target)
-            throw OutOfMemoryError("Cannot allocate native managed WinRT owner.")
-        }
+        if (primary == 0L) allocationFailed(target, retained)
         return primary
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun allocationFailed(target: kotlin.native.internal.NativePtr, retained: Boolean): Nothing {
+        if (retained) releaseExternalRCRef(target)
+        disposeExternalRCRef(target)
+        throw OutOfMemoryError("Cannot allocate native managed WinRT owner.")
     }
 
     private fun acquirePrimary(handle: WinRTDelegateHandle, target: Any): Long {
@@ -254,7 +262,7 @@ private class CompactManagedOwnerTemplate(val address: Long, val descriptor: Com
 
 private object CompactManagedOwnerTemplates { val lock = PlatformLock() }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun prepareCompactManagedOwner(definition: WinRTCcwDefinition): CompactManagedOwnerTemplate =
     CompactManagedOwnerTemplates.lock.withLock {
         (definition.preparedCompactOwner as? CompactManagedOwnerTemplate)?.let { return@withLock it }
@@ -349,11 +357,12 @@ private class NativeCompactManagedOwner(
     }
 
     override fun tryAcquireOwnedAbi(iidLow: Long, iidHigh: Long, knownManagedValue: Any): RawAddress =
-        acquireOwnedInterface(
-            if (iidLow == firstLow && iidHigh == firstHigh) firstIndex
-            else descriptor.shape.interfaceIndexByAbiWords(iidLow, iidHigh),
-            knownManagedValue,
-        )
+        if (iidLow == firstLow && iidHigh == firstHigh) acquireOwnedInterface(firstIndex, knownManagedValue)
+        else acquireOtherOwnedInterface(iidLow, iidHigh, knownManagedValue)
+
+    @RetainNativeEntry @NoNativeInline
+    private fun acquireOtherOwnedInterface(low: Long, high: Long, target: Any): RawAddress =
+        acquireOwnedInterface(descriptor.shape.interfaceIndexByAbiWords(low, high), target)
 
     private fun acquireOwnedInterface(index: Int, knownManagedValue: Any): RawAddress {
         if (index < 0) return RawAddress.Null
