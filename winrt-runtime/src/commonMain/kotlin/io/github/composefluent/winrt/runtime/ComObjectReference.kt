@@ -90,6 +90,7 @@ open class ComObjectReference internal constructor(
     internal val borrowsNativePointer: Boolean
         get() = initialOwner?.preventReleaseOnDispose == true
 
+    @RetainNativeEntry @NoNativeInline
     private fun materializeEmbeddedOwner(): ComPtr {
         if (leases.value == PROMOTED) return promoted!!
         return withObjectReferenceLock(this) {
@@ -120,15 +121,18 @@ open class ComObjectReference internal constructor(
         }
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun beginNested() = beginAgileLease(
         { leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promoted!!.beginCompactCall() },
     )
 
+    @RetainNativeEntry @NoNativeInline
     private fun endNested() = endAgileLease(
         { leases.value }, { old, new -> leases.compareAndSet(old, new) },
         { promoted!!.endCompactCall() }, ::releaseEmbedded,
     )
 
+    @RetainNativeEntry @NoNativeInline
     private fun releaseEmbedded() {
         while (true) {
             val current = registration.value ?: return
@@ -271,7 +275,7 @@ open class ComObjectReference internal constructor(
     }
 
     @PublishedApi
-    @NoNativeInline
+    @RetainNativeEntry @NoNativeInline
     internal fun beginExternalReferenceCall(): RawComObjectReferenceSupport? {
         val owner = callOwner
         if (owner == null) {
@@ -292,7 +296,7 @@ open class ComObjectReference internal constructor(
     }
 
     @PublishedApi
-    @NoNativeInline
+    @RetainNativeEntry @NoNativeInline
     internal fun externalCallPointer(state: RawComObjectReferenceSupport?): RawComPtr {
         if (state != null) return state.pointerForCurrentContext()
         val owner = callOwner
@@ -424,38 +428,64 @@ open class ComObjectReference internal constructor(
     private inline fun readEmbeddedInterface(
         iid: Guid,
         kind: ComReferenceWrapperKind,
+        wrap: (RawComPtr) -> ComObjectReference,
         crossinline read: (RawComPtr) -> RawAddress,
     ): ComObjectReference? {
-        var derived: ComPtr? = null
+        // Only embedded owners reach this helper. Promotion during the ABI call
+        // transfers the lease, so the derived owner must inherit tracker state first.
+        beginEmbeddedCall()
         val raw = try {
-            readOwnedAbiResult { active ->
-                val result = read(active)
-                // QI and FastAbi can reenter and attach a tracker. In that case
-                // inherit the promoted owner's state before ending the source lease.
-                if (PlatformAbi.isNull(result) || hasEmbeddedOwner) result else {
-                    val owner = promoted!!
-                    derived = owner.consumeDerivedInterface(result.asRawComPtr(), iid, owner.referenceTrackerHandle, false)
-                    RawAddress.Null
-                }
-            }
+            read(embeddedCallPointer)
         } catch (failure: Throwable) {
-            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { derived?.close() }
+            failEmbeddedInterfaceRead(failure)
         }
-        derived?.let { return ComReferenceWrapperSupport.wrap(kind, it) }
+        if (!PlatformAbi.isNull(raw) && !hasEmbeddedOwner) {
+            return consumePromotedDerivedInterface(promoted!!, raw, iid, kind)
+        }
+        if (!tryEndEmbeddedCall()) finishEmbeddedInterfaceRead(raw)
+        winRTKeepAlive(this)
         if (PlatformAbi.isNull(raw)) return null
-        val pointer = raw.asRawComPtr()
-        return when (kind) {
-            ComReferenceWrapperKind.Unknown -> IUnknownReference(iid, pointer)
-            ComReferenceWrapperKind.Inspectable -> InspectableReference(pointer, iid, WinRTObjectReferenceMarshalingType.Agile)
-            ComReferenceWrapperKind.ActivationFactory -> ActivationFactoryReference(iid, pointer)
+        return wrap(raw.asRawComPtr())
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun failEmbeddedInterfaceRead(failure: Throwable): Nothing =
+        ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { endCallWithState(null) }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun finishEmbeddedInterfaceRead(raw: RawAddress) {
+        try {
+            endCallWithState(null)
+        } catch (failure: Throwable) {
+            if (!PlatformAbi.isNull(raw)) ComWrappersSupport.failOwnedProjection(raw, failure)
+            throw failure
         }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun consumePromotedDerivedInterface(
+        owner: ComPtr, result: RawAddress, iid: Guid, kind: ComReferenceWrapperKind,
+    ): ComObjectReference {
+        val derived = try {
+            owner.consumeDerivedInterface(result.asRawComPtr(), iid, owner.referenceTrackerHandle, false)
+        } catch (failure: Throwable) {
+            failEmbeddedInterfaceRead(failure)
+        }
+        ComWrappersSupport.withProjectionFailureCleanup(derived) { endCallWithState(null) }
+        return ComReferenceWrapperSupport.wrap(kind, derived)
     }
 
     internal fun queryEmbedded(
         iid: Guid,
         required: Boolean,
         kind: ComReferenceWrapperKind = ComReferenceWrapperSupport.kindForInterfaceId(iid),
-    ): ComObjectReference? = readEmbeddedInterface(iid, kind) { active ->
+    ): ComObjectReference? = readEmbeddedInterface(iid, kind, { pointer ->
+        when (kind) {
+            ComReferenceWrapperKind.Unknown -> IUnknownReference(iid, pointer)
+            ComReferenceWrapperKind.Inspectable -> InspectableReference(pointer, iid, WinRTObjectReferenceMarshalingType.Agile)
+            ComReferenceWrapperKind.ActivationFactory -> ActivationFactoryReference(iid, pointer)
+        }
+    }) { active ->
         if (required) queryOwnedInterface(active.asRawAddress(), iid)
         else tryQueryOwnedInterface(active.asRawAddress(), iid)
     }
@@ -477,12 +507,19 @@ open class ComObjectReference internal constructor(
         if (hasEmbeddedOwner) {
             // The base borrows the derived lifetime. Retain the source before ending
             // its lease, even when the base getter reentrantly closes this reference.
-            return readEmbeddedInterface(IID.IUnknown, ComReferenceWrapperKind.Unknown) { active ->
+            return readEmbeddedInterface(
+                IID.IUnknown, ComReferenceWrapperKind.Unknown, { IUnknownReference(IID.IUnknown, it) },
+            ) { active ->
                 val pointer = borrowedFastAbiBase(active, vtableSlot)
                 WinRTPlatformApi.addRefRaw(active.asRawAddress())
                 pointer
             } as IUnknownReference
         }
+        return getExternalDefaultInterfaceObjectReference(vtableSlot)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun getExternalDefaultInterfaceObjectReference(vtableSlot: Int): IUnknownReference {
         return comPtr.withCallPointer { active ->
             val pointer = borrowedFastAbiBase(active, vtableSlot)
             IUnknownReference(comPtr.attachKnownPointerForActiveCall(pointer.asRawComPtr(), active))
@@ -515,6 +552,7 @@ open class ComObjectReference internal constructor(
         if (referenceState.compareAndSet(null, ClosedInterfaces)) closeOwner() else closeWithInterfaceState()
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun closeWithInterfaceState() {
         val children = withObjectReferenceLock(this) {
             val owned = ownedInterfaces
@@ -558,6 +596,7 @@ open class ComObjectReference internal constructor(
     internal fun <T : ComObjectReference> ownInterfaceReference(reference: T): T =
         interfaceOwner.attachInterfaceReference(reference)
 
+    @RetainNativeEntry @NoNativeInline
     private fun <T : ComObjectReference> attachInterfaceReference(reference: T): T {
         val accepted = withObjectReferenceLock(this) {
             val state = referenceState.value
@@ -798,6 +837,7 @@ internal fun ComObjectReference.queryOwnedInterfaceAbi(iid: Guid, operation: Str
         result
     }
 
+@RetainNativeEntry @NoNativeInline
 internal fun throwNoInterface(iid: Guid): Nothing =
     throw WinRTUnsupportedOperationException(
         "QueryInterface failed for $iid with ${KnownHResults.E_NOINTERFACE}", KnownHResults.E_NOINTERFACE,
@@ -916,6 +956,7 @@ internal fun winRTAdoptInspectableFactoryResult(
 }
 
 @PublishedApi
+@RetainNativeEntry @NoNativeInline
 internal fun throwOwnedInterfaceResultFailure(hr: Int, pointer: RawAddress, operation: String): Nothing {
     // Capture thread error information before releasing an out written on failure.
     try {
@@ -939,6 +980,7 @@ internal fun borrowedFastAbiBase(activePointer: RawComPtr, vtableSlot: Int): Raw
     return pointer
 }
 
+@RetainNativeEntry @NoNativeInline
 internal fun throwNullFastAbiBase(vtableSlot: Int): Nothing =
     throw WinRTUnsupportedOperationException(
         "Fast ABI default-interface object reference returned a null pointer from vtable slot $vtableSlot",

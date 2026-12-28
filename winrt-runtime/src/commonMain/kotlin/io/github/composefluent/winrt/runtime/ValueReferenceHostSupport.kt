@@ -51,11 +51,21 @@ class WinRTReferenceArgumentFactory<T : Any> @PublishedApi internal constructor(
             val box = cached.box
             if (box != null) return ReferenceArguments.own(box.create(value))
             val entry = cached.entry
-            if (entry != null) {
-                val host = createValueHost(value, entry.definition, payloadWriter = entry.payloadWriter)
-                return ReferenceArguments.own(host.initialPrimaryReference(), host)
-            }
+            if (entry != null) return createHostArgument(value, entry)
         }
+        return createSlow(value, descriptorGeneration, typeGeneration, configuration)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun createHostArgument(value: T, entry: CachedReferenceHostDefinition): WinRTReferenceProjection.StructArgument {
+        val host = createValueHost(value, entry.definition, payloadWriter = entry.payloadWriter)
+        return ReferenceArguments.own(host.initialPrimaryReference(), host)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun createSlow(
+        value: T, descriptorGeneration: Any, typeGeneration: Any, configuration: Any,
+    ): WinRTReferenceProjection.StructArgument {
         val box = if (declaredType == Any::class) null else CompactValueBox.resolve(interfaceId, value, declaredType)
         if (box != null) {
             prepared = PreparedReferenceArgument(descriptorGeneration, typeGeneration, box, null, configuration)
@@ -101,6 +111,7 @@ internal fun cachedValueHostDefinition(
         )
     }
 
+@RetainNativeEntry @NoNativeInline
 internal fun createValueHost(
     value: Any,
     baseDefinition: WinRTCcwDefinition,
@@ -160,6 +171,7 @@ internal fun createReferenceHost(
  * queries IPropertyValue while validating the value. Ordinary closed-reference calls use the
  * narrower reference shape selected below.
  */
+@RetainNativeEntry @NoNativeInline
 internal fun createReferenceMarshalerHost(
     interfaceId: Guid,
     value: Any,

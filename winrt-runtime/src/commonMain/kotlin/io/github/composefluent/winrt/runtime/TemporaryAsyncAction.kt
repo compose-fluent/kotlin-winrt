@@ -5,11 +5,44 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
 private inline fun IWinRTObject.readAsyncAddress(crossinline read: (RawComPtr) -> RawAddress): RawAddress {
-    val target = if (this is WinRTObjectBase<*>) this else nativeObject
-    return target.readPropertyAddress({ owned, failure ->
-        if (owned != RawAddress.Null) ComWrappersSupport.failOwnedProjection(owned, failure)
+    // Select and reserve the receiver once. Keep a single ABI call and a single
+    // ownership transfer even when the result is a scalar instead of a pointer.
+    val fused = this as? WinRTObjectBase<*>
+    val external = if (fused == null || fused.embeddedPointerBits == 0L) nativeObject else null
+    val state = if (external != null) external.beginCallWithState() else {
+        fused!!.beginFusedEmbeddedCall()
+        null
+    }
+    val result = try {
+        read(if (external == null) RawComPtr(fused!!.embeddedPointerBits) else external.pointerForCallState(state))
+    } catch (failure: Throwable) {
+        failAsyncLease(fused, external, state, failure)
+    }
+    if (external != null) {
+        if (external.embeddedCallPointer.value != 0L && external.tryEndEmbeddedCall()) winRTKeepAlive(external)
+        else finishExternalAsyncLease(external, state, result)
+    } else {
+        if (!fused!!.tryEndFusedEmbeddedCall()) finishNestedInterfaceGetter(fused, result)
+        winRTKeepAlive(fused)
+    }
+    return result
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun failAsyncLease(
+    fused: WinRTObjectBase<*>?, external: ComObjectReference?, state: RawComObjectReferenceSupport?, failure: Throwable,
+): Nothing = ComWrappersSupport.rethrowAfterProjectionCleanup(failure) {
+    if (external != null) external.endCallWithState(state) else fused!!.endObjectCallWithState(null)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun finishExternalAsyncLease(external: ComObjectReference, state: RawComObjectReferenceSupport?, result: RawAddress) {
+    try {
+        external.endCallWithState(state)
+    } catch (failure: Throwable) {
+        if (result != RawAddress.Null) ComWrappersSupport.failOwnedProjection(result, failure)
         throw failure
-    }, read)
+    }
 }
 
 private fun readOwnedAsyncResult(receiver: IWinRTObject, slot: Int): RawAddress =
@@ -143,17 +176,22 @@ private suspend fun <T : Any> awaitDirectOperation(
     require(!PlatformAbi.isNull(pointer)) { "Required value was null." }
     val raw = pointer.asRawComPtr()
     if (status == ASYNC_STANDARD) {
-        val mode = WinRTObjectReferenceMarshalingType.Standard
-        if (reader != null) return reader.adopt(raw, mode).await()
+        if (reader != null) return awaitStandardOperation(raw, reader)
         return awaitStandardAction<T>(raw)
     }
     return awaitOwnedAgile(raw, reader, job, active, status)
 }
 
+@RetainNativeEntry @NoNativeInline
+private suspend fun <T : Any> awaitStandardOperation(raw: RawComPtr, reader: TemporaryOperationReader<T>): T =
+    reader.adopt(raw, WinRTObjectReferenceMarshalingType.Standard).await()
+
 @Suppress("UNCHECKED_CAST")
+@RetainNativeEntry @NoNativeInline
 private suspend fun <T : Any> awaitStandardAction(raw: RawComPtr): T =
     adoptAction(raw, WinRTObjectReferenceMarshalingType.Standard).await() as T
 
+@RetainNativeEntry @NoNativeInline
 private fun failAsyncRead(payload: Long, hr: Int, tag: Int, job: Job?): Nothing {
     try {
         val failure = ExceptionHelpers.exceptionFor(HResult(hr))
@@ -164,6 +202,7 @@ private fun failAsyncRead(payload: Long, hr: Int, tag: Int, job: Job?): Nothing 
     }
 }
 
+@RetainNativeEntry @NoNativeInline
 private fun adoptAction(raw: RawComPtr, marshalingType: WinRTObjectReferenceMarshalingType): WinRTAsyncActionReference {
     val owner = createProjectedResultOwner(raw, WinRTAsyncInterfaceIds.IAsyncAction, marshalingType)
     return ComWrappersSupport.withProjectionFailureCleanup(owner) { WinRTAsyncActionReference(owner) }

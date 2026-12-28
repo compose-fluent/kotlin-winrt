@@ -542,6 +542,7 @@ object ComWrappersSupport {
 
     // Both a successful borrowed QI and a transferred ABI result own one IInspectable.
     // Keep the wrapper and static interface paths out of Native's value projection frame.
+    @RetainNativeEntry @NoNativeInline
     private fun projectOwnedDynamicInspectable(
         pointer: RawAddress,
         runtimeClassName: String?,
@@ -569,6 +570,7 @@ object ComWrappersSupport {
     }
 
     // Keep the original input's direct and canonical keys across interface tear-offs.
+    @RetainNativeEntry @NoNativeInline
     private fun createOwnedInspectableWrapper(
         pointer: RawAddress,
         runtimeClassName: String?,
@@ -625,6 +627,7 @@ object ComWrappersSupport {
         } else inspectable
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun projectOwnedInterface(
         pointer: RawAddress,
         type: WinRTTypeHandle,
@@ -731,15 +734,20 @@ object ComWrappersSupport {
         val value = ownedHotCandidate(pointer)
             ?: return createDelegateAfterDirectMiss(pointer, staticallyDeterminedType, factory)
         val cached = withProjectionFailureCleanup(pointer) {
-            // The generated delegate is its own reference. Keep factory and publication
-            // roots off the hit frame, including when a different projection won.
             if (value is WinRTGeneratedDelegateReference && !value.isDisposed) {
-                if (matchesProjection(value, value.primaryTypeHandle, staticallyDeterminedType)) value else null
-            } else validatePresentTypedRcw(pointer.value, value, staticallyDeterminedType, null)
+                val primary = value.primaryTypeHandle
+                if (primary === staticallyDeterminedType) value
+                else validateDelegateHotCandidate(pointer.value, value, staticallyDeterminedType, primary)
+            } else validateDelegateHotCandidate(pointer.value, value, staticallyDeterminedType, null)
         } ?: return createDelegateAfterDirectMiss(pointer, staticallyDeterminedType, factory)
         winRTReleaseRawPointer(pointer)
         return cached as T
     }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun validateDelegateHotCandidate(key: Long, value: Any, type: WinRTTypeHandle, primary: WinRTTypeHandle?): Any? =
+        if (primary == null) validatePresentTypedRcw(key, value, type, null)
+        else if (matchesProjection(value as WinRTGeneratedDelegateReference, primary, type)) value else null
 
     @Suppress("UNCHECKED_CAST")
     private fun <T : Any> createDelegateAfterDirectMiss(
@@ -747,36 +755,51 @@ object ComWrappersSupport {
         staticallyDeterminedType: WinRTTypeHandle,
         factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
     ): T = findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, null, publishDelegate = true) { key, directKey, policy ->
-        val canonical = key == directKey && useTableOwnedDelegateResults
-        val candidate = if (canonical) {
-            constructUnpublishedGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy = policy, factory = factory)
-        } else constructGeneratedDelegate(pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy, factory)
-        withProjectionFailureCleanup(candidate) {
-            notePublishedIdentity(key, directKey)
-            if (canonical && rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
-            else {
-                if (canonical) {
-                    if (preferOwnedDelegateInsertion) {
-                        val winner = findCachedRcw(key, staticallyDeterminedType)
-                        if (winner != null && winner !== candidate) {
-                            candidate.close()
-                            return@withProjectionFailureCleanup winner as T
-                        }
-                        // A reused COM address may still hold an uncollected disposed wrapper;
-                        // retry table-owned publication once findCachedRcw has evicted it.
-                        if (winner == null && rcwCache.tryPublishOwnedDelegate(key, candidate)) {
-                            return@withProjectionFailureCleanup candidate as T
-                        }
-                    }
-                    candidate.persistUnpublishedOwnership()
-                }
-                publishGeneratedDelegate(candidate, key, directKey, staticallyDeterminedType) as T
+        if (key != directKey || !useTableOwnedDelegateResults) {
+            createNonCanonicalDelegate(pointer, staticallyDeterminedType, factory, key, directKey, policy) as T
+        } else {
+            val candidate = constructUnpublishedGeneratedDelegate(
+                pointer.asRawComPtr(), staticallyDeterminedType.interfaceId, policy = policy, factory = factory,
+            )
+            withProjectionFailureCleanup(candidate) {
+                notePublishedIdentity(key, directKey)
+                if (rcwCache.tryPublishOwnedDelegate(key, candidate)) candidate as T
+                else finishDelegatePublicationSlow(candidate, key, staticallyDeterminedType) as T
             }
         }
     }
 
+    @RetainNativeEntry @NoNativeInline
+    private fun createNonCanonicalDelegate(
+        pointer: RawAddress, type: WinRTTypeHandle,
+        factory: (WinRTObjectReferenceOwner?) -> WinRTGeneratedDelegateReference,
+        key: Long, directKey: Long, policy: WinRTObjectReferenceMarshalingType,
+    ): Any {
+        val candidate = constructGeneratedDelegate(pointer.asRawComPtr(), type.interfaceId, policy, factory)
+        return withProjectionFailureCleanup(candidate) {
+            notePublishedIdentity(key, directKey)
+            publishGeneratedDelegate(candidate, key, directKey, type)
+        }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun finishDelegatePublicationSlow(candidate: WinRTGeneratedDelegateReference, key: Long, type: WinRTTypeHandle): Any {
+        if (preferOwnedDelegateInsertion) {
+            val winner = findCachedRcw(key, type)
+            if (winner != null && winner !== candidate) {
+                candidate.close()
+                return winner
+            }
+            // A disposed wrapper at a reused COM address may just have been evicted.
+            if (winner == null && rcwCache.tryPublishOwnedDelegate(key, candidate)) return candidate
+        }
+        candidate.persistUnpublishedOwnership()
+        return publishGeneratedDelegate(candidate, key, key, type)
+    }
+
     // Generated factories transfer an exclusive wrapper. When another identity
     // wins publication, release the incoming reference before invoking the winner.
+    @RetainNativeEntry @NoNativeInline
     private fun publishGeneratedDelegate(
         candidate: WinRTGeneratedDelegateReference, key: Long, directKey: Long, type: WinRTTypeHandle,
     ): Any {
@@ -860,10 +883,15 @@ object ComWrappersSupport {
         val removed = try {
             rcwCache.retireUnobserved(key, candidate, activation = false)
         } catch (failure: Throwable) {
-            if (candidate.directOwner == null) candidate.endDelegateCall()
-            throw failure
+            failTemporaryRetirement(candidate, failure)
         }
         candidate.finishScopedOwnership(removed, invocation)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun failTemporaryRetirement(candidate: WinRTGeneratedDelegateReference, failure: Throwable): Nothing {
+        if (candidate.directOwner == null) candidate.endDelegateCall()
+        throw failure
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -932,18 +960,37 @@ object ComWrappersSupport {
     }
 
     // Keep construction and publication roots off the Native cache-hit frame.
-    internal fun projectUncachedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
-        findOrCreateOwnedReference(pointer, type) { key, directKey, policy ->
+    internal fun projectUncachedWeakReference(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? {
+        if (pointer == RawAddress.Null) return null
+        // A concurrent publication or a different projection may have won since the hint.
+        val value = ownedHotCandidate(pointer)
+        if (value != null) reuseWeakCandidate(pointer, value, type)?.let { return it }
+        return findOrCreateAfterDirectMiss(pointer, type, null) { key, directKey, policy ->
             val reference = IUnknownReference(pointer.asRawComPtr(), type.interfaceId, policy,
                 unpublished = useTableOwnedDelegateResults && key == directKey)
             withProjectionFailureCleanup(reference) {
                 val candidate = SingleInterfaceOptimizedObject(type, reference)
                 val winner = publishCacheableRcw(candidate, key, directKey, type, incoming = reference,
                     discardLoser = true) as IWinRTObject
-                if (winner !== candidate && !reference.isDisposed) reference.close()
+                if (winner !== candidate) closeLosingWeakReference(reference)
                 winner
             }
         }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun reuseWeakCandidate(pointer: RawAddress, value: Any, type: WinRTTypeHandle): IWinRTObject? {
+        val cached = withProjectionFailureCleanup(pointer) {
+            validatePresentTypedRcw(pointer.value, value, type, null)
+        } ?: return null
+        winRTReleaseRawPointer(pointer)
+        return cached as IWinRTObject
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun closeLosingWeakReference(reference: IUnknownReference) {
+        if (!reference.isDisposed) reference.close()
+    }
 
     // Ask only the already published weak reader on the common repeated-identity path.
     // Cache admission and canonical alias discovery stay in the generated cold call.
@@ -981,6 +1028,7 @@ object ComWrappersSupport {
     internal fun findTypedRcwAfterDirectMiss(key: Long, directKey: Long, type: WinRTTypeHandle): Any? =
         findTypedRcwAfterDirectMiss(key, directKey, type, null)
 
+    @RetainNativeEntry @NoNativeInline
     private fun findTypedRcwAfterDirectMiss(
         key: Long,
         directKey: Long,
@@ -1003,6 +1051,7 @@ object ComWrappersSupport {
 
     // A new native object has no cached wrapper to inspect. Share the full liveness and
     // interface checks between the canonical and tear-off hits that actually need them.
+    @RetainNativeEntry @NoNativeInline
     private fun validatePresentTypedRcw(key: Long, value: Any, type: WinRTTypeHandle, projectedClass: KClass<*>?): Any? =
         validateCachedRcw(key, value, type).matchingRuntimeClass(projectedClass)
 
@@ -1304,10 +1353,12 @@ object ComWrappersSupport {
         }
 
     @PublishedApi
+    @RetainNativeEntry @NoNativeInline
     internal fun failOwnedProjection(pointer: RawAddress, failure: Throwable): Nothing =
         rethrowAfterProjectionCleanup(failure) { winRTReleaseRawPointer(pointer) }
 
     @PublishedApi
+    @RetainNativeEntry @NoNativeInline
     internal fun failOwnedProjection(owner: AutoCloseable, failure: Throwable): Nothing =
         rethrowAfterProjectionCleanup(failure) { owner.close() }
 

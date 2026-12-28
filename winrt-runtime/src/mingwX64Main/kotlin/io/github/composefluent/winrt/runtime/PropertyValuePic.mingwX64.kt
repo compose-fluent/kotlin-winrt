@@ -1,3 +1,4 @@
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 @file:OptIn(kotlin.experimental.ExperimentalNativeApi::class, kotlinx.cinterop.ExperimentalForeignApi::class)
 
 package io.github.composefluent.winrt.runtime
@@ -16,7 +17,7 @@ internal actual inline fun readEmbeddedInterfacePointer(receiver: WinRTObjectBas
         pointer
     }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 internal fun throwOwnedInterfaceGetterFailure(receiver: WinRTObjectBase<*>, hr: Int, pointer: RawAddress): Nothing {
     try {
         throwOwnedInterfaceResultFailure(hr, pointer, "WinRT call")
@@ -31,7 +32,7 @@ internal actual fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, sto
 private const val MANAGED_OWNER_UNWRAP_CODE = 0x40000405
 private const val INLINE_INT32_ARRAY_CODE = 0x40000404
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun discardWideProperty(code: Int, payload: RawAddress, count: Int, failure: Throwable): Nothing {
     when {
         (code == 0 || code == MANAGED_OWNER_UNWRAP_CODE) && payload != RawAddress.Null -> ComWrappersSupport.failOwnedProjection(payload, failure)
@@ -41,7 +42,7 @@ private fun discardWideProperty(code: Int, payload: RawAddress, count: Int, fail
     throw failure
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun decodeWideProperty(code: Int, payload: RawAddress, count: Int): Any? {
     if (code == INLINE_INT32_ARRAY_CODE) return readBoxedInt32Array(payload, count)
     if (code == 4) return payload.value.toInt()
@@ -61,7 +62,7 @@ private fun decodeWideProperty(code: Int, payload: RawAddress, count: Int): Any?
     return decodeWidePropertySlow(code, payload, count, discard = false)
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun decodeWidePropertySlow(code: Int, payload: RawAddress, count: Int, discard: Boolean): Any? {
     val type = PropertyType.fromCode(code)
     if (code > 1024) {
@@ -111,7 +112,6 @@ private fun consumeInspectable(code: Int, payload: RawAddress, count: Int): Any?
     return ComWrappersSupport.projectOwnedInspectableAfterPicMiss(payload, tryUseCache = true, unwrapManaged = true)
 }
 
-@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
 @RetainNativeEntry @NoNativeInline
 private fun consumeManagedInspectable(payload: RawAddress): Any? {
     val live = if (ComWrappersSupport.hasPublishedProjection(payload)) null else knownCompactManagedOwnerValue(payload.value)
@@ -122,35 +122,79 @@ private fun consumeManagedInspectable(payload: RawAddress): Any? {
     return ComWrappersSupport.projectOwnedInspectableAfterPicMiss(payload, tryUseCache = true, unwrapManaged = true)
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun readOwnedInspectableSlow(receiver: ComObjectReference, slot: Int): Any? =
     receiver.readWideProperty(slot, 0, ::consumeInspectable)
 
 private inline fun readEmbeddedInspectable(
-    bits: Long, slot: Int, tryFinish: () -> Boolean, slow: (Int, RawAddress, Int) -> Any?,
+    bits: Long, slot: Int, tryFinish: () -> Boolean,
+    inlineArray: (RawAddress, Int) -> Array<Any?>,
+    slow: (Int, RawAddress, Int) -> Any?,
 ): Any? {
     val result = kotlin_winrt_property_read_wide(bits.toULong(), slot, 0)
     val code = result.getIntAt(2)
     val payload = RawAddress(result.getLongAt(0))
     val count = result.getIntAt(3)
-    if (code < 0 || code == INLINE_INT32_ARRAY_CODE || !tryFinish()) return slow(code, payload, count)
+    if (code == INLINE_INT32_ARRAY_CODE) return inlineArray(payload, count)
+    if (code < 0 || !tryFinish()) return slow(code, payload, count)
     return consumeInspectable(code, payload, count)
 }
 
-private inline fun finishInspectable(code: Int, payload: RawAddress, count: Int, finish: () -> Unit): Any? {
-    val array = try {
-        if (code < 0) throwOwnedInterfaceResultFailure(code, payload, "WinRT call")
-        // Copy the borrowed TLS buffer before ending a potentially reentrant lease.
-        if (code == INLINE_INT32_ARRAY_CODE) readBoxedInt32Array(payload, count) else null
+@RetainNativeEntry @NoNativeInline
+private fun finishInlineInt32Array(receiver: WinRTObjectBase<*>, payload: RawAddress, count: Int): Array<Any?> {
+    // A final Release may reenter this getter and overwrite the borrowed TLS buffer.
+    val array = copyInlineArrayOrEndLease(receiver) { readBoxedInt32ArrayInline(payload, count) }
+    if (!receiver.tryEndFusedEmbeddedCall()) finishInlineArraySlow(receiver)
+    winRTKeepAlive(receiver)
+    return array
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun finishInlineInt32Array(receiver: ComObjectReference, payload: RawAddress, count: Int): Array<Any?> {
+    // A final Release may reenter this getter and overwrite the borrowed TLS buffer.
+    val array = copyInlineArrayOrEndLease(receiver) { readBoxedInt32ArrayInline(payload, count) }
+    if (!receiver.tryEndEmbeddedCall()) finishInlineArraySlow(receiver)
+    winRTKeepAlive(receiver)
+    return array
+}
+
+// On success the caller still owns the lease. A failed copy has no native
+// output to discard, but must consume the reservation exactly once.
+internal inline fun copyInlineArrayOrEndLease(receiver: Any, copy: () -> Array<Any?>): Array<Any?> =
+    try {
+        copy()
     } catch (failure: Throwable) {
-        ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { finish() }
+        finishFailedInlineArray(receiver, failure)
+    }
+
+@RetainNativeEntry @NoNativeInline
+private fun finishFailedInlineArray(receiver: Any, failure: Throwable): Nothing =
+    ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { finishInlineArraySlow(receiver) }
+
+@RetainNativeEntry @NoNativeInline
+private fun finishInlineArraySlow(receiver: Any) {
+    try {
+        if (receiver is ComObjectReference) receiver.endEmbeddedCall()
+        else (receiver as WinRTObjectBase<*>).endFusedEmbeddedCall()
+    } finally {
+        winRTKeepAlive(receiver)
+    }
+}
+
+private inline fun finishInspectable(code: Int, payload: RawAddress, count: Int, finish: () -> Unit): Any? {
+    if (code < 0) {
+        try {
+            throwOwnedInterfaceResultFailure(code, payload, "WinRT call")
+        } catch (failure: Throwable) {
+            ComWrappersSupport.rethrowAfterProjectionCleanup(failure) { finish() }
+        }
     }
     try {
         finish()
     } catch (failure: Throwable) {
         discardWideProperty(code, payload, count, failure)
     }
-    return array ?: consumeInspectable(code, payload, count)
+    return consumeInspectable(code, payload, count)
 }
 
 @PublishedApi
@@ -160,10 +204,12 @@ internal actual fun readOwnedInspectable(receiver: ComObjectReference, slot: Int
     receiver.beginEmbeddedCall()
     return readEmbeddedInspectable(bits, slot, {
         receiver.tryEndEmbeddedCall().also { winRTKeepAlive(receiver) }
-    }) { code, payload, count -> finishInspectableSlow(receiver, code, payload, count) }
+    }, { payload, count -> finishInlineInt32Array(receiver, payload, count) }) { code, payload, count ->
+        finishInspectableSlow(receiver, code, payload, count)
+    }
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun finishInspectableSlow(receiver: ComObjectReference, code: Int, payload: RawAddress, count: Int): Any? =
     finishInspectable(code, payload, count) {
         receiver.endEmbeddedCall()
@@ -177,17 +223,19 @@ internal actual fun readOwnedInspectable(receiver: WinRTObjectBase<*>, slot: Int
     receiver.beginFusedEmbeddedCall()
     return readEmbeddedInspectable(bits, slot, {
         receiver.tryEndFusedEmbeddedCall().also { winRTKeepAlive(receiver) }
-    }) { code, payload, count -> finishInspectableSlow(receiver, code, payload, count) }
+    }, { payload, count -> finishInlineInt32Array(receiver, payload, count) }) { code, payload, count ->
+        finishInspectableSlow(receiver, code, payload, count)
+    }
 }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun finishInspectableSlow(receiver: WinRTObjectBase<*>, code: Int, payload: RawAddress, count: Int): Any? =
     finishInspectable(code, payload, count) {
         receiver.endFusedEmbeddedCall()
         winRTKeepAlive(receiver)
     }
 
-@NoNativeInline
+@RetainNativeEntry @NoNativeInline
 private fun readOwnedInspectableSlow(receiver: WinRTObjectBase<*>, slot: Int): Any? =
     readOwnedInspectable(receiver.nativeObject, slot)
 

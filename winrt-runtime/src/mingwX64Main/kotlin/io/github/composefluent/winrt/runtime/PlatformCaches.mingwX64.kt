@@ -67,6 +67,12 @@ internal actual class EventPublisherTable actual constructor() {
     actual fun afterPublication() {
         // Coalesce requests outside the cache lock and respect a manually tuned heap.
         if (collectionPending.load() == NO_COLLECTION) return
+        requestCollection()
+    }
+
+    @OptIn(ExperimentalStdlibApi::class, kotlin.native.runtime.NativeRuntimeApi::class)
+    @RetainNativeEntry @NoNativeInline
+    private fun requestCollection() {
         val request = collectionPending.exchange(NO_COLLECTION)
         if (request == NO_COLLECTION || !GC.autotune) return
         if (request == BACKLOG_COLLECTION || GC.lastGCInfo == null) GC.schedule()

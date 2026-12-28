@@ -13,6 +13,7 @@ internal expect fun propertyRead(receiver: RawAddress, slot: Int, kind: Int, sto
 internal expect fun markPropertyTablePublished()
 
 // -6 pins the module of an exact primary reference before publishing its table.
+@RetainNativeEntry @NoNativeInline
 internal fun learnPropertyTable(pointer: RawAddress, identity: Long, referenceCode: Int = 0) {
     acquireNativeStructScratchFrame(16, 8).use { frame ->
         val source = propertyRead(pointer, -3, 0, frame.pointer)
@@ -111,8 +112,8 @@ internal fun finishFailedGetter(receiver: WinRTObjectBase<*>, failure: Throwable
 private fun readOwnedInterfaceGetterSlow(receiver: WinRTObjectBase<*>, slot: Int): RawAddress =
     winRTReadOwnedInterfaceGetter(receiver.nativeObject, slot)
 
-@NoNativeInline
-private fun finishNestedInterfaceGetter(receiver: WinRTObjectBase<*>, pointer: RawAddress) {
+@RetainNativeEntry @NoNativeInline
+internal fun finishNestedInterfaceGetter(receiver: WinRTObjectBase<*>, pointer: RawAddress) {
     try {
         receiver.endFusedEmbeddedCall()
     } catch (failure: Throwable) {

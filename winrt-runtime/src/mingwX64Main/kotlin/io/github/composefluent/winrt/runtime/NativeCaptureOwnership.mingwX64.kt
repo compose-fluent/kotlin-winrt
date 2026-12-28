@@ -81,7 +81,7 @@ private class NativeCaptureSlot(val address: Long) {
     private val cleanup = createCleaner(address) { kotlin_winrt_capture_slot_dispose(it) }
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun createNativeCaptureSlot(): NativeCaptureSlot {
     val address = kotlin_winrt_capture_slot_create()
     if (address == 0L) throwNativeCaptureAllocationFailure()
@@ -95,7 +95,7 @@ private fun createNativeCaptureSlot(): NativeCaptureSlot {
 
 // Native root placement runs after its own inliner. Keep the managed roots
 // required by these rare transitions out of the primitive-only success path.
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun releaseNativeCaptureSlowPath(pointer: RawAddress, outcome: Long) {
     if (outcome == 0L) {
         // Managed root transitions, tracing and non-native factories retain the
@@ -108,12 +108,12 @@ private fun releaseNativeCaptureSlowPath(pointer: RawAddress, outcome: Long) {
     }
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun throwNativeCaptureAllocationFailure(): Nothing =
     throw OutOfMemoryError("Cannot allocate native WinRT capture.")
 
 // Keep compatibility setup and its GC roots out of every static capture call.
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun acquireCaptureWithManagedHost(factory: WinRTNativeCaptureFactory, bits: Long): RawAddress =
     ProjectedDelegateCcwCache.acquireNativeCaptureCallReference(factory, bits).initialPrimaryReference()
 
@@ -145,7 +145,7 @@ private object NativeCaptureTemplateCache {
 
 // Native places root frames after its own inliner. LLVM may still inline this
 // cold call later, but its frame then remains on the initialization branch.
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun createNativeCaptureTemplate(factory: WinRTNativeCaptureFactory, generation: Any): NativeCaptureTemplate =
     NativeCaptureTemplateCache.lock.withLock {
         val current = factory.platformTemplate

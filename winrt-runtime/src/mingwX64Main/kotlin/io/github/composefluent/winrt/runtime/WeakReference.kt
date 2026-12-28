@@ -83,7 +83,7 @@ internal actual inline fun <R> EventFacadeLock.outsideEventBookkeeping(block: ()
     }
 }
 
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun enterContended(address: Long) {
     // A waiting mutator must leave runnable state while GC can run.
     AcquireSRWLockExclusive(address.toCPointer<SRWLOCK>())
@@ -120,24 +120,29 @@ private var idleSourceLock: EventLockStorage? = null
 internal class SharedSourceLock(val storage: EventLockStorage)
 
 internal actual inline fun <R> withProjectedLock(event: WinRTEvent.Projected<*>, block: () -> R): R {
+    val candidate = if (event.projectedLock() == null) idleSourceLock ?: createIdleSourceLock() else null
+    val borrowed = candidate != null && event.changeProjectedLock(null, candidate)
+    val storage = if (borrowed) {
+        idleSourceLock = null
+        candidate
+    } else acquireSharedProjectedLock(event)
+    return try {
+        withEventLock(storage, block)
+    } finally {
+        if (borrowed && event.changeProjectedLock(storage, null)) idleSourceLock = storage
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun createIdleSourceLock(): EventLockStorage = createEventLock()
+
+@RetainNativeEntry @NoNativeInline
+private fun acquireSharedProjectedLock(event: WinRTEvent.Projected<*>): EventLockStorage {
     while (true) {
-        when (val current = event.projectedLock()) {
-            null -> {
-                val storage = idleSourceLock ?: createEventLock()
-                if (!event.changeProjectedLock(null, storage)) continue
-                idleSourceLock = null
-                try {
-                    return withEventLock(storage, block)
-                } finally {
-                    if (event.changeProjectedLock(storage, null)) idleSourceLock = storage
-                }
-            }
-            is SharedSourceLock -> return withEventLock(current.storage, block)
-            else -> {
-                val shared = SharedSourceLock(current as EventLockStorage)
-                if (event.changeProjectedLock(current, shared)) return withEventLock(shared.storage, block)
-            }
-        }
+        val current = event.projectedLock()
+        if (current is SharedSourceLock) return current.storage
+        val shared = SharedSourceLock(current as EventLockStorage? ?: createEventLock())
+        if (event.changeProjectedLock(current, shared)) return shared.storage
     }
 }
 
@@ -148,24 +153,29 @@ private var idleStateLock: EventLockStorage? = null
 internal actual inline fun <R> withStateLock(
     state: EventSourceState<*>, record: EventSourceState.CacheReference, block: () -> R,
 ): R {
+    val candidate = if (state.stateLock() == null) idleStateLock ?: createIdleStateLock() else null
+    val borrowed = candidate != null && state.changeStateLock(null, candidate)
+    val storage = if (borrowed) {
+        idleStateLock = null
+        candidate
+    } else acquireSharedStateLock(state)
+    return try {
+        withEventLock(storage, block)
+    } finally {
+        if (borrowed && state.changeStateLock(storage, null)) idleStateLock = storage
+    }
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun createIdleStateLock(): EventLockStorage = createEventLock()
+
+@RetainNativeEntry @NoNativeInline
+private fun acquireSharedStateLock(state: EventSourceState<*>): EventLockStorage {
     while (true) {
-        when (val current = state.stateLock()) {
-            null -> {
-                val storage = idleStateLock ?: createEventLock()
-                if (!state.changeStateLock(null, storage)) continue
-                idleStateLock = null
-                try {
-                    return withEventLock(storage, block)
-                } finally {
-                    if (state.changeStateLock(storage, null)) idleStateLock = storage
-                }
-            }
-            is SharedSourceLock -> return withEventLock(current.storage, block)
-            else -> {
-                val shared = SharedSourceLock(current as EventLockStorage)
-                if (state.changeStateLock(current, shared)) return withEventLock(shared.storage, block)
-            }
-        }
+        val current = state.stateLock()
+        if (current is SharedSourceLock) return current.storage
+        val shared = SharedSourceLock(current as EventLockStorage? ?: createEventLock())
+        if (state.changeStateLock(current, shared)) return shared.storage
     }
 }
 

@@ -2284,19 +2284,6 @@ internal actual object PlatformValueBox {
     actual fun probe(type: Long, candidate: Long) = kw_value_box_probe(type, candidate)
 }
 
-internal actual fun ComObjectReference.readWeakReferencePointer(): RawAddress {
-    // An embedded receiver already has an agile pointer. Reserve that lease
-    // directly and retain the normal cleanup for a reentrant close.
-    val state = if (hasEmbeddedOwner) {
-        beginEmbeddedCall()
-        null
-    } else {
-        if (!comPtr.canUseScopedQueryInterfaceLease) return readWeakReferenceViaQuery()
-        beginCallWithState()
-    }
-    return readReservedOwnedAbiResult(state, ::readAgileEventWeakReference)
-}
-
 internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress {
     val result = kotlin_winrt_get_weak_reference(pointer.value.toULong())
     val hr = result.getIntAt(2)
@@ -2304,10 +2291,6 @@ internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress 
     if (hr < 0) throwOwnedInterfaceResultFailure(hr, weak, "IWeakReferenceSource.GetWeakReference")
     return weak
 }
-
-@kotlin.native.NoInline
-internal actual fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
-    ComWrappersSupport.projectUncachedWeakReference(pointer, type)
 
 @PublishedApi
 @NoNativeInline

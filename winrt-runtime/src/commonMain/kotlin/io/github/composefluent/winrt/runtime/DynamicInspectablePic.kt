@@ -55,6 +55,7 @@ internal object DynamicInspectablePic {
         return null
     }
 
+    @RetainNativeEntry @NoNativeInline
     fun learn(pointer: RawAddress, generation: Any, plan: DynamicRcwProjectionPlan) {
         val sealed = plan.factory as? GeneratedSealedRuntimeClassFactory
         val iid = sealed?.type?.interfaceId ?: plan.valuePlan?.referenceIid

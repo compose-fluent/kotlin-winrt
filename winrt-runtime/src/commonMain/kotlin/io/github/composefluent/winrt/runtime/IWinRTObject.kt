@@ -107,6 +107,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         objectState?.cachedQueryInterface(type)
 
     @PublishedApi
+    @RetainNativeEntry @NoNativeInline
     internal fun tryAcquireInterfaceForMarshaling(iid: Guid): IUnknownReference? =
         nativeObject.querySecondary(iid, required = false)?.let { nativeObject.ownInterfaceReference(it) }
 
@@ -249,6 +250,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     }
 
     @Suppress("UNCHECKED_CAST")
+    @RetainNativeEntry @NoNativeInline
     private fun materializeReference(): T {
         if (embeddedPointerBits == 0L) {
             return UninitializedProjection.nativeObject as T
@@ -301,7 +303,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         if (!embeddedLeases.compareAndSet(0, 1)) beginNested()
     }
 
-    @NoNativeInline
+    @RetainNativeEntry @NoNativeInline
     private fun beginNested() {
         beginAgileLease(
             { embeddedLeases.value }, { a, b -> embeddedLeases.compareAndSet(a, b) },
@@ -315,7 +317,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         if (!tryEndFusedEmbeddedCall()) endNested()
     }
 
-    @NoNativeInline
+    @RetainNativeEntry @NoNativeInline
     private fun endNested() {
         endAgileLease(
             { embeddedLeases.value }, { a, b -> embeddedLeases.compareAndSet(a, b) },
@@ -328,7 +330,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     @PublishedApi internal fun beginExternalCall() = nativeObject.beginCallWithState()
     @RetainNativeEntry @NoNativeInline
     @PublishedApi internal fun externalPointer(state: RawComObjectReferenceSupport?) = nativeObject.pointerForCallState(state)
-    @NoNativeInline
+    @RetainNativeEntry @NoNativeInline
     @PublishedApi internal fun endExternalCall(state: RawComObjectReferenceSupport?) = nativeObject.endCallWithState(state)
 
     @PublishedApi @Suppress("NOTHING_TO_INLINE")

@@ -17,28 +17,13 @@ internal object EventSourceCache {
         state: EventSourceState.CacheReference,
         knownPublisher: CacheEntry? = null,
     ) {
-        if (knownPublisher != null) {
-            // Keep the current apartment's publisher alive through admission. A new
-            // registration or a reused address has a different immutable cache entry.
-            val reused = EventPublisher(obj).withPointer { pointer ->
-                lock.withLock {
-                    if (state.disposed) return@withLock true
-                    if (caches[PlatformAbi.pointerKey(pointer)] !== knownPublisher) return@withLock false
-                    knownPublisher.setState(index, state)
-                    true
-                }
-            }
-            if (reused) return
-        }
+        if (knownPublisher != null && reusePublisher(obj, index, state, knownPublisher)) return
         val weak = EventPublisher(obj).readWeakReference()
         if (PlatformAbi.isNull(weak)) return
         val raw = weak.asRawComPtr()
         val candidate = ComWrappersSupport.withProjectionFailureCleanup(weak) {
             if (ComThreadingSupport.isFreeThreaded(raw)) CacheEntry(raw) else null
-        } ?: run {
-            val owner = ComPtr.createForOwnedAbi(raw, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Standard)
-            ComWrappersSupport.withProjectionFailureCleanup(owner) { CacheEntry(owner) }
-        }
+        } ?: standardPublisher(raw)
         val retired = ComWrappersSupport.withProjectionFailureCleanup<CacheEntry?>(candidate) {
             val key = PlatformAbi.pointerKey(EventPublisher(obj).pointer)
             withPublisher(key) { entry, alive ->
@@ -59,6 +44,25 @@ internal object EventSourceCache {
         caches.afterPublication()
     }
 
+    // Only an existing publisher needs a second lease to verify its identity.
+    @RetainNativeEntry @NoNativeInline
+    private fun reusePublisher(
+        obj: Any, index: Int, state: EventSourceState.CacheReference, knownPublisher: CacheEntry,
+    ): Boolean = EventPublisher(obj).withPointer { pointer ->
+        lock.withLock {
+            if (state.disposed) return@withLock true
+            if (caches[PlatformAbi.pointerKey(pointer)] !== knownPublisher) return@withLock false
+            knownPublisher.setState(index, state)
+            true
+        }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun standardPublisher(raw: RawComPtr): CacheEntry {
+        val owner = ComPtr.createForOwnedAbi(raw, IID.IWeakReference, WinRTObjectReferenceMarshalingType.Standard)
+        return ComWrappersSupport.withProjectionFailureCleanup(owner) { CacheEntry(owner) }
+    }
+
     // Only subscription needs the publisher hint. Share the ordinary lookup
     // across removal paths without allocating a callback on their cache hits.
     fun getState(obj: Any, index: Int): EventSourceState.CacheReference? =
@@ -76,13 +80,16 @@ internal object EventSourceCache {
                 rememberPublisher(entry)
                 entry.getState(index)
             } else {
-                stale = caches.remove(key)
+                stale = removeStalePublisher(key)
                 null
             }
         }
         stale?.close()
         return state
     }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun removeStalePublisher(key: Long): CacheEntry? = caches.remove(key)
 
     // Reserve the existing COM call under the cache lock. Resolve, context
     // transitions and Release may wait for a concurrent removal or replace the
@@ -175,6 +182,7 @@ internal object EventSourceCache {
         fun getState(index: Int): EventSourceState.CacheReference? =
             if (index == firstIndex) firstState else additionalStates?.let { getAdditionalState(it, index) }
 
+        @RetainNativeEntry @NoNativeInline
         private fun getAdditionalState(additional: Any, index: Int): EventSourceState.CacheReference? =
             if (additional is EventSourceState.CacheReference) {
                 if (additional.index == index) additional else null
@@ -197,6 +205,7 @@ internal object EventSourceCache {
             identity = state.bindPublisher(identity)
         }
 
+        @RetainNativeEntry @NoNativeInline
         private fun setAdditionalState(index: Int, state: EventSourceState.CacheReference) {
             val previous = when (val additional = additionalStates) {
                 null -> null

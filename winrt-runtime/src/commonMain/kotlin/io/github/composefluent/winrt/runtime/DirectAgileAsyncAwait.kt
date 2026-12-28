@@ -19,10 +19,12 @@ private inline fun <T> RawComPtr.withInfo(block: (RawAddress) -> T): T =
         }
     }
 
+@RetainNativeEntry @NoNativeInline
 private fun RawComPtr.readStatus() = withInfo {
     WinRTAsyncStatus.fromAbi(readScalarGetterBits(it, WinRTAsyncInfoVftblSlots.Status).toInt())
 }
 
+@RetainNativeEntry @NoNativeInline
 private fun RawComPtr.requestCancel() {
     runCatching {
         withInfo { WinRTPlatformApi.checkSucceededRaw(ComVtableInvoker.invoke(it.asRawComPtr(), WinRTAsyncInfoVftblSlots.Cancel)) }
@@ -32,6 +34,7 @@ private fun RawComPtr.requestCancel() {
 private fun RawComPtr.releaseAsync() = releaseAfterTracking { WinRTPlatformApi.releaseRaw(asRawAddress()) }
 
 @Suppress("UNCHECKED_CAST")
+@RetainNativeEntry @NoNativeInline
 private fun <T : Any> RawComPtr.terminal(status: WinRTAsyncStatus, reader: TemporaryOperationReader<T>?): T {
     val kind = if (reader == null) "action" else "operation"
     return when (status) {
@@ -48,6 +51,7 @@ private fun <T : Any> RawComPtr.terminal(status: WinRTAsyncStatus, reader: Tempo
     }
 }
 
+@RetainNativeEntry @NoNativeInline
 internal suspend fun <T : Any> awaitOwnedAgile(
     raw: RawComPtr, reader: TemporaryOperationReader<T>?, job: Job?, active: Boolean, tag: Int,
 ): T {
@@ -142,7 +146,7 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
         }
     }
 
-    @NoNativeInline
+    @RetainNativeEntry @NoNativeInline
     private fun handleStartFailure(failure: Throwable) {
         if (id == 0L || AsyncHandlerSlots.take(id) != null) {
             // A producer can reach Completed while refusing registration.

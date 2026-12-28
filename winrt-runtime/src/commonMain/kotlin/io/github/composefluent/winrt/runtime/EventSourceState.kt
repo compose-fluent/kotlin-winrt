@@ -348,6 +348,7 @@ abstract class EventSourceState<T : Any> private constructor(
         publishingPointer = pointer
     }
 
+    @RetainNativeEntry @NoNativeInline
     internal fun abortCompactPublication() {
         withLock {
             publishingPointer = RawAddress.Null
@@ -398,14 +399,17 @@ abstract class EventSourceState<T : Any> private constructor(
     }
 
     internal fun hasComReferences(): Boolean = withLock {
-        val host = eventInvokeHost ?: run {
-            if (publishingPointer == RawAddress.Null) return@withLock compactEvent
-            return@withLock compactEventHasOtherReferences(publishingPointer)
-        }
-        // Transfer changes the threshold before returning the temporary reference.
-        // A count read after unlocking could mistake the publisher's last owner for that temporary.
-        host.hasEventReferences(ownsRegistrationReference)
+        val host = eventInvokeHost
+        if (host == null && publishingPointer == RawAddress.Null) compactEvent
+        else hasReferencesDuringPublicationOrOnHost(host)
     }
+
+    // A reentrant add can still see a publishing pointer. A managed host
+    // counts the temporary registration reference until ownership transfers.
+    @RetainNativeEntry @NoNativeInline
+    private fun hasReferencesDuringPublicationOrOnHost(host: ManagedComHostState?): Boolean =
+        if (host == null) compactEventHasOtherReferences(publishingPointer)
+        else host.hasEventReferences(ownsRegistrationReference)
 
     override fun close() {
         var handle: WinRTDelegateHandle? = null

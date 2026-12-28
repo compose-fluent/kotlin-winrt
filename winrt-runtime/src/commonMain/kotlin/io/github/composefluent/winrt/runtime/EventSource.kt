@@ -110,11 +110,9 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
         }
         var knownPublisher: EventSourceCache.CacheEntry? = null
         while (true) {
-            val existing = getStateUnsafe {
-                EventSourceCache.getState(objectReference, index) { knownPublisher = it }
-            } ?: break
+            val existing = getStateUnsafe { knownPublisher = it } ?: break
             if (!existing.hasComReferences()) {
-                if (!existing.retiring) existing.close()
+                retireStaleState(existing)
                 break
             }
             val registration = sequence?.let(::EventSourceRegistration)
@@ -149,27 +147,47 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
                 }
             }
 
-            val host = if (addHandler == null) createRegistrationHost(invoke) else null
-            if (host != null) {
-                try {
-                    host.addCleanupAction(stateReference)
-                    val pointer = host.initialPrimaryReference()
-                    state.initializeReferenceTracking(pointer, host)
-                    registerPointer(state, pointer, knownPublisher)
-                } finally {
-                    host.releaseKnownLocalReference()
-                }
-            } else {
-                subscribeWithHandle(state, invoke)
-                publishRegistration(state, knownPublisher)
-            }
+            subscribeNonCompact(state, stateReference, invoke, knownPublisher)
         } catch (error: Throwable) {
-            if (this.state === stateReference) this.state = null
-            ComWrappersSupport.rethrowAfterProjectionCleanup(error) {
-                state.use { it.eventInvokeHandle?.close() }
-            }
+            failSubscription(state, stateReference, error)
         }
         return registration
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun retireStaleState(existing: EventSourceState<T>) {
+        if (!existing.retiring) existing.close()
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun failSubscription(
+        state: EventSourceState<T>, stateReference: EventSourceState.CacheReference, error: Throwable,
+    ): Nothing {
+        if (this.state === stateReference) this.state = null
+        ComWrappersSupport.rethrowAfterProjectionCleanup(error) {
+            state.use { it.eventInvokeHandle?.close() }
+        }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun subscribeNonCompact(
+        state: EventSourceState<T>, stateReference: EventSourceState.CacheReference,
+        invoke: T, knownPublisher: EventSourceCache.CacheEntry?,
+    ) {
+        val host = if (addHandler == null) createRegistrationHost(invoke) else null
+        if (host != null) {
+            try {
+                host.addCleanupAction(stateReference)
+                val pointer = host.initialPrimaryReference()
+                state.initializeReferenceTracking(pointer, host)
+                registerPointer(state, pointer, knownPublisher)
+            } finally {
+                host.releaseKnownLocalReference()
+            }
+        } else {
+            subscribeWithHandle(state, invoke)
+            publishRegistration(state, knownPublisher)
+        }
     }
 
     // Hold a local COM reference through publication. Add may release its
@@ -179,6 +197,7 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
         publishRegistration(state, publisher)
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun subscribeWithHandle(state: EventSourceState<T>, invoke: T) {
         val eventInvokeHandle = createMarshaler(invoke)
         state.eventInvokeHandle = eventInvokeHandle
@@ -210,9 +229,7 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
         state: EventSourceState<T>,
         knownPublisher: EventSourceCache.CacheEntry?,
     ) = ComWrappersSupport.withProjectionFailureCleanup(cleanup = {
-        // Add succeeded, even for token zero. Shutdown or a reentrant unsubscribe
-        // may already own its removal. Never reactivate a failed publication.
-        if (state.beginShutdownRemoval()) removeNative(state)
+        rollbackRegistration(state)
     }) {
         val stateReference = state.getWeakReferenceForCache()
         state.installShutdownRegistration(
@@ -222,12 +239,7 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
                     state = stateReference,
                     removeHandlerSlot = index + 1,
                 )
-            } else EventSourceShutdownRegistry.registerCallback(
-                objectReference = objectReference as ComObjectReference,
-                state = state,
-                token = state.token,
-                removeHandler = requireNotNull(removeHandler),
-            ),
+            } else registerCallbackShutdown(state),
         )
         this.state = stateReference
         try {
@@ -238,6 +250,21 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
         state.transferDelegateToNativeOwnership()
     }
 
+    @RetainNativeEntry @NoNativeInline
+    private fun rollbackRegistration(state: EventSourceState<T>) {
+        // Even token zero needs removal unless shutdown or reentry already claimed it.
+        if (state.beginShutdownRemoval()) removeNative(state)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun registerCallbackShutdown(state: EventSourceState<T>) =
+        EventSourceShutdownRegistry.registerCallback(
+            objectReference = objectReference as ComObjectReference,
+            state = state,
+            token = state.token,
+            removeHandler = requireNotNull(removeHandler),
+        )
+
     fun unsubscribe(handler: T) = unsubscribeIf { it.removeHandler(handler, retireLast = true) }
 
     internal fun unsubscribe(sequence: EventSourceTokenSequence, token: EventRegistrationToken) =
@@ -245,7 +272,7 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
 
     private inline fun unsubscribeIf(removeAndCheckEmpty: (EventSourceState<T>) -> Boolean) {
         withLock {
-            val resolvedState = getStateUnsafe { EventSourceCache.getState(objectReference, index) } ?: return@withLock
+            val resolvedState = getStateUnsafe {} ?: return@withLock
             if (!removeAndCheckEmpty(resolvedState)) {
                 // getStateUnsafe already cached the state. Equality may have replaced it.
                 return@withLock
@@ -254,6 +281,7 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
         }
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun removeNative(state: EventSourceState<T>) {
         if (addHandler == null) {
             StandardDelegates.removeEventHandlerAbi(objectReference, index + 1, state.abiToken)
@@ -273,15 +301,19 @@ internal value class EventSubscription<T : Any>(private val source: Any) {
         if (this.state === resolvedState.getWeakReferenceForCache()) this.state = null
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private inline fun getStateUnsafe(lookup: () -> EventSourceState.CacheReference?): EventSourceState<T>? {
+    private inline fun getStateUnsafe(rememberPublisher: (EventSourceCache.CacheEntry?) -> Unit): EventSourceState<T>? {
         val local = state?.get() as? EventSourceState<T>
-        if (local != null && !local.retiring) {
-            return local
-        }
-        val cached = lookup()
-        state = cached
-        return (cached?.get() as? EventSourceState<T>)?.takeUnless { it.retiring }
+        if (local != null && !local.retiring) return local
+        rememberPublisher(refreshState())
+        return (state?.get() as? EventSourceState<T>)?.takeUnless { it.retiring }
+    }
+
+    // Both subscription and removal refresh the facade on a local miss. Keep
+    // the weak state and publisher hint from the same cache transaction.
+    private fun refreshState(): EventSourceCache.CacheEntry? {
+        var publisher: EventSourceCache.CacheEntry? = null
+        state = EventSourceCache.getState(objectReference, index) { publisher = it }
+        return publisher
     }
 }
 

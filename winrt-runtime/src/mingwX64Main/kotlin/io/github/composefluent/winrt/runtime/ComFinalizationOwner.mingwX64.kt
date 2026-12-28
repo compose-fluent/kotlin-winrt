@@ -326,6 +326,7 @@ private inline fun <T> prepareNonNullProjectedResult(
 @PublishedApi internal actual fun generatedDelegateIsDisposed(reference: ComObjectReference): Boolean =
     (reference as WinRTGeneratedDelegateReference).bindingIsDisposed()
 
+@RetainNativeEntry @NoNativeInline
 internal actual fun constructGeneratedDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
@@ -409,6 +410,11 @@ internal actual fun WinRTGeneratedDelegateReference.persistUnpublishedOwnership(
 internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(removed: Boolean, invocation: WinRTTemporaryDelegateInvocation?) {
     val reserved = invocation != null && directOwner == null
     if (removed && reserved && invocation.reusesUnobservedShells && retireForReuse(invocation)) return
+    finishScopedOwnershipSlow(removed, reserved)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun WinRTGeneratedDelegateReference.finishScopedOwnershipSlow(removed: Boolean, reserved: Boolean) {
     try {
         if (reserved) endDelegateCall()
     } finally {
@@ -417,7 +423,7 @@ internal actual fun WinRTGeneratedDelegateReference.finishScopedOwnership(remove
 }
 
 // Only an apartment-bound delegate needs the full owner and its constructor rollback.
-@kotlin.native.NoInline
+@RetainNativeEntry @NoNativeInline
 private fun constructStandardDelegate(
     pointer: RawComPtr,
     interfaceId: Guid,
@@ -493,6 +499,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
 
     internal fun hasUnpublishedBinding(): Boolean = delegateBinding === UnpublishedDelegateBinding
 
+    @RetainNativeEntry @NoNativeInline
     internal fun persistUnpublishedBinding() {
         if (!hasUnpublishedBinding()) return
         UnpublishedDelegateBinding.Promotion.lock.withLock {
@@ -517,7 +524,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     }
 
     // Native otherwise reserves GC roots for the exception on every successful borrow.
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun throwDisposedDelegate(): Nothing = throwDisposedObjectReference()
 
     // The getter already owns this exact interface through Invoke. Promoted and
@@ -530,10 +537,10 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         return if (count == PROMOTED) promotedIsDisposed() else count < 0
     }
 
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun promotedIsDisposed(): Boolean = promotedOwner().isDisposed
 
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun promotedOwner(): NativeAgilePointerOwner =
         (delegateBinding as ComObjectReference).directOwner as NativeAgilePointerOwner
 
@@ -561,11 +568,11 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     }
 
     // Nested calls, concurrent close and promotion use the full lease transition.
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun beginSharedCall() =
         beginAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().beginCompactCall() })
 
-    @kotlin.native.NoInline
+    @RetainNativeEntry @NoNativeInline
     private fun endSharedCall() =
         endAgileLease({ leases.value }, { old, new -> leases.compareAndSet(old, new) }, { promotedOwner().endCompactCall() }, ::releaseLastLease)
 
@@ -578,6 +585,7 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
     // needs a separately shareable ComPtr transfers its registration and the
     // exact count, including leases draining after close.
     @PublishedApi
+    @RetainNativeEntry @NoNativeInline
     internal actual fun materializeOwner(): ComPtr {
         if (leases.value == PROMOTED) return promotedOwner()
         return withObjectReferenceLock(this) {
@@ -606,8 +614,10 @@ actual abstract class WinRTGeneratedDelegateReference actual constructor(owner: 
         }
     }
 
+    @RetainNativeEntry @NoNativeInline
     private fun releaseLastLease() = releaseAfterTracking { releaseInitialReference() }
 
+    @RetainNativeEntry @NoNativeInline
     private fun releaseInitialReference() {
         // Closing the last lease can race promotion or be deferred by a tracker.
         // Both states lead to the same dispose-once registration.
