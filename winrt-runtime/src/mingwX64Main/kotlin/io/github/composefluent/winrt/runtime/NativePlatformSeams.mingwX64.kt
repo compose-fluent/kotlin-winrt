@@ -1178,9 +1178,7 @@ internal actual fun WinRTListProjection.FromAbiHelper<*>.appendProjectedString(v
     if (bits != 0L && (cached.value != 0L || value.isEmpty())) {
         if (!changeLeases(0, 1)) beginNestedVectorCall()
         try {
-            WinRTPlatformApi.checkSucceededRaw(
-                winRTDirectInvokeHResultAddress(RawComPtr(bits), WinRTCollectionSlots.VectorAppend, cached),
-            )
+            invokeLiteralHString(bits, WinRTCollectionSlots.VectorAppend, cached.value)
         } finally {
             if (!changeLeases(1, 0)) endNestedVectorCall()
             winRTKeepAlive(this)
@@ -1190,6 +1188,15 @@ internal actual fun WinRTListProjection.FromAbiHelper<*>.appendProjectedString(v
     appendProjectedStringSlow(value, cached)
 }
 
+internal actual fun invokeLiteralHString(bits: Long, slot: Int, input: Long) {
+    val hr = winRTDirectInvokeHResultAddress(RawComPtr(bits), slot, RawAddress(input))
+    if (hr < 0) throwLiteralCallFailure(hr)
+}
+
+@NoNativeInline
+private fun throwLiteralCallFailure(hr: Int): Nothing = throwHResultFailure(HResult(hr), "WinRT call")
+
+@RetainNativeEntry @NoNativeInline
 private fun WinRTListProjection.FromAbiHelper<*>.appendProjectedStringSlow(value: String, cached: RawAddress) {
     if (cached.value != 0L || value.isEmpty()) return withVectorPointer { active ->
         WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, WinRTCollectionSlots.VectorAppend, cached))
@@ -2301,3 +2308,51 @@ internal actual fun readAgileEventWeakReference(pointer: RawComPtr): RawAddress 
 @kotlin.native.NoInline
 internal actual fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
     ComWrappersSupport.projectUncachedWeakReference(pointer, type)
+
+@PublishedApi
+@NoNativeInline
+internal actual fun winRTReleaseRawPointer(pointer: RawAddress) {
+    if (pointer.value == 0L) nativeNullComObjectPointer()
+    // Final release can reenter Kotlin. Keep the ordinary cinterop transition.
+    val count = kotlin_winrt_release_fast(pointer.value.toULong())
+    if (count < 0) throwInvalidReleaseFast(count)
+}
+
+@RetainNativeEntry @NoNativeInline
+private fun throwInvalidReleaseFast(count: Long): Nothing {
+    if (count == -1L) nativeNullComVtable()
+    nativeNullComVtableSlot(IUnknownVftblSlots.Release)
+}
+
+@PublishedApi
+@NoNativeInline
+internal fun beginProjectedReferenceNative(value: Any, type: WinRTTypeHandle): Any {
+    val reference = projectedInterfaceReference(value, type)
+    return prepareProjectedInterfaceCall(value, type, reference) ?: checkNotNull(reference)
+}
+
+// The caller saves the resource before resolving a possibly apartment-specific pointer.
+@PublishedApi
+@NoNativeInline
+internal fun projectedReferencePointerNative(resource: Any?): RawAddress =
+    if (resource is ComObjectReference) resource.pointerForActiveCall().asRawAddress()
+    else (resource as WinRTProjectionMarshaler).abi
+
+@PublishedApi
+@NoNativeInline
+internal fun endProjectedInterfaceCallNative(value: Any?, lease: ManagedProjectionCall?, resource: Any?) {
+    when {
+        lease != null -> endManagedProjectionCall(lease, value as Any)
+        resource is ComObjectReference -> resource.endCall()
+        resource is WinRTProjectionMarshaler -> releaseWinRTProjectionCallMarshaler(resource, value)
+    }
+}
+
+@PublishedApi
+@RetainNativeEntry @NoNativeInline
+internal fun borrowManagedInspectableNative(value: Any?): RawAddress = tryBorrowWinRTManagedInspectableAbi(value)
+
+// Keep JVM projection bytecode stable, including inline source maps.
+@PublishedApi
+internal fun isLiveRuntimeClassRcwCandidateNative(value: WinRTObjectBase<*>): Boolean =
+    value.isLiveFusedOrMaterialized()

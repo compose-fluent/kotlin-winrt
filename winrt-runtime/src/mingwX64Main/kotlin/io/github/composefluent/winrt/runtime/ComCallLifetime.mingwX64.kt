@@ -8,6 +8,7 @@
 package io.github.composefluent.winrt.runtime
 
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_i32
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_ptr_i32
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_managed_owner_release
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_pointer_result
@@ -16,6 +17,7 @@ import kotlin.native.internal.GCUnsafeCall
 import kotlin.reflect.KClass
 
 internal actual typealias NoNativeInline = kotlin.native.NoInline
+internal actual typealias RetainNativeEntry = kotlin.native.Retain
 
 @PublishedApi
 internal actual const val inlineManagedProjectionCalls: Boolean = true
@@ -293,4 +295,35 @@ internal actual fun tryUnwrapOwnedCompactManaged(pointer: RawAddress): Any? {
     val live = knownCompactManagedOwnerValue(address) ?: return null
     kotlin_winrt_managed_owner_release(address)
     return live
+}
+
+// The receiver outlives argument preparation and cleanup. Resolve its current
+// apartment only after the argument is ready, as in the expanded recipe.
+@PublishedApi
+@RetainNativeEntry @NoNativeInline
+internal fun winRTNativeInvokeInspectableI32(receiver: ComObjectReference, slot: Int, value: Any?, arg: Int) {
+    val state = receiver.beginCallWithState()
+    try {
+        val lease = if (value != null) tryBeginInspectableInput(value) else null
+        var owned: WinRTObjectMarshaler? = null
+        try {
+            var address = when {
+                value == null -> RawAddress.Null
+                lease != null -> inspectableInputPointer(lease)
+                else -> borrowManagedInspectableNative(value)
+            }
+            if (lease == null && value != null && address.value == 0L) {
+                owned = WinRTObjectMarshaller.createInputMarshaler(value)
+                address = owned.abi
+            }
+            val active = receiver.pointerForCallState(state)
+            val hr = kotlin_winrt_invoke_ptr_i32(active.value.toULong(), slot, address.value.toULong(), arg)
+            winRTKeepAlive(value)
+            if (hr < 0) throwNativeCallHResult(hr)
+        } finally {
+            if (lease != null) endInspectableInput(lease) else owned?.close()
+        }
+    } finally {
+        receiver.endCallWithState(state)
+    }
 }

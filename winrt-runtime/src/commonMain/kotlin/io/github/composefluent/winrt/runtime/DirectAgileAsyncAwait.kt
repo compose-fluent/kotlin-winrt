@@ -119,7 +119,8 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
     private val reader: TemporaryOperationReader<T>?,
     private val continuation: CancellableContinuation<T>,
 ) : (Throwable?) -> Unit {
-    private val rawRefs = atomic(1)
+    // One claim for callback/cancellation and one for start, which can be reentered.
+    private val rawRefs = atomic(2)
     var id = 0L
 
     private fun drop() {
@@ -127,8 +128,6 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
     }
 
     fun start() {
-        // Registration can reenter both Invoke and cancellation before returning.
-        rawRefs.incrementAndGet()
         try {
             AsyncHandlerSlots.add(this)
             continuation.invokeOnCancellation(this)
@@ -137,19 +136,24 @@ internal class DirectAgileAsyncAwaitState<T : Any>(
                 putDirectHandler(raw, iid, id, if (reader == null) 0 else 1)
             }
         } catch (failure: Throwable) {
-            if (id == 0L || AsyncHandlerSlots.take(id) != null) {
-                // A producer can reach Completed while refusing registration.
-                // Only recover that race on generic failure, never on duplicate assignment.
-                if (failure is WinRTRuntimeException && failure.hResult == KnownHResults.E_FAIL &&
-                    runCatching { raw.readStatus() }.getOrNull() == WinRTAsyncStatus.Completed
-                ) complete(WinRTAsyncStatus.Completed.abiValue)
-                else {
-                    drop()
-                    continuation.resumeWith(Result.failure(failure))
-                }
-            }
+            handleStartFailure(failure)
         } finally {
             drop()
+        }
+    }
+
+    @NoNativeInline
+    private fun handleStartFailure(failure: Throwable) {
+        if (id == 0L || AsyncHandlerSlots.take(id) != null) {
+            // A producer can reach Completed while refusing registration.
+            // Only recover that race on generic failure, never on duplicate assignment.
+            if (failure is WinRTRuntimeException && failure.hResult == KnownHResults.E_FAIL &&
+                runCatching { raw.readStatus() }.getOrNull() == WinRTAsyncStatus.Completed
+            ) complete(WinRTAsyncStatus.Completed.abiValue)
+            else {
+                drop()
+                continuation.resumeWith(Result.failure(failure))
+            }
         }
     }
 

@@ -20,6 +20,29 @@ private typealias MixedReferenceResultThunk = CFunction<(Long, Long, Long, Long,
 /** C++/WinRT IReference<T>::Value reads a native local and releases the temporary on every exit. */
 class ReferenceScalarResultNativeTest {
     @Test
+    fun checkedGetterPreservesPresenceAndReleasesExactlyOnceOnBothFailures() {
+        ReferenceResultFixture().use { fixture ->
+            fun read() = winRTCheckedReferenceResultNoArgs(RawComPtr(fixture.producer.rawValue.toLong()), 0)
+            fixture.box[1] = Long.MIN_VALUE
+            val result = read()
+            assertEquals(Long.MIN_VALUE, result.getLongAt(0))
+            assertEquals(17, result.getIntAt(2))
+            assertEquals(1, result.getIntAt(3))
+            assertEquals(1L, fixture.box[3])
+            fixture.box[2] = KnownHResults.E_BOUNDS.value.toLong()
+            assertEquals(KnownHResults.E_BOUNDS, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+            assertEquals(2L, fixture.box[3])
+            fixture.producer[2] = KnownHResults.E_FAIL.value.toLong()
+            assertEquals(KnownHResults.E_FAIL, assertFailsWith<WinRTRuntimeException> { read() }.hResult)
+            assertEquals(3L, fixture.box[3])
+            fixture.producer[1] = 0L
+            fixture.producer[2] = 11L
+            assertEquals(0, read().getIntAt(3))
+            assertEquals(3L, fixture.box[3])
+        }
+    }
+
+    @Test
     fun consumesBoxWhenOnlyTheUpperAddressBitsAreSet() {
         val box = allocateAlignedReferenceBox()
         try {

@@ -286,10 +286,9 @@ open class ComObjectReference internal constructor(
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun pointerForCallState(state: RawComObjectReferenceSupport?): RawComPtr {
-        if (state != null) return state.pointerForCurrentContext()
         val raw = embeddedCallPointer
-        if (raw.value != 0L) return raw
-        return externalCallPointer(null)
+        if (state == null && raw.value != 0L) return raw
+        return externalCallPointer(state)
     }
 
     @PublishedApi
@@ -305,12 +304,16 @@ open class ComObjectReference internal constructor(
     @Suppress("NOTHING_TO_INLINE")
     internal inline fun endCallWithState(state: RawComObjectReferenceSupport?) {
         try {
-            if (state != null) state.endCall()
+            if (state != null) endExternalCallState(state)
             else finishCompactCall()
         } finally {
             winRTKeepAlive(this)
         }
     }
+
+    @PublishedApi
+    @RetainNativeEntry @NoNativeInline
+    internal fun endExternalCallState(state: RawComObjectReferenceSupport) = state.endCall()
 
     @PublishedApi
     @Suppress("NOTHING_TO_INLINE")

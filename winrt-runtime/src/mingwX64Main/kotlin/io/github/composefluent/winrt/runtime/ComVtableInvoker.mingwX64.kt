@@ -8,12 +8,14 @@
 package io.github.composefluent.winrt.runtime
 
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_create_scalar_result_fls_index
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_invoke_ptr
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_map_try_lookup
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_owned_string_input_entry
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_has_key
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_map_try_lookup
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_literal_map_try_lookup
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_hstring_vector_index_of
+import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_reference_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_wide_result_no_args
 import io.github.composefluent.winrt.runtime.nativeapi.kotlin_winrt_packed_result_no_args
 import kotlinx.cinterop.ByteVar
@@ -651,7 +653,7 @@ internal actual inline fun winRTDirectInvokeHResultAddress(
     instance: RawComPtr,
     slot: Int,
     arg0: RawAddress,
-): Int = nativeInvokeHResultPointer1(instance, slot, winRTDirectRawAddressToOpaquePointer(arg0))
+): Int = kotlin_winrt_invoke_ptr(instance.value.toULong(), slot, arg0.value.toULong())
 
 @PublishedApi
 internal actual inline fun winRTDirectInvokeHResultAddressAddress(
@@ -787,27 +789,44 @@ internal inline fun lookupStringMapWords(instance: RawComPtr, key: String, flags
     }
 }
 
+// Keep string conversion, temporary HSTRING storage and fallback lookup
+// out of the receiver lease and result projection frame.
+@PublishedApi
+@RetainNativeEntry @NoNativeInline
+internal fun lookupStringMapInput(instance: RawComPtr, key: String, mode: Int, expected: Long): Vector128 =
+    lookupStringMapWords(instance, key, mode, expected)
+
 @PublishedApi
 internal actual inline fun <T> readStringMapWithFlags(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
     flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
-): T? = readStringMapWithHandle(owner, key, values, RawAddress.Null, flags, expectedPointer, project)
+): T? = readStringMapWithLookup(owner, values, flags, project) { instance, mode ->
+    lookupStringMapWords(instance, key, mode, expectedPointer)
+}
 
 @PublishedApi
 internal actual inline fun <T> readStringMapWithHandle(
     owner: ComPtr, key: String, values: WinRTReferenceValueAdapter<*>,
     keyHandle: RawAddress, flags: Int, expectedPointer: Long, project: (RawAddress, Boolean) -> T,
+): T? = readStringMapWithLookup(owner, values, flags, project) { instance, mode ->
+    if (keyHandle.value == 0L) lookupStringMapInput(instance, key, mode, expectedPointer)
+    else kotlin_winrt_literal_map_try_lookup(
+        instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
+        keyHandle.value.toULong(), mode.toUInt(), expectedPointer.toULong(),
+    )
+}
+
+@PublishedApi
+internal inline fun <T> readStringMapWithLookup(
+    owner: ComPtr, values: WinRTReferenceValueAdapter<*>, flags: Int,
+    project: (RawAddress, Boolean) -> T, crossinline lookup: (RawComPtr, Int) -> Vector128,
 ): T? {
     // Split the two words immediately. Capturing a mutable Vector128 boxes it.
     var value = 0L
     var matched = false
     val found = owner.tryReadMapValue(values, { RawAddress(value) }) { instance ->
         val mode = if (owner.preferHasKey) flags or MAP_PREFER_HAS_KEY else flags
-        val result = if (keyHandle.value == 0L) lookupStringMapWords(instance, key, mode, expectedPointer)
-        else kotlin_winrt_literal_map_try_lookup(
-            instance.value.toULong(), WinRTCollectionSlots.MapHasKey, WinRTCollectionSlots.MapLookup,
-            keyHandle.value.toULong(), mode.toUInt(), expectedPointer.toULong(),
-        )
+        val result = lookup(instance, mode)
         matched = (result.getLongAt(1) ushr 32).toInt() and MAP_MATCHED != 0
         value = result.getLongAt(0)
         result.getLongAt(1)
@@ -898,6 +917,17 @@ internal actual fun winRTCreateScalarResultRecipeThunk(
 @Suppress("NOTHING_TO_INLINE")
 internal inline fun winRTWideResultNoArgs(instance: RawComPtr, slot: Int): Vector128 =
     kotlin_winrt_wide_result_no_args(instance.value.toULong(), slot)
+
+// Keep both COM calls and error translation in one shared frame. The caller
+// still leases its receiver through the metadata-selected scalar decoder.
+@PublishedApi
+@RetainNativeEntry @NoNativeInline
+internal fun winRTCheckedReferenceResultNoArgs(instance: RawComPtr, slot: Int): Vector128 {
+    val result = kotlin_winrt_reference_result_no_args(instance.value.toULong(), slot)
+    val hr = result.getIntAt(2)
+    if (hr < 0) winRTCheckReferenceScalarResultFailure(result.getLongAt(0), hr)
+    return result
+}
 
 @PublishedApi
 @Suppress("NOTHING_TO_INLINE")

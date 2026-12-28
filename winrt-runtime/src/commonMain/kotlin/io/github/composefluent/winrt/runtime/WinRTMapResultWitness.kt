@@ -150,6 +150,7 @@ internal inline fun <V> WinRTReferenceValueAdapter<*>.projectStringMapValue(
         ?: projectMapCacheMiss(this, pointer)) as V?
 
 @PublishedApi
+@NoNativeInline
 internal fun projectMapCacheMiss(values: WinRTReferenceValueAdapter<*>, pointer: RawAddress): Any? =
     values.projectAfterMapCacheMiss(pointer)
 

@@ -723,3 +723,11 @@ inline fun WinRTPlatformApi.checkSucceededRaw(result: Int) {
 }
 
 internal expect fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject?
+
+@PublishedApi
+internal expect fun winRTReleaseRawPointer(pointer: RawAddress)
+
+internal expect class PendingHotKeyCell() {
+    inline fun get(): Long
+    inline fun set(v: Long)
+}

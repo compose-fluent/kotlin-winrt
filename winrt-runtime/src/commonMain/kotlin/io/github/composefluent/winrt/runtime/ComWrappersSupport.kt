@@ -434,44 +434,52 @@ object ComWrappersSupport {
     internal fun hasPublishedProjection(pointer: RawAddress): Boolean =
         hasWrappedManagedProjection && withProjectionFailureCleanup(pointer) { rcwCache.readEntry(pointer.value) != null }
 
+    @RetainNativeEntry @NoNativeInline
     internal fun projectOwnedInspectableAfterPicMiss(pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean): Any? =
-        projectOwnedInspectable(pointer, tryUseCache, unwrapManaged, probe = false)
+        projectOwnedInspectable(pointer, tryUseCache, unwrapManaged, probe = false, checkCompactManaged = false)
 
     private inline fun projectOwnedInspectable(
         pointer: RawAddress, tryUseCache: Boolean, unwrapManaged: Boolean, probe: Boolean,
+        checkCompactManaged: Boolean = unwrapManaged,
     ): Any? {
         if (PlatformAbi.isNull(pointer)) return null
-        if (unwrapManaged && !hasWrappedManagedProjection) {
+        if (checkCompactManaged && !hasWrappedManagedProjection) {
             tryUnwrapOwnedCompactManaged(pointer)?.let { return it }
         }
         val directPointerKey = PlatformAbi.pointerKey(pointer)
         // JVM benefits from the smaller shared lookup on alternating reads.
-        val existing = if (inlineManagedProjectionCalls && tryUseCache) {
+        val hot = if (inlineManagedProjectionCalls && tryUseCache) {
             // Pending publications are already visible in readEntry. Probe the
             // weak reader once and consult the table only on a miss.
-            val hot = rcwCache.getHotEntry(directPointerKey)?.getHotValue()
-            if (hot != null) {
-                // Only generated owners have known non-throwing accessors.
-                val live = when (hot) {
-                    is WinRTObjectBase<*> -> hot.hasInitializedNativeObject && !hot.isObjectDisposed
-                    is WinRTProjectedReference -> !hot.isDisposed
-                    else -> false
-                }
-                if (live) {
-                    WinRTPlatformApi.releaseRaw(pointer)
-                    return hot
-                }
+            rcwCache.getHotEntry(directPointerKey)?.getHotValue()
+        } else null
+        val live = when (hot) {
+            is WinRTObjectBase<*> -> hot.isLiveFusedOrMaterialized()
+            is ComObjectReference -> !hot.isDisposed
+            else -> false
+        }
+        if (live) {
+            winRTReleaseRawPointer(pointer)
+            return hot
+        }
+        return projectOwnedInspectableSlow(pointer, directPointerKey, tryUseCache, unwrapManaged, probe, hot)
+    }
+
+    @NoNativeInline
+    private fun projectOwnedInspectableSlow(
+        pointer: RawAddress, directPointerKey: Long, tryUseCache: Boolean,
+        unwrapManaged: Boolean, probe: Boolean, hot: Any?,
+    ): Any? {
+        val existing = withProjectionFailureCleanup(pointer) {
+            val cached = when {
+                !tryUseCache -> null
+                inlineManagedProjectionCalls -> validateCachedRcw(directPointerKey, hot ?: rcwCache.readEntry(directPointerKey), null)
+                else -> findCachedRcw(directPointerKey)
             }
-            withProjectionFailureCleanup(pointer) {
-                val cached = validateCachedRcw(directPointerKey, hot ?: rcwCache.readEntry(directPointerKey), null)
-                cached ?: if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer) else null
-            }
-        } else withProjectionFailureCleanup(pointer) {
-            val cached = if (tryUseCache) findCachedRcw(directPointerKey) else null
             cached ?: if (unwrapManaged) WinRTInspectableComObject.findManagedValue(pointer) else null
         }
         if (existing != null) {
-            WinRTPlatformApi.releaseRaw(pointer)
+            winRTReleaseRawPointer(pointer)
             return existing
         }
         return if (probe) projectOwnedInspectableAfterMiss(pointer, directPointerKey, tryUseCache)
@@ -512,7 +520,7 @@ object ComWrappersSupport {
             ownsRawPointer = false
             return projectOwnedDynamicInspectable(pointer, runtimeClassName, pointerKey, directPointerKey, tryUseCache)
         } finally {
-            if (ownsRawPointer) WinRTPlatformApi.releaseRaw(pointer)
+            if (ownsRawPointer) winRTReleaseRawPointer(pointer)
         }
     }
 
@@ -729,7 +737,7 @@ object ComWrappersSupport {
                 if (matchesProjection(value, value.primaryTypeHandle, staticallyDeterminedType)) value else null
             } else validatePresentTypedRcw(pointer.value, value, staticallyDeterminedType, null)
         } ?: return createDelegateAfterDirectMiss(pointer, staticallyDeterminedType, factory)
-        WinRTPlatformApi.releaseRaw(pointer)
+        winRTReleaseRawPointer(pointer)
         return cached as T
     }
 
@@ -870,7 +878,7 @@ object ComWrappersSupport {
         val cached = withProjectionFailureCleanup(pointer) {
             findHotCachedRcw(PlatformAbi.pointerKey(pointer), staticallyDeterminedType).matchingRuntimeClass(projectedClass)
         } ?: return findOrCreateAfterDirectMiss(pointer, staticallyDeterminedType, projectedClass, create = create)
-        WinRTPlatformApi.releaseRaw(pointer)
+        winRTReleaseRawPointer(pointer)
         return cached as T
     }
 
@@ -898,7 +906,7 @@ object ComWrappersSupport {
             findTypedRcwAfterDirectMiss(key, directKey, staticallyDeterminedType, projectedClass)
         }
         if (cached != null) {
-            WinRTPlatformApi.releaseRaw(pointer)
+            winRTReleaseRawPointer(pointer)
             return cached as T
         }
         return create(key, directKey, policy)
@@ -917,7 +925,7 @@ object ComWrappersSupport {
         if (cached is SingleInterfaceOptimizedObject && cached.primaryTypeHandle === type &&
             !cached.isObjectDisposed
         ) {
-            WinRTPlatformApi.releaseRaw(pointer)
+            winRTReleaseRawPointer(pointer)
             return cached
         }
         return null
@@ -961,7 +969,7 @@ object ComWrappersSupport {
                 findTypedRcwAfterDirectMiss(key, directKey, type)
             }
         }
-        if (cached != null) WinRTPlatformApi.releaseRaw(pointer)
+        if (cached != null) winRTReleaseRawPointer(pointer)
         return cached
     }
 
@@ -1015,7 +1023,7 @@ object ComWrappersSupport {
         val cached = withProjectionFailureCleanup(pointer) {
             findHotCachedRcw(PlatformAbi.pointerKey(pointer), staticallyDeterminedType)
         } ?: return null
-        WinRTPlatformApi.releaseRaw(pointer)
+        winRTReleaseRawPointer(pointer)
         return cached as T
     }
 
@@ -1025,6 +1033,7 @@ object ComWrappersSupport {
      * the managed-CCW identity probe and canonical `IUnknown` query on the fast miss path.
      */
     @PublishedApi
+    @NoNativeInline
     internal fun tryConsumeCachedRcwForOwnedRuntimeClass(
         pointer: RawAddress,
         expectedType: KClass<*>,
@@ -1094,7 +1103,7 @@ object ComWrappersSupport {
             val value = lookup(PlatformAbi.pointerKey(pointer))
             if (value != null && expectedType.isInstance(value)) value else null
         } ?: return null
-        WinRTPlatformApi.releaseRaw(pointer)
+        winRTReleaseRawPointer(pointer)
         return cached
     }
 
@@ -1235,7 +1244,7 @@ object ComWrappersSupport {
             throw failure
         }
         if (cached != null) {
-            if (!borrowed) WinRTPlatformApi.releaseRaw(pointer)
+            if (!borrowed) winRTReleaseRawPointer(pointer)
             @Suppress("UNCHECKED_CAST")
             return cached as T
         }
@@ -1296,7 +1305,7 @@ object ComWrappersSupport {
 
     @PublishedApi
     internal fun failOwnedProjection(pointer: RawAddress, failure: Throwable): Nothing =
-        rethrowAfterProjectionCleanup(failure) { WinRTPlatformApi.releaseRaw(pointer) }
+        rethrowAfterProjectionCleanup(failure) { winRTReleaseRawPointer(pointer) }
 
     @PublishedApi
     internal fun failOwnedProjection(owner: AutoCloseable, failure: Throwable): Nothing =
@@ -1760,6 +1769,7 @@ object ComWrappersSupport {
      */
     @InternalWinRTApi
     @Suppress("UNCHECKED_CAST")
+    @RetainNativeEntry @NoNativeInline
     fun <T : IWinRTObject> wrapOwnedFusedRuntimeClass(
         pointer: RawAddress,
         projectedClass: KClass<T>,
@@ -1768,7 +1778,21 @@ object ComWrappersSupport {
     ): T {
         require(!PlatformAbi.isNull(pointer)) { "Cannot wrap a null default interface." }
         val direct = PlatformAbi.pointerKey(pointer)
-        var key = direct
+        if (!candidateMiss || withProjectionFailureCleanup(pointer) { mayBeManagedComObject(pointer) }) {
+            return wrapOwnedFusedRuntimeClassFallback(pointer, projectedClass, candidateMiss, fused, direct)
+        }
+        val key = withProjectionFailureCleanup(pointer) { rcwCacheKey(pointer) }
+        if (key != direct) return wrapOwnedFusedRuntimeClassFallback(pointer, projectedClass, true, fused, direct, key)
+        return publishFusedResult(pointer, key, direct, fused, true, null, projectedClass) as T
+    }
+
+    @NoNativeInline
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : IWinRTObject> wrapOwnedFusedRuntimeClassFallback(
+        pointer: RawAddress, projectedClass: KClass<T>, candidateMiss: Boolean,
+        fused: FusedRuntimeClassConstructor, direct: Long, canonical: Long = direct,
+    ): T {
+        var key = canonical
         val existing = withProjectionFailureCleanup(pointer) {
             if (!candidateMiss) {
                 findObjectWithIdentity(pointer, projectedClass) { identity, _ ->
@@ -1776,9 +1800,9 @@ object ComWrappersSupport {
                     null
                 }
             } else {
-                val managed = if (mayBeManagedComObject(pointer)) findFusedManagedValue(pointer, projectedClass) else null
+                val managed = if (canonical == direct) findFusedManagedValue(pointer, projectedClass) else null
                 if (managed != null) managed else {
-                    key = rcwCacheKey(pointer)
+                    if (canonical == direct) key = rcwCacheKey(pointer)
                     if (key == direct) null else findObjectAt(direct, pointer, projectedClass)
                         ?: findObjectAt(key, RawAddress(key), projectedClass, direct)
                 }
@@ -3210,14 +3234,13 @@ internal class RcwIdentityCache {
 
     // A newly published native wrapper must already be visible to hot-only probes.
     // Remember its COM address until the first probe needs a leased weak reader.
-    @kotlin.concurrent.Volatile
-    private var pendingHotKey = 0L
+    private val pendingHotKey = PendingHotKeyCell()
 
     @Suppress("NOTHING_TO_INLINE")
     inline fun getHotEntry(pointerKey: Long): RcwIdentityReference? = readers.get(pointerKey)
 
     fun readPendingHotValue(pointerKey: Long): Any? {
-        if (!supportsConditionalRcwPublication || pointerKey != pendingHotKey || pointerKey == 0L) return null
+        if (!supportsConditionalRcwPublication || pointerKey != pendingHotKey.get() || pointerKey == 0L) return null
         return readEntry(pointerKey)
     }
 
@@ -3233,7 +3256,7 @@ internal class RcwIdentityCache {
 
     fun tryPublishScoped(key: Long, value: IWinRTObject): Boolean {
         if (!entries.tryPublishScoped(key, value)) return false
-        pendingHotKey = key
+        pendingHotKey.set(key)
         return true
     }
 
@@ -3242,7 +3265,7 @@ internal class RcwIdentityCache {
 
     fun tryPublishOwnedAgileObject(key: Long, target: IWinRTObject): Boolean {
         if (!entries.tryPublishOwnedAgileObject(key, target)) return false
-        pendingHotKey = key
+        pendingHotKey.set(key)
         return true
     }
 
@@ -3251,7 +3274,7 @@ internal class RcwIdentityCache {
 
     fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean {
         if (!entries.tryPublishOwnedDelegate(key, target)) return false
-        pendingHotKey = key
+        pendingHotKey.set(key)
         return true
     }
 
@@ -3261,7 +3284,7 @@ internal class RcwIdentityCache {
     fun compareAndPublish(pointerKey: Long, expected: Any?, value: Any): Any? {
         if (expected != null || pointerKey == 0L) return entries.compareAndPublish(pointerKey, expected, value, readers)
         val winner = entries.compareAndPublish(pointerKey, null, value, null)
-        pendingHotKey = pointerKey
+        pendingHotKey.set(pointerKey)
         return winner
     }
 
@@ -3281,7 +3304,7 @@ internal class RcwIdentityCache {
 
     fun clear() {
         readers.clear()
-        pendingHotKey = 0L
+        pendingHotKey.set(0L)
         entries.clear()
     }
 }

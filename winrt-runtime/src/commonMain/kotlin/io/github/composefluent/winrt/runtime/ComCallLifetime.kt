@@ -6,6 +6,14 @@ package io.github.composefluent.winrt.runtime
 @Target(AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY)
 internal expect annotation class NoNativeInline()
 
+// NoInline stops the Kotlin inliner. LLVM can still fold a single-use function
+// into its caller, including its GC frame. Preserve selected cold entry points.
+@OptIn(ExperimentalMultiplatform::class)
+@OptionalExpectation
+@Target(AnnotationTarget.FUNCTION)
+@Retention(AnnotationRetention.BINARY)
+internal expect annotation class RetainNativeEntry()
+
 // Keep Native's call-site fast paths while JVM callers share the existing runtime methods.
 @PublishedApi
 internal expect val inlineManagedProjectionCalls: Boolean

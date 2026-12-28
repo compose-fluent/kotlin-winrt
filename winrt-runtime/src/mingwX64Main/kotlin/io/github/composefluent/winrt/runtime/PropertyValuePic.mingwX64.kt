@@ -104,13 +104,21 @@ private inline fun <T> Any.readWideProperty(
 }
 
 private fun consumeInspectable(code: Int, payload: RawAddress, count: Int): Any? {
-    if (code == MANAGED_OWNER_UNWRAP_CODE) {
-        val live = if (ComWrappersSupport.hasPublishedProjection(payload)) null else knownCompactManagedOwnerValue(payload.value)
-        if (live != null) {
-            kotlin_winrt_managed_owner_release(payload.value)
-            return live
-        }
-    } else if (code != 0) return decodeWideProperty(code, payload, count)
+    if (code == 4) return payload.value.toInt()
+    if (code == 11) return payload.value.toByte().toInt() != 0
+    if (code == MANAGED_OWNER_UNWRAP_CODE) return consumeManagedInspectable(payload)
+    if (code != 0) return decodeWideProperty(code, payload, count)
+    return ComWrappersSupport.projectOwnedInspectableAfterPicMiss(payload, tryUseCache = true, unwrapManaged = true)
+}
+
+@Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@RetainNativeEntry @NoNativeInline
+private fun consumeManagedInspectable(payload: RawAddress): Any? {
+    val live = if (ComWrappersSupport.hasPublishedProjection(payload)) null else knownCompactManagedOwnerValue(payload.value)
+    if (live != null) {
+        kotlin_winrt_managed_owner_release(payload.value)
+        return live
+    }
     return ComWrappersSupport.projectOwnedInspectableAfterPicMiss(payload, tryUseCache = true, unwrapManaged = true)
 }
 

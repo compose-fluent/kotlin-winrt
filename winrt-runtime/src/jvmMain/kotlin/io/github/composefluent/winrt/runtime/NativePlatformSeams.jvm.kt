@@ -901,3 +901,16 @@ internal fun MemorySegment.asRawAddress(): RawAddress = RawAddress(address())
 
 internal actual fun projectWeakReferenceMiss(pointer: RawAddress, type: WinRTTypeHandle): IWinRTObject? =
     ComWrappersSupport.projectUncachedWeakReference(pointer, type)
+
+@PublishedApi
+internal actual fun winRTReleaseRawPointer(pointer: RawAddress) {
+    // Same dispatch as inline releaseRaw, without its JVM inline-marker locals.
+    WinRTPlatformApi.invokeUnknownRefCountMethod(pointer, IUnknownVftblSlots.Release)
+}
+
+@Suppress("NOTHING_TO_INLINE")
+internal actual class PendingHotKeyCell actual constructor() {
+    @Volatile private var value = 0L
+    actual inline fun get(): Long = value
+    actual inline fun set(v: Long) { value = v }
+}

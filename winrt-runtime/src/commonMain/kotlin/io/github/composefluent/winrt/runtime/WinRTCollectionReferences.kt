@@ -84,6 +84,26 @@ internal fun <T> ComPtr.tryGetProjectedMapValue(
     return if (found) adapter.projectOwnedAbi(PlatformAbi.readPointer(resultOut)) else absent
 }
 
+// Keep apartment resolution and disconnect cleanup outside the compact map lease.
+@PublishedApi
+@NoNativeInline
+internal fun RawComObjectReferenceSupport.beginMapCall() = beginCall()
+
+@PublishedApi
+@NoNativeInline
+internal fun RawComObjectReferenceSupport.endMapCall() = endCall()
+
+@PublishedApi
+@NoNativeInline
+internal fun RawComObjectReferenceSupport.mapCallPointer(): RawComPtr = pointerForCurrentContext()
+
+@PublishedApi
+@NoNativeInline
+internal fun rejectMapResult(values: WinRTReferenceValueAdapter<*>, pointer: RawAddress, bits: Int, hr: Int) {
+    if (bits and MAP_ATTEMPTED != 0) values.rejectLookupValue(pointer, hr)
+    else WinRTPlatformApi.checkSucceededRaw(hr)
+}
+
 // Keep the packed Native result and the out-parameter path under the same ownership rule.
 // Only Lookup writes a value. HasKey can leave a boolean in the out slot on the JVM.
 @PublishedApi
@@ -94,26 +114,25 @@ internal inline fun ComPtr.tryReadMapValue(
 ): Boolean {
     val state = eagerSupport
     try {
-        if (state != null) state.beginCall() else beginCompactCall()
+        if (state != null) state.beginMapCall() else beginCompactCall()
         val found: Boolean
         try {
-            val status = read(pointerForActiveCall())
+            val status = read(state?.mapCallPointer() ?: (this as ComPtr.AgilePointerOwner).ownedPointer)
             val hr = status.toInt()
             val bits = (status ushr 32).toInt()
             if (bits and MAP_ADAPT != 0) preferHasKey = true
             if (hr < 0) {
                 // Capture the ABI error before the receiver's final Release.
-                if (bits and MAP_ATTEMPTED != 0) values.rejectLookupValue(pointer(), hr)
-                else WinRTPlatformApi.checkSucceededRaw(hr)
+                rejectMapResult(values, if (bits and MAP_ATTEMPTED != 0) pointer() else RawAddress.Null, bits, hr)
             }
             found = bits and MAP_FOUND != 0 && hr >= 0
         } catch (failure: Throwable) {
             ComWrappersSupport.rethrowAfterProjectionCleanup(failure) {
-                if (state != null) state.endCall() else endCompactCall()
+                if (state != null) state.endMapCall() else endCompactCall()
             }
         }
         try {
-            if (state != null) state.endCall() else endCompactCall()
+            if (state != null) state.endMapCall() else endCompactCall()
         } catch (failure: Throwable) {
             if (found && !PlatformAbi.isNull(pointer())) values.failElementRead(pointer(), failure)
             throw failure

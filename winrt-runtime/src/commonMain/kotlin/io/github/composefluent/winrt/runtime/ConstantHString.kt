@@ -22,6 +22,7 @@ internal fun cachedInputString(value: String, literal: Boolean = false): RawAddr
     return publishInputString(slot, value, literal)
 }
 
+@RetainNativeEntry @NoNativeInline
 private fun publishInputString(slot: StringSlot, value: String, literal: Boolean): RawAddress {
     if (!literal && slot.candidate.getAndSet(value) !== value) return RawAddress.Null
     return withObjectReferenceLock(slot) {
@@ -50,6 +51,24 @@ internal fun appendLiteralHString(list: MutableList<String>, value: String): Boo
 @PublishedApi
 internal fun writeLiteralHString(receiver: IWinRTObject, slot: Int, value: String) {
     val input = cachedInputString(value, literal = true)
+    if (receiver is WinRTObjectBase<*> && receiver.embeddedPointerBits != 0L && (input.value != 0L || value.isEmpty())) {
+        receiver.beginFusedEmbeddedCall()
+        try {
+            invokeLiteralHString(receiver.embeddedPointerBits, slot, input.value)
+        } finally {
+            try {
+                receiver.endFusedEmbeddedCall()
+            } finally {
+                winRTKeepAlive(receiver)
+            }
+        }
+    } else writeLiteralHStringSlow(receiver, slot, value, input)
+}
+
+internal expect fun invokeLiteralHString(bits: Long, slot: Int, input: Long)
+
+@RetainNativeEntry @NoNativeInline
+private fun writeLiteralHStringSlow(receiver: IWinRTObject, slot: Int, value: String, input: RawAddress) {
     receiver.nativeObject.withLeasedPointer { active ->
         if (input.value != 0L || value.isEmpty()) {
             WinRTPlatformApi.checkSucceededRaw(winRTDirectInvokeHResultAddress(active, slot, input))

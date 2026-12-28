@@ -230,3 +230,8 @@ private fun ComObjectReference.finishEmbeddedJvm() {
 
 internal actual fun mayBeManagedComObject(pointer: RawAddress): Boolean = true
 internal actual fun tryUnwrapOwnedCompactManaged(pointer: RawAddress): Any? = null
+
+internal actual fun invokeLiteralHString(bits: Long, slot: Int, input: Long) {
+    val hr = winRTJvmInvokePtr(RawComPtr(bits), slot, input)
+    if (hr < 0) throwCallFailure(hr)
+}

@@ -3,6 +3,7 @@ package io.github.composefluent.winrt.runtime
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -33,6 +34,35 @@ class FusedProjectionTest {
                 assertTrue(value.isObjectDisposed)
                 assertFalse(value.isFusedUnpublished)
                 assertEquals(initial, host.state.currentReferenceCount())
+            }
+        }
+    }
+
+    @Test
+    fun literalWriteKeepsFusedLeaseAcrossReentrantCloseAndFailure() {
+        lateinit var receiver: Wrapper
+        val calls = mutableListOf<String>()
+        val setter = WinRTInspectableMethodDefinition(ComMethodSignatures.HResult_Ptr) {
+            calls += PlatformAbi.readHString(it.single() as RawAddress)
+            assertFalse(receiver.hasMaterializedNativeObject)
+            if (calls.size == 1) KnownHResults.S_OK.value else {
+                receiver.nativeObject.close()
+                assertFalse(receiver.isLiveFusedOrMaterialized())
+                KnownHResults.E_FAIL.value
+            }
+        }
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(setter))), defaultInterfaceId = iid).use { host ->
+            val baseline = host.state.currentReferenceCount()
+            receiver = Wrapper(checkNotNull(host.tryCreateDetachedReference(iid)).value, false, type)
+            try {
+                writeLiteralHString(receiver, 6, "")
+                assertFalse(receiver.hasMaterializedNativeObject)
+                val failure = assertFailsWith<WinRTRuntimeException> { writeLiteralHString(receiver, 6, "") }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertEquals(listOf("", ""), calls)
+                assertEquals(baseline, host.state.currentReferenceCount())
+            } finally {
+                receiver.nativeObject.close()
             }
         }
     }

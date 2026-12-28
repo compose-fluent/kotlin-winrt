@@ -52,6 +52,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
     internal fun lockForMutation(): EventRegistrationLock =
         lock.value ?: initializeLock()
 
+    @NoNativeInline
     private fun initializeLock(): EventRegistrationLock {
         // CsWinRT synchronizes each dictionary independently. Publish per-table
         // synchronization without serializing unrelated events through a global lock.
@@ -60,28 +61,31 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         return if (lock.compareAndSet(null, candidate)) candidate else checkNotNull(lock.value)
     }
 
-    fun addEventHandler(handler: T?): EventRegistrationToken {
-        if (handler == null) return EventRegistrationToken()
+    fun addEventHandler(handler: T?): EventRegistrationToken =
+        EventRegistrationToken(if (handler == null) 0L else addRegistration(handler))
+
+    private fun addRegistration(handler: T): Long {
         val token = reserveToken()
         while (true) {
             when (val current = published.value) {
                 null -> if (published.compareAndSet(null, SingleRegistration(handler, token))) {
-                    return EventRegistrationToken(composeTokenValue(delegateTypeHash, token))
-                }
-                is SingleRegistration -> {
-                    var next = token
-                    while (next == current.token) next = reserveToken()
-                    val pair = PairRegistration(current.token, next, checkNotNull(current.singleHandler), handler)
-                    if (published.compareAndSet(current, pair)) {
-                        return EventRegistrationToken(composeTokenValue(delegateTypeHash, next))
-                    }
+                    return composeTokenValue(delegateTypeHash, token)
                 }
                 else -> {
-                    val value = tryAddToDictionary(handler, token)
-                    if (value != 0L) return EventRegistrationToken(value)
+                    val value = addSecondOrDictionary(current, handler, token)
+                    if (value != 0L) return value
                 }
             }
         }
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun addSecondOrDictionary(current: EventRegistrationTokenTableSnapshot<T>, handler: T, token: Int): Long {
+        if (current !is SingleRegistration) return tryAddToDictionary(handler, token)
+        var next = token
+        while (next == current.token) next = reserveToken()
+        val pair = PairRegistration(current.token, next, checkNotNull(current.singleHandler), handler)
+        return if (published.compareAndSet(current, pair)) composeTokenValue(delegateTypeHash, next) else 0L
     }
 
     // One sequence across tables. The locked collision checks below also
@@ -91,6 +95,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
     // Like C++/WinRT event, raises keep the immutable handler snapshot they
     // observed. Only three simultaneously live registrations require a dictionary
     // and writer lock. Zero signals a racing transition back to a single slot.
+    @RetainNativeEntry @NoNativeInline
     private fun tryAddToDictionary(handler: T, reservedToken: Int): Long = withEventRegistrationLock(this) {
         var token = reservedToken
         val entries = tokens
@@ -136,6 +141,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         }
     }
 
+    @NoNativeInline
     private fun removeDictionaryHandler(handler: T): Boolean {
         // The invocation snapshot already owns the immutable, ordered handlers.
         // Capture only their keys in the same critical section, then release the
@@ -160,6 +166,14 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         return removeRegistration(published.value ?: return null, lower32Bits(token), null)
     }
 
+    @RetainNativeEntry @NoNativeInline
+    private fun removeFromDictionaryLocked(low: Int, expected: T?): T? =
+        withEventRegistrationLock(this) {
+            val entries = checkNotNull(tokens)
+            if (expected != null && entries[low] !== expected) return@withEventRegistrationLock null
+            entries.remove(low)?.also { published.value = composeHandlerSnapshot(entries) }
+        }
+
     // Handler lookup already has the low word. Avoid creating a token and
     // verify ownership again in case that word was reused during equality.
     private fun removeRegistration(
@@ -167,8 +181,16 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         low: Int,
         expected: T?,
     ): T? {
-        // Try the snapshot we already read. If equality changed the table,
-        // retry the same token against its new representation without comparing again.
+        if (snapshot !is SingleRegistration<T>) return removeContendedOrMultiple(snapshot, low, expected)
+        if (snapshot.token != low || expected != null && snapshot.singleHandler !== expected) return null
+        if (published.compareAndSet(snapshot, null)) return snapshot.singleHandler
+        return removeContendedOrMultiple(published.value ?: return null, low, expected)
+    }
+
+    // A racing writer can change the representation. Retry the original token
+    // without invoking handler equality again.
+    @RetainNativeEntry @NoNativeInline
+    private fun removeContendedOrMultiple(snapshot: EventRegistrationTokenTableSnapshot<T>, low: Int, expected: T?): T? {
         var current = snapshot
         while (true) {
             if (current is SingleRegistration<T>) {
@@ -185,11 +207,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
                 val remaining = if (index == 0) current.secondToken else current.firstToken
                 if (published.compareAndSet(current, SingleRegistration(handlers[1 - index], remaining))) return handlers[index]
             } else {
-                return withEventRegistrationLock(this) {
-                    val entries = checkNotNull(tokens)
-                    if (expected != null && entries[low] !== expected) return@withEventRegistrationLock null
-                    entries.remove(low)?.also { published.value = composeHandlerSnapshot(entries) }
-                }
+                return removeFromDictionaryLocked(low, expected)
             }
             current = published.value ?: return null
         }
@@ -218,6 +236,7 @@ class EventRegistrationTokenTable<T : Any> private constructor(
         }
     }
 
+    @NoNativeInline
     private fun composeHandlerSnapshot(tokens: Map<Int, T>): EventRegistrationTokenTableSnapshot<T> {
         return when (tokens.size) {
             0 -> emptyDictionarySnapshot

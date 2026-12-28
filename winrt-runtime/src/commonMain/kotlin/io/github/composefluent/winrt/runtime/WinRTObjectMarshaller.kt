@@ -11,6 +11,7 @@ internal inline fun borrowOwnedInspectable(value: WinRTManagedProjectionLifetime
 }
 
 @PublishedApi
+@NoNativeInline
 internal fun borrowOtherInspectable(value: WinRTManagedProjectionLifetimeOwner, slot: Any?): RawAddress {
     if (value is IWinRTObject || value is WinRTComposableObject || value is WinRTProjectedDelegate) return RawAddress.Null
     return when (slot) {
@@ -62,6 +63,7 @@ internal fun borrowDefaultPointerForMarshaling(value: Any?, type: WinRTTypeHandl
 // Keep the exact leased reference across reentrant close, owner promotion or wrapper mutation.
 // Only generated native inputs promise an inspectable ABI and a stable native identity.
 @PublishedApi
+@NoNativeInline
 internal fun tryBeginInspectableInput(value: Any?): Any? {
     if (value is WinRTProjectedDelegate && value !is IWinRTObject) {
         return ProjectedDelegateCcwCache.acquireCallReference(value)
@@ -81,6 +83,7 @@ internal fun tryBeginInspectableInput(value: Any?): Any? {
 }
 
 @PublishedApi
+@NoNativeInline
 internal fun inspectableInputPointer(reference: Any?): RawAddress = when (reference) {
     is WinRTObjectBase<*> -> RawAddress(reference.embeddedPointerBits)
     is WinRTInspectableComObject -> reference.initialInspectableReference()
@@ -89,6 +92,7 @@ internal fun inspectableInputPointer(reference: Any?): RawAddress = when (refere
 }
 
 @PublishedApi
+@NoNativeInline
 internal fun endInspectableInput(reference: Any?) {
     if (reference == null) return
     try {
@@ -126,6 +130,7 @@ class WinRTObjectMarshaler internal constructor(
     // Keep the callback constructor available to existing compiled callers.
     internal constructor(abi: RawAddress, cleanup: () -> Unit = {}) : this(abi, AutoCloseable(cleanup))
 
+    @NoNativeInline
     override fun close() {
         owner?.close()
     }
@@ -143,6 +148,7 @@ object WinRTObjectMarshaller {
      * delegates may hold temporary COM references without a per-call Cleaner.
      * Use [createMarshaler] when the result can outlive the call or be abandoned.
      */
+    @NoNativeInline
     fun createInputMarshaler(value: Any?): WinRTObjectMarshaler =
         tryBorrowInput(value) ?: createMarshaler(value, declaredReferenceArrayElementType = null, scopedCall = true)
 

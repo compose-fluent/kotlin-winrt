@@ -1198,8 +1198,11 @@ object WinRTListProjection {
         internal val currentRegistration get() = embeddedRegistration.value
         internal fun swapRegistration(old: Any?, new: Any?) = embeddedRegistration.compareAndSet(old, new)
 
+        @NoNativeInline
         private fun beginExternalVectorCall(): RawComObjectReferenceSupport? = vector.beginCallWithState()
+        @NoNativeInline
         private fun externalVectorPointer(state: RawComObjectReferenceSupport?): RawComPtr = vector.pointerForCallState(state)
+        @NoNativeInline
         private fun endExternalVectorCall(state: RawComObjectReferenceSupport?) = vector.endCallWithState(state)
 
         // Keep the uncontended IVector path on this concrete receiver without
@@ -1257,6 +1260,7 @@ object WinRTListProjection {
             return raw.toUInt().toIntChecked("IVector.Size")
         }
 
+        @RetainNativeEntry @NoNativeInline
         private fun externalSize(): Int =
             if (directStrings) vector.projectedVectorSize() else vector.listSize()
 
@@ -1275,6 +1279,7 @@ object WinRTListProjection {
         }
 
         @Suppress("UNCHECKED_CAST")
+        @RetainNativeEntry @NoNativeInline
         private fun slowGet(index: Int): T = when {
             directStrings -> vector.projectedStringGet(index) as T
             embeddedPointerBits != 0L -> vectorGet(index, elementAdapter)
@@ -1388,6 +1393,7 @@ object WinRTListProjection {
     fun <T> fromAbi(pointer: RawAddress, descriptor: Descriptor<T>): FromAbiHelper<T>? =
         readAbi(pointer, descriptor, borrowed = false)
 
+    @RetainNativeEntry @NoNativeInline
     private fun <T> readAbi(pointer: RawAddress, descriptor: Descriptor<T>, borrowed: Boolean): FromAbiHelper<T>? {
         return ComWrappersSupport.createCollectionProjection(
             pointer = pointer,

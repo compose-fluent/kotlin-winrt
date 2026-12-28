@@ -78,6 +78,42 @@ private var reentrantWideInstance: Long = 0L
 
 class Win64ComRecipeThunkTest {
     @Test
+    fun inspectableInt32CallKeepsReceiverLeasedDuringFailedCallback() {
+        val iid = Guid("dc4e04f9-466c-45bb-abd2-43f92c29f776")
+        lateinit var receiver: ComObjectReference
+        val seen = mutableListOf<Int>()
+        val method = WinRTInspectableMethodDefinition(
+            ComMethodSignature.of(ComAbiValueKind.Pointer, ComAbiValueKind.Int32),
+        ) { args ->
+            val value = args[1] as Int
+            seen += value
+            assertEquals(value == 0, PlatformAbi.isNull(args[0] as RawAddress))
+            if (value == 0) KnownHResults.S_OK.value else {
+                val pointer = receiver.pointer.asRawAddress()
+                val before = WinRTInspectableComObject.tryProbeReferenceCount(pointer)
+                receiver.close()
+                assertEquals(before, WinRTInspectableComObject.tryProbeReferenceCount(pointer))
+                KnownHResults.E_FAIL.value
+            }
+        }
+        WinRTInspectableComObject(listOf(WinRTInspectableInterfaceDefinition(iid, listOf(method))), defaultInterfaceId = iid).use { host ->
+            val baseline = host.state.currentReferenceCount()
+            receiver = host.createPrimaryReference()
+            try {
+                winRTNativeInvokeInspectableI32(receiver, 6, null, 0)
+                val failure = assertFailsWith<WinRTRuntimeException> {
+                    winRTNativeInvokeInspectableI32(receiver, 6, 42, Int.MIN_VALUE)
+                }
+                assertEquals(KnownHResults.E_FAIL, failure.hResult)
+                assertEquals(listOf(0, Int.MIN_VALUE), seen)
+                assertEquals(baseline, host.state.currentReferenceCount())
+            } finally {
+                receiver.close()
+            }
+        }
+    }
+
+    @Test
     fun genericRegisterStructMaterializationPreservesTheCallersReusableAddressWords() {
         // Win64 passes an eight-byte value struct in a register, even though
         // the dynamic caller supplies its address. Reuse that same array after changing the value.

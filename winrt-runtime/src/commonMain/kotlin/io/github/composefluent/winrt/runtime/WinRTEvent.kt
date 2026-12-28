@@ -136,6 +136,11 @@ open class WinRTEvent<T : Any> private constructor(
         if (registrations.value == null && registrations.compareAndSet(null, SmallRegistrations(handler, token))) {
             return token
         }
+        return recordRegistrationLocked(handler, token)
+    }
+
+    @RetainNativeEntry @NoNativeInline
+    private fun recordRegistrationLocked(handler: T, token: EventRegistrationToken): EventRegistrationToken {
         val lock = lockForRegistrations()
         lock.withFacadeLock {
             if (unsubscribe != null) adding(token)

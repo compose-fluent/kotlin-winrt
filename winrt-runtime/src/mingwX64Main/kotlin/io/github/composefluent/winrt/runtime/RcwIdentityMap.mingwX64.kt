@@ -116,7 +116,7 @@ internal actual class RcwIdentityMap actual constructor() {
         if (target !is WinRTObjectBase<*> && target !is InspectableReference) return false
         if (target is WinRTObjectBase<*> && target.embeddedPointerBits != 0L) {
             if (target.embeddedPointerBits != key) return false
-            return withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, null) }
+            return withShard(key) { store, hash -> store.tryPublishOwnedFused(key, hash, target) }
         }
         val reference = target.nativeObject
         if (!reference.isUnpublishedEmbeddedAgile || reference.embeddedCallPointer.value != key) return false
@@ -125,7 +125,7 @@ internal actual class RcwIdentityMap actual constructor() {
     actual fun detachEmbeddedIdentityOwnership(key: Long, target: IWinRTObject, persist: Boolean) =
         withShard(key) { store, hash -> store.detachIdentityOwnership(key, hash, target, persist) }
     actual fun tryPublishOwnedDelegate(key: Long, target: WinRTGeneratedDelegateReference): Boolean =
-        target.hasUnpublishedBinding() && withShard(key) { store, hash -> store.tryPublishOwned(key, hash, target, null) }
+        target.hasUnpublishedBinding() && withShard(key) { store, hash -> store.tryPublishOwnedDelegate(key, hash, target) }
     actual fun detachIdentityOwnership(key: Long, target: WinRTGeneratedDelegateReference, persist: Boolean) =
         withShard(key) { store, hash -> store.detachIdentityOwnership(key, hash, target, persist) }
     actual fun removeIfSame(key: Long, expected: Any): Boolean =
@@ -231,6 +231,13 @@ private inline fun LongArray.publishWord(index: Int, value: Long) {
     winRTKeepAlive(this)
 }
 
+@Suppress("NOTHING_TO_INLINE")
+internal actual class PendingHotKeyCell actual constructor() {
+    private val word = LongArray(1).toNativePinnable()
+    actual inline fun get(): Long = word.atomicGet(0)
+    actual inline fun set(v: Long) = word.publishWord(0, v)
+}
+
 @GCUnsafeCall("kotlin_winrt_cleared_identity_lanes")
 private external fun clearedIdentityLanes(handles: NativePtr, live: Long): Long
 
@@ -261,7 +268,12 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
     private inline fun enter() {
         // A blocking wait must enter native state so the GC can stop this thread.
-        if (!tryEnter()) AcquireSRWLockExclusive(lockStorage)
+        if (!tryEnter()) enterContended()
+    }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    private fun enterContended() {
+        AcquireSRWLockExclusive(lockStorage)
     }
 
     private val spareReleaseBatch = atomic<FinalizerReleaseBatch?>(null)
@@ -290,6 +302,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     }
 
     // Final Release can call user code, enter an apartment or reenter the same identity map.
+    @RetainNativeEntry @kotlin.native.NoInline
     private fun unlockAndReleasePointers() {
         val batch = checkNotNull(retiredPointers)
         retiredPointers = null
@@ -508,6 +521,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
         // The sign bit records COM ownership. Transfer a separate
         // Cleaner only when a live target loses its entry or exports its ComPtr.
+        @RetainNativeEntry @kotlin.native.NoInline
         fun prepareReplacement(index: Int, current: Any?) {
             val bits = handle(index)
             if (!ownsComReference(bits)) return
@@ -518,6 +532,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
 
         // A cleared external weak handle never becomes live again. Do not resolve
         // it a second time while retiring the COM reference of a completed GC.
+        @RetainNativeEntry @kotlin.native.NoInline
         fun prepareDead(index: Int) = prepareReplacement(index, null)
 
         fun detachAllOwned() = forEachLive { index ->
@@ -857,45 +872,83 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     val closedSize: Int get() = withLock { count }
     val capacity: Int get() = lookupSlots.size
 
+    @RetainNativeEntry @kotlin.native.NoInline
+    fun tryPublishOwnedFused(key: Long, hash: Long, target: WinRTObjectBase<*>): Boolean =
+        publishOwned(key, hash, target, null) { target.transferFusedToIdentity() }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    fun tryPublishOwnedDelegate(key: Long, hash: Long, target: WinRTGeneratedDelegateReference): Boolean =
+        publishOwned(key, hash, target, null) {
+            target.transferBindingToIdentity()
+            true
+        }
+
     fun tryPublishOwned(
         key: Long, hash: Long, target: IWinRTObject, reference: ComObjectReference?, shape: ClosedProjectionShape? = null,
+    ): Boolean = publishOwned(key, hash, target, shape) {
+        if (target is WinRTGeneratedDelegateReference) {
+            target.transferBindingToIdentity()
+            true
+        } else reference?.transferEmbeddedToIdentity(target) ?: (target as FusedClosedCollectionOwner).transferFusedToIdentity()
+    }
+
+    private inline fun publishOwned(
+        key: Long, hash: Long, target: IWinRTObject, shape: ClosedProjectionShape?, transfer: () -> Boolean,
     ): Boolean {
         val requestCollection = withLock {
-            assistGcCleanup()
-            if (shape == null) observeActive(key, hash)
-            val found = slots.locate(key, hash, inserting = true, shape = shape)
-            val replacing = found >= 0
-            if (replacing && slots.value(found) != null) return false
-            val index = reserveInsertion(key, hash, found, shape)
-            if (!cleanupArmed) {
-                scheduleCleanup()
-                cleanupArmed = true
-            }
-            if (replacing) slots.prepareDead(index)
+            val location = reserveOwnedLocked(key, hash, shape)
+            if (location == 0) return false
+            val replacing = location > 0
+            val index = if (replacing) location - 1 else location.inv()
             val handle = createUnretainedExternalRCRef(target)
-            if (target is WinRTGeneratedDelegateReference) {
-                target.transferBindingToIdentity()
-            } else if (!(reference?.transferEmbeddedToIdentity(target) ?: when (target) {
-                    is FusedClosedCollectionOwner -> target.transferFusedToIdentity()
-                    else -> (target as WinRTObjectBase<*>).transferFusedToIdentity()
-                })) {
-                disposeExternalRCRef(handle)
-                return false
-            }
+            if (!transfer()) return abortOwnedTransfer(handle)
             storeEntry(index, key, hash, handle.toLong() or Long.MIN_VALUE, replacing = replacing)
             if (shape != null) {
                 slots.setShape(index, shape)
                 closedInterfaces!!.remember(key, shape)
             }
             ownedComCount++
-            if (ownedComCount < nextOwnershipCollection) return@withLock false
-            budgetOwnershipGrowth()
-            // Claim while cleanup is armed and before a clear can empty this shard.
-            useTableOwnedDelegateResults && collectionRequestedBy.compareAndSet(0L, lockWord)
+            ownedComCount >= nextOwnershipCollection && requestOwnershipCollectionLocked()
         }
-        if (requestCollection) GC.schedule()
+        if (requestCollection) scheduleGcCollection()
         return true
     }
+
+    // Zero rejects a live duplicate. Positive locations replace a dead entry
+    // (index + 1), negative locations encode a free lane as in Slots.locate.
+    private inline fun reserveOwnedLocked(key: Long, hash: Long, shape: ClosedProjectionShape?): Int {
+        assistGcCleanup()
+        if (shape == null) observeActive(key, hash)
+        val found = slots.locate(key, hash, inserting = true, shape = shape)
+        val replacing = found >= 0
+        if (replacing && slots.value(found) != null) return 0
+        val index = reserveInsertion(key, hash, found, shape)
+        if (!cleanupArmed) armCleanupLocked()
+        if (replacing) slots.prepareDead(index)
+        return if (replacing) index + 1 else index.inv()
+    }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    private fun armCleanupLocked() {
+        scheduleCleanup()
+        cleanupArmed = true
+    }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    private fun abortOwnedTransfer(handle: NativePtr): Boolean {
+        disposeExternalRCRef(handle)
+        return false
+    }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    private fun requestOwnershipCollectionLocked(): Boolean {
+        budgetOwnershipGrowth()
+        // Claim while cleanup is armed and before a clear can empty this shard.
+        return useTableOwnedDelegateResults && collectionRequestedBy.compareAndSet(0L, lockWord)
+    }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    private fun scheduleGcCollection() = GC.schedule()
 
     fun detachIdentityOwnership(
         key: Long, hash: Long, target: IWinRTObject, persist: Boolean, shape: ClosedProjectionShape? = null,
@@ -1008,6 +1061,11 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         if (found >= 0) return found
         val index = found.inv()
         if ((occupied + 1) * 4 < slots.size * 3 || !slots.unused(index)) return index
+        return reserveInsertionGrow(key, hash, shape)
+    }
+
+    @RetainNativeEntry @kotlin.native.NoInline
+    private fun reserveInsertionGrow(key: Long, hash: Long, shape: ClosedProjectionShape?): Int {
         rebuild(if (count * 2 < slots.size) slots.size else slots.size * 2)
         return slots.locate(key, hash, inserting = true, shape = shape).inv()
     }
@@ -1021,6 +1079,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         }
     }
 
+    @RetainNativeEntry @kotlin.native.NoInline
     private fun rebuild(capacity: Int) {
         // ComWrappers leaves weak identity reclamation to the GC. A Native weak
         // read during concurrent marking can mark its target alive: resolving
@@ -1069,6 +1128,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
         }
     }
 
+    @RetainNativeEntry @kotlin.native.NoInline
     private fun scheduleCleanup(action: CleanupAction? = null) {
         if (closed) return
         (action ?: CleanupAction(this)).schedule()
@@ -1144,7 +1204,7 @@ private class NativeRcwIdentityStorage(private val closedInterfaces: ClosedInter
     }
 
     // Keep the sweep's managed references and GC frame off idle lookups and publications.
-    @kotlin.native.NoInline
+    @RetainNativeEntry @kotlin.native.NoInline
     private fun assistRequestedSweep(request: Int) {
         if (request == START_SWEEP) {
             remainingSweepGroups = slots.groupCount

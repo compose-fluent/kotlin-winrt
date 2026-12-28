@@ -177,6 +177,17 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
 
     internal val hasMaterializedNativeObject: Boolean get() = _nativeObject != null
 
+    @PublishedApi
+    internal fun isLiveFusedOrMaterialized(): Boolean {
+        if (embeddedPointerBits != 0L) {
+            val count = embeddedLeases.value
+            if (count != PROMOTED) return count >= 0
+            // Promotion publishes the lease count first. The getter waits for its owner.
+            return !isMaterializedObjectDisposed()
+        }
+        return _nativeObject != null && !isMaterializedObjectDisposed()
+    }
+
     @PublishedApi internal val isObjectDisposed: Boolean
         get() {
             if (embeddedPointerBits != 0L) {
@@ -290,6 +301,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         if (!embeddedLeases.compareAndSet(0, 1)) beginNested()
     }
 
+    @NoNativeInline
     private fun beginNested() {
         beginAgileLease(
             { embeddedLeases.value }, { a, b -> embeddedLeases.compareAndSet(a, b) },
@@ -303,6 +315,7 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
         if (!tryEndFusedEmbeddedCall()) endNested()
     }
 
+    @NoNativeInline
     private fun endNested() {
         endAgileLease(
             { embeddedLeases.value }, { a, b -> embeddedLeases.compareAndSet(a, b) },
@@ -311,8 +324,11 @@ abstract class WinRTObjectBase<T : ComObjectReference>(
     }
 
     // Keep the external-owner fallback out of each generated default member.
+    @RetainNativeEntry @NoNativeInline
     @PublishedApi internal fun beginExternalCall() = nativeObject.beginCallWithState()
+    @RetainNativeEntry @NoNativeInline
     @PublishedApi internal fun externalPointer(state: RawComObjectReferenceSupport?) = nativeObject.pointerForCallState(state)
+    @NoNativeInline
     @PublishedApi internal fun endExternalCall(state: RawComObjectReferenceSupport?) = nativeObject.endCallWithState(state)
 
     @PublishedApi @Suppress("NOTHING_TO_INLINE")

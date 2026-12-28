@@ -31,7 +31,7 @@ internal fun beginNonOwnerManagedProjectionCall(value: Any, type: WinRTTypeHandl
 internal fun tryBorrowManagedProjectionAbiCold(value: Any, type: WinRTTypeHandle): RawAddress =
     tryBorrowWinRTManagedProjectionAbi(value, type)
 
-@PublishedApi
+@PublishedApi @NoNativeInline
 internal fun beginOtherOwnedCall(
     value: WinRTManagedProjectionLifetimeOwner,
     slot: Any?,
@@ -183,7 +183,7 @@ internal fun borrowedProjectionMarshaler(
 ): WinRTProjectionMarshaler? =
     projectedInterfaceReference(value, typeHandle)?.let(::marshalBorrowedProjectionReference)
 
-@PublishedApi
+@PublishedApi @NoNativeInline
 internal fun projectedInterfaceReference(value: Any, typeHandle: WinRTTypeHandle): ComObjectReference? =
     WinRTBorrowedReferenceSupport.tryGetReference(value, typeHandle)
 
@@ -193,7 +193,7 @@ internal fun projectedInterfaceReference(value: Any, typeHandle: WinRTTypeHandle
  * C++/WinRT passes an interface input by const reference. Other ownership modes preserve their
  * own cleanup obligations, including the managed CCW when there is no native reference.
  */
-@PublishedApi
+@PublishedApi @NoNativeInline
 internal fun prepareProjectedInterfaceCall(
     value: Any,
     typeHandle: WinRTTypeHandle,

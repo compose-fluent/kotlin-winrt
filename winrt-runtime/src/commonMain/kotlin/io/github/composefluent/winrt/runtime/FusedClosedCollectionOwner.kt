@@ -120,20 +120,25 @@ internal fun FusedClosedCollectionOwner.closeVector() {
     if (immediate) releaseVector() else if (promoted) nativeObject.close()
 }
 
+@NoNativeInline
 internal fun FusedClosedCollectionOwner.beginNestedVectorCall() {
     beginAgileLease({ calls }, ::changeCalls) { nativeObject.beginEmbeddedCall() }
 }
 
+@NoNativeInline
 internal fun FusedClosedCollectionOwner.endNestedVectorCall() {
     endAgileLease({ calls }, ::changeCalls, { nativeObject.endEmbeddedCall() }, ::releaseVector)
 }
 
+@NoNativeInline
 internal fun FusedClosedCollectionOwner.beginExternalVectorCall(): RawComObjectReferenceSupport? =
     nativeObject.beginCallWithState()
 
+@NoNativeInline
 internal fun FusedClosedCollectionOwner.externalVectorPointer(state: RawComObjectReferenceSupport?): RawComPtr =
     nativeObject.pointerForCallState(state)
 
+@NoNativeInline
 internal fun FusedClosedCollectionOwner.endExternalVectorCall(state: RawComObjectReferenceSupport?) =
     nativeObject.endCallWithState(state)
 

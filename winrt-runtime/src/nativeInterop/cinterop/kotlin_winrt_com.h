@@ -341,6 +341,19 @@ static inline kotlin_winrt_query_result kotlin_winrt_wide_result_no_args(uint64_
     return kotlin_winrt_reference_scalar_result(address, (uint64_t)(uintptr_t)vtable[slot]);
 }
 
+/* Match the reference-scalar thunk. On either failure Kotlin must capture
+ * the original error information before releasing the box in lane zero. */
+static inline kotlin_winrt_query_result kotlin_winrt_reference_result_no_args(uint64_t address, int32_t slot) {
+    kotlin_winrt_query_result box = kotlin_winrt_wide_result_no_args(address, slot);
+    if ((int32_t)box[1] < 0 || !box[0]) return box;
+    kotlin_winrt_query_result value = kotlin_winrt_wide_result_no_args(box[0], 6);
+    if ((int32_t)value[1] < 0) return (kotlin_winrt_query_result){ box[0], value[1] };
+    void *object = (void *)(uintptr_t)box[0];
+    ((kotlin_winrt_ref_count_function)(*(void ***)object)[2])(object);
+    value[1] |= UINT64_C(1) << 32;
+    return value;
+}
+
 /* IPropertyValue.Type and its scalar getter may both reenter Kotlin. Call them
  * within one ordinary interop transition, using independent stack out slots.
  * Zero slot bytes select the Kotlin reader for an array, an owning value, or a
@@ -368,6 +381,18 @@ static inline int32_t kotlin_winrt_invoke_i32(uint64_t address, int32_t slot, in
     typedef HRESULT (WINAPI *invoke_fn)(void *, int32_t);
     void *object = (void *)(uintptr_t)address;
     return ((invoke_fn)(*(void ***)object)[slot])(object, value);
+}
+
+static inline int32_t kotlin_winrt_invoke_ptr(uint64_t address, int32_t slot, uint64_t arg0) {
+    typedef HRESULT (WINAPI *invoke_fn)(void *, void *);
+    void *object = (void *)(uintptr_t)address;
+    return ((invoke_fn)(*(void ***)object)[slot])(object, (void *)(uintptr_t)arg0);
+}
+
+static inline int32_t kotlin_winrt_invoke_ptr_i32(uint64_t address, int32_t slot, uint64_t arg0, int32_t arg1) {
+    typedef HRESULT (WINAPI *invoke_fn)(void *, void *, int32_t);
+    void *object = (void *)(uintptr_t)address;
+    return ((invoke_fn)(*(void ***)object)[slot])(object, (void *)(uintptr_t)arg0, arg1);
 }
 
 /* The packed getter writes at most a DWORD. A full-width DWORD read also
