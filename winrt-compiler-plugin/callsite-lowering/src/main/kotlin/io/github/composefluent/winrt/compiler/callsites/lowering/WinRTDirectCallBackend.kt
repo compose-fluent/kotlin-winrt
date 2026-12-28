@@ -697,6 +697,7 @@ private class NativeCInteropSymbols private constructor(
     private val createPackedScalarResultThunk: IrSimpleFunctionSymbol,
     private val createScalarResultThunk: IrSimpleFunctionSymbol,
     private val createWideScalarResultThunk: IrSimpleFunctionSymbol,
+    private val wordHelpers: NativeWordHelpers<IrSimpleFunctionSymbol>,
     private val wideResultNoArgs: IrSimpleFunctionSymbol?,
     private val hResultNoArgs: IrSimpleFunctionSymbol?,
     private val packedResultNoArgs: IrSimpleFunctionSymbol?,
@@ -948,6 +949,22 @@ private class NativeCInteropSymbols private constructor(
                 return builder.irCall(getter).apply {
                     arguments[0] = instance
                     arguments[1] = slot
+                }
+            }
+        }
+        val input = inputs.singleOrNull()
+        if (input?.kind == WinRTDirectCallInputKind.INTEGER_OR_ADDRESS) {
+            val helper = when (transport) {
+                NativeThunkTransport.HRESULT -> wordHelpers.hResult
+                NativeThunkTransport.WIDE_SCALAR_RESULT -> wordHelpers.wideResult
+                else -> null
+            }
+            if (helper != null) {
+                val word = scalarWord(builder, pluginContext, input.carrier, input.words.single()) ?: return null
+                return builder.irCall(helper).apply {
+                    arguments[0] = instance
+                    arguments[1] = slot
+                    arguments[2] = word
                 }
             }
         }
@@ -1273,6 +1290,11 @@ private class NativeCInteropSymbols private constructor(
                 createPackedScalarResultThunk,
                 createScalarResultThunk,
                 createWideScalarResultThunk,
+                resolveNativeWordHelpers { name, parameters, result ->
+                    pluginContext.findDirectFunctions(
+                        CallableId(WINRT_RUNTIME_PACKAGE_FQ_NAME, Name.identifier(name)), fromFile,
+                    ).singleOrNull { it.owner.matchesCallSiteSignature(parameters, result) }
+                },
                 noInputGetter("winRTWideResultNoArgs", KOTLINX_CINTEROP_VECTOR128_FQ_NAME),
                 noInputGetter("winRTNativeHResultNoArgs", KOTLIN_INT_FQ_NAME),
                 noInputGetter("winRTPackedResultNoArgs", KOTLIN_LONG_FQ_NAME),
@@ -1461,3 +1483,13 @@ private val KOTLIN_ULONG_CLASS_ID = ClassId.topLevel(KOTLIN_ULONG_FQ_NAME)
 private val KOTLIN_BYTE_CLASS_ID = ClassId.topLevel(KOTLIN_BYTE_FQ_NAME)
 private val KOTLIN_SHORT_CLASS_ID = ClassId.topLevel(KOTLIN_SHORT_FQ_NAME)
 private val KOTLIN_INT_CLASS_ID = ClassId.topLevel(KOTLIN_INT_FQ_NAME)
+
+internal class NativeWordHelpers<T>(val hResult: T?, val wideResult: T?)
+
+internal fun <T> resolveNativeWordHelpers(resolve: (String, List<String>, String) -> T?): NativeWordHelpers<T> {
+    val parameters = listOf(WINRT_RAW_COM_PTR_FQ_NAME.asString(), "kotlin.Int", "kotlin.Long")
+    return NativeWordHelpers(
+        resolve("winRTNativeHResultWord", parameters, "kotlin.Int"),
+        resolve("winRTNativeWideResultWord", parameters, "kotlinx.cinterop.Vector128"),
+    )
+}

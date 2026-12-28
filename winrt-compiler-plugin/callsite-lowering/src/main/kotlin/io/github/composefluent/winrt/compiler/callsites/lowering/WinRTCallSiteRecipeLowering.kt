@@ -916,6 +916,16 @@ internal class WinRTCallSiteRecipeLowering private constructor(
             return resolver.topLevelCall(builder, invoke, parameters.map { builder.irGet(it) })
         }
         val slot = slots.singleOrNull()?.slot ?: return null
+        if (parameters.size == 3 && function.returnType == pluginContext.irBuiltIns.unitType &&
+            parameters[2].type == pluginContext.irBuiltIns.anyNType &&
+            slot.direction == WinRTProjectionCallSiteSlotDirection.IN && slot.functionParameterCount == 1 &&
+            slot.recipe.isStandardInspectableInput()
+        ) {
+            val invoke = resolveInvokeInspectable(prefix, receiver) { name, args, result ->
+                resolver.topLevelFunction(WINRT_RUNTIME_PACKAGE_FQ_NAME, name, args, result)
+            } ?: return null
+            return resolver.topLevelCall(builder, invoke, parameters.map { builder.irGet(it) })
+        }
         val carrier = slot.recipe.abiCarriers.singleOrNull() ?: return null
         if (directCallBackend.supportsNativeRecipeThunks && parameters.size == 2 &&
             slot.direction == WinRTProjectionCallSiteSlotDirection.RETURN &&
@@ -5047,3 +5057,7 @@ internal inline fun <T> resolveNativeOwnedGetter(
         resolve("winRTNativeReadOwnedTypeName")
     else -> null
 }
+
+internal fun <T> resolveInvokeInspectable(
+    prefix: String, receiver: String, resolve: (String, List<String>, String) -> T?,
+): T? = resolve(prefix + "InvokeInspectable", listOf(receiver, "kotlin.Int", "kotlin.Any?"), "kotlin.Unit")
