@@ -57,6 +57,7 @@ internal class JvmProjectionRegistration private constructor(
     private val moduleFactory: IrSimpleFunctionSymbol,
     private val install: IrSimpleFunctionSymbol,
     private val dependencies: List<String>,
+    private val shrinkable: Boolean,
 ) {
     companion object {
         fun create(
@@ -65,6 +66,7 @@ internal class JvmProjectionRegistration private constructor(
             entries: List<KotlinWinRTProjectionRegistrarEntry>,
             local: List<KotlinWinRTProjectionRegistrarEntry>,
             dependencies: List<String>,
+            shrinkable: Boolean,
         ): JvmProjectionRegistration? {
             if (entries.isEmpty()) return null
             fun runtime(name: String) = context.findFunctionSymbols(
@@ -75,7 +77,9 @@ internal class JvmProjectionRegistration private constructor(
             val blockFactory = requireNotNull(runtime("generatedProjectionBlock"))
             val linked = if (dependencies.isNotEmpty() && local.isNotEmpty())
                 runtime("generatedLinkedProjectionModule") else null
-            val moduleFactory = linked ?: runtime("generatedIndexedProjectionModule") ?: return null
+            val moduleFactory = if (shrinkable) requireNotNull(runtime("generatedShrinkableProjectionModule")) {
+                "Shrinkable registration requires a runtime with generatedShrinkableProjectionModule"
+            } else linked ?: runtime("generatedIndexedProjectionModule") ?: return null
             val resolved = resolveProjectionRegistrarClasses(if (linked == null) entries else local) { name ->
                 context.findClassSymbol(ClassId.topLevel(FqName(name)), file)
             }
@@ -103,11 +107,80 @@ internal class JvmProjectionRegistration private constructor(
                 length += row.record.length + 1
             }
             if (rows.isNotEmpty()) blocks += JvmProjectionBlock(rows)
-            return JvmProjectionRegistration(blocks, blockFactory, moduleFactory, install, if (linked == null) emptyList() else dependencies)
+            return JvmProjectionRegistration(blocks, blockFactory, moduleFactory, install, if (linked == null) emptyList() else dependencies, shrinkable)
         }
     }
 
     fun emitIr(context: IrPluginContext, anchors: List<IrFile>, hash: String): IrSimpleFunctionSymbol {
+        val file = anchors.first()
+        val create = context.irFactory.buildFun {
+            name = Name.identifier("kotlinWinRTCreateProjectionModule_$hash")
+            returnType = moduleFactory.owner.returnType
+            visibility = DescriptorVisibilities.PRIVATE
+            modality = Modality.FINAL
+        }.apply { parent = file }
+        val loaderOrDispatch = if (shrinkable) {
+            val marker = context.irFactory.buildClass {
+                kind = ClassKind.CLASS
+                name = Name.identifier("WinRTProjectionLoader_$hash")
+                visibility = DescriptorVisibilities.PRIVATE
+                modality = Modality.FINAL
+            }.apply {
+                parent = file
+                superTypes = listOf(context.irBuiltIns.anyType)
+                createThisReceiverParameter()
+            }
+            file.declarations += marker
+            context.projectionClassLiteral(marker.symbol)
+        } else directDispatch(context, anchors, hash, create)
+        val records = blocks.map { it.index }
+        val tables = JvmProjectionIndex.encode(records)
+        val constants = listOf(records, tables.names.segments.asList(),
+            tables.classes.segments.asList(), tables.interfaces.segments.asList())
+        // Imported registrations can dwarf the local projection. Bound the constant
+        // pool independently of the number of source anchors (which is local only).
+        val split = constants.sumOf { values -> values.sumOf { it.length.toLong() } } > 200_000
+        create.body = DeclarationIrBuilder(context, create.symbol).irBlockBody {
+            val arrays = constants.mapIndexed { i, values ->
+                if (!split) irVararg(context.irBuiltIns.stringType, values.map { irString(it) })
+                else indexArray(context, file, hash, i, values)
+            }
+            +irReturn(irCall(moduleFactory).apply {
+                arrays.forEachIndexed { i, array -> arguments[i] = array }
+                if (shrinkable || dependencies.isNotEmpty()) arguments[5] = irString(dependencies.joinToString(","))
+                arguments[4] = loaderOrDispatch
+            })
+        }
+        file.declarations += create
+        val module = context.irFactory.buildField {
+            name = Name.identifier("kotlinWinRTProjectionModule_$hash")
+            type = moduleFactory.owner.returnType
+            visibility = DescriptorVisibilities.PRIVATE
+            isFinal = true
+            isStatic = true
+        }.apply {
+            parent = file
+            val builder = DeclarationIrBuilder(context, symbol)
+            initializer = context.irFactory.createExpressionBody(startOffset, endOffset, builder.irCall(create.symbol))
+        }
+        // A file without a dedicated anchor may already have top-level property initializers.
+        file.declarations.add(0, module)
+        val function = context.irFactory.buildFun {
+            name = Name.identifier("kotlinWinRTProjectionSupportInitialize_$hash")
+            returnType = context.irBuiltIns.unitType
+            visibility = DescriptorVisibilities.INTERNAL
+            modality = Modality.FINAL
+        }.apply { parent = file }
+        function.body = DeclarationIrBuilder(context, function.symbol).irBlockBody {
+            +irCall(install).apply { arguments[0] = irGetField(null, module) }
+        }
+        file.declarations += function
+        return function.symbol
+    }
+
+    private fun directDispatch(
+        context: IrPluginContext, anchors: List<IrFile>, hash: String, create: IrSimpleFunction,
+    ): IrExpression {
         val blockType = blockFactory.owner.returnType
         // The merged dependency index can be much larger than the local
         // registrar. Bound class literals and Metadata references per JVM
@@ -148,13 +221,6 @@ internal class JvmProjectionRegistration private constructor(
             file.declarations += factory
             factory
         }
-        val file = anchors.first()
-        val create = context.irFactory.buildFun {
-            name = Name.identifier("kotlinWinRTCreateProjectionModule_$hash")
-            returnType = moduleFactory.owner.returnType
-            visibility = DescriptorVisibilities.PRIVATE
-            modality = Modality.FINAL
-        }.apply { parent = file }
         val dispatch = context.irFactory.buildFun {
             name = SpecialNames.ANONYMOUS
             returnType = blockType
@@ -171,50 +237,8 @@ internal class JvmProjectionRegistration private constructor(
                 }
             })
         }
-        val records = blocks.map { it.index }
-        val tables = JvmProjectionIndex.encode(records)
-        val constants = listOf(records, tables.names.segments.asList(),
-            tables.classes.segments.asList(), tables.interfaces.segments.asList())
-        // Imported registrations can dwarf the local projection. Bound the constant
-        // pool independently of the number of source anchors (which is local only).
-        val split = constants.sumOf { values -> values.sumOf { it.length.toLong() } } > 200_000
-        create.body = DeclarationIrBuilder(context, create.symbol).irBlockBody {
-            val arrays = constants.mapIndexed { i, values ->
-                if (!split) irVararg(context.irBuiltIns.stringType, values.map { irString(it) })
-                else indexArray(context, file, hash, i, values)
-            }
-            +irReturn(irCall(moduleFactory).apply {
-                arrays.forEachIndexed { i, array -> arguments[i] = array }
-                if (dependencies.isNotEmpty()) arguments[5] = irString(dependencies.joinToString(","))
-                arguments[4] = IrFunctionExpressionImpl(create.startOffset, create.endOffset,
-                    moduleFactory.owner.parameters[4].type, dispatch, IrStatementOrigin.LAMBDA)
-            })
-        }
-        file.declarations += create
-        val module = context.irFactory.buildField {
-            name = Name.identifier("kotlinWinRTProjectionModule_$hash")
-            type = moduleFactory.owner.returnType
-            visibility = DescriptorVisibilities.PRIVATE
-            isFinal = true
-            isStatic = true
-        }.apply {
-            parent = file
-            val builder = DeclarationIrBuilder(context, symbol)
-            initializer = context.irFactory.createExpressionBody(startOffset, endOffset, builder.irCall(create.symbol))
-        }
-        // A file without a dedicated anchor may already have top-level property initializers.
-        file.declarations.add(0, module)
-        val function = context.irFactory.buildFun {
-            name = Name.identifier("kotlinWinRTProjectionSupportInitialize_$hash")
-            returnType = context.irBuiltIns.unitType
-            visibility = DescriptorVisibilities.INTERNAL
-            modality = Modality.FINAL
-        }.apply { parent = file }
-        function.body = DeclarationIrBuilder(context, function.symbol).irBlockBody {
-            +irCall(install).apply { arguments[0] = irGetField(null, module) }
-        }
-        file.declarations += function
-        return function.symbol
+        return IrFunctionExpressionImpl(create.startOffset, create.endOffset,
+            moduleFactory.owner.parameters[4].type, dispatch, IrStatementOrigin.LAMBDA)
     }
 
     // Fill each final array once, directly from constant strings. No concatenation,

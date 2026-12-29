@@ -42,6 +42,7 @@ import io.github.composefluent.winrt.compiler.xaml.xamlAttachedRegistrationSourc
 import io.github.composefluent.winrt.compiler.xaml.xamlCollectionRegistrationSources
 import io.github.composefluent.winrt.compiler.xaml.xamlCreateFromStringMethodSource
 import io.github.composefluent.winrt.compiler.xaml.XamlStaticAccessor
+import io.github.composefluent.winrt.compiler.xaml.writeXamlProguardRules
 import io.github.composefluent.winrt.compiler.xaml.writeXamlProjectedTypeRegistrationSource
 import io.github.composefluent.winrt.compiler.xaml.writeXamlVisualInspectorSource
 import io.github.composefluent.winrt.compiler.xaml.xamlDevelopmentConfigurationSource
@@ -140,8 +141,10 @@ object KotlinWinRTAuthoringScannerCli {
         }
         val pageNames = pageSources.keys
         val selected = pageNames.toMutableSet()
+        val referenced = linkedSetOf<String>()
         val projected = linkedSetOf<String>()
         forEachXamlTypeReference(options.sourceRoots, options.xamlFramework) { candidates ->
+            referenced.addAll(candidates)
             candidates.firstOrNull(classes::containsKey)?.let(selected::add)
             if (options.xamlHeaderSources != null) candidates.firstOrNull(index::containsKey)?.let(projected::add)
         }
@@ -234,8 +237,17 @@ object KotlinWinRTAuthoringScannerCli {
                 classes.getValue(name).candidate?.winRTBaseClassName == options.xamlFramework.xamlTypeName("Application")
             }.values.map(Path::toString).sorted().joinToString("\n"))
         }
-        options.xamlHeaderSources?.let { writeXamlRegistrationSources(it, applicationClasses, schemas, superInterfaces, options.xamlAssemblyName,
-            options.references, projected, options.xamlPreviewHost, options.xamlPreviewRegistrars, options.xamlFramework) }
+        options.xamlHeaderSources?.let { root ->
+            val authored = selected + sources.candidates.map { it.sourceTypeName } +
+                dependencyTypes.map { it.qualifiedName }.filter { it in referenced }
+            val factories = members.values.mapNotNull { it.createFromStringMethod?.substringBeforeLast('.', "") }
+                .filter(String::isNotBlank)
+            val projectedTypes = projected + applicationClasses.mapNotNull { it.schemaBaseName }.filter(index::containsKey) +
+                factories.filter(index::containsKey)
+            writeXamlProguardRules(root, projectedTypes, authored + factories.filterNot(index::containsKey))
+            writeXamlRegistrationSources(root, applicationClasses, schemas, superInterfaces, options.xamlAssemblyName,
+                options.references, projected, options.xamlPreviewHost, options.xamlPreviewRegistrars, options.xamlFramework)
+        }
     }
 
     private data class XamlHeaderClass(val source: KotlinLightSource, val klass: LighterASTNode,

@@ -198,6 +198,12 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             required = false,
         ),
         CliOption(
+            optionName = "projectionRegistrationMode",
+            valueDescription = "<direct|shrinkable>",
+            description = "Resolve JVM projections by typed literals (default) or binary name.",
+            required = false,
+        ),
+        CliOption(
             optionName = "projectionSupportMode",
             valueDescription = "<embedded|external>",
             description = "Whether imported projection support is emitted in this compilation or supplied by a cached projection artifact.",
@@ -244,6 +250,9 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
             configuration.put(COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY, value)
         } else if (option.optionName == "isolatedProjection") {
             configuration.put(ISOLATED_PROJECTION_KEY, value.toBooleanStrict())
+        } else if (option.optionName == "projectionRegistrationMode") {
+            require(value == "direct" || value == "shrinkable") { "Invalid projectionRegistrationMode: $value" }
+            configuration.put(SHRINKABLE_KEY, value == "shrinkable")
         } else if (option.optionName == "projectionSupportMode") {
             configuration.put(PROJECTION_SUPPORT_MODE_KEY, value)
         } else if (option.optionName == "compilerSupportReferenceOutputDirectory") {
@@ -277,6 +286,7 @@ class KotlinWinRTCommandLineProcessor : CommandLineProcessor {
         val COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt compiler support class output directory")
         internal val ISOLATED_PROJECTION_KEY = CompilerConfigurationKey<Boolean>("kotlin-winrt isolated projection")
+        val SHRINKABLE_KEY = CompilerConfigurationKey<Boolean>("shrinkable JVM projection registration")
         val PROJECTION_SUPPORT_MODE_KEY: CompilerConfigurationKey<String> =
             CompilerConfigurationKey("kotlin-winrt projection support mode")
         val COMPILER_SUPPORT_REFERENCE_OUTPUT_DIRECTORY_KEY: CompilerConfigurationKey<String> =
@@ -304,6 +314,7 @@ class KotlinWinRTCompilerPluginRegistrar : CompilerPluginRegistrar() {
             projectionSupportOwnerArtifactName = configuration.get(KotlinWinRTCommandLineProcessor.PROJECTION_SUPPORT_OWNER_ARTIFACT_NAME_KEY),
             compilerSupportManifestPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_MANIFEST_KEY),
             compilerSupportClassOutputDirectoryPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_CLASS_OUTPUT_DIRECTORY_KEY),
+            shrinkable = configuration.get(KotlinWinRTCommandLineProcessor.SHRINKABLE_KEY) == true,
             projectionSupportMode = configuration.get(KotlinWinRTCommandLineProcessor.PROJECTION_SUPPORT_MODE_KEY),
             compilerSupportReferenceOutputDirectoryPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILER_SUPPORT_REFERENCE_OUTPUT_DIRECTORY_KEY),
             compilationSourcesPath = configuration.get(KotlinWinRTCommandLineProcessor.COMPILATION_SOURCES_KEY),
@@ -358,6 +369,7 @@ class KotlinWinRTIrGenerationExtension(
     private val xamlFramework: XamlFramework = XamlFramework.WinUI,
     private val compilerSupportReferenceOutputDirectoryPath: String? = null,
     compilationSourcesPath: String? = null,
+    private val shrinkable: Boolean = false,
     private val isolatedProjection: Boolean = false,
 ) : IrGenerationExtension {
     internal val inputs = WinRTCompilationInputs(metadataIndexPath, compilationSourcesPath, compilerSupportManifestPath)
@@ -444,7 +456,7 @@ class KotlinWinRTIrGenerationExtension(
         )
         // References retain inline bodies and ABI bridges. Observe authoring calls
         // during the required projection traversal instead of assuming stubs lack them.
-        var hasAuthoringCalls = nativeTarget && lowerProjectionSupportIntrinsicCalls(moduleFragment, pluginContext, initialize = null)
+        var hasAuthoringCalls = nativeTarget && lowerProjectionSupportIntrinsicCalls(moduleFragment, pluginContext, initializers = emptyList())
         // Record demand before emitting registration literals and initializer dispatch tables.
         val discoveries = if (usagePath != null || !nativeTarget) files.associateWith { file ->
             collector.discover(file, nameBasedTypes[file].orEmpty(), trackLookups = !nativeTarget)
@@ -502,7 +514,7 @@ class KotlinWinRTIrGenerationExtension(
                 .values.flatten().distinct() else projectionRegistrarEntries
             // Keep the merged hash for public entry points resolved by external consumers.
             JvmProjectionRegistration.create(pluginContext, moduleFragment.files.first(), projectionRegistrarEntries,
-                local, dependencies)
+                local, dependencies, shrinkable)
                 ?.emitIr(
                     pluginContext,
                     moduleFragment.projectionSupportAnchorFiles(projectionSupportOwnerIdentity)
@@ -553,15 +565,16 @@ class KotlinWinRTIrGenerationExtension(
             return
         }
         if (!nativeTarget) {
-            val projectionSupportInitialize = if (emitProjectionSupport) {
-                jvmInitializer ?: addProjectionSupportInitializerFunction(
+            val initializers = if (emitProjectionSupport) {
+                listOfNotNull(jvmInitializer ?: addProjectionSupportInitializerFunction(
                     moduleFragment = moduleFragment,
                     pluginContext = pluginContext,
                     entries = projectionRegistrarEntries,
                     ownerIdentity = projectionSupportOwnerIdentity,
-                )
+                ))
             } else {
-                resolveExternalProjectionSupportInitializer(
+                resolveExternalProjectionSupportInitializers(
+                    owners = registrarInputs.keys.flatten().map { it.owner }.distinct(),
                     moduleFragment = moduleFragment,
                     pluginContext = pluginContext,
                     entries = projectionRegistrarEntries,
@@ -571,9 +584,9 @@ class KotlinWinRTIrGenerationExtension(
             hasAuthoringCalls = lowerProjectionSupportIntrinsicCalls(
                 moduleFragment = moduleFragment,
                 pluginContext = pluginContext,
-                initialize = projectionSupportInitialize,
+                initializers = initializers,
                 lookups = discoveries.values.flatMapTo(mutableSetOf()) { it.lookups },
-                externalWrapperName = if (emitProjectionSupport || projectionSupportInitialize == null) null else
+                externalWrapperName = if (emitProjectionSupport || initializers.isEmpty()) null else
                     Name.identifier("kotlinWinRTProjectionSupportInitialize_" +
                         projectionSupportInitializerHash(projectionRegistrarEntries, projectionSupportOwnerIdentity)),
             )
@@ -1380,14 +1393,15 @@ class KotlinWinRTIrGenerationExtension(
     }
 
     @OptIn(UnsafeDuringIrConstructionAPI::class)
-    private fun resolveExternalProjectionSupportInitializer(
+    private fun resolveExternalProjectionSupportInitializers(
+        owners: List<String>,
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
         entries: List<KotlinWinRTProjectionRegistrarEntry>,
         ownerIdentity: String,
-    ): IrSimpleFunctionSymbol? {
+    ): List<IrSimpleFunctionSymbol> {
         if (entries.isEmpty()) {
-            return null
+            return emptyList()
         }
         val lookupFile = requireCompilerSupportPrerequisite(
             description = "external projection registrar",
@@ -1396,15 +1410,26 @@ class KotlinWinRTIrGenerationExtension(
         )
         val externalInitializerClassName = projectionSupportInitializerInternalName(entries, ownerIdentity)
             .replace('/', '.')
+        val combined = pluginContext.findClassSymbol(ClassId.topLevel(FqName(externalInitializerClassName)), lookupFile)
+        // Independent producers have no class hashed from the union of their registrars.
+        // Use each producer's stable anchor, retaining the single call for a layered SDK.
+        if (combined == null && owners.size > 1 && owners.none { it.isBlank() }) {
+            return owners.map { owner ->
+                val anchor = winRTProjectionSupportAnchorFileName(owner) + "Initialize"
+                val id = CallableId(FqName("io.github.composefluent.winrt.projections.support"), Name.identifier(anchor))
+                requireCompilerSupportPrerequisite(
+                    description = "external projection registrar",
+                    prerequisite = "initializer $anchor for $owner",
+                    value = pluginContext.findFunctionSymbols(id, lookupFile).singleOrNull { it.owner.parameters.isEmpty() },
+                )
+            }
+        }
         val externalInitializerClass = requireCompilerSupportPrerequisite(
             description = "external projection registrar",
             prerequisite = "compiled initializer class $externalInitializerClassName",
-            value = pluginContext.findClassSymbol(
-                ClassId.topLevel(FqName(externalInitializerClassName)),
-                lookupFile,
-            ),
+            value = combined,
         )
-        return requireCompilerSupportPrerequisite(
+        val initialize = requireCompilerSupportPrerequisite(
             description = "external projection registrar",
             prerequisite = "static initialize() method on $externalInitializerClassName",
             value = externalInitializerClass.owner.declarations
@@ -1415,6 +1440,7 @@ class KotlinWinRTIrGenerationExtension(
                 }
                 ?.symbol,
         )
+        return listOf(initialize)
     }
 
     private fun IrModuleFragment.projectionSupportAnchorFile(ownerIdentity: String): IrFile? {
@@ -1448,7 +1474,7 @@ class KotlinWinRTIrGenerationExtension(
     private fun lowerProjectionSupportIntrinsicCalls(
         moduleFragment: IrModuleFragment,
         pluginContext: IrPluginContext,
-        initialize: IrSimpleFunctionSymbol?,
+        initializers: List<IrSimpleFunctionSymbol>,
         lookups: Set<IrExpression> = emptySet(),
         externalWrapperName: Name? = null,
     ): Boolean {
@@ -1457,7 +1483,7 @@ class KotlinWinRTIrGenerationExtension(
         // files calling a stale facade when that file is compiled on its own or removed.
         val wrappers = mutableMapOf<IrFile, IrSimpleFunction>()
         fun initializer(file: IrFile): IrSimpleFunctionSymbol? {
-            if (initialize == null || externalWrapperName == null) return initialize
+            if (externalWrapperName == null) return initializers.singleOrNull()
             return wrappers.getOrPut(file) {
                 val function = pluginContext.irFactory.buildFun {
                     name = externalWrapperName
@@ -1466,14 +1492,16 @@ class KotlinWinRTIrGenerationExtension(
                     modality = Modality.FINAL
                 }.apply { parent = file }
                 val builder = DeclarationIrBuilder(pluginContext, function.symbol)
-                function.body = builder.irBlockBody { +builder.irCall(initialize) }
+                function.body = builder.irBlockBody {
+                    initializers.forEach { +builder.irCall(it) }
+                }
                 function
             }.symbol
         }
         moduleFragment.transformChildrenVoid(
             object : IrElementTransformerVoidWithContext() {
                 private fun installForLookup(expression: IrExpression): IrExpression {
-                    if (initialize == null || expression !in lookups) return expression
+                    if (initializers.isEmpty() || expression !in lookups) return expression
                     val scope = currentScope?.scope?.scopeOwnerSymbol ?: return expression
                     val target = initializer(currentFile) ?: return expression
                     val builder = DeclarationIrBuilder(pluginContext, scope, expression.startOffset, expression.endOffset)

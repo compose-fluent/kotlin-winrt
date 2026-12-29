@@ -151,8 +151,18 @@ class ProjectionRuntimeCompatibilityTest {
 
     @OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
     @Test fun isolated_index_installs_dependency_without_embedding_its_rows() {
+        isolatedIndex("direct")
+    }
+
+    @OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+    @Test fun shrinkable_anchor_has_no_projected_class_constants_and_installs_dependencies() {
+        isolatedIndex("shrinkable")
+    }
+
+    @OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+    private fun isolatedIndex(mode: String) {
         val root = temporary.newFolder()
-        val iid = "d75ebfaa-fd99-4477-bf8b-e0ed3a19e53f"
+        val iid = if (mode == "direct") "d75ebfaa-fd99-4477-bf8b-e0ed3a19e53f" else "d75ebfaa-fd99-4477-bf8b-e0ed3a19e540"
         val libraries = listOf(Unit::class.java, Guid::class.java, GuidGenerator::class.java)
             .map { File(it.protectionDomain.codeSource.location.toURI()).path }.distinct()
         val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator) +
@@ -165,14 +175,15 @@ class ProjectionRuntimeCompatibilityTest {
                 writeText("""
                     package io.github.composefluent.winrt.projections.support
                     import io.github.composefluent.winrt.runtime.*
-                    interface $owner { companion object Metadata }
+                    var hits$owner = 0
+                    interface $owner { companion object Metadata { init { hits$owner++ } } }
                     fun ${anchor}Initialize() = WinRTProjectionSupportIntrinsic.ensureInitialized()
                 """.trimIndent())
             }
             val pkg = "io.github.composefluent.winrt.projections.support"
             root.resolve(table(owner)).writeText(
                 "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid\n" +
-                    "$pkg.$owner\tIsolated.$owner\tInterface\t\t$pkg.$owner.Metadata\t" +
+                    "$pkg.$owner\tIsolated.$mode.$owner\tInterface\t\t$pkg.$owner.Metadata\t" +
                     (if (dependency == null) iid else "") + "\n")
             val manifest = root.resolve("$owner-manifest.tsv").apply {
                 writeText("kind\tclassName\tsourceFile\tentries\towner\n" +
@@ -187,14 +198,30 @@ class ProjectionRuntimeCompatibilityTest {
                 "-P", "${option}compilerSupportManifest=${manifest.path}",
                 "-P", "${option}projectionSupportOwnerArtifactName=$owner",
                 "-P", "${option}isolatedProjection=true",
+                "-P", "${option}projectionRegistrationMode=$mode",
                 "-d", output.path, source.path), Runtime.version().feature().toString())
             assertEquals(diagnostics, ExitCode.OK, exit)
+            if (mode == "shrinkable") {
+                val anchors = output.walk().filter { it.extension == "class" && it.name.startsWith(anchor) }.toList()
+                assertTrue(anchors.isNotEmpty())
+                for (file in anchors) {
+                    val reader = ClassReader(file.readBytes())
+                    val buffer = CharArray(reader.maxStringLength)
+                    for (index in 1 until reader.itemCount) {
+                        val offset = reader.getItem(index)
+                        if (offset == 0 || reader.readByte(offset - 1) != 7) continue // CONSTANT_Class
+                        val name = reader.readUTF8(offset, buffer)
+                        assertTrue(name, name.substringAfterLast('/').substringBefore('$') !in setOf("Local", "Imported", "Absent"))
+                    }
+                    assertTrue(!file.readText(Charsets.ISO_8859_1).contains("kotlinWinRTProjectionBlock_"))
+                }
+            }
             return output
         }
         val imported = produce("Imported")
         val local = produce("Local", imported)
         val bytes = local.walk().filter { it.extension == "class" }.joinToString { it.readText(Charsets.ISO_8859_1) }
-        assertTrue("Isolated.Local" in bytes && "Isolated.Imported" !in bytes)
+        assertTrue("Isolated.$mode.Local" in bytes && "Isolated.$mode.Imported" !in bytes)
         val pkg = "io.github.composefluent.winrt.projections.support"
         val optional = produce("Absent", imported)
         java.net.URLClassLoader(arrayOf(optional.toURI().toURL()), javaClass.classLoader).use { loader ->
@@ -204,8 +231,58 @@ class ProjectionRuntimeCompatibilityTest {
         java.net.URLClassLoader(arrayOf(local.toURI().toURL(), imported.toURI().toURL()), javaClass.classLoader).use { loader ->
             loader.loadClass("$pkg.WinRTProjectionSupportAnchor_LocalKt")
                 .getMethod("WinRTProjectionSupportAnchor_LocalInitialize").invoke(null)
+            val facade = loader.loadClass("$pkg.WinRTProjectionSupportAnchor_ImportedKt")
+            assertEquals(0, facade.getMethod("getHitsImported").invoke(null))
             val type = loader.loadClass("$pkg.Imported").kotlin
             assertEquals(Guid(iid), io.github.composefluent.winrt.runtime.requireRegisteredWinRTInterfaceTypeHandle(type).interfaceId)
+            assertEquals(1, facade.getMethod("getHitsImported").invoke(null))
+        }
+    }
+
+    @Test fun external_consumer_initializes_independent_projection_owners() {
+        val root = temporary.newFolder()
+        val target = Runtime.version().feature().toString()
+        val libraries = listOf(Unit::class.java, Guid::class.java, GuidGenerator::class.java)
+            .map { File(it.protectionDomain.codeSource.location.toURI()).path }.distinct()
+        val pkg = "io.github.composefluent.winrt.projections.support"
+        val producers = root.resolve("producers")
+        val owners = listOf("First", "Second")
+        val source = root.resolve("Anchors.kt").apply {
+            writeText("package $pkg\nvar calls = \"\"\n" + owners.joinToString("\n") {
+                "interface $it\n@PublishedApi internal fun WinRTProjectionSupportAnchor_${it}_dllInitialize() { calls += \"$it\" }"
+            })
+        }
+        val producer = compile(listOf("-classpath", libraries.joinToString(File.pathSeparator),
+            "-d", producers.path, source.path), target)
+        assertEquals(producer.second, ExitCode.OK, producer.first)
+        val manifest = root.resolve("manifest.tsv").apply {
+            writeText("kind\tclassName\tsourceFile\tentries\towner\n" + owners.joinToString("") {
+                val table = "projection-registrar-${owners.indexOf(it)}.tsv"
+                root.resolve(table).writeText(
+                    "kotlinClassName\tprojectedTypeName\tkind\tbaseTypeName\tmetadataClassName\tinterfaceIid\n" +
+                        "$pkg.$it\tExample.$it\tInterface\t\t\t\n")
+                "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\t$table\t1\t$it.dll\n"
+            })
+        }
+        val consumer = root.resolve("Consumer.kt").apply {
+            writeText("""
+                fun run(): String {
+                    io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic.ensureInitialized()
+                    return $pkg.calls
+                }
+            """.trimIndent())
+        }
+        val output = root.resolve("consumer")
+        val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator) +
+            System.getProperty("winrt.test.fullPluginJar")
+        val option = "plugin:io.github.composefluent.winrt.compiler:"
+        val (exit, diagnostics) = compile(listOf("-classpath", (libraries + producers.path).joinToString(File.pathSeparator),
+            "-Xplugin=${plugins.joinToString(",")}", "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi",
+            "-P", "${option}compilerSupportManifest=${manifest.path}", "-P", "${option}projectionSupportMode=external",
+            "-d", output.path, consumer.path), target)
+        assertEquals(diagnostics, ExitCode.OK, exit)
+        java.net.URLClassLoader(arrayOf(output.toURI().toURL(), producers.toURI().toURL()), javaClass.classLoader).use {
+            assertEquals("FirstSecond", it.loadClass("ConsumerKt").getMethod("run").invoke(null))
         }
     }
 
