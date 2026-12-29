@@ -26,6 +26,7 @@ class GeneratedProjectionModule internal constructor(
     internal val tables: JvmProjectionIndex.Tables,
     internal val dispatch: (Int) -> GeneratedProjectionBlock,
     internal val indexed: Boolean,
+    internal val dependencies: String = "",
 ) {
     @Volatile
     internal var installedGeneration: Any? = null
@@ -50,10 +51,36 @@ fun generatedIndexedProjectionModule(
     JvmProjectionIndex(names), JvmProjectionIndex(classes), JvmProjectionIndex(interfaces),
 ), dispatch, true)
 
+/** Dependencies are producer anchors, never individual projected type names. */
+@InternalWinRTApi
+fun generatedLinkedProjectionModule(
+    records: Array<String>,
+    names: Array<String>,
+    classes: Array<String>,
+    interfaces: Array<String>,
+    dispatch: (Int) -> GeneratedProjectionBlock,
+    dependencies: String,
+): GeneratedProjectionModule = GeneratedProjectionModule(records, JvmProjectionIndex.Tables(
+    JvmProjectionIndex(names), JvmProjectionIndex(classes), JvmProjectionIndex(interfaces),
+), dispatch, true, dependencies)
+
 /** Both embedded IR and separately published JVM implementations install the same tables. */
 @InternalWinRTApi
 fun registerGeneratedProjectionTypeIndexModule(module: GeneratedProjectionModule) {
     if (module.installedGeneration === directoryGeneration) return
+    // Run foreign initialization outside the registration lock and only on
+    // the cold path. A directory reset must also reinstall the dependencies.
+    if (module.dependencies.isNotEmpty()) {
+        val loader = module.dispatch.javaClass.classLoader
+        for (anchor in module.dependencies.split(',')) {
+            val facade = try {
+                Class.forName("io.github.composefluent.winrt.projections.support.${anchor}Kt", false, loader)
+            } catch (_: ClassNotFoundException) {
+                continue // Optional compile-only producer.
+            }
+            facade.getMethod(anchor + "Initialize").invoke(null)
+        }
+    }
     Projections.mappingRegistrationLock.withLock {
         if (module.installedGeneration === directoryGeneration) return
         val previous = installedDirectory
