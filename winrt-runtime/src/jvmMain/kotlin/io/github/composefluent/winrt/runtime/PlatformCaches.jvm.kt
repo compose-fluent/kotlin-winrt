@@ -1,6 +1,5 @@
 package io.github.composefluent.winrt.runtime
 
-import androidx.collection.MutableLongObjectMap
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.reflect.KClass
 import kotlin.concurrent.atomics.ExperimentalAtomicApi
@@ -13,13 +12,13 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 
-internal actual class EventIndexTable<V> : HashMap<Int, V>() {
+internal actual class EventIndexTable<V : Any> : HashMap<Int, V>() {
     actual operator fun set(key: Int, value: V) { put(key, value) }
 }
 
-internal actual fun <V> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
+internal actual fun <V : Any> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
 
-internal actual fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
+internal actual fun <V : Any> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
     remove(index)
     return isEmpty()
 }
@@ -27,12 +26,12 @@ internal actual fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean
 internal actual fun createEventIndex(): EventIndexTable<EventSourceState.CacheReference> = EventIndexTable()
 
 internal actual class EventPublisherTable actual constructor() {
-    private var entries: MutableLongObjectMap<EventSourceCache.CacheEntry>? = null
+    private var entries: PrimitiveLongObjectMap<EventSourceCache.CacheEntry>? = null
 
     actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries?.get(key)
 
     actual fun put(key: Long, value: EventSourceCache.CacheEntry): EventSourceCache.CacheEntry? {
-        val table = entries ?: MutableLongObjectMap<EventSourceCache.CacheEntry>().also { entries = it }
+        val table = entries ?: PrimitiveLongObjectMap<EventSourceCache.CacheEntry>().also { entries = it }
         return table.put(key, value)
     }
 

@@ -2,7 +2,6 @@
 
 package io.github.composefluent.winrt.runtime
 
-import androidx.collection.MutableLongLongMap
 import kotlinx.atomicfu.atomic
 import windows.foundation.EventRegistrationToken
 
@@ -632,7 +631,7 @@ open class WinRTEvent<T : Any> private constructor(
         var revision = 0L
         var cleared = 0L
         var newest: EventRegistrationToken? = null
-        var additions: MutableLongLongMap? = null
+        var additions: PrimitiveLongLongMap? = null
     }
 
     // A single reader watches just the sole possible token, or all tokens
@@ -679,7 +678,7 @@ open class WinRTEvent<T : Any> private constructor(
         // live tokens need a table of earlier revisions.
         val previous = state.newest
         if (previous != null && previous != token) {
-            val live = state.additions ?: MutableLongLongMap().also { state.additions = it }
+            val live = state.additions ?: PrimitiveLongLongMap().also { state.additions = it }
             live[previous.value] = state.revision
         }
         state.newest = token

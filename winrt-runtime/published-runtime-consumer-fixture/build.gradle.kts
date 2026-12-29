@@ -280,19 +280,15 @@ val verifyPublishedRuntimeBoundary by tasks.registering {
         val jvmConfiguration = configurations.getByName("jvmCompileClasspath")
         val jvmRuntimeConfiguration = configurations.getByName("jvmRuntimeClasspath")
         val nativeConfiguration = configurations.getByName("mingwX64CompileKlibraries")
-        jvmConfiguration.assertPublishedRuntimeGraph()
-        jvmRuntimeConfiguration.assertPublishedRuntimeGraph()
-        nativeConfiguration.assertPublishedRuntimeGraph()
-        val androidXCollection = "androidx.collection:"
+        for (configuration in listOf(jvmConfiguration, jvmRuntimeConfiguration, nativeConfiguration)) {
+            configuration.assertPublishedRuntimeGraph()
+            val unexpected = configuration.artifactEvidence().filter {
+                it.startsWith("androidx.collection:") || it.startsWith("androidx.annotation:")
+            }
+            check(unexpected.isEmpty()) { "Unexpected dependencies in ${configuration.name}: $unexpected" }
+        }
         val jvmGraph = jvmRuntimeConfiguration.artifactEvidence()
         val nativeGraph = nativeConfiguration.artifactEvidence()
-        check(jvmGraph.any { it.startsWith(androidXCollection) }) { "Missing JVM event-cache dependency." }
-        check(jvmConfiguration.artifactEvidence().none { it.startsWith(androidXCollection) }) {
-            "The runtime's internal JVM map leaked into the consumer API."
-        }
-        check(nativeGraph.none { it.startsWith(androidXCollection) }) {
-            "The Native event cache must use its platform implementation."
-        }
 
         val compilerPluginConfigurations = configurations
             .filter { configuration ->

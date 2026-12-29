@@ -24,12 +24,6 @@ dependencyResolutionManagement {
             forRepository { maven { url = uri(providers.gradleProperty("winrtRepository").get()) } }
             filter { includeGroupByRegex("io[.]github[.]compose-fluent([.].*)?") }
         }
-        google {
-            content {
-                includeGroup("androidx.collection")
-                includeGroup("androidx.annotation")
-            }
-        }
         mavenCentral()
     }
 }

@@ -9,12 +9,6 @@ repositories {
     maven {
         url = uri(providers.gradleProperty("kotlinWinRT.test.repository").get())
     }
-    google {
-        content {
-            includeGroup("androidx.collection")
-            includeGroup("androidx.annotation")
-        }
-    }
     mavenCentral()
 }
 

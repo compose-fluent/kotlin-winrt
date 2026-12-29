@@ -70,12 +70,6 @@ object WinRTTemplates {
         appendLine("allprojects {")
         appendLine("    repositories {")
         bundledRepository?.let { appendLine(it.prependIndent("        ")) }
-        appendLine("        google {")
-        appendLine("            content {")
-        appendLine("                includeGroup(\"androidx.collection\")")
-        appendLine("                includeGroup(\"androidx.annotation\")")
-        appendLine("            }")
-        appendLine("        }")
         appendLine("        mavenCentral()")
         appendLine("    }")
         appendLine("}")

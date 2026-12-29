@@ -6,12 +6,6 @@ plugins {
 }
 
 repositories {
-    google {
-        content {
-            includeGroup("androidx.collection")
-            includeGroup("androidx.annotation")
-        }
-    }
     mavenCentral()
     intellijPlatform { defaultRepositories() }
 }

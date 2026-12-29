@@ -52,9 +52,6 @@ Gradle builds running on JDK 21 can declare the Windows toolkit with `apply fals
 ## Dependency setup
 
 Follow the [repository configuration](QUICKSTART.md#1-resolve-the-gradle-plugin) in the quick start.
-The JVM runtime built from this branch uses AndroidX Collection internally. Make the `androidx.collection`
-and `androidx.annotation` groups available from Google Maven or a mirror in your dependency
-repositories. The plugin repositories can stay unchanged.
 
 `type` and `namespace` are optional projection filters. An explicit local WinMD input
 without either filter keeps its complete projection surface, including when other libraries
@@ -354,8 +351,6 @@ protocol and projection-shape versions participate in the contract; the producer
 is recorded separately. WinMD versions and generator implementation fingerprints remain distinct.
 
 Use the complete [Maven Central plugin resolution example](../README.md#create-your-application) in the root README. While Gradle Plugin Portal approval is pending, map the plugin ID directly to the Maven Central implementation module with `useModule`. For snapshots, add the Sonatype snapshot repository to both plugin and dependency repositories and select `0.1.0-SNAPSHOT`.
-
-For JVM consumers of this branch, allow Google Maven for `androidx.collection` and `androidx.annotation` in the [dependency repositories](QUICKSTART.md#1-resolve-the-gradle-plugin). The Native runtime keeps its platform implementation and has no AndroidX Collection dependency.
 
 The plugin adds `winrt-runtime` automatically to JVM and KMP main configurations. Only projects using the runtime directly need to declare it themselves.
 

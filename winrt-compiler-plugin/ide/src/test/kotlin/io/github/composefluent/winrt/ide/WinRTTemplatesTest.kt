@@ -23,9 +23,9 @@ class WinRTTemplatesTest {
         assertFalse(settings.contains("google {"))
         val repositories = files.getValue("build.gradle.kts").toString(Charsets.UTF_8)
         assertTrue(repositories.contains("exclusiveContent {"))
-        assertTrue(repositories.contains("google {"))
-        assertTrue(repositories.contains("includeGroup(\"androidx.collection\")"))
-        assertTrue(repositories.contains("includeGroup(\"androidx.annotation\")"))
+        assertFalse(repositories.contains("google {"))
+        assertFalse(repositories.contains("androidx.collection"))
+        assertFalse(repositories.contains("androidx.annotation"))
         assertTrue(settings.contains("id(\"io.github.compose-fluent.windows-toolkit\") version"))
         assertTrue(files.keys.any { it.contains("winrt-runtime-jvm/${WinRTBundledToolchain.VERSION}/") && it.endsWith(".jar") })
         listOf("winrt-compiler-plugin", "callsite-lowering").forEach { module ->

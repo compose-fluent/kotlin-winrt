@@ -6,8 +6,6 @@
 
 package io.github.composefluent.winrt.runtime
 
-import androidx.collection.MutableIntObjectMap
-import androidx.collection.MutableLongObjectMap
 import kotlin.concurrent.atomics.AtomicInt
 import kotlin.concurrent.atomics.AtomicReference
 import kotlin.native.ref.createCleaner
@@ -21,11 +19,11 @@ private const val NO_COLLECTION = 0
 private const val FIRST_COLLECTION = 1
 private const val BACKLOG_COLLECTION = 2
 
-internal actual typealias EventIndexTable<V> = MutableIntObjectMap<V>
+internal actual typealias EventIndexTable<V> = PrimitiveIntObjectMap<V>
 
-internal actual fun <V> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
+internal actual fun <V : Any> EventIndexTable<V>.stateAt(index: Int): V? = this[index]
 
-internal actual fun <V> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
+internal actual fun <V : Any> EventIndexTable<V>.removeAndIsEmpty(index: Int): Boolean {
     remove(index)
     return isEmpty()
 }
@@ -36,7 +34,7 @@ internal actual fun createEventIndex(): EventIndexTable<EventSourceState.CacheRe
 
 internal actual class EventPublisherTable actual constructor() {
     // The surrounding event cache serializes reads, writes and shutdown drains.
-    private val entries = MutableLongObjectMap<EventSourceCache.CacheEntry>()
+    private val entries = PrimitiveLongObjectMap<EventSourceCache.CacheEntry>()
 
     actual operator fun get(key: Long): EventSourceCache.CacheEntry? = entries[key]
 

@@ -256,12 +256,6 @@ class KotlinCompilerCompatibilityTest {
             }
             repositories {
                 maven { url = uri('$repository') }
-                google {
-                    content {
-                        includeGroup 'androidx.collection'
-                        includeGroup 'androidx.annotation'
-                    }
-                }
                 mavenCentral()
             }
             kotlin { ${if (native) "mingwX64 { binaries { executable { entryPoint = 'sample.main' } } }" else "jvmToolchain(25)"} }

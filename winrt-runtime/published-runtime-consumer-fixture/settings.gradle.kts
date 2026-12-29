@@ -23,12 +23,6 @@ dependencyResolutionManagement {
                 includeGroup("io.github.compose-fluent")
             }
         }
-        google {
-            content {
-                includeGroup("androidx.collection")
-                includeGroup("androidx.annotation")
-            }
-        }
         mavenCentral()
     }
 }

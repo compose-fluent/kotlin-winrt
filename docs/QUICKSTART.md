@@ -23,7 +23,6 @@ hello-winrt/
 ## 1. Resolve the Gradle plugin
 
 Add Maven Central to the repositories in `settings.gradle.kts` and map the Windows toolkit plugin ID to its published module.
-When building this branch from source, the JVM runtime uses AndroidX Collection. Allow Google Maven for its two AndroidX dependency groups in `dependencyResolutionManagement`.
 
 ```kotlin
 pluginManagement {
@@ -44,12 +43,6 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
-        google {
-            content {
-                includeGroup("androidx.collection")
-                includeGroup("androidx.annotation")
-            }
-        }
         mavenCentral()
     }
 }
