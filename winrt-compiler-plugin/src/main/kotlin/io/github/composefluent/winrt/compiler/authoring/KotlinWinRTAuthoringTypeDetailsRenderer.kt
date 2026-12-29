@@ -391,6 +391,11 @@ object KotlinWinRTAuthoringTypeDetailsRenderer {
         val typeDetailsName = detailsObjectName(candidate)
         val file = FileSpec.builder(candidate.packageName, typeDetailsName)
             .addAnnotation(generatedAuthoringTypeDetailsSuppressAnnotation())
+            .addAnnotation(
+                AnnotationSpec.builder(ClassName("kotlin", "OptIn"))
+                    .addMember("%T::class", ClassName("io.github.composefluent.winrt.runtime", "InternalWinRTApi"))
+                    .build(),
+            )
             .addImport("io.github.composefluent.winrt.runtime", "abiLayout")
         interfaces.filterNot { it.isRuntimeDictionary }.forEach { descriptor ->
             val dispatchTarget = authoredDispatchTarget(candidate, descriptor.definition, typesByName, semanticHelpers)

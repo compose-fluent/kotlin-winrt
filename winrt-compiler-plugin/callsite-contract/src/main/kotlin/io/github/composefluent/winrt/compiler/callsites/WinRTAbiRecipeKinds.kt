@@ -84,3 +84,30 @@ enum class WinRTProjectionCallSiteOwnership {
     BORROWED,
     OWNED,
 }
+
+enum class WinRTProjectionCallSiteAbiCodecRole {
+    TO_ABI,
+    FROM_ABI,
+    FROM_BORROWED_ABI,
+    CREATE_MARSHALER,
+    COPY_TO_ABI,
+    COPY_FROM_ABI,
+    DISPOSE_ABI,
+    FROM_REFERENCE_VALUE,
+    INVOKE_OWNED_GETTER,
+    INVOKE_BORROWED_SETTER,
+}
+
+enum class WinRTProjectionCallSiteAbiReferenceKind {
+    NONE,
+    UNKNOWN,
+    INSPECTABLE,
+}
+
+enum class WinRTProjectionCallSiteAbiTypeKind {
+    ENUM,
+    STRUCT,
+    COM_REFERENCE,
+    PROJECTION,
+    ARRAY,
+}

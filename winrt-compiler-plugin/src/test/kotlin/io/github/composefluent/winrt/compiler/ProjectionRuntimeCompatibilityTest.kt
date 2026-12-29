@@ -123,6 +123,7 @@ class ProjectionRuntimeCompatibilityTest {
         val support = root.resolve("support")
         val option = "plugin:io.github.composefluent.winrt.compiler:"
         val (exit, diagnostics) = compile(listOf("-classpath", classpath, "-Xplugin=${plugins.joinToString(",")}",
+            "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi",
             "-P", "${option}compilerSupportManifest=${manifest.path}",
             "-P", "${option}compilerSupportClassOutputDirectory=${support.path}",
             "-d", output.path, source.path, anchor.path), target = Runtime.version().feature().toString())

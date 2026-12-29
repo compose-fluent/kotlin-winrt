@@ -372,7 +372,7 @@ class XamlTemplateConnectorTest {
             })
         }.toString()) }
         val output = File(root, "classes")
-        val classpath = listOf(Unit::class.java, WinUIXamlBindingScope::class.java).joinToString(File.pathSeparator) {
+        val classpath = listOf(Unit::class.java, XamlFramework::class.java, WinUIXamlBindingScope::class.java).joinToString(File.pathSeparator) {
             File(it.protectionDomain.codeSource.location.toURI()).absolutePath
         }
         val sources = root.walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.absolutePath }.toList()

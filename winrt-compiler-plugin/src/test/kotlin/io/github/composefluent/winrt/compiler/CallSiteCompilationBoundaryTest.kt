@@ -464,7 +464,8 @@ class CallSiteCompilationBoundaryTest {
         } + listOfNotNull(library)).distinct().joinToString(File.pathSeparator) { it.absolutePath }
         val plugins = System.getProperty("winrt.test.callsitePluginClasspath").split(File.pathSeparator) +
             if (fullPlugin) listOf(System.getProperty("winrt.test.fullPluginJar")) else emptyList()
-        val arguments = mutableListOf("-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath", classpath,
+        val arguments = mutableListOf("-no-stdlib", "-no-reflect", "-jvm-target", "17",
+            "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi", "-classpath", classpath,
             "-Xplugin=${plugins.joinToString(",")}", "-d", destination.absolutePath, input.absolutePath)
         if (friend) arguments += "-Xfriend-paths=${library!!.absolutePath}"
         val output = ByteArrayOutputStream()

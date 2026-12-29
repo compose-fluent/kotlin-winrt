@@ -111,6 +111,7 @@ class CallSiteDiagnosticsTest {
             val exit = PrintStream(output).use { stream ->
                 K2JVMCompiler().exec(stream,
                     "-no-stdlib", "-no-reflect", "-jvm-target", "17",
+                    "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi",
                     "-classpath", classpath, "-Xplugin=$pluginPaths",
                     "-d", File(directory, "classes").absolutePath, source.absolutePath,
                 )

@@ -81,6 +81,7 @@ class CallSiteHelperResolutionTest {
             val output = ByteArrayOutputStream()
             val exit = PrintStream(output).use { stream ->
                 K2JVMCompiler().exec(stream, "-no-stdlib", "-no-reflect", "-jvm-target", "17",
+                    "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi",
                     "-classpath", classpath, "-Xplugin=$plugins", "-d", destination.absolutePath, source.absolutePath)
             }
             assertEquals(output.toString(), ExitCode.OK, exit)
@@ -112,6 +113,7 @@ class CallSiteHelperResolutionTest {
             val output = ByteArrayOutputStream()
             val exit = PrintStream(output).use { stream ->
                 K2JVMCompiler().exec(stream, "-no-stdlib", "-no-reflect", "-jvm-target", "17",
+                    "-opt-in=io.github.composefluent.winrt.runtime.InternalWinRTApi",
                     "-classpath", classpath, "-Xplugin=$plugins", "-d", destination.absolutePath,
                     source.absolutePath)
             }

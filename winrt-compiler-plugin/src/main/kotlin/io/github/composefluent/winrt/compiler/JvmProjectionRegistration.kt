@@ -1,3 +1,5 @@
+@file:OptIn(io.github.composefluent.winrt.runtime.InternalWinRTApi::class)
+
 package io.github.composefluent.winrt.compiler
 
 import io.github.composefluent.winrt.compiler.callsites.WinRTProjectionSupportLayout
