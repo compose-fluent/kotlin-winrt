@@ -2,13 +2,11 @@
 
 package io.github.composefluent.windows.toolkit.gradle
 
-
 import org.gradle.api.Project
 import org.gradle.api.artifacts.ProjectDependency
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.testfixtures.ProjectBuilder
-import org.gradle.testkit.runner.GradleRunner
 import org.gradle.testkit.runner.TaskOutcome
 import org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension
 import org.junit.Assert.assertEquals
@@ -31,14 +29,8 @@ class WindowsToolkitApplicationTest {
             application.mainClass.set("sample.MainKt")
         }
 
-        val launcherTask = project.tasks.named(
-            "compileWinAppLauncherWinuiJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
-        val hostTask = project.tasks.named(
-            "buildWinAppHostWinuiJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
+        val launcherTask = project.tasks.named("compileWinAppLauncherWinuiJvmMain", BuildWinAppHostTask::class.java).get()
+        val hostTask = project.tasks.named("buildWinAppHostWinuiJvmMain", BuildWinAppHostTask::class.java).get()
 
         assertTrue(launcherTask.launcherOnly.get())
         val launcherOutput = launcherTask.outputDirectory.get().asFile.toPath().normalize()
@@ -220,9 +212,7 @@ class WindowsToolkitApplicationTest {
     fun application_plugin_passes_runtime_assets_root_to_java_exec() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-javaexec-assets-test-")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-javaexec-assets-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
+        writeGradleFile(projectDir.resolve("build.gradle"), """
             plugins {
                 id "java"
                 id "io.github.compose-fluent.windows-toolkit"
@@ -239,13 +229,10 @@ class WindowsToolkitApplicationTest {
                 classpath = sourceSets.main.runtimeClasspath
                 mainClass.set "sample.Main"
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
         val source = projectDir.resolve("src/main/java/sample/Main.java")
         Files.createDirectories(source.parent)
-        Files.writeString(
-            source,
-            """
+        Files.writeString(source, """
             package sample;
 
             public final class Main {
@@ -253,15 +240,9 @@ class WindowsToolkitApplicationTest {
                     System.out.println("runtimeAssetsRoot=" + System.getProperty("kotlin.winrt.runtimeAssetsRoot"));
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("runSample", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "runSample", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":stageWinAppPackageJvmMain")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":runSample")?.outcome)
@@ -274,10 +255,7 @@ class WindowsToolkitApplicationTest {
             .resolve("build/kotlin-winrt/intermediates/jvm_main/package")
             .toAbsolutePath()
             .normalize()
-        assertTrue(
-            result.output,
-            actualRuntimeAssetsRoot != null,
-        )
+        assertTrue(result.output, actualRuntimeAssetsRoot != null)
         assertEquals(expectedRuntimeAssetsRoot, actualRuntimeAssetsRoot)
     }
 
@@ -285,27 +263,10 @@ class WindowsToolkitApplicationTest {
     fun application_packaging_only_nuget_does_not_expand_projection_surface() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-packaging-only-test-")
         val nugetRoot = projectDir.resolve("nuget")
-        writeWindowsAppSdkPackage(
-            nugetRoot = nugetRoot,
-            packageId = "Microsoft.WindowsAppSDK",
-            version = "1.8.260416003",
-        )
+        writeWindowsAppSdkPackage(nugetRoot = nugetRoot, packageId = "Microsoft.WindowsAppSDK", version = "1.8.260416003")
         writeFixtureSettings(projectDir, "kotlin-winrt-packaging-only-test")
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-
+        writeFixtureProperties(projectDir, inProcess = false)
+        writeToolkitBuild(projectDir, """
             windows {
                 winAppCliExecutable.set "${writeWinAppRestoreFixture(nugetRoot).toString().replace("\\", "/")}"
                 packageReferences {
@@ -314,15 +275,9 @@ class WindowsToolkitApplicationTest {
                 }
                 application { windowsAppSdkDeployment.set(io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment.SelfContained) }
             }
-            """.trimIndent(),
-        )
+        """)
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("generateWinRTProjections", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "generateWinRTProjections", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
         val outputRoot = projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin")
@@ -333,20 +288,10 @@ class WindowsToolkitApplicationTest {
     @Test
     fun application_plugin_snapshots_existing_nuget_package_content_roots_for_runtime_staging() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.package").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.Package.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Package</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Package")
         Files.writeString(packageRoot.resolve("Sample.Package.dll"), "dll")
 
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
@@ -376,9 +321,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun application_plugin_wires_runtime_nuget_resolution_manifest_into_runtime_staging() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.extensions.getByType(WindowsExtension::class.java).apply {
             application {}
             packageReferences { packageReferences -> packageReferences.nugetPackage("Sample.Package", "1.0.0") }
@@ -399,29 +342,21 @@ class WindowsToolkitApplicationTest {
     @Test
     fun runtime_nuget_resolution_manifest_rejects_missing_package_roots() {
         val manifest = Files.createTempFile("kotlin-winrt-runtime-nuget-packages-", ".json")
-        Files.writeString(
-            manifest,
-            """
+        Files.writeString(manifest, """
             {
               "model": "winrt-runtime-nuget-packages"
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         val error = runCatching { readResolvedRuntimeNuGetPackageRoots(manifest.toFile()) }.exceptionOrNull()
 
         assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            error!!.message.orEmpty(),
-            error.message.orEmpty().contains("is missing packageRoots"),
-        )
+        assertTrue(error!!.message.orEmpty(), error.message.orEmpty().contains("is missing packageRoots"))
     }
 
     @Test
     fun plugin_registers_compiler_plugin_dependency_for_late_kmp_compiler_plugin_classpath_configurations() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         val targetConfiguration = project.configurations.create("kotlinCompilerPluginClasspathWinuiJvm")
 
@@ -480,10 +415,8 @@ class WindowsToolkitApplicationTest {
         val runtime = ProjectBuilder.builder().withName("runtime").withParent(root).build()
         val application = ProjectBuilder.builder().withName("application").withParent(root).build()
 
-        library.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        library.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
-        application.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        application.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        library.applyKmpToolkit()
+        application.applyKmpToolkit()
         application.extensions.getByType(WindowsExtension::class.java).application {}
         application.extensions.configure(
             org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension::class.java,
@@ -519,8 +452,7 @@ class WindowsToolkitApplicationTest {
         val application = ProjectBuilder.builder().withName("application").withParent(root).build()
 
         library.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
-        application.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        application.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        application.applyKmpToolkit()
         application.extensions.getByType(WindowsExtension::class.java).application {}
         application.extensions.configure(
             org.jetbrains.kotlin.gradle.dsl.KotlinMultiplatformExtension::class.java,
@@ -546,9 +478,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun application_plugin_wires_runtime_assets_into_java_resources() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.extensions.getByType(WindowsExtension::class.java).application {
             it.packageType.set(WindowsPackageType.None)
         }
@@ -561,9 +491,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun packaged_application_plugin_does_not_wire_appx_payload_into_java_resources() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.extensions.getByType(WindowsExtension::class.java).application { application ->
             application.packageType.set(WindowsPackageType.Packaged)
         }
@@ -576,9 +504,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun packaged_application_plugin_wires_the_configured_winapp_cli_through_restore_package_and_verify() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.winAppCliExecutable.set("C:/tools/winapp.cmd")
         extension.application { application -> application.packageType.set(WindowsPackageType.Packaged) }
@@ -667,8 +593,7 @@ class WindowsToolkitApplicationTest {
     fun winapp_cli_packaged_framework_dependent_application_declares_framework_dependencies() {
         // Windows App SDK AppXReference.props declares the runtime framework;
         // switching packaging tools must not remove that deployment contract.
-        val project = ProjectBuilder.builder().build()
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.extensions.getByType(WindowsExtension::class.java).application { application ->
             application.packageType.set(WindowsPackageType.Packaged)
             application.frameworkDependent()
@@ -680,9 +605,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun application_plugin_accepts_gradle_application_distribution_model() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val packageOutput = project.layout.buildDirectory.file("custom/Contoso.msix")
         val signedPackageOutput = project.layout.buildDirectory.file("custom/Contoso-signed.msix")
         val signingCertificate = project.layout.buildDirectory.file("certificates/contoso.pfx")
@@ -740,19 +663,14 @@ class WindowsToolkitApplicationTest {
             project.tasks.named("installWinAppPackageJvmMain", InstallWinAppPackageTask::class.java).get()
         assertEquals(signedPackageOutput.get().asFile, installTask.packageFile.get().asFile)
         assertEquals(true, installTask.installPackage.get())
-        assertEquals(
-            "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-            installTask.powerShellExecutable.get(),
-        )
+        assertEquals("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", installTask.powerShellExecutable.get())
         assertEquals(false, installTask.forceApplicationShutdown.get())
         project.extensions.getByType(org.gradle.api.distribution.DistributionContainer::class.java).getByName("main")
     }
 
     @Test
     fun application_install_task_uses_unsigned_package_when_signing_is_disabled() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val packageOutput = project.layout.buildDirectory.file("custom/UnsignedInstall.msix")
         val signedPackageOutput = project.layout.buildDirectory.file("custom/UnsignedInstall-signed.msix")
         project.extensions.getByType(WindowsExtension::class.java).application { application ->
@@ -777,9 +695,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun application_install_task_uses_explicit_install_package_file() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val packageOutput = project.layout.buildDirectory.file("custom/Default.msix")
         val signedPackageOutput = project.layout.buildDirectory.file("custom/Default-signed.msix")
         val installPackageFile = project.layout.buildDirectory.file("custom/InstallOverride.msix")
@@ -803,9 +719,7 @@ class WindowsToolkitApplicationTest {
 
     @Test
     fun application_packaging_tasks_are_enabled_in_default_packaged_mode() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.extensions.getByType(WindowsExtension::class.java).application {
             it.signPackage.set(true)
             it.installPackage.set(true)
@@ -834,10 +748,7 @@ class WindowsToolkitApplicationTest {
         Files.createDirectories(dependencyIdentity.toPath().parent)
         Files.writeString(dependencyIdentity.toPath(), "{}")
 
-        val task = project.tasks.register(
-            "applicationIdentity",
-            GenerateWinAppIdentityTask::class.java,
-        ) { registeredTask ->
+        val task = project.tasks.register("applicationIdentity", GenerateWinAppIdentityTask::class.java) { registeredTask ->
             registeredTask.outputFile.set(project.layout.buildDirectory.file("application/kotlin-winrt-application.json"))
             registeredTask.metadataInputs.set(listOf("sdk+"))
             registeredTask.includeNamespaces.set(listOf("Windows.Foundation"))
@@ -853,26 +764,27 @@ class WindowsToolkitApplicationTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"model\": \"application\""))
-        assertTrue(json.contains("\"metadataInputs\": [\"sdk+\"]"))
-        assertTrue(json.contains("\"nugetPackages\": [\"Microsoft.WindowsAppSDK.WinUI@1.8.251105000\"]"))
-        assertTrue(json.contains("\"runtimeAssets\": [\"SimpleMathComponent.dll\"]"))
-        assertTrue(json.contains("\"additionExcludeNamespaces\": [\"Microsoft.UI.Xaml\"]"))
+        assertContainsAll(json,
+            "\"model\": \"application\"", "\"metadataInputs\": [\"sdk+\"]",
+            "\"nugetPackages\": [\"Microsoft.WindowsAppSDK.WinUI@1.8.251105000\"]",
+            "\"runtimeAssets\": [\"SimpleMathComponent.dll\"]",
+            "\"additionExcludeNamespaces\": [\"Microsoft.UI.Xaml\"]",
+        )
         assertTrue(json.contains(dependencyIdentity.absolutePath.replace("\\", "\\\\")))
     }
 
     @Test
     fun runtime_assets_task_stages_local_component_assets_from_application_and_dependency_identity() {
         val project = ProjectBuilder.builder().build()
-        val appDll = project.layout.buildDirectory.file("component/AppComponent.dll").get().asFile.toPath()
-        val appWinmd = project.layout.buildDirectory.file("component/AppComponent.winmd").get().asFile.toPath()
-        val appHostManifest = project.layout.buildDirectory.file("component/AppComponent.host.json").get().asFile.toPath()
-        val appJar = project.layout.buildDirectory.file("component/AppComponent.jar").get().asFile.toPath()
-        val appHostDll = project.layout.buildDirectory.file("component/AppComponentHost.dll").get().asFile.toPath()
-        val dependencyDll = project.layout.buildDirectory.file("dependency/DependencyComponent.dll").get().asFile.toPath()
-        val dependencyWinmd = project.layout.buildDirectory.file("dependency/DependencyComponent.winmd").get().asFile.toPath()
-        val dependencyHostManifest = project.layout.buildDirectory.file("dependency/DependencyComponent.host.json").get().asFile.toPath()
-        val dependencyJar = project.layout.buildDirectory.file("dependency/DependencyComponent.jar").get().asFile.toPath()
+        val appDll = project.buildPath("component/AppComponent.dll")
+        val appWinmd = project.buildPath("component/AppComponent.winmd")
+        val appHostManifest = project.buildPath("component/AppComponent.host.json")
+        val appJar = project.buildPath("component/AppComponent.jar")
+        val appHostDll = project.buildPath("component/AppComponentHost.dll")
+        val dependencyDll = project.buildPath("dependency/DependencyComponent.dll")
+        val dependencyWinmd = project.buildPath("dependency/DependencyComponent.winmd")
+        val dependencyHostManifest = project.buildPath("dependency/DependencyComponent.host.json")
+        val dependencyJar = project.buildPath("dependency/DependencyComponent.jar")
         Files.createDirectories(appDll.parent)
         Files.createDirectories(appWinmd.parent)
         Files.createDirectories(appHostManifest.parent)
@@ -886,7 +798,7 @@ class WindowsToolkitApplicationTest {
         Files.writeString(appWinmd, "app-winmd")
         Files.writeString(
             appHostManifest,
-            """{"assemblyName":"AppComponent","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_AppComponent_jar","targetArtifact":"AppComponent.jar","activatableClasses":["sample.AppComponent"],"activatableClassTargets":{"sample.AppComponent":"AppComponent.jar"}}""",
+            jvmHostManifest("AppComponent"),
         )
         Files.writeString(appJar, "app-jar")
         Files.writeString(appHostDll, "app-host-dll")
@@ -894,7 +806,7 @@ class WindowsToolkitApplicationTest {
         Files.writeString(dependencyWinmd, "winmd")
         Files.writeString(
             dependencyHostManifest,
-            """{"assemblyName":"DependencyComponent","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_DependencyComponent_jar","targetArtifact":"DependencyComponent.jar","activatableClasses":["sample.DependencyComponent"],"activatableClassTargets":{"sample.DependencyComponent":"DependencyComponent.jar"}}""",
+            jvmHostManifest("DependencyComponent"),
         )
         Files.writeString(dependencyJar, "dependency-jar")
         val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
@@ -904,25 +816,20 @@ class WindowsToolkitApplicationTest {
         val dependencyJarContent = Base64.getEncoder().encodeToString(Files.readAllBytes(dependencyJar))
         Files.writeString(
             dependencyIdentity.toPath(),
-            """{"runtimeAssetRecords":[{"fileName":"DependencyComponent.dll","contentBase64":"$dependencyDllContent"}],"authoredMetadataRecords":[{"fileName":"DependencyComponent.winmd","contentBase64":"$dependencyWinmdContent"}],"authoredHostManifestRecords":[{"assemblyName":"DependencyComponent","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_DependencyComponent_jar","targetArtifact":"DependencyComponent.jar","activatableClasses":["sample.DependencyComponent"],"activatableClassTargets":{"sample.DependencyComponent":"DependencyComponent.jar"}}],"authoredTargetArtifactRecords":[{"fileName":"DependencyComponent.jar","contentBase64":"$dependencyJarContent"}]}""",
+            """{"runtimeAssetRecords":[{"fileName":"DependencyComponent.dll","contentBase64":"$dependencyDllContent"}],"authoredMetadataRecords":[{"fileName":"DependencyComponent.winmd","contentBase64":"$dependencyWinmdContent"}],"authoredHostManifestRecords":[${jvmHostManifest("DependencyComponent")}],"authoredTargetArtifactRecords":[{"fileName":"DependencyComponent.jar","contentBase64":"$dependencyJarContent"}]}""",
         )
 
-        val task = project.tasks.register(
-            "stageLocalComponentAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(listOf(appDll.toString()))
-            registeredTask.runtimeAssetFiles.from(appDll)
-            registeredTask.dependencyRuntimeAssetFiles.from(project.files())
-            registeredTask.authoredMetadataFiles.from(appWinmd)
-            registeredTask.authoredHostManifestFiles.from(appHostManifest)
-            registeredTask.authoredTargetArtifactFiles.from(appJar)
-            registeredTask.authoredHostDllFiles.from(appHostDll)
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-        }.get()
+        val task = project.runtimeAssetsTask("stageLocalComponentAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
+            runtimeAssets.set(listOf(appDll.toString()))
+            runtimeAssetFiles.from(appDll)
+            dependencyRuntimeAssetFiles.from(project.files())
+            authoredMetadataFiles.from(appWinmd)
+            authoredHostManifestFiles.from(appHostManifest)
+            authoredTargetArtifactFiles.from(appJar)
+            authoredHostDllFiles.from(appHostDll)
+            dependencyIdentityFiles.from(dependencyIdentity)
+        }
         Files.createDirectories(task.outputDirectory.get().asFile.toPath().resolve("registrations/stale"))
         Files.writeString(task.outputDirectory.get().asFile.toPath().resolve("resources.pri"), "stale")
         Files.writeString(
@@ -948,16 +855,9 @@ class WindowsToolkitApplicationTest {
     @Test
     fun runtime_assets_task_registers_dependency_jvm_authored_classes_in_application_manifest() {
         val project = ProjectBuilder.builder().build()
-        val dependencyHostDll = project.layout.buildDirectory.file("dependency/ui.dll").get().asFile.toPath()
-        Files.createDirectories(dependencyHostDll.parent)
-        Files.writeString(dependencyHostDll, "dependency-host-dll")
+        val dependencyHostDll = project.writeBuildFile("dependency/ui.dll", "dependency-host-dll")
         val dependencyJarContent = Base64.getEncoder().encodeToString("dependency-jar".toByteArray())
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """{"authoredHostManifestRecords":[{"assemblyName":"ui","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_ui_jar","targetArtifact":"ui.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{}}],"authoredTargetArtifactRecords":[{"fileName":"ui.jar","contentBase64":"$dependencyJarContent"}]}""",
-        )
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"authoredHostManifestRecords":[{"assemblyName":"ui","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_ui_jar","targetArtifact":"ui.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{}}],"authoredTargetArtifactRecords":[{"fileName":"ui.jar","contentBase64":"$dependencyJarContent"}]}""")
 
         val task = project.runtimeAssetsTask("stageDependencyJvmAuthoredApplicationManifest").apply {
             authoredHostDllFiles.from(dependencyHostDll)
@@ -969,8 +869,10 @@ class WindowsToolkitApplicationTest {
 
         val outputRoot = task.outputDirectory.get().asFile.toPath()
         val manifest = Files.readString(outputRoot.resolve("sample-app.exe.manifest"))
-        assertTrue(manifest.contains("<asmv3:file name='ui.dll'"))
-        assertTrue(manifest.contains("<winrtv1:activatableClass name='androidx.compose.ui.window.WinUIXamlApplication' threadingModel='both'/>"))
+        assertContainsAll(manifest,
+            "<asmv3:file name='ui.dll'",
+            "<winrtv1:activatableClass name='androidx.compose.ui.window.WinUIXamlApplication' threadingModel='both'/>",
+        )
         assertTrue(Files.readString(outputRoot.resolve("ui.runtimeconfig.json")).contains("\"androidx.compose.ui.window.WinUIXamlApplication\": \"ui.jar\""))
     }
 
@@ -978,12 +880,7 @@ class WindowsToolkitApplicationTest {
     fun runtime_assets_task_registers_dependency_native_authored_classes_without_jvm_runtimeconfig() {
         val project = ProjectBuilder.builder().build()
         val dependencyDllContent = Base64.getEncoder().encodeToString("dependency-native-dll".toByteArray())
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """{"authoredHostManifestRecords":[{"assemblyName":"winui-kmp-library","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}],"authoredTargetArtifactRecords":[{"fileName":"winui_kmp_library.dll","contentBase64":"$dependencyDllContent"}]}""",
-        )
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"authoredHostManifestRecords":[{"assemblyName":"winui-kmp-library","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}],"authoredTargetArtifactRecords":[{"fileName":"winui_kmp_library.dll","contentBase64":"$dependencyDllContent"}]}""")
 
         val task = project.runtimeAssetsTask("stageDependencyNativeAuthoredApplicationManifest", "native-runtime-assets").apply {
             dependencyIdentityFiles.from(dependencyIdentity)
@@ -994,25 +891,20 @@ class WindowsToolkitApplicationTest {
 
         val outputRoot = task.outputDirectory.get().asFile.toPath()
         val manifest = Files.readString(outputRoot.resolve("sample-app.exe.manifest"))
-        assertTrue(manifest.contains("<asmv3:file name='winui_kmp_library.dll'"))
-        assertTrue(manifest.contains("<winrtv1:activatableClass name='androidx.compose.ui.window.WinUIXamlApplication' threadingModel='both'/>"))
+        assertContainsAll(manifest,
+            "<asmv3:file name='winui_kmp_library.dll'",
+            "<winrtv1:activatableClass name='androidx.compose.ui.window.WinUIXamlApplication' threadingModel='both'/>",
+        )
         assertFalse(Files.exists(outputRoot.resolve("winui-kmp-library.runtimeconfig.json")))
     }
 
     @Test
     fun runtime_assets_task_prefers_dependency_jvm_host_registration_over_native_duplicate() {
         val project = ProjectBuilder.builder().build()
-        val dependencyHostDll = project.layout.buildDirectory.file("dependency/jvm/winui-kmp-library.dll").get().asFile.toPath()
-        Files.createDirectories(dependencyHostDll.parent)
-        Files.writeString(dependencyHostDll, "dependency-host-dll")
+        val dependencyHostDll = project.writeBuildFile("dependency/jvm/winui-kmp-library.dll", "dependency-host-dll")
         val dependencyJarContent = Base64.getEncoder().encodeToString("dependency-jar".toByteArray())
         val dependencyNativeDllContent = Base64.getEncoder().encodeToString("dependency-native-dll".toByteArray())
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """{"authoredHostManifestRecords":[{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_jar","targetArtifact":"winui-kmp-library.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui-kmp-library.jar"}},{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_dll","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}],"authoredTargetArtifactRecords":[{"fileName":"winui-kmp-library.jar","contentBase64":"$dependencyJarContent"},{"fileName":"winui_kmp_library.dll","contentBase64":"$dependencyNativeDllContent"}]}""",
-        )
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"authoredHostManifestRecords":[{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_jar","targetArtifact":"winui-kmp-library.jar","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui-kmp-library.jar"}},{"assemblyName":"winui-kmp-library","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_winui_kmp_library_dll","targetArtifact":"winui_kmp_library.dll","activatableClasses":["androidx.compose.ui.window.WinUIXamlApplication"],"activatableClassTargets":{"androidx.compose.ui.window.WinUIXamlApplication":"winui_kmp_library.dll"}}],"authoredTargetArtifactRecords":[{"fileName":"winui-kmp-library.jar","contentBase64":"$dependencyJarContent"},{"fileName":"winui_kmp_library.dll","contentBase64":"$dependencyNativeDllContent"}]}""")
 
         val task = project.runtimeAssetsTask("stageDependencyMixedAuthoredApplicationManifest", "mixed-runtime-assets").apply {
             authoredHostDllFiles.from(dependencyHostDll)
@@ -1024,9 +916,11 @@ class WindowsToolkitApplicationTest {
 
         val outputRoot = task.outputDirectory.get().asFile.toPath()
         val manifest = Files.readString(outputRoot.resolve("sample-app.exe.manifest"))
-        assertTrue(manifest.contains("<asmv3:file name='winui-kmp-library.dll'"))
-        assertTrue(manifest.contains("<winrtv1:activatableClass name='androidx.compose.ui.window.WinUIXamlApplication' threadingModel='both'/>"))
-        assertTrue(manifest.contains("<asmv3:file name='winui_kmp_library.dll'"))
+        assertContainsAll(manifest,
+            "<asmv3:file name='winui-kmp-library.dll'",
+            "<winrtv1:activatableClass name='androidx.compose.ui.window.WinUIXamlApplication' threadingModel='both'/>",
+            "<asmv3:file name='winui_kmp_library.dll'",
+        )
         assertFalse(Regex("""<asmv3:file name='winui_kmp_library\.dll'[\s\S]*?WinUIXamlApplication[\s\S]*?</asmv3:file>""").containsMatchIn(manifest))
         assertTrue(Files.readString(outputRoot.resolve("winui-kmp-library.runtimeconfig.json")).contains("\"androidx.compose.ui.window.WinUIXamlApplication\": \"winui-kmp-library.jar\""))
     }
@@ -1034,11 +928,7 @@ class WindowsToolkitApplicationTest {
     @Test
     fun authoring_host_build_consumes_only_dependency_jvm_host_records() {
         val project = ProjectBuilder.builder().build()
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """
             {
               "authoredHostManifestRecords": [
                 {
@@ -1056,12 +946,8 @@ class WindowsToolkitApplicationTest {
                 }
               ]
             }
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "buildDependencyJvmAuthoringHost",
-            BuildWinRTAuthoringHostTask::class.java,
-        ) { registeredTask ->
+        """)
+        val task = project.tasks.register("buildDependencyJvmAuthoringHost", BuildWinRTAuthoringHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("authoring-host/bin"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("authoring-host/src"))
             registeredTask.authoredHostManifestFiles.from(project.files())
@@ -1077,14 +963,14 @@ class WindowsToolkitApplicationTest {
             task.generatedSourceDirectory.get().asFile.toPath()
                 .resolve("winui_kmp_library_kotlin_winrt_authoring_host.c"),
         )
-        assertTrue(source.contains("WinRTAuthoringHostExports_winui_kmp_library_jar"))
-        assertFalse(source.contains("WinRTAuthoringHostExports_winui_kmp_library_dll"))
+        assertContainsAll(source, "WinRTAuthoringHostExports_winui_kmp_library_jar")
+        assertContainsNone(source, "WinRTAuthoringHostExports_winui_kmp_library_dll")
     }
 
     @Test
     fun runtime_assets_task_rejects_malformed_authoring_host_manifests() {
         val project = ProjectBuilder.builder().build()
-        val manifest = project.layout.buildDirectory.file("component/AppComponent.host.json").get().asFile.toPath()
+        val manifest = project.buildPath("component/AppComponent.host.json")
         Files.createDirectories(manifest.parent)
         Files.writeString(
             manifest,
@@ -1108,7 +994,7 @@ class WindowsToolkitApplicationTest {
     @Test
     fun runtime_assets_task_rejects_missing_declared_runtime_assets() {
         val project = ProjectBuilder.builder().build()
-        val missingDll = project.layout.buildDirectory.file("component/MissingComponent.dll").get().asFile.toPath()
+        val missingDll = project.buildPath("component/MissingComponent.dll")
 
         val task = project.runtimeAssetsTask("stageMissingRuntimeAssets").apply {
             runtimeAssets.set(listOf(missingDll.toString()))
@@ -1118,10 +1004,7 @@ class WindowsToolkitApplicationTest {
         val error = runCatching { task.stage() }.exceptionOrNull()
 
         assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            error!!.message.orEmpty(),
-            error.message.orEmpty().contains("declared runtime asset file"),
-        )
+        assertTrue(error!!.message.orEmpty(), error.message.orEmpty().contains("declared runtime asset file"))
         assertTrue(error.message.orEmpty().contains(missingDll.toString()))
     }
 
@@ -1150,24 +1033,12 @@ class WindowsToolkitApplicationTest {
     @Test
     fun runtime_assets_task_stages_nuget_packages_from_dependency_identity() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.runtime").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.Runtime.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Runtime</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Runtime")
         Files.writeString(packageRoot.resolve("Sample.Runtime.dll"), "runtime")
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Runtime@1.0.0"]}""")
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"nugetPackages":["Sample.Runtime@1.0.0"]}""")
 
         val task = project.runtimeAssetsTask("stageDependencyWindowsAppSdkAssets").apply {
             resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
@@ -1182,12 +1053,7 @@ class WindowsToolkitApplicationTest {
     @Test
     fun runtime_assets_task_rejects_non_portable_dependency_authored_metadata_record_names() {
         val project = ProjectBuilder.builder().build()
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """{"authoredMetadataRecords":[{"fileName":"dependency/MissingComponent.winmd","contentBase64":"d2lubWQ="}],"authoredHostManifestRecords":[],"authoredTargetArtifactRecords":[]}""",
-        )
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"authoredMetadataRecords":[{"fileName":"dependency/MissingComponent.winmd","contentBase64":"d2lubWQ="}],"authoredHostManifestRecords":[],"authoredTargetArtifactRecords":[]}""")
 
         val task = project.runtimeAssetsTask("stageMissingDependencyAuthoredAssets").apply {
             dependencyIdentityFiles.from(dependencyIdentity)
@@ -1196,26 +1062,20 @@ class WindowsToolkitApplicationTest {
         val error = runCatching { task.stage() }.exceptionOrNull()
 
         assertTrue(error is IllegalArgumentException)
-        assertTrue(
-            error!!.message.orEmpty(),
-            error.message.orEmpty().contains("dependency-authored metadata record"),
-        )
-        assertTrue(error.message.orEmpty().contains("portable file name"))
+        assertTrue(error!!.message.orEmpty(), error.message.orEmpty().contains("dependency-authored metadata record"))
+        assertContainsAll(error.message.orEmpty(), "portable file name")
     }
 
     @Test
     fun authoring_host_task_generates_reference_style_native_exports() {
         val project = ProjectBuilder.builder().build()
-        val manifest = project.layout.buildDirectory.file("component/SampleComponent.host.json").get().asFile.toPath()
+        val manifest = project.buildPath("component/SampleComponent.host.json")
         Files.createDirectories(manifest.parent)
         Files.writeString(
             manifest,
-            """{"assemblyName":"SampleComponent","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_SampleComponent_jar","targetArtifact":"SampleComponent.jar","activatableClasses":["sample.Component"],"activatableClassTargets":{"sample.Component":"SampleComponent.jar"}}""",
+            jvmHostManifest("SampleComponent", "sample.Component"),
         )
-        val task = project.tasks.register(
-            "buildAuthoringHost",
-            BuildWinRTAuthoringHostTask::class.java,
-        ) { registeredTask ->
+        val task = project.tasks.register("buildAuthoringHost", BuildWinRTAuthoringHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("authoring-host/bin"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("authoring-host/src"))
             registeredTask.authoredHostManifestFiles.from(manifest)
@@ -1228,12 +1088,12 @@ class WindowsToolkitApplicationTest {
 
         val sourceRoot = task.generatedSourceDirectory.get().asFile.toPath()
         val source = Files.readString(sourceRoot.resolve("SampleComponent_kotlin_winrt_authoring_host.c"))
-        assertTrue(source.contains("DllGetActivationFactory"))
-        assertTrue(source.contains("DllCanUnloadNow"))
-        assertTrue(source.contains("JNI_GetCreatedJavaVMs"))
-        assertTrue(source.contains("kotlin_winrt_append_classpath_jars(buffer, count, L\"*.jar\", L\"\")"))
-        assertTrue(source.contains("kotlin_winrt_append_classpath_jars(buffer, count, L\"lib\\\\*.jar\", L\"lib\\\\\")"))
-        assertTrue(source.contains("io/github/composefluent/winrt/projections/support/WinRTAuthoringHostExports_SampleComponent_jar"))
+        assertContainsAll(source,
+            "DllGetActivationFactory", "DllCanUnloadNow", "JNI_GetCreatedJavaVMs",
+            "kotlin_winrt_append_classpath_jars(buffer, count, L\"*.jar\", L\"\")",
+            "kotlin_winrt_append_classpath_jars(buffer, count, L\"lib\\\\*.jar\", L\"lib\\\\\")",
+            "io/github/composefluent/winrt/projections/support/WinRTAuthoringHostExports_SampleComponent_jar",
+        )
         assertTrue(Files.readString(sourceRoot.resolve("kotlin_winrt_authoring_host.def")).contains("DllGetActivationFactory"))
         if (System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
             assertTrue(Files.isRegularFile(task.outputDirectory.get().asFile.toPath().resolve("SampleComponent.dll")))
@@ -1243,20 +1103,17 @@ class WindowsToolkitApplicationTest {
     @Test
     fun application_host_task_generates_direct_jni_unpackage_launcher() {
         val project = ProjectBuilder.builder().withName("sample-app").build()
-        val jar = project.layout.buildDirectory.file("libs/sample-app.jar").get().asFile.toPath()
-        val assets = project.layout.buildDirectory.dir("application-package").get().asFile.toPath()
+        val jar = project.buildPath("libs/sample-app.jar")
+        val assets = project.buildPath("application-package")
         Files.createDirectories(jar.parent)
         java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use { }
         Files.createDirectories(assets)
         Files.writeString(assets.resolve("sample-app.exe.manifest"), "manifest")
-        val outputRoot = project.layout.buildDirectory.dir("application-layout/jvm").get().asFile.toPath()
+        val outputRoot = project.buildPath("application-layout/jvm")
         Files.createDirectories(outputRoot.resolve("lib"))
         Files.writeString(outputRoot.resolve("lib/stale-app.jar"), "stale")
         Files.writeString(outputRoot.resolve("stale-runtime.dll"), "stale")
-        val task = project.tasks.register(
-            "buildApplicationHost",
-            BuildWinAppHostTask::class.java,
-        ) { registeredTask ->
+        val task = project.tasks.register("buildApplicationHost", BuildWinAppHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("application-layout/jvm"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("application-host/src"))
             registeredTask.mainClass.set("sample.MainKt")
@@ -1275,20 +1132,21 @@ class WindowsToolkitApplicationTest {
         }
 
         val source = Files.readString(task.generatedSourceDirectory.get().asFile.toPath().resolve("kotlin_winrt_application_host.c"))
-        assertTrue(source.contains("JNI_CreateJavaVM"))
-        assertTrue(source.contains("FindClass(env, kotlin_winrt_preview_requested ?"))
-        assertTrue(source.contains(": \"sample/MainKt\");"))
-        assertTrue(source.contains("WinAppLauncherSupport"))
-        assertTrue(source.contains("initializeApplicationHost\", \"(Ljava/lang/String;)Ljava/lang/AutoCloseable;\""))
-        assertFalse(source.contains("NewStringUTF(env, \"Unpackaged\")"))
-        assertFalse(source.contains("NewStringUTF(env, \"FrameworkDependent\")"))
-        assertTrue(source.contains("NewStringUTF(env, host_directory_utf8)"))
-        assertTrue(source.contains("CallStaticObjectMethod(env, support_class, initialize, runtime_assets_root)"))
-        assertTrue(source.contains("KOTLIN_WINRT_JVM_OPTIONS"))
+        assertContainsAll(source,
+            "JNI_CreateJavaVM", "FindClass(env, kotlin_winrt_preview_requested ?",
+            ": \"sample/MainKt\");", "WinAppLauncherSupport",
+            "initializeApplicationHost\", \"(Ljava/lang/String;)Ljava/lang/AutoCloseable;\"",
+        )
+        assertContainsNone(source, "NewStringUTF(env, \"Unpackaged\")", "NewStringUTF(env, \"FrameworkDependent\")")
+        assertContainsAll(source,
+            "NewStringUTF(env, host_directory_utf8)",
+            "CallStaticObjectMethod(env, support_class, initialize, runtime_assets_root)",
+            "KOTLIN_WINRT_JVM_OPTIONS",
+        )
         // The launcher resolves the bundled image beside its executable at runtime; it must
         // not embed the build machine's JDK location in generated native source.
         assertFalse(source.contains(System.getProperty("java.home").replace("\\", "\\\\")))
-        assertFalse(source.contains("java/lang/reflect"))
+        assertContainsNone(source, "java/lang/reflect")
         assertTrue(Files.isRegularFile(outputRoot.resolve("lib").resolve(jar.fileName)))
         assertFalse(Files.exists(outputRoot.resolve("lib/stale-app.jar")))
         assertFalse(Files.exists(outputRoot.resolve("stale-runtime.dll")))
@@ -1301,13 +1159,10 @@ class WindowsToolkitApplicationTest {
             return
         }
         val project = ProjectBuilder.builder().withName("sample-app").build()
-        val jar = project.layout.buildDirectory.file("libs/sample-app.jar").get().asFile.toPath()
+        val jar = project.buildPath("libs/sample-app.jar")
         Files.createDirectories(jar.parent)
         java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use { }
-        val guiTask = project.tasks.register(
-            "buildGuiApplicationHost",
-            BuildWinAppHostTask::class.java,
-        ) { registeredTask ->
+        val guiTask = project.tasks.register("buildGuiApplicationHost", BuildWinAppHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("gui-application-host/bin"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("gui-application-host/src"))
             registeredTask.mainClass.set("sample.MainKt")
@@ -1319,10 +1174,7 @@ class WindowsToolkitApplicationTest {
             registeredTask.runtimeIdentifier.set("win-x64")
             registeredTask.commandWorkingDirectory.set(project.layout.projectDirectory)
         }.get()
-        val consoleTask = project.tasks.register(
-            "buildConsoleApplicationHost",
-            BuildWinAppHostTask::class.java,
-        ) { registeredTask ->
+        val consoleTask = project.tasks.register("buildConsoleApplicationHost", BuildWinAppHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("console-application-host/bin"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("console-application-host/src"))
             registeredTask.mainClass.set("sample.MainKt")
@@ -1339,26 +1191,17 @@ class WindowsToolkitApplicationTest {
         guiTask.build()
         consoleTask.build()
 
-        assertEquals(
-            2,
-            readPeSubsystem(guiTask.outputDirectory.get().asFile.toPath().resolve("sample-gui.exe")),
-        )
-        assertEquals(
-            3,
-            readPeSubsystem(consoleTask.outputDirectory.get().asFile.toPath().resolve("sample-console.exe")),
-        )
+        assertEquals(2, readPeSubsystem(guiTask.outputDirectory.get().asFile.toPath().resolve("sample-gui.exe")))
+        assertEquals(3, readPeSubsystem(consoleTask.outputDirectory.get().asFile.toPath().resolve("sample-console.exe")))
     }
 
     @Test
     fun application_host_task_initializes_runtime_scope_for_packaged_apps_without_unpackaged_deployment() {
         val project = ProjectBuilder.builder().withName("sample-app").build()
-        val jar = project.layout.buildDirectory.file("libs/sample-app.jar").get().asFile.toPath()
+        val jar = project.buildPath("libs/sample-app.jar")
         Files.createDirectories(jar.parent)
         java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use { }
-        val task = project.tasks.register(
-            "buildPackagedApplicationHost",
-            BuildWinAppHostTask::class.java,
-        ) { registeredTask ->
+        val task = project.tasks.register("buildPackagedApplicationHost", BuildWinAppHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("packaged-application-host/bin"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("packaged-application-host/src"))
             registeredTask.mainClass.set("sample.MainKt")
@@ -1376,33 +1219,29 @@ class WindowsToolkitApplicationTest {
         }
 
         val source = Files.readString(task.generatedSourceDirectory.get().asFile.toPath().resolve("kotlin_winrt_application_host.c"))
-        assertTrue(source.contains("WinAppLauncherSupport"))
-        assertTrue(source.contains("initializeApplicationHost\", \"(Ljava/lang/String;)Ljava/lang/AutoCloseable;\""))
-        assertFalse(source.contains("NewStringUTF(env, \"Packaged\")"))
-        assertFalse(source.contains("NewStringUTF(env, \"FrameworkDependent\")"))
-        assertTrue(source.contains("NewStringUTF(env, host_directory_utf8)"))
-        assertTrue(source.contains("CallStaticObjectMethod(env, support_class, initialize, runtime_assets_root)"))
-        assertFalse(source.contains("initializeForUnpackagedApp"))
-        assertTrue(source.contains("FindClass(env, kotlin_winrt_preview_requested ?"))
-        assertTrue(source.contains(": \"sample/MainKt\");"))
+        assertContainsAll(source,
+            "WinAppLauncherSupport",
+            "initializeApplicationHost\", \"(Ljava/lang/String;)Ljava/lang/AutoCloseable;\"",
+        )
+        assertContainsNone(source, "NewStringUTF(env, \"Packaged\")", "NewStringUTF(env, \"FrameworkDependent\")")
+        assertContainsAll(source,
+            "NewStringUTF(env, host_directory_utf8)",
+            "CallStaticObjectMethod(env, support_class, initialize, runtime_assets_root)",
+        )
+        assertContainsNone(source, "initializeForUnpackagedApp")
+        assertContainsAll(source, "FindClass(env, kotlin_winrt_preview_requested ?", ": \"sample/MainKt\");")
     }
 
     @Test
     fun mingw_application_entry_reads_packaging_from_the_staged_host_configuration() {
         val project = ProjectBuilder.builder().withName("sample-app").build()
-        val unpackagedTask = project.tasks.register(
-            "generateUnpackagedMingwEntry",
-            GenerateWinAppMingwEntryTask::class.java,
-        ) { registeredTask ->
+        val unpackagedTask = project.tasks.register("generateUnpackagedMingwEntry", GenerateWinAppMingwEntryTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("generated/unpackaged"))
             registeredTask.legacyOutputDirectories.from(project.files())
             registeredTask.mainClass.set("sample.MainKt")
             registeredTask.packageType.set(WindowsPackageType.None.name)
         }.get()
-        val packagedTask = project.tasks.register(
-            "generatePackagedMingwEntry",
-            GenerateWinAppMingwEntryTask::class.java,
-        ) { registeredTask ->
+        val packagedTask = project.tasks.register("generatePackagedMingwEntry", GenerateWinAppMingwEntryTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("generated/packaged"))
             registeredTask.legacyOutputDirectories.from(project.files())
             registeredTask.mainClass.set("sample.MainKt")
@@ -1415,14 +1254,13 @@ class WindowsToolkitApplicationTest {
         val relativeSource = Path.of("io/github/composefluent/winrt/application/WinRTMingwApplicationEntry.kt")
         val unpackagedSource = Files.readString(unpackagedTask.outputDirectory.get().asFile.toPath().resolve(relativeSource))
         val packagedSource = Files.readString(packagedTask.outputDirectory.get().asFile.toPath().resolve(relativeSource))
-        assertTrue(unpackagedSource.contains("WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets("))
-        assertFalse(unpackagedSource.contains("WinAppPackageIdentity."))
-        assertFalse(unpackagedSource.contains("WindowsAppSdkDeployment"))
-        assertTrue(packagedSource.contains("WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets("))
+        assertContainsAll(unpackagedSource, "WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets(")
+        assertContainsNone(unpackagedSource, "WinAppPackageIdentity.", "WindowsAppSdkDeployment")
+        assertContainsAll(packagedSource, "WinAppHostScope.initialize(WinAppHostConfiguration.fromStagedRuntimeAssets(")
         assertEquals(unpackagedSource, packagedSource)
-        assertTrue(packagedSource.contains("WinAppHostConfiguration.fromStagedRuntimeAssets()"))
-        assertFalse(unpackagedSource.contains("WindowsAppSdkBootstrap.initialize()"))
-        assertFalse(packagedSource.contains("WindowsAppSdkBootstrap.initialize()"))
+        assertContainsAll(packagedSource, "WinAppHostConfiguration.fromStagedRuntimeAssets()")
+        assertContainsNone(unpackagedSource, "WindowsAppSdkBootstrap.initialize()")
+        assertContainsNone(packagedSource, "WindowsAppSdkBootstrap.initialize()")
     }
 
     @Test
@@ -1436,31 +1274,27 @@ class WindowsToolkitApplicationTest {
         task.xamlPreviewHost.set(true)
         task.generate()
         val source = task.outputDirectory.file("io/github/composefluent/winrt/application/WinRTMingwApplicationEntry.kt").get().asFile.readText()
-        assertTrue(source.contains("@OptIn(InternalWinRTApi::class)"))
-        assertTrue(source.contains("if (isNativeWinUIXamlPreviewRequested())"))
-        assertTrue(source.contains("KotlinWinUIXamlPreviewHost.main(emptyArray())"))
-        assertTrue(source.contains("else {\n      userMain()"))
+        assertContainsAll(source,
+            "@OptIn(InternalWinRTApi::class)", "if (isNativeWinUIXamlPreviewRequested())",
+            "KotlinWinUIXamlPreviewHost.main(emptyArray())", "else {\n      userMain()",
+        )
         task.xamlPreviewHost.set(false)
         task.generate()
         val ordinary = task.outputDirectory.file("io/github/composefluent/winrt/application/WinRTMingwApplicationEntry.kt").get().asFile.readText()
-        assertFalse(ordinary.contains("KotlinWinUIXamlPreviewHost"))
-        assertFalse(ordinary.contains("InternalWinRTApi"))
-        assertTrue(ordinary.contains("userMain()"))
+        assertContainsNone(ordinary, "KotlinWinUIXamlPreviewHost", "InternalWinRTApi")
+        assertContainsAll(ordinary, "userMain()")
     }
 
     @Test
     fun authoring_host_task_rejects_malformed_host_manifests() {
         val project = ProjectBuilder.builder().build()
-        val manifest = project.layout.buildDirectory.file("component/SampleComponent.host.json").get().asFile.toPath()
+        val manifest = project.buildPath("component/SampleComponent.host.json")
         Files.createDirectories(manifest.parent)
         Files.writeString(
             manifest,
             """{"assemblyName":"SampleComponent","targetArtifact":"SampleComponent.jar","activatableClasses":[],"activatableClassTargets":{}}""",
         )
-        val task = project.tasks.register(
-            "buildMalformedAuthoringHost",
-            BuildWinRTAuthoringHostTask::class.java,
-        ) { registeredTask ->
+        val task = project.tasks.register("buildMalformedAuthoringHost", BuildWinRTAuthoringHostTask::class.java) { registeredTask ->
             registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("authoring-host/bin"))
             registeredTask.generatedSourceDirectory.set(project.layout.buildDirectory.dir("authoring-host/src"))
             registeredTask.authoredHostManifestFiles.from(manifest)
@@ -1482,20 +1316,10 @@ class WindowsToolkitApplicationTest {
     @Test
     fun runtime_assets_task_stages_package_declared_framework_layout() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.package").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.Package.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Package</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Package")
         Files.writeString(packageRoot.resolve("Sample.Package.dll"), "dll")
         Files.createDirectories(packageRoot.resolve("runtimes/win-x64/native"))
         Files.writeString(packageRoot.resolve("runtimes/win-x64/native/Runtime.Native.dll"), "runtime")
@@ -1506,21 +1330,13 @@ class WindowsToolkitApplicationTest {
         Files.writeString(packageRoot.resolve("build/native/LiftedWinRTClassRegistrations.xml"), "<Registrations />")
         Files.createDirectories(packageRoot.resolve("include"))
         Files.writeString(packageRoot.resolve("include/WindowsAppSDK-VersionInfo.h"), "version")
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Package@1.0.0"]}""")
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"nugetPackages":["Sample.Package@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageRuntimeAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-        }.get()
+        val task = project.runtimeAssetsTask("stageRuntimeAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+        }
         task.stage()
 
         val outputRoot = task.outputDirectory.get().asFile.toPath()
@@ -1541,11 +1357,7 @@ class WindowsToolkitApplicationTest {
         )
         assertFalse(Files.exists(outputRoot.resolve("resources.pri")))
         assertFalse(Files.exists(outputRoot.resolve("registrations/stale/LiftedWinRTClassRegistrations.xml")))
-        assertTrue(
-            Files.isRegularFile(
-                outputRoot.resolve("registrations/Sample.Package/build/native/LiftedWinRTClassRegistrations.xml"),
-            ),
-        )
+        assertTrue(Files.isRegularFile(outputRoot.resolve("registrations/Sample.Package/build/native/LiftedWinRTClassRegistrations.xml")))
         assertFalse(Files.exists(outputRoot.resolve("include/WindowsAppSDK-VersionInfo.h")))
 
         task.includeFrameworkRuntimeAssets.set(false)

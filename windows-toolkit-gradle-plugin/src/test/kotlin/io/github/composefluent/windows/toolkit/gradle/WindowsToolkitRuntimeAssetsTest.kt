@@ -2,7 +2,6 @@
 
 package io.github.composefluent.windows.toolkit.gradle
 
-
 import io.github.composefluent.winrt.metadata.WinRTAuthoredRuntimeClassDescriptor
 import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
 import io.github.composefluent.winrt.runtime.WinUIRuntimeAssetManifests
@@ -19,24 +18,12 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_stages_msbuild_reference_copy_local_paths() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.webview/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.webview/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native"))
         Files.createDirectories(packageRoot.resolve("runtimes/win-x64/native_uap"))
-        Files.writeString(
-            packageRoot.resolve("Sample.WebView.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.WebView</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.WebView")
         Files.writeString(packageRoot.resolve("runtimes/win-x64/native_uap/Sample.WebView.Core.dll"), "webview")
-        Files.writeString(
-            packageRoot.resolve("build/native/Sample.WebView.targets"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/Sample.WebView.targets"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <PropertyGroup>
                 <EffectivePlatform>$(Platform)</EffectivePlatform>
@@ -46,24 +33,15 @@ class WindowsToolkitRuntimeAssetsTest {
                 <ReferenceCopyLocalPaths Include="$(MSBuildThisFileDirectory)..\..\runtimes\win-$(EffectivePlatform)\native_uap\Sample.WebView.Core.dll" />
               </ItemGroup>
             </Project>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-webview.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.WebView@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-webview", """{"nugetPackages":["Sample.WebView@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageMsBuildReferenceCopyLocalPaths",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-webview"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMsBuildReferenceCopyLocalPaths") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-webview"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+        }
 
         task.stage()
 
@@ -74,58 +52,34 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_expands_msbuild_wildcard_imports() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.wildcard.import/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.wildcard.import/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native/ImportBefore"))
         Files.createDirectories(packageRoot.resolve("runtimes/win-x64/native_uap"))
-        Files.writeString(
-            packageRoot.resolve("Sample.Wildcard.Import.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Wildcard.Import</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Wildcard.Import")
         Files.writeString(packageRoot.resolve("runtimes/win-x64/native_uap/Sample.Wildcard.Import.dll"), "wildcard")
-        Files.writeString(
-            packageRoot.resolve("build/native/ImportBefore/00-platform.props"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/ImportBefore/00-platform.props"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <PropertyGroup>
                 <EffectivePlatform>$(Platform)</EffectivePlatform>
               </PropertyGroup>
             </Project>
-            """.trimIndent(),
-        )
-        Files.writeString(
-            packageRoot.resolve("build/native/Sample.Wildcard.Import.targets"),
-            """
+        """.trimIndent())
+        Files.writeString(packageRoot.resolve("build/native/Sample.Wildcard.Import.targets"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <Import Project="ImportBefore\*" />
               <ItemGroup>
                 <ReferenceCopyLocalPaths Include="$(MSBuildThisFileDirectory)..\..\runtimes\win-$(EffectivePlatform)\native_uap\Sample.Wildcard.Import.dll" />
               </ItemGroup>
             </Project>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-wildcard-import.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Wildcard.Import@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-wildcard-import", """{"nugetPackages":["Sample.Wildcard.Import@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageMsBuildWildcardImport",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-wildcard-import"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMsBuildWildcardImport") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-wildcard-import"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+        }
 
         task.stage()
 
@@ -136,24 +90,12 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_ignores_unresolved_msbuild_functions_for_unhandled_items() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.msbuild.function/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.msbuild.function/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native"))
         Files.createDirectories(packageRoot.resolve("runtimes/win-x64/native_uap"))
-        Files.writeString(
-            packageRoot.resolve("Sample.MsBuild.Function.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.MsBuild.Function</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.MsBuild.Function")
         Files.writeString(packageRoot.resolve("runtimes/win-x64/native_uap/Sample.MsBuild.Function.dll"), "function")
-        Files.writeString(
-            packageRoot.resolve("build/native/Sample.MsBuild.Function.targets"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/Sample.MsBuild.Function.targets"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <PropertyGroup>
                 <WindowsSdkPath>$([Microsoft.Build.Utilities.ToolLocationHelper]::GetPlatformSdkLocation("Windows", "10.0"))</WindowsSdkPath>
@@ -165,24 +107,15 @@ class WindowsToolkitRuntimeAssetsTest {
                 <ReferenceCopyLocalPaths Include="$(FacadeWinmdPath)" />
               </ItemGroup>
             </Project>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-msbuild-function.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.MsBuild.Function@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-msbuild-function", """{"nugetPackages":["Sample.MsBuild.Function@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageMsBuildFunction",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-msbuild-function"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMsBuildFunction") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-msbuild-function"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+        }
 
         task.stage()
 
@@ -194,51 +127,30 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_ignores_unresolved_msbuild_function_imports() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.msbuild.import.function/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.msbuild.import.function/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native"))
         Files.createDirectories(packageRoot.resolve("runtimes/win-x64/native_uap"))
-        Files.writeString(
-            packageRoot.resolve("Sample.MsBuild.Import.Function.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.MsBuild.Import.Function</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.MsBuild.Import.Function")
         Files.writeString(
             packageRoot.resolve("runtimes/win-x64/native_uap/Sample.MsBuild.Import.Function.dll"),
             "import-function",
         )
-        Files.writeString(
-            packageRoot.resolve("build/native/Sample.MsBuild.Import.Function.targets"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/Sample.MsBuild.Import.Function.targets"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.targets', '$(MSBuildThisFileDirectory)..\'))" />
               <ItemGroup>
                 <ReferenceCopyLocalPaths Include="$(MSBuildThisFileDirectory)..\..\runtimes\win-$(Platform)\native_uap\Sample.MsBuild.Import.Function.dll" />
               </ItemGroup>
             </Project>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-msbuild-import-function.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.MsBuild.Import.Function@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-msbuild-import-function", """{"nugetPackages":["Sample.MsBuild.Import.Function@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageMsBuildImportFunction",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-msbuild-import-function"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMsBuildImportFunction") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-msbuild-import-function"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+        }
 
         task.stage()
 
@@ -249,24 +161,12 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_preserves_msbuild_copy_local_resource_target_paths() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.resources/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.resources/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native"))
         Files.createDirectories(packageRoot.resolve("runtimes/win-x64/native/Assets/en-US"))
-        Files.writeString(
-            packageRoot.resolve("Sample.Resources.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Resources</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Resources")
         Files.writeString(packageRoot.resolve("runtimes/win-x64/native/Assets/en-US/icon.png"), "png")
-        Files.writeString(
-            packageRoot.resolve("build/native/Sample.Resources.targets"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/Sample.Resources.targets"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <PropertyGroup>
                 <_SampleAssetsRoot>$(MSBuildThisFileDirectory)..\..\runtimes\win-$(Platform)\native\Assets\</_SampleAssetsRoot>
@@ -275,24 +175,15 @@ class WindowsToolkitRuntimeAssetsTest {
                 <ReferenceCopyLocalPaths Include="$(_SampleAssetsRoot)**\*.*" DestinationSubDirectory="Microsoft.UI.Xaml\Assets\%(RecursiveDir)" />
               </ItemGroup>
             </Project>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-resources.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Resources@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-resources", """{"nugetPackages":["Sample.Resources@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageMsBuildResourceCopyLocalPaths",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-resources"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMsBuildResourceCopyLocalPaths") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-resources"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+        }
 
         task.stage()
 
@@ -303,24 +194,12 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_stages_msbuild_content_with_target_path() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.content-target-path/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.content-target-path/1.0.0")
         val buildRoot = packageRoot.resolve("build/native")
         Files.createDirectories(buildRoot.resolve("payload"))
-        Files.writeString(
-            packageRoot.resolve("Sample.Content.Target.Path.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Content.Target.Path</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Content.Target.Path")
         Files.writeString(buildRoot.resolve("payload/Control.xbf"), "xbf")
-        Files.writeString(
-            buildRoot.resolve("Sample.Content.Target.Path.targets"),
-            """
+        Files.writeString(buildRoot.resolve("Sample.Content.Target.Path.targets"), """
             <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
               <ItemGroup>
                 <ContentWithTargetPath Include="$(MSBuildThisFileDirectory)payload\\Control.xbf">
@@ -328,24 +207,15 @@ class WindowsToolkitRuntimeAssetsTest {
                 </ContentWithTargetPath>
               </ItemGroup>
             </Project>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-content-target-path.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Content.Target.Path@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-content-target-path", """{"nugetPackages":["Sample.Content.Target.Path@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageMsBuildContentWithTargetPath",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-content-target-path"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageMsBuildContentWithTargetPath") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-content-target-path"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+        }
 
         task.stage()
 
@@ -357,50 +227,32 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_writes_concrete_application_manifest_processor_architecture() {
         val project = ProjectBuilder.builder().build()
-        val task = project.tasks.register(
-            "stageArchitectureManifest",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-architecture"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(project.files())
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.executableBaseName.set("sample-app")
-        }.get()
+        val task = project.runtimeAssetsTask("stageArchitectureManifest") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-architecture"))
+            nugetPackageContentFiles.from(project.files())
+            resolvedNuGetPackageManifestFiles.from(project.files())
+            dependencyIdentityFiles.from(project.files())
+            generateProjectPri.set(false)
+            executableBaseName.set("sample-app")
+        }
 
         task.stage()
 
         val manifest = Files.readString(task.outputDirectory.get().asFile.toPath().resolve("sample-app.exe.manifest"))
-        assertTrue(manifest.contains("processorArchitecture='amd64'"))
-        assertFalse(manifest.contains("processorArchitecture='*'"))
+        assertContainsAll(manifest, "processorArchitecture='amd64'")
+        assertContainsNone(manifest, "processorArchitecture='*'")
     }
 
     @Test
     fun runtime_assets_task_deduplicates_lifted_activatable_classes_in_application_manifest() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.duplicate/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.duplicate/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native/first"))
         Files.createDirectories(packageRoot.resolve("build/native/second"))
-        Files.writeString(
-            packageRoot.resolve("Sample.Duplicate.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Duplicate</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Duplicate")
         Files.writeString(packageRoot.resolve("First.dll"), "first")
         Files.writeString(packageRoot.resolve("Second.dll"), "second")
-        Files.writeString(
-            packageRoot.resolve("build/native/first/LiftedWinRTClassRegistrations.xml"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/first/LiftedWinRTClassRegistrations.xml"), """
             <Registrations xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
               <Extension Category="windows.activatableClass.inProcessServer">
                 <InProcessServer>
@@ -409,11 +261,8 @@ class WindowsToolkitRuntimeAssetsTest {
                 </InProcessServer>
               </Extension>
             </Registrations>
-            """.trimIndent(),
-        )
-        Files.writeString(
-            packageRoot.resolve("build/native/second/LiftedWinRTClassRegistrations.xml"),
-            """
+        """.trimIndent())
+        Files.writeString(packageRoot.resolve("build/native/second/LiftedWinRTClassRegistrations.xml"), """
             <Registrations xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
               <Extension Category="windows.activatableClass.inProcessServer">
                 <InProcessServer>
@@ -422,25 +271,16 @@ class WindowsToolkitRuntimeAssetsTest {
                 </InProcessServer>
               </Extension>
             </Registrations>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-duplicate.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.Duplicate@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-duplicate", """{"nugetPackages":["Sample.Duplicate@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageDuplicateLiftedRegistrations",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-duplicate"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.executableBaseName.set("sample-app")
-        }.get()
+        val task = project.runtimeAssetsTask("stageDuplicateLiftedRegistrations") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-duplicate"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+            executableBaseName.set("sample-app")
+        }
 
         task.stage()
 
@@ -451,23 +291,11 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_omits_lifted_registration_for_unstaged_framework_dll() {
         val project = ProjectBuilder.builder().build()
-        val packageRoot = project.layout.buildDirectory.dir("nuget/sample.framework-dependent/1.0.0").get().asFile.toPath()
+        val packageRoot = project.buildPath("nuget/sample.framework-dependent/1.0.0")
         Files.createDirectories(packageRoot.resolve("build/native"))
-        Files.writeString(
-            packageRoot.resolve("Sample.FrameworkDependent.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.FrameworkDependent</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.FrameworkDependent")
         Files.writeString(packageRoot.resolve("Present.dll"), "present")
-        Files.writeString(
-            packageRoot.resolve("build/native/LiftedWinRTClassRegistrations.xml"),
-            """
+        Files.writeString(packageRoot.resolve("build/native/LiftedWinRTClassRegistrations.xml"), """
             <Registrations xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
               <Extension Category="windows.activatableClass.inProcessServer">
                 <InProcessServer>
@@ -482,53 +310,35 @@ class WindowsToolkitRuntimeAssetsTest {
                 </InProcessServer>
               </Extension>
             </Registrations>
-            """.trimIndent(),
-        )
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/sample-framework-dependent.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Sample.FrameworkDependent@1.0.0"]}""")
+        """.trimIndent())
+        val dependencyIdentity = project.dependencyIdentity("sample-framework-dependent", """{"nugetPackages":["Sample.FrameworkDependent@1.0.0"]}""")
 
-        val task = project.tasks.register(
-            "stageFrameworkDependentRegistrations",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-framework-dependent"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.executableBaseName.set("sample-app")
-            registeredTask.includeFrameworkRuntimeAssets.set(false)
-        }.get()
+        val task = project.runtimeAssetsTask("stageFrameworkDependentRegistrations") {
+            outputDirectory.set(project.layout.buildDirectory.dir("runtime-assets-framework-dependent"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+            generateProjectPri.set(false)
+            executableBaseName.set("sample-app")
+            includeFrameworkRuntimeAssets.set(false)
+        }
 
         task.stage()
 
         val manifest = Files.readString(task.outputDirectory.get().asFile.toPath().resolve("sample-app.exe.manifest"))
-        assertTrue(manifest.contains("<asmv3:file name='Present.dll'"))
-        assertTrue(manifest.contains("<winrtv1:activatableClass name='Sample.Present' threadingModel='both'/>"))
-        assertFalse(manifest.contains("Microsoft.UI.Xaml.dll"))
-        assertFalse(manifest.contains("Microsoft.UI.Xaml.Application"))
+        assertContainsAll(manifest,
+            "<asmv3:file name='Present.dll'",
+            "<winrtv1:activatableClass name='Sample.Present' threadingModel='both'/>",
+        )
+        assertContainsNone(manifest, "Microsoft.UI.Xaml.dll", "Microsoft.UI.Xaml.Application")
     }
 
     @Test
     fun runtime_assets_task_stages_lib_native_release_assets_for_cpp_winrt_packages() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.cppwinrt").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.CppWinRT.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.CppWinRT</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.CppWinRT")
         val nativeRoot = packageRoot.resolve("lib/native/Release/x64")
         Files.createDirectories(nativeRoot.resolve("WinUI3Package"))
         Files.writeString(nativeRoot.resolve("WinUI3Package.dll"), "dll")
@@ -544,18 +354,13 @@ class WindowsToolkitRuntimeAssetsTest {
         Files.writeString(nativeRoot.resolve("WinUI3Package/Shimmer_Resource.xaml"), "xaml")
         Files.writeString(nativeRoot.resolve("WinUI3Package/Shimmer_Resource.xbf"), "xbf")
 
-        val task = project.tasks.register(
-            "stageCppWinRTNativeAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("cppwinrt-assets"))
-            registeredTask.nugetPackages.set(listOf("Sample.CppWinRT@1.0.0"))
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+        val task = project.runtimeAssetsTask("stageCppWinRTNativeAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("cppwinrt-assets"))
+            nugetPackages.set(listOf("Sample.CppWinRT@1.0.0"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            generateProjectPri.set(false)
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
@@ -575,27 +380,17 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_uses_winapp_runtime_output_and_lockfile_package_closure() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("winapp-nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("winapp-nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.winapp.package/1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.WinApp.Package.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.WinApp.Package</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.WinApp.Package")
         val nativeRoot = packageRoot.resolve("lib/native/Release/x64")
         Files.createDirectories(nativeRoot.resolve("Resources"))
         Files.writeString(nativeRoot.resolve("Sample.WinApp.Package.dll"), "dll")
         Files.writeString(nativeRoot.resolve("Sample.WinApp.Package.pri"), "pri")
         Files.writeString(nativeRoot.resolve("Resources/Control.xaml"), "xaml")
 
-        val winAppRoot = project.layout.buildDirectory.dir("generated-winapp/.winapp").get().asFile.toPath()
+        val winAppRoot = project.buildPath("generated-winapp/.winapp")
         val winAppBin = winAppRoot.resolve("bin")
         Files.createDirectories(winAppBin.resolve("x64/plugins"))
         Files.writeString(winAppBin.resolve("x64/plugins/runtime.dat"), "runtime")
@@ -603,9 +398,7 @@ class WindowsToolkitRuntimeAssetsTest {
         val debugSymbols = project.projectDir.toPath().resolve("DeclaredComponent.pdb")
         Files.writeString(debugSymbols, "explicit-symbols")
         val lockfile = winAppRoot.resolve("winmds.lock.json")
-        Files.writeString(
-            lockfile,
-            """
+        Files.writeString(lockfile, """
             {
               "schema": 3,
               "nuget_cache_dir": "${globalPackagesRoot.toString().replace("\\", "\\\\")}",
@@ -614,24 +407,18 @@ class WindowsToolkitRuntimeAssetsTest {
                 {"name":"Sample.WinApp.Package","version":"1.0.0","winmds":[]}
               ]
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val task = project.tasks.register(
-            "stageWinAppResolvedRuntimeAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("winapp-runtime-assets"))
-            registeredTask.nugetPackages.set(listOf("Sample.WinApp.Package@1.0.0"))
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.nugetPackageContentFiles.from(project.files())
-            registeredTask.winAppRuntimeAssetDirectories.from(winAppBin)
-            registeredTask.runtimeAssetFiles.from(debugSymbols)
-            registeredTask.winAppRestoreLockFiles.from(lockfile)
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+        val task = project.runtimeAssetsTask("stageWinAppResolvedRuntimeAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("winapp-runtime-assets"))
+            nugetPackages.set(listOf("Sample.WinApp.Package@1.0.0"))
+            nugetPackageContentFiles.from(project.files())
+            winAppRuntimeAssetDirectories.from(winAppBin)
+            runtimeAssetFiles.from(debugSymbols)
+            winAppRestoreLockFiles.from(lockfile)
+            generateProjectPri.set(false)
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
@@ -647,20 +434,10 @@ class WindowsToolkitRuntimeAssetsTest {
     @Test
     fun runtime_assets_task_discovers_xaml_metadata_providers_from_cpp_winui_package_winmd() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.cppwinui").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.CppWinUI.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.CppWinUI</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.CppWinUI")
         val nativeRoot = packageRoot.resolve("lib/native/Release/x64")
         Files.createDirectories(nativeRoot)
         Files.writeString(nativeRoot.resolve("WinUI3Package.dll"), "dll")
@@ -705,18 +482,13 @@ class WindowsToolkitRuntimeAssetsTest {
             outputFile = nativeRoot.resolve("ExternalResources.winmd"),
         )
 
-        val task = project.tasks.register(
-            "stageCppWinUINativeAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("cppwinui-assets"))
-            registeredTask.nugetPackages.set(listOf("Sample.CppWinUI@1.0.0"))
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(false)
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+        val task = project.runtimeAssetsTask("stageCppWinUINativeAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("cppwinui-assets"))
+            nugetPackages.set(listOf("Sample.CppWinUI@1.0.0"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            generateProjectPri.set(false)
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
@@ -728,30 +500,28 @@ class WindowsToolkitRuntimeAssetsTest {
             task.outputDirectory.get().asFile.toPath()
                 .resolve("registrations/generated/WinUI3Package/LiftedWinRTClassRegistrations.xml"),
         )
-        assertTrue(registration.contains("<Path>WinUI3Package.dll</Path>"))
-        assertTrue(registration.contains("Microsoft.Custom.Provider"))
-        assertTrue(registration.contains("""ActivatableClassId="WinUI3Package.XamlMetaDataProvider""""))
-        assertTrue(registration.contains("""ActivatableClassId="WinUI3Package.Shimmer""""))
-        assertTrue(registration.contains("""ActivatableClassId="WinUI3Package.Shimmer_Resource""""))
+        assertContainsAll(registration,
+            "<Path>WinUI3Package.dll</Path>", "Microsoft.Custom.Provider",
+            """ActivatableClassId="WinUI3Package.XamlMetaDataProvider"""",
+            """ActivatableClassId="WinUI3Package.Shimmer"""",
+            """ActivatableClassId="WinUI3Package.Shimmer_Resource"""",
+        )
     }
 
     @Test
     fun runtime_assets_task_stages_windowsappsdk_self_contained_framework_assets() {
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("microsoft.windowsappsdk.winui").resolve("1.8.251105000")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Microsoft.WindowsAppSDK.WinUI.nuspec"),
-            """
+        Files.writeString(packageRoot.resolve("Microsoft.WindowsAppSDK.WinUI.nuspec"), """
             <package>
               <metadata>
                 <id>Microsoft.WindowsAppSDK.WinUI</id>
                 <version>1.8.251105000</version>
               </metadata>
             </package>
-            """.trimIndent(),
-        )
+        """.trimIndent())
         Files.createDirectories(packageRoot.resolve("runtimes-framework/win-x64/native/Microsoft.UI.Xaml"))
         Files.writeString(packageRoot.resolve("runtimes-framework/win-x64/native/Microsoft.UI.Xaml.Controls.pri"), "pri")
         Files.writeString(packageRoot.resolve("runtimes-framework/win-x64/native/Microsoft.UI.Xaml/Controls.pri"), "nested")
@@ -759,21 +529,13 @@ class WindowsToolkitRuntimeAssetsTest {
         Files.writeString(packageRoot.resolve("build/native/LiftedWinRTClassRegistrations.xml"), "<Registrations />")
         Files.createDirectories(packageRoot.resolve("include"))
         Files.writeString(packageRoot.resolve("include/WindowsAppSDK-VersionInfo.h"), "version")
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(dependencyIdentity.toPath(), """{"nugetPackages":["Microsoft.WindowsAppSDK.WinUI@1.8.251105000"]}""")
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """{"nugetPackages":["Microsoft.WindowsAppSDK.WinUI@1.8.251105000"]}""")
 
-        val task = project.tasks.register(
-            "stageWindowsAppSdkAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("windowsappsdk-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
-        }.get()
+        val task = project.runtimeAssetsTask("stageWindowsAppSdkAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("windowsappsdk-assets"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            dependencyIdentityFiles.from(dependencyIdentity)
+        }
         task.stage()
 
         val outputRoot = task.outputDirectory.get().asFile.toPath()
@@ -792,67 +554,43 @@ class WindowsToolkitRuntimeAssetsTest {
 
     @Test
     fun runtime_assets_task_uses_application_pri_manifest_language_and_index_name() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.resources").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.Resources.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Resources</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Resources")
         Files.createDirectories(packageRoot.resolve("runtimes-framework/win-x64/native/Component"))
         Files.writeString(packageRoot.resolve("runtimes-framework/win-x64/native/Component/Controls.pri"), "pri")
-        val manifest = project.layout.buildDirectory.file("Package.appxmanifest").get().asFile.toPath()
+        val manifest = project.buildPath("Package.appxmanifest")
         Files.createDirectories(manifest.parent)
-        Files.writeString(
-            manifest,
-            """
+        Files.writeString(manifest, """
             <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
               <Resources>
                 <Resource Language="fr-FR" />
               </Resources>
             </Package>
-            """.trimIndent(),
-        )
-        val makePriLog = project.layout.buildDirectory.file("makepri.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(
-            project.layout.buildDirectory.file("fake-makepri.cmd").get().asFile.toPath(),
-            makePriLog,
-            languagePri = "fr-FR",
-        )
-        val projectResources = project.layout.buildDirectory.dir("project-resources").get().asFile.toPath()
+        """.trimIndent())
+        val makePriLog = project.buildPath("makepri.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri.cmd"), makePriLog, languagePri = "fr-FR")
+        val projectResources = project.buildPath("project-resources")
         Files.createDirectories(projectResources.resolve("Strings/en-US"))
         Files.writeString(projectResources.resolve("Strings/en-US/Resources.resw"), "resw")
-        val task = project.tasks.register(
-            "stagePriAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("pri-assets"))
-            registeredTask.nugetPackages.set(listOf("Sample.Resources@1.0.0"))
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.projectPriResourceFiles.from(projectResources)
-        }.get()
+        val task = project.runtimeAssetsTask("stagePriAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("pri-assets"))
+            nugetPackages.set(listOf("Sample.Resources@1.0.0"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            generateProjectPri.set(true)
+            projectPriIndexName.set("Contoso.App")
+            projectPriInitialPath.set("Appx")
+            projectPriDefaultLanguage.set("")
+            projectPriDefaultQualifiers.set(listOf("scale-100"))
+            makePriExecutable.set(makePri.toString())
+            windowsSdkVersion.set("")
+            dependencyIdentityFiles.from(project.files())
+            appxManifestFiles.from(manifest)
+            projectPriResourceFiles.from(projectResources)
+        }
 
         task.stage()
 
@@ -862,10 +600,7 @@ class WindowsToolkitRuntimeAssetsTest {
         assertTrue(Files.isRegularFile(outputRoot.resolve("resources.language-fr-FR.pri")))
         assertTrue(Files.isRegularFile(task.temporaryDir.toPath().resolve("project-pri/Appx/Strings/en-US/Resources.resw")))
         val priConfig = Files.readString(task.temporaryDir.toPath().resolve("project-pri-config/priconfig.xml"))
-        assertTrue(priConfig.contains("Language"))
-        assertTrue(priConfig.contains("fr-FR"))
-        assertTrue(priConfig.contains("Scale"))
-        assertTrue(priConfig.contains("100"))
+        assertContainsAll(priConfig, "Language", "fr-FR", "Scale", "100")
         val makePriArgs = readFakeToolArguments(makePriLog)
         assertFalse(makePriArgs.contains("createconfig"))
         assertTrue(makePriArgs.contains("new"))
@@ -874,52 +609,41 @@ class WindowsToolkitRuntimeAssetsTest {
 
     @Test
     fun runtime_assets_task_uses_manifest_identity_as_default_project_pri_index_name() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
-        val manifest = project.layout.buildDirectory.file("PackageIdentity.appxmanifest").get().asFile.toPath()
+        val manifest = project.buildPath("PackageIdentity.appxmanifest")
         Files.createDirectories(manifest.parent)
-        Files.writeString(
-            manifest,
-            """
+        Files.writeString(manifest, """
             <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
               <Identity Name="Contoso.ManifestIdentity" Publisher="CN=Contoso" Version="1.0.0.0" />
               <Resources>
                 <Resource Language="en-US" />
               </Resources>
             </Package>
-            """.trimIndent(),
-        )
+        """.trimIndent())
         val resource = project.projectDir.toPath().resolve("Strings/en-US/Resources.resw")
         Files.createDirectories(resource.parent)
         Files.writeString(resource, "resw")
-        val makePriLog = project.layout.buildDirectory.file("makepri-manifest-index.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-manifest-index.cmd").get().asFile.toPath(), makePriLog)
-        val task = project.tasks.register(
-            "stageManifestIndexPriAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("pri-manifest-index-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("")
-            registeredTask.projectPriFallbackIndexName.set("GradleProjectName")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(true)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.defaultProjectPriResourceFiles.from(
+        val makePriLog = project.buildPath("makepri-manifest-index.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri-manifest-index.cmd"), makePriLog)
+        val task = project.runtimeAssetsTask("stageManifestIndexPriAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("pri-manifest-index-assets"))
+            generateProjectPri.set(true)
+            projectPriIndexName.set("")
+            projectPriFallbackIndexName.set("GradleProjectName")
+            projectPriInitialPath.set("Appx")
+            projectPriDefaultLanguage.set("")
+            projectPriDefaultQualifiers.set(listOf("scale-100"))
+            enableDefaultProjectPriResources.set(true)
+            defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
+            defaultProjectPriResourceFiles.from(
                 project.fileTree(project.projectDir) { spec -> spec.include("**/*.resw") },
             )
-            registeredTask.appxManifestFiles.from(manifest)
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+            appxManifestFiles.from(manifest)
+            makePriExecutable.set(makePri.toString())
+            windowsSdkVersion.set("")
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
@@ -929,152 +653,107 @@ class WindowsToolkitRuntimeAssetsTest {
 
     @Test
     fun runtime_assets_task_deduplicates_application_pri_inputs_by_target_path() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
-        val globalPackagesRoot = project.layout.buildDirectory.dir("nuget").get().asFile.toPath()
+        val globalPackagesRoot = project.buildPath("nuget")
         val packageRoot = globalPackagesRoot.resolve("sample.resources").resolve("1.0.0")
         Files.createDirectories(packageRoot)
-        Files.writeString(
-            packageRoot.resolve("Sample.Resources.nuspec"),
-            """
-            <package>
-              <metadata>
-                <id>Sample.Resources</id>
-                <version>1.0.0</version>
-              </metadata>
-            </package>
-            """.trimIndent(),
-        )
+        writeNuspec(packageRoot, "Sample.Resources")
         Files.createDirectories(packageRoot.resolve("runtimes-framework/win-x64/native/Component"))
         Files.writeString(packageRoot.resolve("runtimes-framework/win-x64/native/Component/Controls.pri"), "component-pri")
-        val makePriLog = project.layout.buildDirectory.file("makepri-dedupe.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-dedupe.cmd").get().asFile.toPath(), makePriLog)
-        val projectResources = project.layout.buildDirectory.dir("project-resources-dedupe").get().asFile.toPath()
+        val makePriLog = project.buildPath("makepri-dedupe.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri-dedupe.cmd"), makePriLog)
+        val projectResources = project.buildPath("project-resources-dedupe")
         Files.createDirectories(projectResources.resolve("Component"))
         Files.writeString(projectResources.resolve("Component/Controls.pri"), "project-pri")
-        val task = project.tasks.register(
-            "stagePriDedupeAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("pri-dedupe-assets"))
-            registeredTask.nugetPackages.set(listOf("Sample.Resources@1.0.0"))
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriInitialPath.set("")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-            registeredTask.projectPriResourceFiles.from(projectResources)
-        }.get()
+        val task = project.runtimeAssetsTask("stagePriDedupeAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("pri-dedupe-assets"))
+            nugetPackages.set(listOf("Sample.Resources@1.0.0"))
+            resolvedNuGetPackageManifestFiles.from(writeRuntimePackageManifest(packageRoot))
+            generateProjectPri.set(true)
+            projectPriIndexName.set("Contoso.App")
+            projectPriInitialPath.set("")
+            projectPriDefaultLanguage.set("en-US")
+            projectPriDefaultQualifiers.set(listOf("scale-100"))
+            makePriExecutable.set(makePri.toString())
+            windowsSdkVersion.set("")
+            dependencyIdentityFiles.from(project.files())
+            projectPriResourceFiles.from(projectResources)
+        }
 
         task.stage()
 
         val projectPriInput = task.temporaryDir.toPath().resolve("project-pri/Component/Controls.pri")
         assertEquals("component-pri", Files.readString(projectPriInput))
         val makePriCalls = Files.readString(makePriLog)
-        assertTrue(makePriCalls.contains("new"))
+        assertContainsAll(makePriCalls, "new")
     }
 
     @Test
     fun runtime_assets_task_stages_default_project_resw_resources() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
         val resource = project.projectDir.toPath().resolve("Strings/en-US/Resources.resw")
         Files.createDirectories(resource.parent)
         Files.writeString(resource, "resw")
-        val makePriLog = project.layout.buildDirectory.file("makepri-default-resw.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-default-resw.cmd").get().asFile.toPath(), makePriLog)
-        val task = project.tasks.register(
-            "stageDefaultReswPriAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("pri-default-resw-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(true)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.defaultProjectPriResourceFiles.from(
+        val makePriLog = project.buildPath("makepri-default-resw.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri-default-resw.cmd"), makePriLog)
+        val task = project.runtimeAssetsTask("stageDefaultReswPriAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("pri-default-resw-assets"))
+            generateProjectPri.set(true)
+            configureContosoPri()
+            enableDefaultProjectPriResources.set(true)
+            defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
+            defaultProjectPriResourceFiles.from(
                 project.fileTree(project.projectDir) { spec -> spec.include("**/*.resw") },
             )
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+            makePriExecutable.set(makePri.toString())
+            windowsSdkVersion.set("")
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
         assertTrue(
-            Files.isRegularFile(
-                task.temporaryDir.toPath().resolve("project-pri/Appx/Strings/en-US/Resources.resw"),
-            ),
+            Files.isRegularFile(task.temporaryDir.toPath().resolve("project-pri/Appx/Strings/en-US/Resources.resw")),
         )
         val makePriCalls = Files.readString(makePriLog)
-        assertTrue(makePriCalls.contains("new"))
+        assertContainsAll(makePriCalls, "new")
     }
 
     @Test
     fun runtime_assets_task_stages_explicit_project_pri_resource_relative_to_project_root() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
         val resource = project.projectDir.toPath().resolve("Strings/en-US/AppResources.resw")
         Files.createDirectories(resource.parent)
         Files.writeString(resource, "resw")
-        val makePriLog = project.layout.buildDirectory.file("makepri-explicit-resw.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-explicit-resw.cmd").get().asFile.toPath(), makePriLog)
-        val task = project.tasks.register(
-            "stageExplicitReswPriAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("pri-explicit-resw-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(resource)
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+        val makePriLog = project.buildPath("makepri-explicit-resw.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri-explicit-resw.cmd"), makePriLog)
+        val task = project.runtimeAssetsTask("stageExplicitReswPriAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("pri-explicit-resw-assets"))
+            generateProjectPri.set(true)
+            configureContosoPri()
+            enableDefaultProjectPriResources.set(false)
+            defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
+            projectPriResourceFiles.from(resource)
+            makePriExecutable.set(makePri.toString())
+            windowsSdkVersion.set("")
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
         assertTrue(
-            Files.isRegularFile(
-                task.temporaryDir.toPath().resolve("project-pri/Appx/Strings/en-US/AppResources.resw"),
-            ),
+            Files.isRegularFile(task.temporaryDir.toPath().resolve("project-pri/Appx/Strings/en-US/AppResources.resw")),
         )
         val makePriCalls = Files.readString(makePriLog)
-        assertTrue(makePriCalls.contains("new"))
+        assertContainsAll(makePriCalls, "new")
     }
 
     @Test
     fun runtime_assets_task_stages_explicit_project_directories_relative_to_project_root() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
         val strings = project.projectDir.toPath().resolve("Strings/en-US/DirectoryResources.resw")
         val page = project.projectDir.toPath().resolve("Views/DirectoryPage.xaml")
@@ -1085,30 +764,21 @@ class WindowsToolkitRuntimeAssetsTest {
         Files.writeString(strings, "resw")
         Files.writeString(page, "<Page />")
         Files.write(image, byteArrayOf(0x50, 0x4e, 0x47))
-        val makePriLog = project.layout.buildDirectory.file("makepri-explicit-directories.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-explicit-directories.cmd").get().asFile.toPath(), makePriLog)
-        val task = project.tasks.register(
-            "stageExplicitDirectoryPriAssets",
-            StageWindowsPackageRuntimeAssetsTask::class.java,
-        ) { registeredTask ->
-            registeredTask.outputDirectory.set(project.layout.buildDirectory.dir("pri-explicit-directory-assets"))
-            registeredTask.nugetPackages.set(emptyList())
-            registeredTask.runtimeAssets.set(emptyList())
-            registeredTask.runtimeIdentifier.set("win-x64")
-            registeredTask.generateProjectPri.set(true)
-            registeredTask.projectPriIndexName.set("Contoso.App")
-            registeredTask.projectPriInitialPath.set("Appx")
-            registeredTask.projectPriDefaultLanguage.set("en-US")
-            registeredTask.projectPriDefaultQualifiers.set(listOf("scale-100"))
-            registeredTask.enableDefaultProjectPriResources.set(false)
-            registeredTask.defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
-            registeredTask.projectPriResourceFiles.from(strings.parent.parent)
-            registeredTask.projectPriLayoutFiles.from(page.parent)
-            registeredTask.projectPriContentFiles.from(image.parent)
-            registeredTask.makePriExecutable.set(makePri.toString())
-            registeredTask.windowsSdkVersion.set("")
-            registeredTask.dependencyIdentityFiles.from(project.files())
-        }.get()
+        val makePriLog = project.buildPath("makepri-explicit-directories.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri-explicit-directories.cmd"), makePriLog)
+        val task = project.runtimeAssetsTask("stageExplicitDirectoryPriAssets") {
+            outputDirectory.set(project.layout.buildDirectory.dir("pri-explicit-directory-assets"))
+            generateProjectPri.set(true)
+            configureContosoPri()
+            enableDefaultProjectPriResources.set(false)
+            defaultProjectPriResourceRoot.set(project.layout.projectDirectory)
+            projectPriResourceFiles.from(strings.parent.parent)
+            projectPriLayoutFiles.from(page.parent)
+            projectPriContentFiles.from(image.parent)
+            makePriExecutable.set(makePri.toString())
+            windowsSdkVersion.set("")
+            dependencyIdentityFiles.from(project.files())
+        }
 
         task.stage()
 
@@ -1117,17 +787,14 @@ class WindowsToolkitRuntimeAssetsTest {
         assertTrue(Files.isRegularFile(projectPriRoot.resolve("Views/DirectoryPage.xaml")))
         assertTrue(Files.isRegularFile(projectPriRoot.resolve("Assets/DirectoryLogo.png")))
         val makePriCalls = Files.readString(makePriLog)
-        assertTrue(makePriCalls.contains("new"))
+        assertContainsAll(makePriCalls, "new")
     }
 
     @Test
     fun application_package_task_applies_explicit_project_pri_target_paths() {
-        if (!System.getProperty("os.name").contains("Windows", ignoreCase = true)) {
-            return
-        }
+        if (!isWindows) return
         val project = ProjectBuilder.builder().build()
-        val runtimeAssets = project.layout.buildDirectory.dir("runtime-assets-input").get().asFile.toPath()
-        Files.createDirectories(runtimeAssets)
+        val runtimeAssets = Files.createDirectories(project.buildPath("runtime-assets-input"))
         val resource = project.projectDir.toPath().resolve("Resources/AppResources.resw")
         val page = project.projectDir.toPath().resolve("Views/AppPage.xaml")
         val image = project.projectDir.toPath().resolve("Images/AppLogo.png")
@@ -1137,8 +804,8 @@ class WindowsToolkitRuntimeAssetsTest {
         Files.writeString(resource, "resw")
         Files.writeString(page, "<Page />")
         Files.write(image, byteArrayOf(0x50, 0x4e, 0x47))
-        val makePriLog = project.layout.buildDirectory.file("makepri-target-path.log").get().asFile.toPath()
-        val makePri = writeFakeMakePri(project.layout.buildDirectory.file("fake-makepri-target-path.cmd").get().asFile.toPath(), makePriLog)
+        val makePriLog = project.buildPath("makepri-target-path.log")
+        val makePri = writeFakeMakePri(project.buildPath("fake-makepri-target-path.cmd"), makePriLog)
         val task = project.packageStageTask("stageTargetPathApplicationPackage", runtimeAssets) {
             outputDirectory.set(project.layout.buildDirectory.dir("application-package-target-path"))
             generateProjectPri.set(true)
@@ -1163,6 +830,6 @@ class WindowsToolkitRuntimeAssetsTest {
         assertTrue(Files.isRegularFile(outputRoot.resolve("Appx/Xaml/MainPage.xaml")))
         assertTrue(Files.isRegularFile(outputRoot.resolve("Appx/Assets/Logo.png")))
         val makePriCalls = Files.readString(makePriLog)
-        assertTrue(makePriCalls.contains("new"))
+        assertContainsAll(makePriCalls, "new")
     }
 }

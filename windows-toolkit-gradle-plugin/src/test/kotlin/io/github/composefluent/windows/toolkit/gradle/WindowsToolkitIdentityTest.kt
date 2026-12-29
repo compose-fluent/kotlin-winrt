@@ -8,7 +8,6 @@ import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTAuthoredRuntimeClassDescriptor
 import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
-import io.github.composefluent.winrt.metadata.WinRTPortableExecutableInterfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTPropertyDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
@@ -44,17 +43,12 @@ class WindowsToolkitIdentityTest {
             listOf("projection-owner-mingwx64", "projection-owner"),
             kotlinWinRTIdentityExternalModuleNames("projection-owner-mingwx64"),
         )
-        assertEquals(
-            listOf("plain-library"),
-            kotlinWinRTIdentityExternalModuleNames("plain-library"),
-        )
+        assertEquals(listOf("plain-library"), kotlinWinRTIdentityExternalModuleNames("plain-library"))
     }
 
     @Test
     fun identity_task_writes_projection_identity_json() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.packageReferences.winmd("sdk+")
         extension.application.runtimeAsset("SimpleMathComponent.dll")
@@ -72,43 +66,35 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"model\": \"library\""))
-        assertTrue(json.contains("\"projectionShapeVersion\": 1"))
-        assertTrue(json.contains("\"metadataInputs\": [\"sdk+\"]"))
-        assertFalse(json.contains("\"runtimeAssets\""))
-        assertTrue(json.contains("\"runtimeAssetRecords\": ["))
-        assertTrue(json.contains("\"authoredMetadataRecords\": ["))
-        assertTrue(json.contains("\"authoringMetadataIndexRows\": ["))
-        assertTrue(json.contains("\"authoredHostManifestRecords\": ["))
-        assertTrue(json.contains("\"authoredTargetArtifactRecords\": ["))
-        assertTrue(json.contains("\"compilerSupportFileRecords\": ["))
-        assertFalse(json.contains("\"authoredMetadata\""))
-        assertFalse(json.contains("\"authoringMetadataIndexes\""))
-        assertFalse(json.contains("\"authoredTargetArtifacts\""))
-        assertFalse(json.contains("\"compilerSupportManifests\""))
-        assertFalse(json.contains("\"authoredHostManifests\""))
-        assertTrue(json.contains("\"includeNamespaces\": [\"Windows.Foundation\", \"Microsoft\"]"))
-        assertTrue(json.contains("\"includeTypes\": [\"Windows.Foundation.IStringable\""))
-        assertTrue(json.contains("\"projectedTypes\": ["))
-        assertTrue(json.contains("Windows.UI.Xaml.Interop.Type"))
-        assertTrue(json.contains("\"excludeNamespaces\": [\"Windows\"]"))
-        assertTrue(json.contains("\"excludeTypes\": [\"Microsoft.UI.Xaml.Controls.WebView2\""))
-        assertTrue(json.contains("\"additionExcludeNamespaces\": [\"Microsoft.UI.Xaml.Media.Animation\"]"))
-        assertTrue(json.contains("\"version\": \"10.0.26100.0\""))
-        assertTrue(json.contains("\"includeExtensions\": true"))
-        assertTrue(
-            json.contains(
-                "\"nugetPackages\": [\"Microsoft.WindowsAppSDK@1.8.260416003\"]",
-            ),
+        assertContainsAll(json,
+            "\"model\": \"library\"", "\"projectionShapeVersion\": 1",
+            "\"metadataInputs\": [\"sdk+\"]",
         )
+        assertContainsNone(json, "\"runtimeAssets\"")
+        assertContainsAll(json,
+            "\"runtimeAssetRecords\": [", "\"authoredMetadataRecords\": [",
+            "\"authoringMetadataIndexRows\": [", "\"authoredHostManifestRecords\": [",
+            "\"authoredTargetArtifactRecords\": [", "\"compilerSupportFileRecords\": [",
+        )
+        assertContainsNone(json,
+            "\"authoredMetadata\"", "\"authoringMetadataIndexes\"", "\"authoredTargetArtifacts\"",
+            "\"compilerSupportManifests\"", "\"authoredHostManifests\"",
+        )
+        assertContainsAll(json,
+            "\"includeNamespaces\": [\"Windows.Foundation\", \"Microsoft\"]",
+            "\"includeTypes\": [\"Windows.Foundation.IStringable\"", "\"projectedTypes\": [",
+            "Windows.UI.Xaml.Interop.Type", "\"excludeNamespaces\": [\"Windows\"]",
+            "\"excludeTypes\": [\"Microsoft.UI.Xaml.Controls.WebView2\"",
+            "\"additionExcludeNamespaces\": [\"Microsoft.UI.Xaml.Media.Animation\"]",
+            "\"version\": \"10.0.26100.0\"", "\"includeExtensions\": true",
+        )
+        assertTrue(json.contains("\"nugetPackages\": [\"Microsoft.WindowsAppSDK@1.8.260416003\"]"))
     }
 
     @Test
     fun identity_task_publishes_runtime_assets_as_portable_records() {
         val project = ProjectBuilder.builder().build()
-        val runtimeDll = project.layout.buildDirectory.file("runtime/SampleRuntime.dll").get().asFile.toPath()
-        Files.createDirectories(runtimeDll.parent)
-        Files.writeString(runtimeDll, "sample-runtime")
+        val runtimeDll = project.writeBuildFile("runtime/SampleRuntime.dll", "sample-runtime")
 
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
         val extension = project.extensions.getByType(WindowsExtension::class.java)
@@ -117,17 +103,17 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"runtimeAssetRecords\": ["))
-        assertTrue(json.contains("\"fileName\":\"SampleRuntime.dll\""))
-        assertTrue(json.contains("\"contentBase64\":\"${Base64.getEncoder().encodeToString("sample-runtime".toByteArray())}\""))
-        assertFalse(json.contains("\"runtimeAssets\""))
+        assertContainsAll(json,
+            "\"runtimeAssetRecords\": [", "\"fileName\":\"SampleRuntime.dll\"",
+            "\"contentBase64\":\"${Base64.getEncoder().encodeToString("sample-runtime".toByteArray())}\"",
+        )
+        assertContainsNone(json, "\"runtimeAssets\"")
         assertFalse(json.contains(runtimeDll.toString().replace("\\", "\\\\")))
     }
 
     @Test
     fun identity_tasks_follow_the_configured_output_and_ignore_stale_artifact_versions() {
-        val project = ProjectBuilder.builder().build()
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val build = project.layout.buildDirectory.get().asFile.toPath()
         fun host(path: Path, target: String): Path {
             Files.createDirectories(path.parent)
@@ -164,9 +150,7 @@ class WindowsToolkitIdentityTest {
     @Test
     fun identity_task_omits_local_metadata_input_paths_from_published_identity() {
         val project = ProjectBuilder.builder().build()
-        val localWinmd = project.layout.buildDirectory.file("metadata/ProducerOnly.winmd").get().asFile.toPath()
-        Files.createDirectories(localWinmd.parent)
-        Files.writeString(localWinmd, "producer-winmd")
+        val localWinmd = project.writeBuildFile("metadata/ProducerOnly.winmd", "producer-winmd")
 
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
         val extension = project.extensions.getByType(WindowsExtension::class.java)
@@ -180,16 +164,15 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"metadataInputs\": [\"sdk+\", \"10.0.26100.0+\", \"nuget:Contoso.Metadata@1.2.3\"]"))
-        assertFalse(json.contains("ProducerOnly.winmd"))
+        assertContainsAll(json, "\"metadataInputs\": [\"sdk+\", \"10.0.26100.0+\", \"nuget:Contoso.Metadata@1.2.3\"]")
+        assertContainsNone(json, "ProducerOnly.winmd")
         assertFalse(json.contains(localWinmd.toString().replace("\\", "\\\\")))
-        assertFalse(json.contains("""D:\\a\\producer\\metadata"""))
+        assertContainsNone(json, """D:\\a\\producer\\metadata""")
     }
 
     @Test
     fun identity_task_derives_windows_sdk_shape_from_explicit_sdk_metadata_input() {
-        val project = ProjectBuilder.builder().build()
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.packageReferences.winmd("10.0.26100.0+")
 
@@ -197,16 +180,16 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"metadataInputs\": [\"10.0.26100.0+\"]"))
-        assertTrue(json.contains("\"declared\": true"))
-        assertTrue(json.contains("\"version\": \"10.0.26100.0\""))
-        assertTrue(json.contains("\"includeExtensions\": true"))
+        assertContainsAll(json,
+            "\"metadataInputs\": [\"10.0.26100.0+\"]", "\"declared\": true",
+            "\"version\": \"10.0.26100.0\"", "\"includeExtensions\": true",
+        )
     }
 
     @Test
     fun identity_task_publishes_authored_metadata_as_portable_records() {
         val project = ProjectBuilder.builder().build()
-        val authoredWinmd = project.layout.buildDirectory.file("authoring/SampleComponent.winmd").get().asFile.toPath()
+        val authoredWinmd = project.buildPath("authoring/SampleComponent.winmd")
         Files.createDirectories(authoredWinmd.parent)
         WinRTPortableExecutableMetadataWriter.writeAuthoredWinmd(
             assemblyName = "SampleComponent",
@@ -222,20 +205,19 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"authoredMetadataRecords\": ["))
-        assertTrue(json.contains("\"fileName\":\"SampleComponent.winmd\""))
-        assertTrue(json.contains("\"contentBase64\":\"${Base64.getEncoder().encodeToString(Files.readAllBytes(authoredWinmd))}\""))
-        assertTrue(json.contains("\"authoredTypes\": [\"SampleComponent.Widget\"]"))
-        assertFalse(json.contains("\"authoredMetadata\""))
+        assertContainsAll(json,
+            "\"authoredMetadataRecords\": [", "\"fileName\":\"SampleComponent.winmd\"",
+            "\"contentBase64\":\"${Base64.getEncoder().encodeToString(Files.readAllBytes(authoredWinmd))}\"",
+            "\"authoredTypes\": [\"SampleComponent.Widget\"]",
+        )
+        assertContainsNone(json, "\"authoredMetadata\"")
         assertFalse(json.contains(authoredWinmd.toString().replace("\\", "\\\\")))
     }
 
     @Test
     fun identity_task_publishes_authored_target_artifacts_as_portable_records() {
         val project = ProjectBuilder.builder().build()
-        val authoredJar = project.layout.buildDirectory.file("libs/SampleComponent.jar").get().asFile.toPath()
-        Files.createDirectories(authoredJar.parent)
-        Files.writeString(authoredJar, "sample-jar")
+        val authoredJar = project.writeBuildFile("libs/SampleComponent.jar", "sample-jar")
 
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
         val task = project.tasks.named("generateWinRTIdentity", GenerateWinRTIdentityTask::class.java).get()
@@ -244,7 +226,7 @@ class WindowsToolkitIdentityTest {
         // A projection-only library must not embed its ordinary published JAR.
         assertTrue(Files.readString(task.outputFile.get().asFile.toPath())
             .contains("\"authoredTargetArtifactRecords\": []"))
-        val authoredWinmd = project.layout.buildDirectory.file("authoring/SampleComponent.winmd").get().asFile.toPath()
+        val authoredWinmd = project.buildPath("authoring/SampleComponent.winmd")
         Files.createDirectories(authoredWinmd.parent)
         WinRTPortableExecutableMetadataWriter.writeAuthoredWinmd(
             assemblyName = "SampleComponent",
@@ -257,10 +239,11 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(task.outputFile.get().asFile.toPath())
-        assertTrue(json.contains("\"authoredTargetArtifactRecords\": ["))
-        assertTrue(json.contains("\"fileName\":\"SampleComponent.jar\""))
-        assertTrue(json.contains("\"contentBase64\":\"${Base64.getEncoder().encodeToString("sample-jar".toByteArray())}\""))
-        assertFalse(json.contains("\"authoredTargetArtifacts\""))
+        assertContainsAll(json,
+            "\"authoredTargetArtifactRecords\": [", "\"fileName\":\"SampleComponent.jar\"",
+            "\"contentBase64\":\"${Base64.getEncoder().encodeToString("sample-jar".toByteArray())}\"",
+        )
+        assertContainsNone(json, "\"authoredTargetArtifacts\"")
         assertFalse(json.contains(authoredJar.toString().replace("\\", "\\\\")))
     }
 
@@ -270,30 +253,21 @@ class WindowsToolkitIdentityTest {
         val root = Files.createTempDirectory("kotlin-winrt-identity-registrar-test-")
         val registrar = root.resolve("projection-registrar.tsv")
         val typeShapes = root.resolve("type-shape-descriptors.tsv")
-        Files.writeString(
-            registrar,
-            """
+        Files.writeString(registrar, """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid	guidSignature
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass	System.Object	windows.foundation.Uri.Metadata		rc(Windows.Foundation.Uri;{11111111-2222-3333-4444-555555555555})
             windows.foundation.IStringable	Windows.Foundation.IStringable	Interface				{11111111-2222-3333-4444-555555555555}
             windows.applicationmodel.AppExecutionContext	Windows.ApplicationModel.AppExecutionContext	Enum	System.Enum			enum(Windows.ApplicationModel.AppExecutionContext;i4)
             windows.system.DisplayRequest	Windows.System.DisplayRequest	RuntimeClass	System.Object	windows.system.DisplayRequest.Metadata		rc(Windows.System.DisplayRequest;{22222222-3333-4444-5555-666666666666})
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass	System.Object	windows.foundation.Uri.Metadata		rc(Windows.Foundation.Uri;{11111111-2222-3333-4444-555555555555})
-            """.trimIndent(),
-        )
-        Files.writeString(
-            typeShapes,
-            """
+        """.trimIndent())
+        Files.writeString(typeShapes, """
             projectedTypeName	key	value
             Microsoft.UI.Dispatching.DispatcherQueueShutdownStartingEventArgs	WRITES_WRAPPER_DECLARATION	true
             Microsoft.UI.Dispatching.DispatcherQueueShutdownStartingEventArgs	WRITES_ABI_DECLARATION	true
             Windows.ApplicationModel.DataTransfer.DataPackagePropertySet	WRITES_WRAPPER_DECLARATION	true
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "generateWinRTIdentityWithRegistrarUnderTest",
-            GenerateWinRTIdentityTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("generateWinRTIdentityWithRegistrarUnderTest", GenerateWinRTIdentityTask::class.java) { registeredTask ->
             registeredTask.outputFile.set(root.resolve("identity.json").toFile())
             registeredTask.metadataInputs.set(emptyList())
             registeredTask.includeNamespaces.set(emptyList())
@@ -311,12 +285,13 @@ class WindowsToolkitIdentityTest {
         task.generate()
 
         val json = Files.readString(root.resolve("identity.json"))
-        assertTrue(json.contains("\"Microsoft.UI.Dispatching.DispatcherQueueShutdownStartingEventArgs\""))
-        assertTrue(json.contains("\"Windows.ApplicationModel.AppExecutionContext\""))
-        assertTrue(json.contains("\"Windows.ApplicationModel.DataTransfer.DataPackagePropertySet\""))
-        assertTrue(json.contains("\"Windows.Foundation.IStringable\""))
-        assertTrue(json.contains("\"Windows.Foundation.Uri\""))
-        assertTrue(json.contains("\"Windows.System.DisplayRequest\""))
+        assertContainsAll(json,
+            "\"Microsoft.UI.Dispatching.DispatcherQueueShutdownStartingEventArgs\"",
+            "\"Windows.ApplicationModel.AppExecutionContext\"",
+            "\"Windows.ApplicationModel.DataTransfer.DataPackagePropertySet\"",
+            "\"Windows.Foundation.IStringable\"", "\"Windows.Foundation.Uri\"",
+            "\"Windows.System.DisplayRequest\"",
+        )
     }
 
     @Test
@@ -324,17 +299,11 @@ class WindowsToolkitIdentityTest {
         val project = ProjectBuilder.builder().build()
         val root = Files.createTempDirectory("kotlin-winrt-identity-bad-registrar-test-")
         val registrar = root.resolve("projection-registrar.tsv")
-        Files.writeString(
-            registrar,
-            """
+        Files.writeString(registrar, """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid
             windows.foundation.Uri		RuntimeClass	System.Object	windows.foundation.Uri.Metadata	
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "generateWinRTIdentityWithBadRegistrarUnderTest",
-            GenerateWinRTIdentityTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("generateWinRTIdentityWithBadRegistrarUnderTest", GenerateWinRTIdentityTask::class.java) { registeredTask ->
             registeredTask.outputFile.set(root.resolve("identity.json").toFile())
             registeredTask.metadataInputs.set(emptyList())
             registeredTask.includeNamespaces.set(emptyList())
@@ -351,7 +320,7 @@ class WindowsToolkitIdentityTest {
         try {
             task.generate()
         } catch (error: GradleException) {
-            assertTrue(error.message.orEmpty().contains("malformed row 2"))
+            assertContainsAll(error.message.orEmpty(), "malformed row 2")
             assertFalse(Files.exists(root.resolve("identity.json")))
             return
         }
@@ -364,17 +333,11 @@ class WindowsToolkitIdentityTest {
         val project = ProjectBuilder.builder().build()
         val root = Files.createTempDirectory("kotlin-winrt-identity-extra-registrar-test-")
         val registrar = root.resolve("projection-registrar.tsv")
-        Files.writeString(
-            registrar,
-            """
+        Files.writeString(registrar, """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass	System.Object	windows.foundation.Uri.Metadata		extra
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "generateWinRTIdentityWithExtraRegistrarUnderTest",
-            GenerateWinRTIdentityTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("generateWinRTIdentityWithExtraRegistrarUnderTest", GenerateWinRTIdentityTask::class.java) { registeredTask ->
             registeredTask.outputFile.set(root.resolve("identity.json").toFile())
             registeredTask.metadataInputs.set(emptyList())
             registeredTask.includeNamespaces.set(emptyList())
@@ -391,7 +354,7 @@ class WindowsToolkitIdentityTest {
         try {
             task.generate()
         } catch (error: GradleException) {
-            assertTrue(error.message.orEmpty().contains("malformed row 2"))
+            assertContainsAll(error.message.orEmpty(), "malformed row 2")
             assertFalse(Files.exists(root.resolve("identity.json")))
             return
         }
@@ -404,17 +367,11 @@ class WindowsToolkitIdentityTest {
         val project = ProjectBuilder.builder().build()
         val root = Files.createTempDirectory("kotlin-winrt-identity-bad-registrar-header-test-")
         val registrar = root.resolve("projection-registrar.tsv")
-        Files.writeString(
-            registrar,
-            """
+        Files.writeString(registrar, """
             kotlinClassName	projectedTypeName	kind
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "generateWinRTIdentityWithBadRegistrarHeaderUnderTest",
-            GenerateWinRTIdentityTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("generateWinRTIdentityWithBadRegistrarHeaderUnderTest", GenerateWinRTIdentityTask::class.java) { registeredTask ->
             registeredTask.outputFile.set(root.resolve("identity.json").toFile())
             registeredTask.metadataInputs.set(emptyList())
             registeredTask.includeNamespaces.set(emptyList())
@@ -431,7 +388,7 @@ class WindowsToolkitIdentityTest {
         try {
             task.generate()
         } catch (error: GradleException) {
-            assertTrue(error.message.orEmpty().contains("malformed header"))
+            assertContainsAll(error.message.orEmpty(), "malformed header")
             assertFalse(Files.exists(root.resolve("identity.json")))
             return
         }
@@ -448,74 +405,47 @@ class WindowsToolkitIdentityTest {
         val outputRoot = root.resolve("merged")
         Files.createDirectories(localRoot)
         Files.createDirectories(dependencyRoot)
-        Files.writeString(
-            localRoot.resolve("compiler-support.tsv"),
-            """
+        Files.writeString(localRoot.resolve("compiler-support.tsv"), """
             kind	className	sourceFile	entries	owner
             projection-registrar	io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic	projection-registrar.tsv	1	local.jar
             generic-type-instantiation	io.github.composefluent.winrt.projections.support.WinRTGenericTypeInstantiations_local_jar	generic-instantiations.tsv	1	local.jar
             future-support	io.github.composefluent.winrt.projections.support.FutureSupport	future-support.tsv	1	local.jar
             xaml-component-resource	io.github.composefluent.winrt.projections.support.WinUIXamlComponentResources	xaml-component-resources.tsv	1	local.jar
-            """.trimIndent(),
-        )
-        Files.writeString(
-            localRoot.resolve("projection-registrar.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(localRoot.resolve("projection-registrar.tsv"), """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass	System.Object	windows.foundation.Uri.Metadata	
-            """.trimIndent(),
-        )
-        Files.writeString(
-            localRoot.resolve("generic-instantiations.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(localRoot.resolve("generic-instantiations.tsv"), """
             typeName	typeSignature
             Windows.Foundation.IReference`1<Int>	pinterface({61c17706-2d65-11e0-9ae8-d48564015472};i4)
-            """.trimIndent(),
-        )
-        Files.writeString(
-            localRoot.resolve("future-support.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(localRoot.resolve("future-support.tsv"), """
             key	value
             alpha	beta
-            """.trimIndent(),
-        )
-        Files.writeString(
-            localRoot.resolve("xaml-component-resources.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(localRoot.resolve("xaml-component-resources.tsv"), """
             runtimeClassName
             WinUI3Package.Shimmer_Resource
-            """.trimIndent(),
-        )
-        Files.writeString(
-            dependencyRoot.resolve("compiler-support.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(dependencyRoot.resolve("compiler-support.tsv"), """
             kind	className	sourceFile	entries	owner
             projection-registrar	io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic	projection-registrar.tsv	1	dependency.jar
             generic-type-instantiation	io.github.composefluent.winrt.projections.support.WinRTGenericTypeInstantiations_dependency_jar	generic-instantiations.tsv	1	dependency.jar
             xaml-component-resource	io.github.composefluent.winrt.projections.support.WinUIXamlComponentResources	xaml-component-resources.tsv	1	dependency.jar
-            """.trimIndent(),
-        )
-        Files.writeString(
-            dependencyRoot.resolve("projection-registrar.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(dependencyRoot.resolve("projection-registrar.tsv"), """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid
             windows.system.display.DisplayRequest	Windows.System.Display.DisplayRequest	RuntimeClass	System.Object	windows.system.display.DisplayRequest.Metadata	
-            """.trimIndent(),
-        )
-        Files.writeString(
-            dependencyRoot.resolve("generic-instantiations.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(dependencyRoot.resolve("generic-instantiations.tsv"), """
             typeName	typeSignature
             Windows.Foundation.IReference`1<String>	pinterface({61c17706-2d65-11e0-9ae8-d48564015472};string)
-            """.trimIndent(),
-        )
-        Files.writeString(
-            dependencyRoot.resolve("xaml-component-resources.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(dependencyRoot.resolve("xaml-component-resources.tsv"), """
             runtimeClassName
             WinUI3Package.ModernDialogBoxContent_Resource
-            """.trimIndent(),
-        )
+        """.trimIndent())
         val dependencyIdentity = root.resolve("dependency-identity.json")
         val dependencyCompilerSupportRecords = listOf(
             dependencyRoot.resolve("compiler-support.tsv"),
@@ -525,9 +455,7 @@ class WindowsToolkitIdentityTest {
         ).joinToString(prefix = "[", postfix = "]") { file ->
             """{"group":"dependency","fileName":${file.fileName.toString().toJsonString()},"content":${Files.readString(file).toJsonString()}}"""
         }
-        Files.writeString(
-            dependencyIdentity,
-            """
+        Files.writeString(dependencyIdentity, """
             {
               "schemaVersion": 1,
               "projectionShapeVersion": $CURRENT_PROJECTION_SHAPE_VERSION,
@@ -537,12 +465,8 @@ class WindowsToolkitIdentityTest {
               "projectionOwnerVersion": "1.0",
               "compilerSupportFileRecords": $dependencyCompilerSupportRecords
             }
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "mergeWinRTCompilerSupportUnderTest",
-            MergeWinRTCompilerSupportTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("mergeWinRTCompilerSupportUnderTest", MergeWinRTCompilerSupportTask::class.java) { registeredTask ->
             registeredTask.localCompilerSupportManifest.set(localRoot.resolve("compiler-support.tsv").toFile())
             registeredTask.dependencyIdentityFiles.from(dependencyIdentity)
             registeredTask.outputDirectory.set(outputRoot.toFile())
@@ -568,12 +492,14 @@ class WindowsToolkitIdentityTest {
         val projectionSupport = Files.readString(outputRoot.resolve("projection-registrar.tsv"))
         val genericSupport = Files.readString(outputRoot.resolve("generic-instantiations.tsv"))
         val futureSupport = Files.readString(outputRoot.resolve("future-support.tsv"))
-        assertTrue(manifest.contains("authoring-type-details-registrar\tsample.LocalTypeDetails"))
+        assertContainsAll(manifest, "authoring-type-details-registrar\tsample.LocalTypeDetails")
         assertTrue(Files.readString(outputRoot.resolve("authored.tsv")).contains("sample.LocalTypeDetails"))
-        assertTrue(manifest.contains("kind\tclassName\tsourceFile\tentries\towner"))
-        assertTrue(manifest.contains("projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar.tsv\t2\tlocal.jar"))
-        assertTrue(manifest.contains("projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar.tsv\t2\tdependency.jar"))
-        assertTrue(manifest.contains("future-support\tio.github.composefluent.winrt.projections.support.FutureSupport"))
+        assertContainsAll(manifest,
+            "kind\tclassName\tsourceFile\tentries\towner",
+            "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar.tsv\t2\tlocal.jar",
+            "projection-registrar\tio.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic\tprojection-registrar.tsv\t2\tdependency.jar",
+            "future-support\tio.github.composefluent.winrt.projections.support.FutureSupport",
+        )
         assertTrue(
             manifest.contains(
                 "generic-type-instantiation\tio.github.composefluent.winrt.projections.support.WinRTGenericTypeInstantiations_local_jar\tgeneric-instantiations.tsv\t2\tlocal.jar",
@@ -584,21 +510,23 @@ class WindowsToolkitIdentityTest {
                 "generic-type-instantiation\tio.github.composefluent.winrt.projections.support.WinRTGenericTypeInstantiations_dependency_jar\tgeneric-instantiations.tsv\t2\tdependency.jar",
             ),
         )
-        assertTrue(manifest.contains("xaml-component-resource\tio.github.composefluent.winrt.projections.support.WinUIXamlComponentResources"))
-        assertFalse(manifest.contains("WinRTGenericTypeInstantiationRegistry"))
-        assertTrue(projectionSupport.contains("Windows.Foundation.Uri"))
-        assertTrue(projectionSupport.contains("Windows.System.Display.DisplayRequest"))
-        assertTrue(genericSupport.contains("Windows.Foundation.IReference`1<Int>"))
-        assertTrue(genericSupport.contains("Windows.Foundation.IReference`1<String>"))
-        assertTrue(futureSupport.contains("alpha\tbeta"))
+        assertContainsAll(manifest,
+            "xaml-component-resource\tio.github.composefluent.winrt.projections.support.WinUIXamlComponentResources",
+        )
+        assertContainsNone(manifest, "WinRTGenericTypeInstantiationRegistry")
+        assertContainsAll(projectionSupport, "Windows.Foundation.Uri", "Windows.System.Display.DisplayRequest")
+        assertContainsAll(genericSupport, "Windows.Foundation.IReference`1<Int>", "Windows.Foundation.IReference`1<String>")
+        assertContainsAll(futureSupport, "alpha\tbeta")
         val xamlResources = Files.readString(outputRoot.resolve("xaml-component-resources.tsv"))
         assertTrue(xamlResources.contains("WinUI3Package.ModernDialogBoxContent_Resource"))
         assertTrue(xamlResources.contains("WinUI3Package.Shimmer_Resource"))
         val xamlBootstrap = Files.readString(
             outputRoot.resolve("io/github/composefluent/winrt/projections/support/WinUIXamlComponentResources.kt"),
         )
-        assertTrue(xamlBootstrap.contains("ActivationFactory.activateInstance(\"WinUI3Package.ModernDialogBoxContent_Resource\")"))
-        assertTrue(xamlBootstrap.contains("ActivationFactory.activateInstance(\"WinUI3Package.Shimmer_Resource\")"))
+        assertContainsAll(xamlBootstrap,
+            "ActivationFactory.activateInstance(\"WinUI3Package.ModernDialogBoxContent_Resource\")",
+            "ActivationFactory.activateInstance(\"WinUI3Package.Shimmer_Resource\")",
+        )
     }
 
     @Test
@@ -608,18 +536,12 @@ class WindowsToolkitIdentityTest {
         val localRoot = root.resolve("local")
         val outputRoot = root.resolve("merged")
         Files.createDirectories(localRoot)
-        Files.writeString(
-            localRoot.resolve("compiler-support.tsv"),
-            """
+        Files.writeString(localRoot.resolve("compiler-support.tsv"), """
             kind	className	sourceFile	entries
             event-source-mapping	io.github.composefluent.winrt.projections.support.WinRTEventProjectionHelpers	EventSourceMappings.kt	1
-            """.trimIndent(),
-        )
+        """.trimIndent())
         Files.writeString(localRoot.resolve("EventSourceMappings.kt"), "object EventSourceMappings")
-        val task = project.tasks.register(
-            "mergeRetiredWinRTCompilerSupportUnderTest",
-            MergeWinRTCompilerSupportTask::class.java,
-        ) { registeredTask ->
+        val task = project.tasks.register("mergeRetiredWinRTCompilerSupportUnderTest", MergeWinRTCompilerSupportTask::class.java) { registeredTask ->
             registeredTask.localCompilerSupportManifest.set(localRoot.resolve("compiler-support.tsv").toFile())
             registeredTask.outputDirectory.set(outputRoot.toFile())
         }.get()
@@ -627,7 +549,7 @@ class WindowsToolkitIdentityTest {
         try {
             task.merge()
         } catch (error: GradleException) {
-            assertTrue(error.message.orEmpty().contains("retired runtime-discovery support kind 'event-source-mapping'"))
+            assertContainsAll(error.message.orEmpty(), "retired runtime-discovery support kind 'event-source-mapping'")
             assertFalse(Files.exists(outputRoot.resolve("compiler-support.tsv")))
             return
         }
@@ -642,24 +564,15 @@ class WindowsToolkitIdentityTest {
         val localRoot = root.resolve("local")
         val outputRoot = root.resolve("merged")
         Files.createDirectories(localRoot)
-        Files.writeString(
-            localRoot.resolve("compiler-support.tsv"),
-            """
+        Files.writeString(localRoot.resolve("compiler-support.tsv"), """
             kind	className	sourceFile	entries
             projection-registrar	io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic	projection-registrar.tsv	1	owner	extra
-            """.trimIndent(),
-        )
-        Files.writeString(
-            localRoot.resolve("projection-registrar.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(localRoot.resolve("projection-registrar.tsv"), """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass	System.Object	windows.foundation.Uri.Metadata	
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "mergeMalformedWinRTCompilerSupportUnderTest",
-            MergeWinRTCompilerSupportTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("mergeMalformedWinRTCompilerSupportUnderTest", MergeWinRTCompilerSupportTask::class.java) { registeredTask ->
             registeredTask.localCompilerSupportManifest.set(localRoot.resolve("compiler-support.tsv").toFile())
             registeredTask.outputDirectory.set(outputRoot.toFile())
         }.get()
@@ -667,7 +580,7 @@ class WindowsToolkitIdentityTest {
         try {
             task.merge()
         } catch (error: GradleException) {
-            assertTrue(error.message.orEmpty().contains("malformed row 2"))
+            assertContainsAll(error.message.orEmpty(), "malformed row 2")
             assertFalse(Files.exists(outputRoot.resolve("compiler-support.tsv")))
             return
         }
@@ -682,24 +595,15 @@ class WindowsToolkitIdentityTest {
         val localRoot = root.resolve("local")
         val outputRoot = root.resolve("merged")
         Files.createDirectories(localRoot)
-        Files.writeString(
-            localRoot.resolve("compiler-support.tsv"),
-            """
+        Files.writeString(localRoot.resolve("compiler-support.tsv"), """
             kind	className	entries	sourceFile
             projection-registrar	io.github.composefluent.winrt.runtime.WinRTProjectionSupportIntrinsic	1	projection-registrar.tsv
-            """.trimIndent(),
-        )
-        Files.writeString(
-            localRoot.resolve("projection-registrar.tsv"),
-            """
+        """.trimIndent())
+        Files.writeString(localRoot.resolve("projection-registrar.tsv"), """
             kotlinClassName	projectedTypeName	kind	baseTypeName	metadataClassName	interfaceIid
             windows.foundation.Uri	Windows.Foundation.Uri	RuntimeClass	System.Object	windows.foundation.Uri.Metadata	
-            """.trimIndent(),
-        )
-        val task = project.tasks.register(
-            "mergeBadHeaderWinRTCompilerSupportUnderTest",
-            MergeWinRTCompilerSupportTask::class.java,
-        ) { registeredTask ->
+        """.trimIndent())
+        val task = project.tasks.register("mergeBadHeaderWinRTCompilerSupportUnderTest", MergeWinRTCompilerSupportTask::class.java) { registeredTask ->
             registeredTask.localCompilerSupportManifest.set(localRoot.resolve("compiler-support.tsv").toFile())
             registeredTask.outputDirectory.set(outputRoot.toFile())
         }.get()
@@ -707,7 +611,7 @@ class WindowsToolkitIdentityTest {
         try {
             task.merge()
         } catch (error: GradleException) {
-            assertTrue(error.message.orEmpty().contains("unexpected header"))
+            assertContainsAll(error.message.orEmpty(), "unexpected header")
             assertFalse(Files.exists(outputRoot.resolve("compiler-support.tsv")))
             return
         }
@@ -718,11 +622,7 @@ class WindowsToolkitIdentityTest {
     @Test
     fun dependency_identity_include_types_suppress_downstream_projection_roots() {
         val project = ProjectBuilder.builder().build()
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """
             {
               "projectionOwner": "test:fixture-6", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -734,56 +634,31 @@ class WindowsToolkitIdentityTest {
               "excludeNamespaces": ["Microsoft.UI.Xaml.Controls"],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """)
         val model = WinRTMetadataModel(
             listOf(
-                WinRTNamespace(
-                    "Microsoft.UI.Xaml",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml",
-                            name = "DependencyProperty",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
-                WinRTNamespace(
-                    "Microsoft.UI.Xaml.Automation",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Automation",
-                            name = "AutomationProperties",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            properties = listOf(
-                                WinRTPropertyDefinition(
-                                    name = "AccessibilityViewProperty",
-                                    typeName = "Microsoft.UI.Xaml.DependencyProperty",
-                                ),
+                WinRTNamespace("Microsoft.UI.Xaml", listOf(
+                    WinRTTypeDefinition(namespace = "Microsoft.UI.Xaml", name = "DependencyProperty", kind = WinRTTypeKind.RuntimeClass),
+                )),
+                WinRTNamespace("Microsoft.UI.Xaml.Automation", listOf(
+                    WinRTTypeDefinition(
+                        namespace = "Microsoft.UI.Xaml.Automation",
+                        name = "AutomationProperties",
+                        kind = WinRTTypeKind.RuntimeClass,
+                        properties = listOf(
+                            WinRTPropertyDefinition(
+                                name = "AccessibilityViewProperty",
+                                typeName = "Microsoft.UI.Xaml.DependencyProperty",
                             ),
                         ),
                     ),
-                ),
-                WinRTNamespace(
-                    "Microsoft.UI.Xaml.Controls",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml.Controls",
-                            name = "Button",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
-                WinRTNamespace(
-                    "Windows.ApplicationModel.DataTransfer",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.ApplicationModel.DataTransfer",
-                            name = "DataPackageView",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
+                )),
+                WinRTNamespace("Microsoft.UI.Xaml.Controls", listOf(
+                    WinRTTypeDefinition(namespace = "Microsoft.UI.Xaml.Controls", name = "Button", kind = WinRTTypeKind.RuntimeClass),
+                )),
+                WinRTNamespace("Windows.ApplicationModel.DataTransfer", listOf(
+                    WinRTTypeDefinition(namespace = "Windows.ApplicationModel.DataTransfer", name = "DataPackageView", kind = WinRTTypeKind.RuntimeClass),
+                )),
             ),
         )
 
@@ -796,12 +671,10 @@ class WindowsToolkitIdentityTest {
     @Test
     fun dependency_identity_authoring_metadata_index_participates_in_downstream_authoring_discovery() {
         val project = ProjectBuilder.builder().build()
-        val root = project.layout.buildDirectory.dir("dependency-authoring-index").get().asFile.toPath()
+        val root = project.buildPath("dependency-authoring-index")
         val dependencyIdentity = root.resolve("kotlin-winrt.json")
         Files.createDirectories(root)
-        Files.writeString(
-            dependencyIdentity,
-            """
+        Files.writeString(dependencyIdentity, """
             {
               "projectionOwner": "test:fixture-7", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -810,8 +683,7 @@ class WindowsToolkitIdentityTest {
               "projectionCompilerProtocolVersion": ${WINRT_PROJECTION_COMPILER_PROTOCOL_VERSION},
               "authoringMetadataIndexRows": ["Microsoft.UI.Xaml.Application\tRuntimeClass\tMicrosoft.UI.Xaml.IApplicationOverrides\t"]
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         val merged = mergedAuthoringMetadataIndexTypes(
             WinRTMetadataModel(emptyList()),
@@ -828,12 +700,10 @@ class WindowsToolkitIdentityTest {
     @Test
     fun dependency_identity_authored_host_manifest_suppresses_downstream_authored_runtime_class_projection() {
         val project = ProjectBuilder.builder().build()
-        val root = project.layout.buildDirectory.dir("dependency-authored-host").get().asFile.toPath()
+        val root = project.buildPath("dependency-authored-host")
         val dependencyIdentity = root.resolve("kotlin-winrt.json")
         Files.createDirectories(root)
-        Files.writeString(
-            dependencyIdentity,
-            """
+        Files.writeString(dependencyIdentity, """
             {
               "projectionOwner": "test:fixture-8", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -852,8 +722,7 @@ class WindowsToolkitIdentityTest {
                 }
               ]
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         assertEquals(
             setOf("androidx.compose.ui.window.WinUIXamlApplication"),
@@ -864,11 +733,7 @@ class WindowsToolkitIdentityTest {
     @Test
     fun dependency_identity_rejects_projected_types_without_contract_versions() {
         val project = ProjectBuilder.builder().build()
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """
             {
               "includeNamespaces": [],
               "includeTypes": [],
@@ -876,20 +741,12 @@ class WindowsToolkitIdentityTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """)
         val model = WinRTMetadataModel(
             listOf(
-                WinRTNamespace(
-                    "SimpleMathComponent",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "SimpleMathComponent",
-                            name = "SimpleMath",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
+                WinRTNamespace("SimpleMathComponent", listOf(
+                    WinRTTypeDefinition(namespace = "SimpleMathComponent", name = "SimpleMath", kind = WinRTTypeKind.RuntimeClass),
+                )),
             ),
         )
 
@@ -901,11 +758,7 @@ class WindowsToolkitIdentityTest {
     @Test
     fun dependency_identity_projected_types_bound_downstream_suppression_to_actual_generated_types() {
         val project = ProjectBuilder.builder().build()
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """
             {
               "projectionOwner": "test:fixture-9", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -918,30 +771,15 @@ class WindowsToolkitIdentityTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """)
         val model = WinRTMetadataModel(
             listOf(
-                WinRTNamespace(
-                    "Windows.Data.Json",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Windows.Data.Json",
-                            name = "JsonObject",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
-                WinRTNamespace(
-                    "SimpleMathComponent",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "SimpleMathComponent",
-                            name = "SimpleMath",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
+                WinRTNamespace("Windows.Data.Json", listOf(
+                    WinRTTypeDefinition(namespace = "Windows.Data.Json", name = "JsonObject", kind = WinRTTypeKind.RuntimeClass),
+                )),
+                WinRTNamespace("SimpleMathComponent", listOf(
+                    WinRTTypeDefinition(namespace = "SimpleMathComponent", name = "SimpleMath", kind = WinRTTypeKind.RuntimeClass),
+                )),
             ),
         )
 
@@ -954,11 +792,7 @@ class WindowsToolkitIdentityTest {
     @Test
     fun dependency_identity_projection_surface_prevents_downstream_duplicate_generated_fqns() {
         val project = ProjectBuilder.builder().build()
-        val dependencyIdentity = project.layout.buildDirectory.file("dependency/kotlin-winrt.json").get().asFile
-        Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        val dependencyIdentity = project.dependencyIdentity("kotlin-winrt", """
             {
               "projectionOwner": "test:fixture-10", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -971,36 +805,21 @@ class WindowsToolkitIdentityTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """)
         val model = WinRTMetadataModel(
             listOf(
-                WinRTNamespace(
-                    "Sample.Dependency",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Dependency",
-                            name = "SharedWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Dependency",
-                            name = "DerivedWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            baseTypeName = "Sample.Dependency.SharedWidget",
-                        ),
+                WinRTNamespace("Sample.Dependency", listOf(
+                    WinRTTypeDefinition(namespace = "Sample.Dependency", name = "SharedWidget", kind = WinRTTypeKind.RuntimeClass),
+                    WinRTTypeDefinition(
+                        namespace = "Sample.Dependency",
+                        name = "DerivedWidget",
+                        kind = WinRTTypeKind.RuntimeClass,
+                        baseTypeName = "Sample.Dependency.SharedWidget",
                     ),
-                ),
-                WinRTNamespace(
-                    "Sample.Application",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample.Application",
-                            name = "AppWidget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
-                    ),
-                ),
+                )),
+                WinRTNamespace("Sample.Application", listOf(
+                    WinRTTypeDefinition(namespace = "Sample.Application", name = "AppWidget", kind = WinRTTypeKind.RuntimeClass),
+                )),
             ),
         )
 
@@ -1017,8 +836,8 @@ class WindowsToolkitIdentityTest {
         assertFalse(filesByPath.containsKey("sample/dependency/SharedWidget.kt"))
         assertTrue(filesByPath.containsKey("sample/application/AppWidget.kt"))
         val registrar = filesByPath.getValue("kotlin-winrt-support/projection-registrar.tsv").contents
-        assertFalse(registrar.contains("Sample.Dependency.SharedWidget"))
-        assertTrue(registrar.contains("Sample.Application.AppWidget"))
+        assertContainsNone(registrar, "Sample.Dependency.SharedWidget")
+        assertContainsAll(registrar, "Sample.Application.AppWidget")
     }
 
     @Test
@@ -1044,9 +863,7 @@ class WindowsToolkitIdentityTest {
 
     @Test
     fun application_plugin_resolves_identity_configuration() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         project.extensions.getByType(WindowsExtension::class.java).application { application ->
             application.runtimeAsset(project.layout.projectDirectory.file("SimpleMathComponent.dll").asFile.absolutePath)
         }
@@ -1403,15 +1220,7 @@ class WindowsToolkitIdentityTest {
         val projectDir = Files.createTempDirectory("kotlin-winrt-nuget-sync-lifecycle-")
         writeMinimalGradleFixture(projectDir, "nuget-sync-lifecycle")
         for ((version, name) in listOf("1.0.0" to "IFirst", "2.0.0" to "ISecond")) {
-            WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-                assemblyName = "Sample",
-                interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
-                    interfaceName = "Sample.$name",
-                    iid = "00000000-0000-0000-0000-000000000001",
-                )),
-                runtimeClasses = emptyList(),
-                outputFile = projectDir.resolve("nuget-cache/sample.package/$version/metadata/Sample.winmd"),
-            )
+            writeSampleWinmd(projectDir.resolve("nuget-cache/sample.package/$version/metadata/Sample.winmd"), "Sample.$name")
         }
         fun sync(version: String?, excluded: Boolean = false) {
             writeGradleFile(projectDir.resolve("build.gradle"), """
@@ -1424,7 +1233,7 @@ class WindowsToolkitIdentityTest {
                     }
                 }
             """.trimIndent())
-            GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+            fixtureRunner(projectDir)
                 .withArguments("generateWinRTProjections", "--offline", "--stacktrace").build()
         }
         val output = projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin")
@@ -1468,16 +1277,16 @@ class WindowsToolkitIdentityTest {
             """.trimIndent())
         }
         configure(true)
-        val offline = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+        val offline = fixtureRunner(projectDir)
             .withArguments("help", "--offline", "--stacktrace").build()
         assertEquals(TaskOutcome.SUCCESS, offline.task(":help")?.outcome)
         configure(false)
-        val disabled = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+        val disabled = fixtureRunner(projectDir)
             .withArguments("help", "--stacktrace").build()
         assertEquals(TaskOutcome.SUCCESS, disabled.task(":help")?.outcome)
-        val generation = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+        val generation = fixtureRunner(projectDir)
             .withArguments("generateWinRTProjections", "--stacktrace").buildAndFail()
-        assertTrue(generation.output, generation.output.contains("no verified lock/cache"))
+        assertContainsAll(generation.output, "no verified lock/cache")
     }
 
     @Test
@@ -1485,12 +1294,7 @@ class WindowsToolkitIdentityTest {
         assumeTrue(System.getProperty("os.name").contains("Windows", ignoreCase = true))
         val projectDir = localWinmdProject()
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "generateWinRTProjections", "--configuration-cache", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
         assertTrue(
@@ -1498,21 +1302,21 @@ class WindowsToolkitIdentityTest {
                 stream.anyMatch { path -> path.fileName.toString().endsWith(".kt") }
             },
         )
-        assertTrue(result.output.contains("Configuration cache entry stored"))
+        assertContainsAll(result.output, "Configuration cache entry stored")
         val output = projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin")
         val generated = Files.walk(output).use { paths -> paths.filter { it.toString().endsWith(".kt") }.toList() }
         val expected = generated.associateWith(Files::readString)
         // The first cold configuration observed absent cache/output paths before creating them.
         // Capture their settled state before asserting reuse and deletion invalidation.
-        GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+        fixtureRunner(projectDir)
             .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace").build()
-        val repeat = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+        val repeat = fixtureRunner(projectDir)
             .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace").build()
-        assertTrue(repeat.output, repeat.output.contains("Reusing configuration cache"))
+        assertContainsAll(repeat.output, "Reusing configuration cache")
         Files.delete(generated.first())
-        val repaired = GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+        val repaired = fixtureRunner(projectDir)
             .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace").build()
-        assertTrue(repaired.output, repaired.output.contains("Reusing configuration cache"))
+        assertContainsAll(repaired.output, "Reusing configuration cache")
         expected.forEach { (path, contents) -> assertEquals(contents, Files.readString(path)) }
     }
 
@@ -1585,10 +1389,7 @@ class WindowsToolkitIdentityTest {
         writeJar(byteArrayOf(4, 5, 6))
 
         val initial = preparedStaticImplementationFingerprint(listOf(classesRoot, jar))
-        assertEquals(
-            initial,
-            preparedStaticImplementationFingerprint(listOf(jar, classesRoot)),
-        )
+        assertEquals(initial, preparedStaticImplementationFingerprint(listOf(jar, classesRoot)))
 
         val relocated = root.resolve("relocated")
         Files.createDirectories(relocated)
@@ -1611,25 +1412,9 @@ class WindowsToolkitIdentityTest {
     private fun localWinmdProject(): Path {
         val projectDir = Files.createTempDirectory("kotlin-winrt-nuget-sync-preparation-test-")
         val packageRoot = projectDir.resolve("nuget-cache/sample.package/1.0.0")
-        WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-            assemblyName = "Sample",
-            interfaces = listOf(
-                WinRTPortableExecutableInterfaceDescriptor(
-                    interfaceName = "Sample.IProbe",
-                    iid = "00000000-0000-0000-0000-000000000001",
-                ),
-            ),
-            runtimeClasses = emptyList(),
-            outputFile = packageRoot.resolve("metadata/Sample.winmd"),
-        )
+        writeSampleWinmd(packageRoot.resolve("metadata/Sample.winmd"), "Sample.IProbe")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-nuget-sync-preparation-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-
+        writeToolkitBuild(projectDir, """
             windows {
                 packageReferences {
                     restoreNuGetPackages.set(false)
@@ -1637,8 +1422,7 @@ class WindowsToolkitIdentityTest {
                     type "Sample.IProbe"
                 }
             }
-            """.trimIndent(),
-        )
+        """)
         return projectDir
     }
 }

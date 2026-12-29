@@ -2,7 +2,6 @@
 
 package io.github.composefluent.windows.toolkit.gradle
 
-
 import io.github.composefluent.winrt.metadata.WinRTAuthoredRuntimeClassDescriptor
 import io.github.composefluent.winrt.metadata.WinRTComInteropAdapters
 import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
@@ -13,9 +12,9 @@ import org.gradle.api.artifacts.ExternalModuleDependency
 import org.gradle.api.artifacts.FileCollectionDependency
 import org.gradle.api.artifacts.ProjectDependency
 import org.gradle.testfixtures.ProjectBuilder
+import org.gradle.testkit.runner.GradleRunner
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Test
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.ByteBuffer
@@ -168,7 +167,7 @@ internal fun writeMinimalGradleFixture(projectDir: Path, projectName: String) {
     writeFixtureProperties(projectDir)
 }
 
-internal fun writeFixtureSettings(projectDir: Path, projectName: String) {
+internal fun writeFixtureSettings(projectDir: Path, projectName: String, vararg modules: String) {
     writeGradleFile(
         projectDir.resolve("settings.gradle.kts"),
         """
@@ -185,19 +184,21 @@ internal fun writeFixtureSettings(projectDir: Path, projectName: String) {
             }
         }
         rootProject.name = "$projectName"
-        """.trimIndent(),
+        """.trimIndent() + modules.joinToString("") { "\ninclude(\"$it\")" },
     )
 }
 
-internal fun writeFixtureProperties(projectDir: Path) {
+internal fun writeFixtureProperties(projectDir: Path, heapMb: Int = 384, inProcess: Boolean = true, native: Boolean = false) {
     writeGradleFile(
         projectDir.resolve("gradle.properties"),
         """
-        org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
+        org.gradle.jvmargs=-Xmx${heapMb}m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
         org.gradle.daemon=false
         org.gradle.workers.max=1
-        kotlin.compiler.execution.strategy=in-process
-        """.trimIndent(),
+        """.trimIndent() + buildString {
+            if (inProcess) append("\nkotlin.compiler.execution.strategy=in-process")
+            if (native) append("\nkotlin.native.disableCompilerDaemon=true\nkotlin.native.jvmArgs=-Xmx3g")
+        },
     )
 }
 
@@ -832,3 +833,202 @@ internal fun writeRuntimePackageManifest(packageRoot: Path): Path =
     packageRoot.parent.resolve("runtime-packages.json").also {
         writeResolvedRuntimeNuGetPackages(it, listOf(packageRoot))
     }
+
+internal fun assertContainsAll(text: String, vararg fragments: String) {
+    for (fragment in fragments) assertTrue("Missing <$fragment> in:\n$text", fragment in text)
+}
+
+internal fun assertContainsNone(text: String, vararg fragments: String) {
+    for (fragment in fragments) assertFalse("Unexpected <$fragment> in:\n$text", fragment in text)
+}
+
+internal val isWindows = System.getProperty("os.name").contains("Windows", ignoreCase = true)
+
+internal fun Project.buildPath(path: String): Path = layout.buildDirectory.get().asFile.toPath().resolve(path)
+
+internal fun Project.dependencyIdentity(name: String, json: String): java.io.File {
+    val file = buildPath("dependency/$name.json")
+    Files.createDirectories(file.parent)
+    return Files.writeString(file, json.trimIndent()).toFile()
+}
+
+internal fun fixtureRunner(projectDir: Path): GradleRunner =
+    GradleRunner.create().withProjectDir(projectDir.toFile()).withPluginClasspath()
+
+internal fun writeJvmToolkitBuild(projectDir: Path, script: String = "") {
+    writeGradleFile(projectDir.resolve("build.gradle"), """
+        plugins {
+            id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
+            id "io.github.compose-fluent.windows-toolkit"
+        }
+    """.trimIndent() + "\n\n" + script.trimIndent())
+}
+
+internal fun writeKmpToolkitBuild(projectDir: Path, script: String = "") {
+    writeGradleFile(projectDir.resolve("build.gradle"), """
+        plugins {
+            id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
+            id "io.github.compose-fluent.windows-toolkit"
+        }
+    """.trimIndent() + "\n\n" + script.trimIndent())
+}
+
+internal fun writeToolkitBuild(projectDir: Path, script: String = "") {
+    writeGradleFile(projectDir.resolve("build.gradle"), """
+        plugins {
+            id "io.github.compose-fluent.windows-toolkit"
+        }
+    """.trimIndent() + "\n\n" + script.trimIndent())
+}
+
+internal fun runFixture(projectDir: Path, vararg arguments: String) =
+    fixtureRunner(projectDir).withArguments(*arguments).forwardOutput().build()
+
+internal fun runFailingFixture(projectDir: Path, vararg arguments: String) =
+    fixtureRunner(projectDir).withArguments(*arguments).forwardOutput().buildAndFail()
+
+internal fun Project.packageTask(
+    name: String,
+    packageRoot: Path,
+    outputFile: Path,
+    configure: PackageWinAppTask.() -> Unit,
+) = tasks.register(name, PackageWinAppTask::class.java) { task ->
+    task.packageDirectory.set(layout.dir(provider { packageRoot.toFile() }))
+    task.outputFile.set(layout.file(provider { outputFile.toFile() }))
+    task.windowsSdkVersion.set("")
+    task.runtimeIdentifier.set("win-x64")
+    configure(task)
+}.get()
+
+internal fun Project.verifyTask(
+    name: String,
+    packageFile: Path,
+    markerFile: Path,
+    unpackRoot: Path,
+    configure: VerifyWinAppPackageTask.() -> Unit,
+) = tasks.register(name, VerifyWinAppPackageTask::class.java) { task ->
+    task.packageFile.set(layout.file(provider { packageFile.toFile() }))
+    task.markerFile.set(layout.file(provider { markerFile.toFile() }))
+    task.unpackDirectory.set(layout.dir(provider { unpackRoot.toFile() }))
+    task.windowsSdkVersion.set("")
+    task.runtimeIdentifier.set("win-x64")
+    configure(task)
+}.get()
+
+internal fun Project.signTask(
+    name: String,
+    inputPackage: Path,
+    signedPackage: Path,
+    configure: SignWinAppPackageTask.() -> Unit,
+) = tasks.register(name, SignWinAppPackageTask::class.java) { task ->
+    task.inputPackageFile.set(layout.file(provider { inputPackage.toFile() }))
+    task.outputFile.set(layout.file(provider { signedPackage.toFile() }))
+    task.signingHashAlgorithm.set("SHA256")
+    task.signingTimestampUrl.set("")
+    task.signingCertificatePassword.set("")
+    task.windowsSdkVersion.set("")
+    task.runtimeIdentifier.set("win-x64")
+    configure(task)
+}.get()
+
+internal fun Project.installTask(
+    name: String,
+    packageFile: Path,
+    configure: InstallWinAppPackageTask.() -> Unit,
+) = tasks.register(name, InstallWinAppPackageTask::class.java) { task ->
+    task.packageFile.set(layout.file(provider { packageFile.toFile() }))
+    task.forceApplicationShutdown.set(true)
+    configure(task)
+}.get()
+
+internal fun Project.runtimeAssetsTask(
+    name: String,
+    configure: StageWindowsPackageRuntimeAssetsTask.() -> Unit,
+) = tasks.register(name, StageWindowsPackageRuntimeAssetsTask::class.java) { task ->
+    task.runtimeIdentifier.set("win-x64")
+    task.runtimeAssets.set(emptyList())
+    task.nugetPackages.set(emptyList())
+    configure(task)
+}.get()
+
+internal fun Project.applyKmpToolkit() {
+    pluginManager.apply("org.jetbrains.kotlin.multiplatform")
+    pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+}
+
+internal fun assertGradleFailure(vararg diagnostics: String, action: () -> Unit) {
+    val failure = runCatching(action).exceptionOrNull()
+    assertTrue("Expected GradleException, got $failure", failure is org.gradle.api.GradleException)
+    assertContainsAll(failure!!.message.orEmpty(), *diagnostics)
+}
+
+internal fun writeNuspec(root: Path, id: String) {
+    Files.writeString(root.resolve("$id.nuspec"), """
+        <package>
+          <metadata>
+            <id>$id</id>
+            <version>1.0.0</version>
+          </metadata>
+        </package>
+    """.trimIndent())
+}
+
+internal fun StageWinAppPackageTask.configureManifest(manifest: Path) {
+    projectPriInitialPath.set("")
+    minWindowsVersion.set("10.0.19041.0")
+    maxVersionTested.set("10.0.26100.0")
+    appxManifestFiles.from(manifest)
+}
+
+internal fun Project.writePackageManifest(name: String = "Package.appxmanifest", xml: String = appxManifestXml()): Path =
+    Files.writeString(projectDir.toPath().resolve(name), xml)
+
+internal fun jvmHostManifest(assembly: String, className: String = "sample.$assembly"): String =
+    """{"assemblyName":"$assembly","hostExportsClass":"io.github.composefluent.winrt.projections.support.WinRTAuthoringHostExports_${assembly}_jar","targetArtifact":"$assembly.jar","activatableClasses":["$className"],"activatableClassTargets":{"$className":"$assembly.jar"}}"""
+
+internal fun Project.writeBuildFile(path: String, text: String): Path {
+    val file = buildPath(path)
+    Files.createDirectories(file.parent)
+    return Files.writeString(file, text)
+}
+
+internal fun toolkitProject(vararg pluginIds: String): Project = ProjectBuilder.builder().build().also { project ->
+    pluginIds.forEach { project.pluginManager.apply(it) }
+    project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+}
+
+internal fun StageWindowsPackageRuntimeAssetsTask.configureContosoPri() {
+    projectPriIndexName.set("Contoso.App")
+    projectPriInitialPath.set("Appx")
+    projectPriDefaultLanguage.set("en-US")
+    projectPriDefaultQualifiers.set(listOf("scale-100"))
+}
+
+internal fun winuiJvmWithRuntime(runtimeJar: String) = """
+    kotlin {
+        jvm("winuiJvm")
+        sourceSets {
+            commonMain {
+                dependencies {
+                    implementation files("$runtimeJar", "${runtimeContractsJarPath()}")
+                }
+            }
+        }
+    }
+""".trimIndent().prependIndent("            ").trimStart()
+
+internal fun writeSampleWinmd(path: Path, interfaceName: String) {
+    WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
+        assemblyName = "Sample",
+        interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
+            interfaceName = interfaceName, iid = "00000000-0000-0000-0000-000000000001",
+        )),
+        runtimeClasses = emptyList(),
+        outputFile = path,
+    )
+}
+
+internal fun Project.stagedPackage(path: String): Path = Files.createDirectories(buildPath(path)).also { root ->
+    writeManifestPayloadReferences(root)
+    Files.writeString(root.resolve("AppxManifest.xml"), appxManifestXml())
+}

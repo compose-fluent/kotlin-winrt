@@ -8,8 +8,6 @@ import io.github.composefluent.winrt.compiler.authoring.KotlinWinRTAuthoredTypeC
 import io.github.composefluent.winrt.metadata.WinRTMetadataModel
 import io.github.composefluent.winrt.metadata.WinRTNamespace
 import io.github.composefluent.winrt.metadata.WinRTMethodDefinition
-import io.github.composefluent.winrt.metadata.WinRTPortableExecutableMetadataWriter
-import io.github.composefluent.winrt.metadata.WinRTPortableExecutableInterfaceDescriptor
 import io.github.composefluent.winrt.metadata.WinRTParameterDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeDefinition
 import io.github.composefluent.winrt.metadata.WinRTTypeKind
@@ -57,63 +55,45 @@ class WindowsToolkitPluginTest {
     fun plugin_does_not_project_default_sdk_when_no_projection_inputs_are_declared() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-empty-input-test-")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-empty-input-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-            """.trimIndent(),
-        )
+        writeJvmToolkitBuild(projectDir)
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("generateWinRTIdentity", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "generateWinRTIdentity", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTIdentity")?.outcome)
-        assertFalse(
-            Files.exists(projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin/windows")),
-        )
+        assertFalse(Files.exists(projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin/windows")))
         val identity = projectDir.resolve("build/generated/kotlin-winrt/identity/kotlin-winrt.json").toFile().readText()
-        assertTrue(identity.contains("\"includeTypes\": []"))
-        assertTrue(identity.contains("\"projectedTypes\": []"))
-        assertTrue(identity.contains("\"sourceAdditions\": []"))
-        assertTrue(identity.contains("\"projectionShapeVersion\": 1"))
+        assertContainsAll(identity,
+            "\"includeTypes\": []", "\"projectedTypes\": []", "\"sourceAdditions\": []",
+            "\"projectionShapeVersion\": 1",
+        )
     }
 
     @Test
     fun unresolved_windows_sdk_references_are_detected_without_source_injection() {
         val model = WinRTMetadataModel(
             listOf(
-                WinRTNamespace(
-                    "Sample",
-                    listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Sample",
-                            name = "Widget",
-                            kind = WinRTTypeKind.RuntimeClass,
-                            methods = listOf(
-                                WinRTMethodDefinition(
-                                    name = "measure",
-                                    returnTypeName = "Windows.Foundation.Size",
-                                    returnTypeSignature = WinRTTypeRef.unknown(),
-                                    parameters = listOf(
-                                        WinRTParameterDefinition(
-                                            name = "availableSize",
-                                            typeName = "Windows.Foundation.Size",
-                                            typeSignature = WinRTTypeRef.unknown(),
-                                        ),
+                WinRTNamespace("Sample", listOf(
+                    WinRTTypeDefinition(
+                        namespace = "Sample",
+                        name = "Widget",
+                        kind = WinRTTypeKind.RuntimeClass,
+                        methods = listOf(
+                            WinRTMethodDefinition(
+                                name = "measure",
+                                returnTypeName = "Windows.Foundation.Size",
+                                returnTypeSignature = WinRTTypeRef.unknown(),
+                                parameters = listOf(
+                                    WinRTParameterDefinition(
+                                        name = "availableSize",
+                                        typeName = "Windows.Foundation.Size",
+                                        typeSignature = WinRTTypeRef.unknown(),
                                     ),
                                 ),
                             ),
                         ),
                     ),
-                ),
+                )),
             ),
         )
 
@@ -152,17 +132,8 @@ class WindowsToolkitPluginTest {
     fun generation_worker_uses_isolated_kotlinpoet_when_buildscript_classpath_contains_older_kotlinpoet() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-generator-isolation-test-")
         writeFixtureSettings(projectDir, "kotlin-winrt-generator-isolation-test")
-        writeGradleFile(
-            projectDir.resolve("gradle.properties"),
-            """
-            org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
-            org.gradle.daemon=false
-            org.gradle.workers.max=1
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
+        writeFixtureProperties(projectDir, inProcess = false)
+        writeGradleFile(projectDir.resolve("build.gradle"), """
             buildscript {
                 repositories {
                     mavenCentral()
@@ -182,14 +153,11 @@ class WindowsToolkitPluginTest {
                     type "Windows.Foundation.Uri"
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         // Import/configuration must not load or generate the SDK model in its small daemon.
         // Generation belongs to the isolated task worker, even with an older buildscript KotlinPoet.
-        val sync = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
+        val sync = fixtureRunner(projectDir)
             .withArguments("help", "--stacktrace")
             .build()
         assertEquals(TaskOutcome.SUCCESS, sync.task(":help")?.outcome)
@@ -198,21 +166,15 @@ class WindowsToolkitPluginTest {
         assertFalse(Files.exists(sources))
 
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("generateWinRTProjections", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "generateWinRTProjections", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
         assertTrue(Files.walk(sources).use { paths ->
             paths.filter { Files.isRegularFile(it) && it.toString().endsWith(".kt") }
                 .anyMatch { Files.readString(it).contains("class Uri") }
         })
-        assertTrue(result.output.contains("kotlin-winrt generator worker runtime: KotlinPoet="))
-        assertTrue(result.output.contains("1.18.1"))
-        assertFalse(result.output.contains("kotlinpoet/1.3.0"))
+        assertContainsAll(result.output, "kotlin-winrt generator worker runtime: KotlinPoet=", "1.18.1")
+        assertContainsNone(result.output, "kotlinpoet/1.3.0")
     }
 
     @Test
@@ -225,17 +187,7 @@ class WindowsToolkitPluginTest {
         val probeValue = "from-owning-gradle-process"
         val fixtureWinmd = cacheRoot.resolve(packageId.lowercase()).resolve(packageVersion).resolve("metadata/Sample.winmd")
         Files.createDirectories(fixtureWinmd.parent)
-        WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-            assemblyName = "Sample",
-            interfaces = listOf(
-                WinRTPortableExecutableInterfaceDescriptor(
-                    interfaceName = "Sample.IProbe",
-                    iid = "00000000-0000-0000-0000-000000000001",
-                ),
-            ),
-            runtimeClasses = emptyList(),
-            outputFile = fixtureWinmd,
-        )
+        writeSampleWinmd(fixtureWinmd, "Sample.IProbe")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-generator-worker-environment-test")
         val logFile = projectDir.resolve("worker-environment.txt")
         val lockFixture = projectDir.resolve("fixture-lock.json")
@@ -273,9 +225,7 @@ class WindowsToolkitPluginTest {
             put("KOTLIN_WINRT_WORKER_ENV_PROBE", probeValue)
             put("NUGET_PACKAGES", projectDir.resolve("global-packages").toString())
         }
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
+        val result = fixtureRunner(projectDir)
             .withEnvironment(environment)
             .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace", "--max-workers=1")
             .forwardOutput()
@@ -283,37 +233,26 @@ class WindowsToolkitPluginTest {
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
         val invocation = Files.readAllLines(logFile)
-        assertTrue(
-            invocation.contains("KOTLIN_WINRT_WORKER_ENV_PROBE=$probeValue"),
-        )
+        assertTrue(invocation.contains("KOTLIN_WINRT_WORKER_ENV_PROBE=$probeValue"))
         assertTrue(
             invocation.contains(
                 "NUGET_PACKAGES=${projectDir.resolve("global-packages")}",
             ),
         )
         assertTrue(
-            Files.isRegularFile(
-                projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin/sample/sample.kt"),
-            ),
+            Files.isRegularFile(projectDir.resolve("build/generated/kotlin-winrt/src/jvmMain/kotlin/sample/sample.kt")),
         )
         // The first restore must not freeze an empty package inventory into configuration.
-        val repeated = GradleRunner.create()
-            .withProjectDir(projectDir.toFile()).withPluginClasspath().withEnvironment(environment)
+        val repeated = fixtureRunner(projectDir).withEnvironment(environment)
             .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace", "--max-workers=1")
             .build()
-        assertTrue(repeated.output, repeated.output.contains("Reusing configuration cache"))
+        assertContainsAll(repeated.output, "Reusing configuration cache")
         assertEquals(invocation, Files.readAllLines(logFile))
-        WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-            assemblyName = "Sample",
-            interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
-                interfaceName = "Sample.IChanged", iid = "00000000-0000-0000-0000-000000000001")),
-            runtimeClasses = emptyList(), outputFile = fixtureWinmd,
-        )
-        val changed = GradleRunner.create()
-            .withProjectDir(projectDir.toFile()).withPluginClasspath().withEnvironment(environment)
+        writeSampleWinmd(fixtureWinmd, "Sample.IChanged")
+        val changed = fixtureRunner(projectDir).withEnvironment(environment)
             .withArguments("generateWinRTProjections", "--configuration-cache", "--stacktrace", "--max-workers=1")
             .build()
-        assertTrue(changed.output, changed.output.contains("Reusing configuration cache"))
+        assertContainsAll(changed.output, "Reusing configuration cache")
         assertEquals(TaskOutcome.SUCCESS, changed.task(":restoreWinAppDependencies")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, changed.task(":generateWinRTProjections")?.outcome)
         assertTrue(Files.readString(projectDir.resolve(
@@ -353,52 +292,28 @@ class WindowsToolkitPluginTest {
         assertEquals(listOf("Windows.Foundation", "Microsoft"), task.includeNamespaces.get())
         assertTrue("Windows.Foundation.IStringable" in task.includeTypes.get())
         assertTrue("Windows.UI.Xaml.Interop.Type" in task.includeTypes.get())
-        assertEquals(
-            listOf("Sample.Hidden", "Windows"),
-            task.excludeNamespaces.get(),
-        )
+        assertEquals(listOf("Sample.Hidden", "Windows"), task.excludeNamespaces.get())
         assertTrue("Microsoft.UI.Xaml.Controls.WebView2" in task.excludeTypes.get())
         assertEquals(listOf("Microsoft.UI.Xaml.Media.Animation"), task.additionExcludeNamespaces.get())
         assertEquals(listOf("sdk+"), task.metadataInputs.get())
         assertEquals("10.0.26100.0", task.windowsSdkVersion.get())
         assertTrue(task.includeWindowsSdkExtensions.get())
         assertTrue(task.generateWindowsSdkProjection.get())
-        assertEquals(
-            emptyMap<String, String>(),
-            task.workerEnvironment.get(),
-        )
+        assertEquals(emptyMap<String, String>(), task.workerEnvironment.get())
         assertEquals(
             listOf(project.layout.projectDirectory.file("SimpleMathComponent.dll").asFile.absolutePath),
             project.extensions.getByType(WindowsExtension::class.java).runtimeAssets.get(),
         )
-        assertEquals(
-            listOf("Microsoft.WindowsAppSDK@1.8.260416003"),
-            task.nugetPackages.get(),
-        )
+        assertEquals(listOf("Microsoft.WindowsAppSDK@1.8.260416003"), task.nugetPackages.get())
         assertFalse("Windows.UI.Composition" in task.excludeTypes.get())
         // ProjectBuilder does not execute the producing restore task.
         task.winAppRestoreLockFiles.setFrom(emptyList<java.io.File>())
+        assertEquals(emptySet<java.io.File>(), task.restoredNuGetPackageContentFiles.files)
         assertEquals(
-            emptySet<java.io.File>(),
-            task.restoredNuGetPackageContentFiles.files,
-        )
-        assertEquals(
-            listOf(
-                "-Xmx128m",
-                "-Xss512k",
-                "-XX:+UseSerialGC",
-                "-XX:ReservedCodeCacheSize=32m",
-            ),
+            listOf("-Xmx128m", "-Xss512k", "-XX:+UseSerialGC", "-XX:ReservedCodeCacheSize=32m"),
             task.authoringScannerJvmArgs.get(),
         )
-        assertEquals(
-            listOf(
-                "-Xmx2048m",
-                "-XX:+UseSerialGC",
-                "-Dfile.encoding=UTF-8",
-            ),
-            task.generatorWorkerJvmArgs.get(),
-        )
+        assertEquals(listOf("-Xmx2048m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8"), task.generatorWorkerJvmArgs.get())
         val generatorWorkerConfiguration = project.configurations.getByName(KOTLIN_WINRT_GENERATOR_WORKER_CONFIGURATION)
         assertTrue(generatorWorkerConfiguration.isCanBeResolved)
         assertFalse(generatorWorkerConfiguration.isCanBeConsumed)
@@ -458,17 +373,12 @@ class WindowsToolkitPluginTest {
             .filterIsInstance<ProjectDependency>()
             .mapTo(mutableSetOf()) { dependency -> dependency.path }
 
-        assertEquals(
-            setOf(":winrt-runtime", ":winrt-metadata", ":winrt-generator"),
-            projectDependencyPaths,
-        )
+        assertEquals(setOf(":winrt-runtime", ":winrt-metadata", ":winrt-generator"), projectDependencyPaths)
     }
 
     @Test
     fun microsoft_nuget_packages_default_to_local_projection_generation() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.packageReferences.nugetPackage("Microsoft.WindowsAppSDK", "1.8.260416003")
         extension.packageReferences.nugetPackage("Microsoft.Windows.SDK.NET.Ref", "10.0.26100.0")
@@ -488,9 +398,7 @@ class WindowsToolkitPluginTest {
 
     @Test
     fun ordinary_nuget_package_defaults_to_projection_generation() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.packageReferences.nugetPackage("Sample.Package", "1.0.0")
 
@@ -511,15 +419,9 @@ class WindowsToolkitPluginTest {
             application.mainClass.set("sample.MainKt")
         }
 
-        assertEquals(
-            WindowsAppSdkDeployment.Auto,
-            extension.application.windowsAppSdkDeployment.get(),
-        )
+        assertEquals(WindowsAppSdkDeployment.Auto, extension.application.windowsAppSdkDeployment.get())
 
-        val host = project.tasks.named(
-            "buildWinAppHostJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
+        val host = project.tasks.named("buildWinAppHostJvmMain", BuildWinAppHostTask::class.java).get()
         assertEquals(WindowsAppSdkDeployment.None, host.windowsAppSdkDeployment.get())
     }
 
@@ -534,10 +436,7 @@ class WindowsToolkitPluginTest {
             application.mainClass.set("sample.MainKt")
         }
 
-        val host = project.tasks.named(
-            "buildWinAppHostJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
+        val host = project.tasks.named("buildWinAppHostJvmMain", BuildWinAppHostTask::class.java).get()
         assertEquals(WindowsAppSdkDeployment.Auto, extension.application.windowsAppSdkDeployment.get())
         assertEquals(WindowsAppSdkDeployment.FrameworkDependent, host.windowsAppSdkDeployment.get())
     }
@@ -553,10 +452,7 @@ class WindowsToolkitPluginTest {
             application.mainClass.set("sample.MainKt")
         }
 
-        val host = project.tasks.named(
-            "buildWinAppHostJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
+        val host = project.tasks.named("buildWinAppHostJvmMain", BuildWinAppHostTask::class.java).get()
         assertEquals(WindowsAppSdkDeployment.FrameworkDependent, host.windowsAppSdkDeployment.get())
     }
 
@@ -572,10 +468,7 @@ class WindowsToolkitPluginTest {
             application.mainClass.set("sample.MainKt")
         }
 
-        val host = project.tasks.named(
-            "buildWinAppHostJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
+        val host = project.tasks.named("buildWinAppHostJvmMain", BuildWinAppHostTask::class.java).get()
         assertEquals(WindowsAppSdkDeployment.SelfContained, host.windowsAppSdkDeployment.get())
     }
 
@@ -599,18 +492,13 @@ class WindowsToolkitPluginTest {
             application.mainClass.set("sample.MainKt")
         }
 
-        val host = project.tasks.named(
-            "buildWinAppHostJvmMain",
-            BuildWinAppHostTask::class.java,
-        ).get()
+        val host = project.tasks.named("buildWinAppHostJvmMain", BuildWinAppHostTask::class.java).get()
         assertEquals(WindowsAppSdkDeployment.FrameworkDependent, host.windowsAppSdkDeployment.get())
     }
 
     @Test
     fun prebuilt_nuget_package_can_opt_out_of_local_projection_generation() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.packageReferences.nugetPackage("Microsoft.WindowsAppSDK", "1.8.260416003") { pkg ->
             pkg.generateProjection = false
@@ -682,9 +570,7 @@ class WindowsToolkitPluginTest {
 
     @Test
     fun windows_sdk_defaults_to_no_projection_generation() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
         val extension = project.extensions.getByType(WindowsExtension::class.java)
         extension.packageReferences.windowsSdk("10.0.26100.0", includeExtensions = true)
 
@@ -712,28 +598,18 @@ class WindowsToolkitPluginTest {
 
     @Test
     fun plugin_adds_runtime_dependency_to_kmp_winui_main_not_common_main() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject("org.jetbrains.kotlin.multiplatform")
 
         assertDoesNotHaveKotlinWinRTRuntimeDependency(
             project.configurations.getByName("commonMainImplementation").dependencies,
         )
-        assertHasKotlinWinRTRuntimeDependency(
-            project.configurations.getByName("winuiMainImplementation").dependencies,
-        )
-        assertHasKotlinWinRTAuthoringDependency(
-            project.configurations.getByName("winuiMainImplementation").dependencies,
-        )
+        assertHasKotlinWinRTRuntimeDependency(project.configurations.getByName("winuiMainImplementation").dependencies)
+        assertHasKotlinWinRTAuthoringDependency(project.configurations.getByName("winuiMainImplementation").dependencies)
     }
 
     @Test
     fun plugin_under_test_runtime_dependencies_use_local_artifacts_for_winui_main() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject("org.jetbrains.kotlin.multiplatform")
 
         val implementationDependencies = project.configurations.getByName("winuiMainImplementation").dependencies
         assertHasKotlinWinRTRuntimeDependency(implementationDependencies)
@@ -744,10 +620,7 @@ class WindowsToolkitPluginTest {
 
     @Test
     fun plugin_adds_authoring_dependency_to_kmp_winui_main() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject("org.jetbrains.kotlin.multiplatform")
 
         val implementationDependencies = project.configurations.getByName("winuiMainImplementation").dependencies
         assertHasKotlinWinRTAuthoringDependency(implementationDependencies)
@@ -889,15 +762,7 @@ class WindowsToolkitPluginTest {
         val target = kotlin.mingwX64()
         project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
         val winmd = project.file("Sample.winmd").toPath()
-        WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-            assemblyName = "Sample",
-            interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
-                interfaceName = "Sample.IProbe",
-                iid = "00000000-0000-0000-0000-000000000001",
-            )),
-            runtimeClasses = emptyList(),
-            outputFile = winmd,
-        )
+        writeSampleWinmd(winmd, "Sample.IProbe")
         project.extensions.getByType(WindowsExtension::class.java).packageReferences.apply {
             metadataInputs.set(listOf(winmd.toString()))
             type("Sample.IProbe")
@@ -1067,15 +932,7 @@ class WindowsToolkitPluginTest {
             project.extensions.getByType(KotlinMultiplatformExtension::class.java).mingwX64()
             project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
             val winmd = project.file("Sample.winmd").toPath()
-            WinRTPortableExecutableMetadataWriter.writeProjectionFixtureWinmd(
-                assemblyName = "Sample",
-                interfaces = listOf(WinRTPortableExecutableInterfaceDescriptor(
-                    interfaceName = "Sample.IProbe",
-                    iid = "00000000-0000-0000-0000-000000000001",
-                )),
-                runtimeClasses = emptyList(),
-                outputFile = winmd,
-            )
+            writeSampleWinmd(winmd, "Sample.IProbe")
             project.extensions.getByType(WindowsExtension::class.java).packageReferences.apply {
                 metadataInputs.set(listOf(winmd.toString()))
                 type("Sample.IProbe")
@@ -1175,10 +1032,7 @@ class WindowsToolkitPluginTest {
         ).get()
         val checkTask = project.tasks.named("check").get()
         val checkDependencies = checkTask.taskDependencies.getDependencies(checkTask).map { it.name }
-        assertTrue(
-            "check must depend on native authored candidate validation",
-            validationTaskName in checkDependencies,
-        )
+        assertTrue("check must depend on native authored candidate validation", validationTaskName in checkDependencies)
         assertFalse(
             "check should not force native DLL linking; fixture/staging or the explicit export task owns that gate",
             exportValidationTaskName in checkDependencies,
@@ -1196,10 +1050,7 @@ class WindowsToolkitPluginTest {
             .forEach { taskName ->
                 val task = project.tasks.named(taskName).get()
                 val dependencies = task.taskDependencies.getDependencies(task).map { it.name }
-                assertTrue(
-                    "$taskName must validate native authored artifacts",
-                    validationTaskName in dependencies,
-                )
+                assertTrue("$taskName must validate native authored artifacts", validationTaskName in dependencies)
                 assertFalse(
                     "$taskName should not force native DLL linking in the unevaluated ProjectBuilder model",
                     exportValidationTaskName in dependencies,
@@ -1228,21 +1079,13 @@ class WindowsToolkitPluginTest {
                 WinRTNamespace(
                     name = "Microsoft.UI.Xaml",
                     types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "Microsoft.UI.Xaml",
-                            name = "ResourceDictionary",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
+                        WinRTTypeDefinition(namespace = "Microsoft.UI.Xaml", name = "ResourceDictionary", kind = WinRTTypeKind.RuntimeClass),
                     ),
                 ),
                 WinRTNamespace(
                     name = "WinUI3Package",
                     types = listOf(
-                        WinRTTypeDefinition(
-                            namespace = "WinUI3Package",
-                            name = "Shimmer",
-                            kind = WinRTTypeKind.RuntimeClass,
-                        ),
+                        WinRTTypeDefinition(namespace = "WinUI3Package", name = "Shimmer", kind = WinRTTypeKind.RuntimeClass),
                         WinRTTypeDefinition(
                             namespace = "WinUI3Package",
                             name = "Shimmer_Resource",
@@ -1332,9 +1175,7 @@ class WindowsToolkitPluginTest {
 
     @Test
     fun library_plugin_publishes_identity_variant() {
-        val project = ProjectBuilder.builder().build()
-
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        val project = toolkitProject()
 
         val identityElements = project.configurations.getByName(KOTLIN_WINRT_IDENTITY_ELEMENTS_CONFIGURATION)
         assertTrue(identityElements.isCanBeConsumed)
@@ -1375,12 +1216,8 @@ class WindowsToolkitPluginTest {
         ProjectBuilder.builder().withName("projectionOwner").withParent(root).build()
         val consumer = ProjectBuilder.builder().withName("consumer").withParent(root).build()
 
-        consumer.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        consumer.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
-        consumer.dependencies.add(
-            "commonMainApi",
-            consumer.dependencies.project(mapOf("path" to ":projectionOwner")),
-        )
+        consumer.applyKmpToolkit()
+        consumer.dependencies.add("commonMainApi", consumer.dependencies.project(mapOf("path" to ":projectionOwner")))
 
         val identityDependencies = consumer.configurations
             .getByName("kotlinWinRTLibraryDependencyIdentity")
@@ -1397,12 +1234,8 @@ class WindowsToolkitPluginTest {
         val producer = ProjectBuilder.builder().withName("producer").withParent(root).build()
         val consumer = ProjectBuilder.builder().withName("consumer").withParent(root).build()
 
-        consumer.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        consumer.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
-        consumer.dependencies.add(
-            "commonMainApi",
-            consumer.dependencies.project(mapOf("path" to ":producer")),
-        )
+        consumer.applyKmpToolkit()
+        consumer.dependencies.add("commonMainApi", consumer.dependencies.project(mapOf("path" to ":producer")))
 
         val identityElements = consumer.configurations
             .getByName(KOTLIN_WINRT_IDENTITY_ELEMENTS_CONFIGURATION)
@@ -1422,12 +1255,8 @@ class WindowsToolkitPluginTest {
         ProjectBuilder.builder().withName("runtime").withParent(root).build()
         val consumer = ProjectBuilder.builder().withName("consumer").withParent(root).build()
 
-        consumer.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        consumer.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
-        consumer.dependencies.add(
-            "commonMainApi",
-            consumer.dependencies.project(mapOf("path" to ":runtime")),
-        )
+        consumer.applyKmpToolkit()
+        consumer.dependencies.add("commonMainApi", consumer.dependencies.project(mapOf("path" to ":runtime")))
 
         val identityElements = consumer.configurations
             .getByName(KOTLIN_WINRT_IDENTITY_ELEMENTS_CONFIGURATION)
@@ -1552,10 +1381,7 @@ class WindowsToolkitPluginTest {
 
         val localGenerationProvider =
             project.extensions.extraProperties.properties["kotlinWinRTLocalGenerationRequired"] as org.gradle.api.provider.Provider<*>
-        val generateTask = project.tasks.named(
-            "generateWinRTProjections",
-            GenerateWinRTProjectionsTask::class.java,
-        ).get()
+        val generateTask = project.tasks.named("generateWinRTProjections", GenerateWinRTProjectionsTask::class.java).get()
 
         assertEquals(false, localGenerationProvider.get())
         assertFalse(generateTask.emitProjectionSources.get())
@@ -1604,8 +1430,7 @@ class WindowsToolkitPluginTest {
         val projectDir = Files.createTempDirectory("kotlin-winrt-winui-authoring-source-roots-")
         val project = ProjectBuilder.builder().withProjectDir(projectDir.toFile()).build()
 
-        project.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
-        project.pluginManager.apply(KotlinWindowsToolkitPlugin::class.java)
+        project.applyKmpToolkit()
         val kotlin = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
         kotlin.jvm("winuiJvm")
         val commonMain = kotlin.sourceSets.getByName("commonMain")
@@ -1709,10 +1534,7 @@ class WindowsToolkitPluginTest {
             Files.writeString(root.resolve("sample/Root.kt"), "package sample\nobject Root\n")
         }
 
-        val generateTask = project.tasks.named(
-            "generateWinRTProjections",
-            GenerateWinRTProjectionsTask::class.java,
-        )
+        val generateTask = project.tasks.named("generateWinRTProjections", GenerateWinRTProjectionsTask::class.java)
         generateTask.get().sourceRoots.setFrom(roots)
         val scannerTask = project.tasks.named(
             "generateWinRTAuthoringCandidates",
@@ -1748,9 +1570,7 @@ class WindowsToolkitPluginTest {
             .get()
             .asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        Files.writeString(dependencyIdentity.toPath(), """
             {
               "projectionOwner": "test:fixture-1", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -1765,8 +1585,7 @@ class WindowsToolkitPluginTest {
               "excludeTypes": ["Microsoft.UI.Xaml.Controls.WebView2"],
               "nugetPackages": ["Microsoft.WindowsAppSDK@2.2.0"]
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         consumer.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         consumer.extensions.getByType(KotlinMultiplatformExtension::class.java).jvm("winuiJvm")
@@ -1853,10 +1672,7 @@ class WindowsToolkitPluginTest {
             ?: project.tasks.register("sourcesJar", Jar::class.java).get()
 
         val dependencies = taskDependencyNames(sourcesJar)
-        val generateTask = project.tasks.named(
-            "generateWinRTProjections",
-            GenerateWinRTProjectionsTask::class.java,
-        ).get()
+        val generateTask = project.tasks.named("generateWinRTProjections", GenerateWinRTProjectionsTask::class.java).get()
 
         assertTrue("sourcesJar dependencies: $dependencies", "generateWinRTProjections" in dependencies)
         assertTrue("sourcesJar dependencies: $dependencies", "mergeWinRTCompilerSupport" in dependencies)
@@ -1872,9 +1688,7 @@ class WindowsToolkitPluginTest {
             .get()
             .asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        Files.writeString(dependencyIdentity.toPath(), """
             {
               "projectionOwner": "test:fixture-2", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -1888,8 +1702,7 @@ class WindowsToolkitPluginTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         dependencyOwner.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         dependencyOwner.extensions.getByType(KotlinMultiplatformExtension::class.java).jvm("winuiJvm")
@@ -1943,9 +1756,7 @@ class WindowsToolkitPluginTest {
             .get()
             .asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        Files.writeString(dependencyIdentity.toPath(), """
             {
               "projectionOwner": "test:fixture-3", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -1959,8 +1770,7 @@ class WindowsToolkitPluginTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         dependencyOwner.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         dependencyOwner.extensions.getByType(KotlinMultiplatformExtension::class.java).jvm("winuiJvm")
@@ -1995,28 +1805,8 @@ class WindowsToolkitPluginTest {
     fun dependency_owned_microsoft_ui_windowing_type_still_generates_unowned_win32interop_addition() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-microsoft-ui-windowing-addition-")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-microsoft-ui-windowing-addition")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-microsoft-ui-windowing-addition"
-            include("producer", "consumer")
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("producer/kotlin-winrt.json"),
-            """
+        writeFixtureSettings(projectDir, "kotlin-winrt-microsoft-ui-windowing-addition", "producer", "consumer")
+        writeGradleFile(projectDir.resolve("producer/kotlin-winrt.json"), """
             {
               "projectionOwner": "test:fixture-4", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -2030,11 +1820,8 @@ class WindowsToolkitPluginTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("producer/build.gradle"),
-            """
+        """.trimIndent())
+        writeGradleFile(projectDir.resolve("producer/build.gradle"), """
             plugins {
                 id "base"
             }
@@ -2050,11 +1837,8 @@ class WindowsToolkitPluginTest {
             artifacts {
                 add("kotlinWinRTIdentityElements", file("kotlin-winrt.json"))
             }
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("consumer/build.gradle"),
-            """
+        """.trimIndent())
+        writeGradleFile(projectDir.resolve("consumer/build.gradle"), """
             plugins {
                 id "io.github.compose-fluent.windows-toolkit"
             }
@@ -2075,15 +1859,9 @@ class WindowsToolkitPluginTest {
             tasks.named("generateWinRTProjections") {
                 generatorWorkerJvmArgs.set(["-Xmx128m", "-XX:+UseSerialGC", "-Dfile.encoding=UTF-8"])
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments(":consumer:generateWinRTIdentity", "--stacktrace", "--max-workers=1")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, ":consumer:generateWinRTIdentity", "--stacktrace", "--max-workers=1")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":consumer:generateWinRTProjections")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":consumer:generateWinRTIdentity")?.outcome)
@@ -2113,9 +1891,7 @@ class WindowsToolkitPluginTest {
             .get()
             .asFile
         Files.createDirectories(dependencyIdentity.toPath().parent)
-        Files.writeString(
-            dependencyIdentity.toPath(),
-            """
+        Files.writeString(dependencyIdentity.toPath(), """
             {
               "projectionOwner": "test:fixture-5", "projectionOwnerVersion": "1.0",
               "schemaVersion": 1,
@@ -2129,8 +1905,7 @@ class WindowsToolkitPluginTest {
               "excludeNamespaces": [],
               "excludeTypes": []
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         dependencyOwner.pluginManager.apply("org.jetbrains.kotlin.multiplatform")
         dependencyOwner.extensions.getByType(KotlinMultiplatformExtension::class.java).jvm("winuiJvm")
@@ -2157,9 +1932,7 @@ class WindowsToolkitPluginTest {
     fun multiplatform_common_main_external_dependencies_are_mirrored_before_identity_resolution() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-external-identity-test-")
 
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
+        writeGradleFile(projectDir.resolve("settings.gradle.kts"), """
             pluginManagement {
                 repositories {
                     gradlePluginPortal()
@@ -2167,12 +1940,9 @@ class WindowsToolkitPluginTest {
                 }
             }
             rootProject.name = "consumer"
-            """.trimIndent(),
-        )
+        """.trimIndent())
         writeFixtureProperties(projectDir)
-        writeGradleFile(
-            projectDir.resolve("build.gradle.kts"),
-            """
+        writeGradleFile(projectDir.resolve("build.gradle.kts"), """
             plugins {
                 kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
@@ -2197,21 +1967,13 @@ class WindowsToolkitPluginTest {
                     println("identity-dependencies=${'$'}{identityDependencies.joinToString(",")}")
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("printIdentityDependencies", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "printIdentityDependencies", "--stacktrace")
 
         assertTrue(
             result.output,
-            result.output.contains(
-                "identity-dependencies=test.winrt:windows-sdk:1.0,test.winrt:windows-ui-xaml:1.0",
-            ),
+            result.output.contains("identity-dependencies=test.winrt:windows-sdk:1.0,test.winrt:windows-ui-xaml:1.0"),
         )
     }
 
@@ -2222,9 +1984,7 @@ class WindowsToolkitPluginTest {
         val producer = root.resolve("producer")
         val consumer = root.resolve("consumer")
 
-        writeGradleFile(
-            producer.resolve("settings.gradle.kts"),
-            """
+        writeGradleFile(producer.resolve("settings.gradle.kts"), """
             pluginManagement {
                 repositories {
                     gradlePluginPortal()
@@ -2238,22 +1998,16 @@ class WindowsToolkitPluginTest {
                 }
             }
             rootProject.name = "producer"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            producer.resolve("gradle.properties"),
-            """
+        """.trimIndent())
+        writeGradleFile(producer.resolve("gradle.properties"), """
             org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
             org.gradle.daemon=false
             org.gradle.workers.max=1
             kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
+        """.trimIndent())
         Files.createDirectories(producer)
         Files.writeString(producer.resolve("UpstreamComponent.dll"), "upstream-runtime")
-        writeGradleFile(
-            producer.resolve("build.gradle"),
-            """
+        writeGradleFile(producer.resolve("build.gradle"), """
             plugins {
                 id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "maven-publish"
@@ -2292,8 +2046,7 @@ class WindowsToolkitPluginTest {
                     }
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         val publishResult = GradleRunner.create()
             .withProjectDir(producer.toFile())
@@ -2303,22 +2056,15 @@ class WindowsToolkitPluginTest {
             .build()
 
         assertEquals(TaskOutcome.SUCCESS, publishResult.task(":generateWinRTIdentity")?.outcome)
-        assertTrue(
-            Files.isRegularFile(
-                repository.resolve("test/winrt/producer/1.0/producer-1.0.module"),
-            ),
-        )
+        assertTrue(Files.isRegularFile(repository.resolve("test/winrt/producer/1.0/producer-1.0.module")))
         val moduleMetadata = Files.readString(repository.resolve("test/winrt/producer/1.0/producer-1.0.module"))
         assertTrue(moduleMetadata.contains(KOTLIN_WINRT_IDENTITY_USAGE))
         val producerIdentity = Files.readString(repository.resolve("test/winrt/producer/1.0/producer-1.0.json"))
-        assertTrue(producerIdentity.contains("\"runtimeAssetRecords\""))
-        assertTrue(producerIdentity.contains("\"fileName\":\"UpstreamComponent.dll\""))
-        assertFalse(producerIdentity.contains("\"runtimeAssets\""))
+        assertContainsAll(producerIdentity, "\"runtimeAssetRecords\"", "\"fileName\":\"UpstreamComponent.dll\"")
+        assertContainsNone(producerIdentity, "\"runtimeAssets\"")
         val targetModule = repository.resolve("test/winrt/producer-mingw/1.0")
         Files.createDirectories(targetModule)
-        Files.writeString(
-            targetModule.resolve("producer-mingw-1.0.pom"),
-            """
+        Files.writeString(targetModule.resolve("producer-mingw-1.0.pom"), """
             <project>
               <modelVersion>4.0.0</modelVersion>
               <groupId>test.winrt</groupId>
@@ -2326,11 +2072,8 @@ class WindowsToolkitPluginTest {
               <version>1.0</version>
               <packaging>klib</packaging>
             </project>
-            """.trimIndent(),
-        )
-        Files.writeString(
-            targetModule.resolve("producer-mingw-1.0.module"),
-            """
+        """.trimIndent())
+        Files.writeString(targetModule.resolve("producer-mingw-1.0.module"), """
             {
               "formatVersion": "1.1",
               "component": {
@@ -2342,12 +2085,9 @@ class WindowsToolkitPluginTest {
               },
               "variants": []
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        writeGradleFile(
-            consumer.resolve("settings.gradle.kts"),
-            """
+        writeGradleFile(consumer.resolve("settings.gradle.kts"), """
             pluginManagement {
                 repositories {
                     gradlePluginPortal()
@@ -2364,20 +2104,14 @@ class WindowsToolkitPluginTest {
                 }
             }
             rootProject.name = "consumer"
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            consumer.resolve("gradle.properties"),
-            """
+        """.trimIndent())
+        writeGradleFile(consumer.resolve("gradle.properties"), """
             org.gradle.jvmargs=-Xmx384m -XX:CICompilerCount=1 -XX:TieredStopAtLevel=1 -Dfile.encoding=UTF-8
             org.gradle.daemon=false
             org.gradle.workers.max=1
             kotlin.compiler.execution.strategy=in-process
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            consumer.resolve("build.gradle"),
-            """
+        """.trimIndent())
+        writeGradleFile(consumer.resolve("build.gradle"), """
             plugins {
                 id "org.jetbrains.kotlin.jvm" version "${KotlinWinRTCompilerVersions.default}"
                 id "io.github.compose-fluent.windows-toolkit"
@@ -2394,8 +2128,7 @@ class WindowsToolkitPluginTest {
             windows {
                 application { }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
         val consumeResult = GradleRunner.create()
             .withProjectDir(consumer.toFile())
@@ -2408,8 +2141,7 @@ class WindowsToolkitPluginTest {
         val applicationIdentity = Files.readString(
             consumer.resolve("build/generated/kotlin-winrt/identity/variant-JvmMain/kotlin-winrt-application.json"),
         )
-        assertTrue(applicationIdentity.contains("producer-1.0.json"))
-        assertTrue(applicationIdentity.contains("dependencyIdentityFiles"))
+        assertContainsAll(applicationIdentity, "producer-1.0.json", "dependencyIdentityFiles")
     }
 
     @Test
@@ -2418,14 +2150,7 @@ class WindowsToolkitPluginTest {
         val runtimeJar = runtimeJarPath().toString().replace("\\", "/")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-generated-common-test")
         Files.createDirectories(projectDir.resolve("src/winuiMain/kotlin/sample"))
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-
+        writeKmpToolkitBuild(projectDir, """
             kotlin {
                 jvm("winuiJvm")
                 mingwX64 {
@@ -2548,80 +2273,26 @@ class WindowsToolkitPluginTest {
                     }
                 }
             }
-            """.trimIndent(),
-        )
+        """)
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyGeneratedSourceSetOwnership", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "verifyGeneratedSourceSetOwnership", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinRTProjections")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":verifyGeneratedSourceSetOwnership")?.outcome)
     }
 
     @Test
-    fun plugin_exposes_winui_main_kotlin_dsl_source_set_accessor() {
-        val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui-source-set-accessor-test-")
-        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui-source-set-accessor-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle.kts"),
-            """
-            plugins {
-                kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
-                id("io.github.compose-fluent.windows-toolkit")
-            }
-
-            kotlin {
-                jvm("winuiJvm")
-                mingwX64()
-                linuxX64()
-                sourceSets {
-                    winuiMain {
-                        kotlin.srcDir("src/winuiMain/kotlin")
-                    }
-                }
-            }
-
-            tasks.register("verifyWinuiMainKotlinDslAccessor") {
-                doLast {
-                    val sourceSet = kotlin.sourceSets.named("winuiMain").get()
-                    check(sourceSet.kotlin.srcDirs.any { it.path.replace("\\", "/").endsWith("src/winuiMain/kotlin") }) {
-                        "Expected the Kotlin DSL winuiMain accessor to configure src/winuiMain/kotlin: ${'$'}{sourceSet.kotlin.srcDirs}"
-                    }
-                    check(kotlin.sourceSets.named("winuiJvmMain").get().dependsOn.contains(sourceSet)) {
-                        "winuiJvmMain must depend on winuiMain through the plugin WinUI source-set edge."
-                    }
-                    check(kotlin.sourceSets.named("mingwX64Main").get().dependsOn.contains(sourceSet)) {
-                        "mingwX64Main must depend on winuiMain through the plugin WinUI source-set edge."
-                    }
-                    check(!kotlin.sourceSets.named("linuxX64Main").get().dependsOn.contains(sourceSet)) {
-                        "linuxX64Main must not depend on winuiMain."
-                    }
-                }
-            }
-            """.trimIndent(),
-        )
-
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyWinuiMainKotlinDslAccessor", "--stacktrace")
-            .forwardOutput()
-            .build()
-
-        assertEquals(TaskOutcome.SUCCESS, result.task(":verifyWinuiMainKotlinDslAccessor")?.outcome)
+    fun plugin_exposes_winui_kotlin_dsl_source_set_accessors() {
+        for (variant in listOf("Main", "Test")) {
+            verifyWinuiAccessor(variant)
+        }
     }
 
-    @Test
-    fun plugin_exposes_winui_test_kotlin_dsl_source_set_accessor() {
-        val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui-test-source-set-accessor-test-")
-        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui-test-source-set-accessor-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle.kts"),
-            """
+    private fun verifyWinuiAccessor(variant: String) {
+        val projectSuffix = if (variant == "Main") "" else "-test"
+        val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui$projectSuffix-source-set-accessor-test-")
+        writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui$projectSuffix-source-set-accessor-test")
+        writeGradleFile(projectDir.resolve("build.gradle.kts"), """
             plugins {
                 kotlin("multiplatform") version "${KotlinWinRTCompilerVersions.default}"
                 id("io.github.compose-fluent.windows-toolkit")
@@ -2632,49 +2303,41 @@ class WindowsToolkitPluginTest {
                 mingwX64()
                 linuxX64()
                 sourceSets {
-                    winuiTest {
-                        kotlin.srcDir("src/winuiTest/kotlin")
+                    winui$variant {
+                        kotlin.srcDir("src/winui$variant/kotlin")
                     }
                 }
             }
 
-            tasks.register("verifyWinuiTestKotlinDslAccessor") {
+            tasks.register("verifyWinui${variant}KotlinDslAccessor") {
                 doLast {
-                    val sourceSet = kotlin.sourceSets.named("winuiTest").get()
-                    check(sourceSet.kotlin.srcDirs.any { it.path.replace("\\", "/").endsWith("src/winuiTest/kotlin") }) {
-                        "Expected the Kotlin DSL winuiTest accessor to configure src/winuiTest/kotlin: ${'$'}{sourceSet.kotlin.srcDirs}"
+                    val sourceSet = kotlin.sourceSets.named("winui$variant").get()
+                    check(sourceSet.kotlin.srcDirs.any { it.path.replace("\\", "/").endsWith("src/winui$variant/kotlin") }) {
+                        "Expected the Kotlin DSL winui$variant accessor to configure src/winui$variant/kotlin: ${'$'}{sourceSet.kotlin.srcDirs}"
                     }
-                    check(kotlin.sourceSets.named("winuiJvmTest").get().dependsOn.contains(sourceSet)) {
-                        "winuiJvmTest must depend on winuiTest through the plugin WinUI source-set edge."
+                    check(kotlin.sourceSets.named("winuiJvm$variant").get().dependsOn.contains(sourceSet)) {
+                        "winuiJvm$variant must depend on winui$variant through the plugin WinUI source-set edge."
                     }
-                    check(kotlin.sourceSets.named("mingwX64Test").get().dependsOn.contains(sourceSet)) {
-                        "mingwX64Test must depend on winuiTest through the plugin WinUI source-set edge."
+                    check(kotlin.sourceSets.named("mingwX64$variant").get().dependsOn.contains(sourceSet)) {
+                        "mingwX64$variant must depend on winui$variant through the plugin WinUI source-set edge."
                     }
-                    check(!kotlin.sourceSets.named("linuxX64Test").get().dependsOn.contains(sourceSet)) {
-                        "linuxX64Test must not depend on winuiTest."
+                    check(!kotlin.sourceSets.named("linuxX64$variant").get().dependsOn.contains(sourceSet)) {
+                        "linuxX64$variant must not depend on winui$variant."
                     }
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyWinuiTestKotlinDslAccessor", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "verifyWinui${variant}KotlinDslAccessor", "--stacktrace")
 
-        assertEquals(TaskOutcome.SUCCESS, result.task(":verifyWinuiTestKotlinDslAccessor")?.outcome)
+        assertEquals(TaskOutcome.SUCCESS, result.task(":verifyWinui${variant}KotlinDslAccessor")?.outcome)
     }
 
     @Test
     fun plugin_preserves_user_hierarchy_when_exposing_winui_main_accessor() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-user-hierarchy-test-")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-user-hierarchy-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle.kts"),
-            """
+        writeGradleFile(projectDir.resolve("build.gradle.kts"), """
             @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
 
             plugins {
@@ -2738,15 +2401,9 @@ class WindowsToolkitPluginTest {
                     }
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyUserHierarchy", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "verifyUserHierarchy", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":verifyUserHierarchy")?.outcome)
     }
@@ -2755,9 +2412,7 @@ class WindowsToolkitPluginTest {
     fun winui_hierarchy_template_extension_groups_jvm_and_mingw_targets() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-winui-hierarchy-extension-test-")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-winui-hierarchy-extension-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle.kts"),
-            """
+        writeGradleFile(projectDir.resolve("build.gradle.kts"), """
             @file:OptIn(org.jetbrains.kotlin.gradle.ExperimentalKotlinGradlePluginApi::class)
 
             import io.github.composefluent.windows.toolkit.gradle.winui
@@ -2802,15 +2457,9 @@ class WindowsToolkitPluginTest {
                     }
                 }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyWinuiHierarchyExtension", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "verifyWinuiHierarchyExtension", "--stacktrace")
 
         assertEquals(TaskOutcome.SUCCESS, result.task(":verifyWinuiHierarchyExtension")?.outcome)
     }
@@ -2818,34 +2467,9 @@ class WindowsToolkitPluginTest {
     @Test
     fun mingw_application_entry_can_call_main_from_custom_intermediate_source_set() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-application-entry-source-set-test-")
-        writeGradleFile(
-            projectDir.resolve("settings.gradle.kts"),
-            """
-            pluginManagement {
-                repositories {
-                    gradlePluginPortal()
-                    mavenCentral()
-                }
-            }
-            dependencyResolutionManagement {
-                repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
-                repositories {
-                    mavenCentral()
-                }
-            }
-            rootProject.name = "kotlin-winrt-kmp-application-entry-source-set-test"
-            include(":runtimeStub")
-            """.trimIndent(),
-        )
+        writeFixtureSettings(projectDir, "kotlin-winrt-kmp-application-entry-source-set-test", ":runtimeStub")
         writeFixtureProperties(projectDir)
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-
+        writeKmpToolkitBuild(projectDir, """
             kotlin {
                 jvm("winuiJvm")
                 mingwX64 {
@@ -2870,16 +2494,12 @@ class WindowsToolkitPluginTest {
                     windowsAppSdkDeployment.set io.github.composefluent.windows.toolkit.gradle.WindowsAppSdkDeployment.None
                 }
             }
-            """.trimIndent(),
-        )
-        writeGradleFile(
-            projectDir.resolve("src/winuiMain/kotlin/sample/Main.kt"),
-            """
+        """)
+        writeGradleFile(projectDir.resolve("src/winuiMain/kotlin/sample/Main.kt"), """
             package sample
 
             fun main() = Unit
-            """.trimIndent(),
-        )
+        """.trimIndent())
         // The compiler validates the resolved runtime library, as CsWinRT does its
         // runtime assembly. A same-compilation source stub is not a resolved dependency.
         writeGradleFile(projectDir.resolve("runtimeStub/build.gradle"), """
@@ -2892,9 +2512,7 @@ class WindowsToolkitPluginTest {
             package io.github.composefluent.winrt.runtime
             const val WINRT_RUNTIME_IMPLEMENTATION_ABI_VERSION = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}
         """.trimIndent())
-        writeGradleFile(
-            projectDir.resolve("runtimeStub/src/mingwX64Main/kotlin/io/github/composefluent/winrt/runtime/WindowsAppSdkBootstrap.kt"),
-            """
+        writeGradleFile(projectDir.resolve("runtimeStub/src/mingwX64Main/kotlin/io/github/composefluent/winrt/runtime/WindowsAppSdkBootstrap.kt"), """
             package io.github.composefluent.winrt.runtime
 
             const val WINRT_PROJECTION_RUNTIME_ABI_VERSION = ${io.github.composefluent.winrt.runtime.WINRT_PROJECTION_RUNTIME_ABI_VERSION}
@@ -2914,8 +2532,7 @@ class WindowsToolkitPluginTest {
                     AutoCloseable {
                     }
             }
-            """.trimIndent(),
-        )
+        """.trimIndent())
         val staleProjection = projectDir.resolve("build/generated/kotlin-winrt/src/main/kotlin/sample/StaleProjection.kt")
         Files.createDirectories(staleProjection.parent)
         Files.writeString(staleProjection, "package sample\ninternal class StaleProjection\n")
@@ -2923,17 +2540,9 @@ class WindowsToolkitPluginTest {
         Files.createDirectories(staleAuthoring.parent)
         Files.writeString(staleAuthoring, "package sample\ninternal class StaleAuthoring\n")
 
-        val result = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("compileKotlinWinuiJvm", "compileKotlinMingwX64", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val result = runFixture(projectDir, "compileKotlinWinuiJvm", "compileKotlinMingwX64", "--stacktrace")
 
-        assertEquals(
-            TaskOutcome.SUCCESS,
-            result.task(":generateWinAppMingwEntryMingwX64MainReleaseExecutable")?.outcome,
-        )
+        assertEquals(TaskOutcome.SUCCESS, result.task(":generateWinAppMingwEntryMingwX64MainReleaseExecutable")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":compileKotlinWinuiJvm")?.outcome)
         assertEquals(TaskOutcome.SUCCESS, result.task(":compileKotlinMingwX64")?.outcome)
         val generatedEntry = projectDir.resolve(
@@ -2943,9 +2552,7 @@ class WindowsToolkitPluginTest {
         )
         assertTrue(Files.isRegularFile(generatedEntry))
         assertFalse(
-            Files.exists(
-                projectDir.resolve("build/generated/kotlin-winrt-application-entry/src/mingwX64Main/kotlin"),
-            ),
+            Files.exists(projectDir.resolve("build/generated/kotlin-winrt-application-entry/src/mingwX64Main/kotlin")),
         )
     }
 
@@ -2953,14 +2560,7 @@ class WindowsToolkitPluginTest {
     fun mingw_application_entry_isolated_between_two_named_executables() {
         val projectDir = Files.createTempDirectory("kotlin-winrt-kmp-two-mingw-targets-entry-test-")
         writeMinimalGradleFixture(projectDir, "kotlin-winrt-kmp-two-mingw-targets-entry-test")
-        writeGradleFile(
-            projectDir.resolve("build.gradle"),
-            """
-            plugins {
-                id "org.jetbrains.kotlin.multiplatform" version "${KotlinWinRTCompilerVersions.default}"
-                id "io.github.compose-fluent.windows-toolkit"
-            }
-
+        writeKmpToolkitBuild(projectDir, """
             kotlin {
                 mingwX64("customMingw") {
                     binaries {
@@ -2993,15 +2593,9 @@ class WindowsToolkitPluginTest {
                     }
                 }
             }
-            """.trimIndent(),
-        )
+        """)
 
-        val firstResult = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyEntryOwnershipCustomMingwMainFirstExecutableReleaseExecutable", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val firstResult = runFixture(projectDir, "verifyEntryOwnershipCustomMingwMainFirstExecutableReleaseExecutable", "--stacktrace")
 
         assertEquals(
             TaskOutcome.SUCCESS,
@@ -3018,12 +2612,7 @@ class WindowsToolkitPluginTest {
         )
         assertTrue(Files.isRegularFile(firstEntry))
 
-        val secondResult = GradleRunner.create()
-            .withProjectDir(projectDir.toFile())
-            .withPluginClasspath()
-            .withArguments("verifyEntryOwnershipCustomMingwMainSecondExecutableReleaseExecutable", "--stacktrace")
-            .forwardOutput()
-            .build()
+        val secondResult = runFixture(projectDir, "verifyEntryOwnershipCustomMingwMainSecondExecutableReleaseExecutable", "--stacktrace")
 
         assertEquals(
             TaskOutcome.SUCCESS,
